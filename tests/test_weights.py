@@ -21,3 +21,7 @@ class TestWeights(unittest.TestCase):
         attn.w_kc, attn.w_vc = k, v.transpose(1, 2)
         weight.untyped_storage().resize_(0)
         torch.testing.assert_close(_rank_local_weights(model)[name], expected)
+        attn.w_kc = k.clone()
+        attn.w_kc.untyped_storage().resize_(0)
+        with self.assertRaisesRegex(ValueError, "Unsupported postprocessed KV-B"):
+            _rank_local_weights(model)

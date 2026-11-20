@@ -32,6 +32,8 @@ def _rank_local_weights(model):
             or v is None
             or k.dtype != torch.bfloat16
             or v.dtype != k.dtype
+            or not k.untyped_storage().nbytes()
+            or not v.untyped_storage().nbytes()
             or k.ndim != 3
             or k.shape[1:] != (cfg.qk_nope_head_dim, cfg.kv_lora_rank)
             or v.shape != (k.shape[0], cfg.kv_lora_rank, cfg.v_head_dim)
