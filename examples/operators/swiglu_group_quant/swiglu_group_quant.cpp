@@ -1,0 +1,258 @@
+#include "blade.h"
+#include "megakernel.h"
+#include "bfloat16.h"
+
+using bfloat16 = op::bfloat16;
+using namespace std;
+#include "register_swiglu_group_quant.h"
+
+#include <iostream>
+#include <vector>
+#include <cmath>
+#include <algorithm>
+#include <limits>
+#include <random>
+#include <cstdio>
+#include <fstream>
+#include "fp8.h"
+using fp8_e4m3fn_t = fp8_e4m3;
+using fp8_e8m0_t = fp8_e8m0;
+
+template <class T>
+void read_file(const std::string &filePath, std::vector<T> &out) {
+    std::ifstream file(filePath, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        std::cerr << "错误：无法打开二进制文件 " << filePath << std::endl;
+    }    
+    std::streamsize fileSize = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<float> buf(out.size());
+    file.read(reinterpret_cast<char*>(buf.data()), fileSize);
+    for (uint32_t i = 0; i < out.size(); ++i) {
+        out[i] = (T)buf[i];
+    }
+}
+
+bool ReadFile(const string &filePath, void *buffer, size_t bufferSize)
+{
+    if (buffer == nullptr) {
+        printf("Read file %s failed. Buffer is nullptr.\n", filePath.c_str());
+        return false;
+    }
+
+    // Open file
+    ifstream fd(filePath, ios::binary);
+    if (!fd) {
+        printf("Open file failed. path = %s.\n", filePath.c_str());
+        return false;
+    }
+
+    // Load file data in buffer
+    filebuf *buf = fd.rdbuf();
+    size_t size = buf->pubseekoff(0, ios::end, ios::in);
+    if (size == 0) {
+        printf("File %s size is 0\n", filePath.c_str());
+        return false;
+    }
+    if (size > bufferSize) {
+        printf("File %s size is larger than buffer size.\n", filePath.c_str());
+        return false;
+    }
+    buf->pubseekpos(0, ios::in);
+    buf->sgetn(static_cast<char *>(buffer), size);
+    return true;
+}
+
+// float8_e4m3fn -> float
+// 1 sign, 4 exponent, 3 mantissa, bias=7, NaN=0b11111111 (所有e和m全1)
+float fp8_e4m3_to_float(fp8_e4m3fn_t v) {
+    uint8_t bits = (uint8_t)v;
+    uint8_t sign = (bits >> 7) & 0x1;
+    uint8_t exponent = (bits >> 3) & 0xF;  // 4 bits
+    uint8_t mantissa = bits & 0x7;          // 3 bits
+
+    if (exponent == 0) {
+        // 0 或 subnormal
+        if (mantissa == 0) return 0.0f;
+        // subnormal: exponent = -6
+        float val = (float)mantissa / 8.0f * powf(2.0f, -6.0f);
+        return sign ? -val : val;
+    }
+    if (exponent == 0xF) {
+        // NaN 或 Inf (e4m3fn: 只有全1是 NaN)
+        return NAN;
+    }
+    // normal: bias=7
+    float val = (1.0f + (float)mantissa / 8.0f) * powf(2.0f, (int)exponent - 7);
+    return sign ? -val : val;
+}
+
+// float8_e8m0fnu -> float
+// 8 exponent, 0 mantissa, unsigned, bias=127, 0x00=0, NaN=无
+float fp8_e8m0_to_float(fp8_e8m0_t v) {
+    uint8_t bits = (uint8_t)v;
+    if (bits == 0) return 0.0f;
+    // 2^(bits - 127), bias=127
+    return ldexpf(1.0f, (int)bits - 127);  // ldexp 比 powf 快且精确
+}
+
+
+int main() {
+    using namespace mk;
+
+    const char* devIdEnv = std::getenv("DEVICE_ID");
+    int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
+    aclInit(nullptr);
+    aclrtSetDevice(deviceId);
+    aclrtStream stm = nullptr;
+    aclrtCreateStream(&stm);
+
+    GraphBuilder gb;
+    int64_t row = 1;
+    int64_t col = 512;
+    int64_t hasWeight = 0;
+    int64_t ubSize = 253952;
+    int64_t quantMode = 1;
+    int64_t coreNum = 1;
+    double clampLimit = 0.0;
+    int64_t numGroups = 1;  // single expert for test
+    GraphTensor x = gb.tensor("x", {row, col}, DType::BF16).pool(MemoryPool::Recyclable);
+    // groupList: cumsum of per-expert row counts. Single expert with all rows.
+    GraphTensor groupList = gb.tensor("groupList", {numGroups}, DType::I64);
+    // expert_depend: dummy dependency signal from previous op.
+    GraphTensor expertDepend = gb.tensor("expert_depend", {numGroups}, DType::I64);
+
+    OpAttributes attrs;
+    attrs.items["hasWeight"] = static_cast<int64_t>(hasWeight);
+    attrs.items["ubSize"] = static_cast<int64_t>(ubSize);
+    attrs.items["quantMode"] = static_cast<int64_t>(quantMode);
+    attrs.items["coreNum"] = static_cast<int64_t>(coreNum);
+    attrs.items["clampLimit"] = static_cast<double>(clampLimit);
+
+    auto op_result = ops::swiglu_group_quant(attrs, x, groupList, expertDepend);
+
+    OpGraph graph = gb.buildOpGraph();
+    LaunchPlanner compiler;
+    mk::CompileOptions compileOpts;
+    compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
+    LaunchPlan plan = compiler.buildLaunchPlan(graph, compileOpts);
+
+    size_t x_size = row * col;
+    size_t y_size = row * col / 2;
+    size_t y_scale_size = row * 4 * 2;
+    size_t y_origin_size = row * col / 2;
+
+    std::vector<bfloat16> hostX(x_size);
+    std::vector<fp8_e4m3fn_t> hostY(y_size);
+    std::vector<fp8_e8m0_t> hostYScale(y_scale_size);
+    std::vector<bfloat16> hostYOrigin(y_origin_size);
+
+    ReadFile("./x.bin", hostX.data(), x_size*2);
+
+    std::vector<fp8_e4m3fn_t> hostYGolden(y_size);
+    std::vector<fp8_e8m0_t> hostYScaleGolden(y_scale_size);
+    std::vector<bfloat16> hostYOriginGolden(y_origin_size);
+
+    ReadFile("./y.bin", hostYGolden.data(), y_size);
+    ReadFile("./y_scale.bin", hostYScaleGolden.data(), y_scale_size);
+    ReadFile("./y_origin.bin", hostYOriginGolden.data(), y_origin_size * sizeof(bfloat16));
+
+    BufferManager bufferManager(plan);
+    bufferManager.allocate();
+    bufferManager.copyToTensor("x", hostX.data());
+    // Set groupList: single expert covering all rows (cumsum = [row])
+    std::vector<int64_t> hostGroupList = {row};
+    bufferManager.copyToTensor("groupList", hostGroupList.data());
+    // Set expert_depend: dummy signal (all ones)
+    std::vector<int64_t> hostExpertDepend = {1};
+    bufferManager.copyToTensor("expert_depend", hostExpertDepend.data());
+    bufferManager.bindOpHandles();
+
+    aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
+                    1, 1, stm,
+                    compileOpts.mega_kernel_home + "/libprint_callback.so",
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+
+    aclrtSynchronizeStream(stm);
+
+    int y = op_result.output(0).id();
+    int y_scale = op_result.output(1).id();
+    int y_origin = op_result.output(2).id();
+
+    std::cout << "y=" << y << " y_scale=" << y_scale << std::endl;
+    bufferManager.copyFromTensor(hostY.data(), y);
+    bufferManager.copyFromTensor(hostYScale.data(), y_scale);
+    bufferManager.copyFromTensor(hostYOrigin.data(), y_origin);
+
+    std::cout << "=== SwigluGroupQuant Test Results ===" << std::endl;
+    std::cout << "hostY.size=" << hostY.size() << " hostYScale.size=" << hostYScale.size() << std::endl;
+    std::cout << "hostYGolden.size=" << hostYGolden.size() << " hostYScaleGolden.size=" << hostYScaleGolden.size() << std::endl;
+
+    int err_cnt = 0;
+    int total_err_cnt = 0;
+    for(uint32_t i = 0; i < hostY.size(); ++i){
+        std::cout << "norm: " << i << ", " << hostY[i] << ", " << hostYGolden[i] << std::endl;
+
+        if(hostY[i] != hostYGolden[i]) {
+            if(err_cnt<10) {
+            std::cout << "err: " << i << ", " << hostY[i] << ", " << hostYGolden[i] << std::endl;
+            }
+            err_cnt++;
+        }
+    }
+
+    if(!err_cnt){
+        std::cout << "y Successed" << std::endl;
+    }
+    else{
+        std::cout << "The value is " << (float)hostY[0] << std::endl;
+        std::cout << "Total error count is " << err_cnt << std::endl;
+    }
+    total_err_cnt += err_cnt;
+
+    err_cnt = 0;
+    for(uint32_t i = 0; i < hostYScale.size(); ++i){
+        std::cout << "norm: " << i << ", " << (float)hostYScale[i] << ", " << (float)hostYScaleGolden[i] << std::endl;
+
+        if(hostYScale[i] != hostYScaleGolden[i]) {
+            if(err_cnt<10) {
+            std::cout << "err: " << i << ", " << (float)hostYScale[i] << ", " << (float)hostYScaleGolden[i] << std::endl;
+            }
+            err_cnt++;
+        }
+    }
+
+    if(!err_cnt){
+        std::cout << "y scale Successed" << std::endl;
+    }
+    else{
+        std::cout << "The value is " << (float)hostYScale[0] << std::endl;
+        std::cout << "Total error count is " << err_cnt << std::endl;
+    }
+
+    total_err_cnt += err_cnt;
+    err_cnt = 0;
+    for(uint32_t i = 0; i < hostYOrigin.size(); ++i){
+        if(hostYOrigin[i] != hostYOriginGolden[i]) {
+            if(err_cnt < 10) {
+                std::cout << "yOrigin err: " << i << ", "
+                          << hostYOrigin[i] << ", " << hostYOriginGolden[i]
+                          << std::endl;
+            }
+            err_cnt++;
+        }
+    }
+    if(!err_cnt){
+        std::cout << "y origin Successed" << std::endl;
+    }
+    else{
+        std::cout << "y origin total error count is " << err_cnt << std::endl;
+    }
+    total_err_cnt += err_cnt;
+
+    aclrtDestroyStream(stm);
+    aclrtResetDevice(deviceId);
+    aclFinalize();
+
+    return (total_err_cnt) ? 1 : 0;
+}

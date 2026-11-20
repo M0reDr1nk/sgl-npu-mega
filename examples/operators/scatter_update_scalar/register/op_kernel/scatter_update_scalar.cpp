@@ -1,0 +1,65 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * ScatterUpdateScalar Kernel 入口 - 支持 FP32/BF16/INT8/INT32/INT64/FP8
+ * ios 槽位：[data, updates, y] （2 输入 + 1 输出，indices 为 attr 标量）。
+ * y 可由图内存规划器分配到与 data 不同的地址，kernel 必须写 y。
+ */
+
+#include "scatter_update_scalar.h"
+
+using namespace AscendC;
+using namespace mk::operators;
+
+template class KernelScatterUpdateScalar<float>;
+template class KernelScatterUpdateScalar<bfloat16_t>;
+template class KernelScatterUpdateScalar<int8_t>;
+template class KernelScatterUpdateScalar<int32_t>;
+template class KernelScatterUpdateScalar<int64_t>;
+
+extern "C" __attribute__((noinline)) __aicore__ void scatter_update_scalar_impl(
+    __gm__ uint8_t* ios, __gm__ uint8_t* args,
+    uint16_t tId, uint16_t tCnt)
+{
+    const __gm__ ScatterUpdateScalarTilingData* tiling =
+        (const __gm__ ScatterUpdateScalarTilingData*)args;
+    uint32_t dtypeKey = tiling->dtypeKey;
+
+    __gm__ uint64_t* args_ptr = (__gm__ uint64_t*)((__gm__ char*)ios);
+    // ios = [data, updates, y]（indices 为 attr 标量，不占槽位）
+    // CCE 不允许在同一声明里带 __gm__ 属性的多变量，故逐条带初始化。
+    GM_ADDR data    = (GM_ADDR)(args_ptr[0]);
+    GM_ADDR updates = (GM_ADDR)(args_ptr[1]);
+    GM_ADDR y       = (GM_ADDR)(args_ptr[2]);
+
+    if (dtypeKey == 1) {
+        // FP8 / int8 / uint8
+        KernelScatterUpdateScalar<int8_t> op;
+        op.Init(data, updates, y, tiling, tId, tCnt);
+        op.Process();
+    } else if (dtypeKey == 2) {
+        // bf16 / fp16
+        KernelScatterUpdateScalar<bfloat16_t> op;
+        op.Init(data, updates, y, tiling, tId, tCnt);
+        op.Process();
+    } else if (dtypeKey == 4) {
+        // int32
+        KernelScatterUpdateScalar<int32_t> op;
+        op.Init(data, updates, y, tiling, tId, tCnt);
+        op.Process();
+    } else if (dtypeKey == 5) {
+        // int64
+        KernelScatterUpdateScalar<int64_t> op;
+        op.Init(data, updates, y, tiling, tId, tCnt);
+        op.Process();
+    } else {
+        // float32
+        KernelScatterUpdateScalar<float> op;
+        op.Init(data, updates, y, tiling, tId, tCnt);
+        op.Process();
+    }
+}
+
+extern "C" __global__ __aicore__ void scatter_update_scalar()
+{
+    scatter_update_scalar_impl(nullptr, nullptr, 0, 0);
+}
