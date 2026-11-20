@@ -22,6 +22,7 @@ from sgl_npu_mega.models.glm52.prewarm import (
     _copy_into,
     _ptr_snapshot,
 )
+from blockrt.runtime.graph_unit import GraphUnit
 from blockrt.runtime.model_cache import ModelCache
 from blockrt.runtime.tracer import DAGCapture
 from blockrt.scheduling import moe_callback_options
@@ -592,30 +593,6 @@ class Glm52MTPGraphRunner(nn.Module):
         # only fires for that path (the single-step phase path keeps its old
         # no-prewarm behaviour).
         self._in_sequence_call = False
-        # Keep per-key side state (graph outputs, value buffers, staging) in
-        # sync with ModelCache eviction; without the callback these dicts would
-        # retain buffers of evicted graphs forever.
-        self.graph_cache.set_evict_callback(self._on_graph_evicted)
-        self._outputs: dict[int, Glm52MTPDraftOutput] = {}
-        self._draft_token_buffers: dict[int, torch.Tensor] = {}
-        self._later_sample_indices: dict[int, torch.Tensor] = {}
-        # key_hash -> _MTPGraphStaging.  Every captured MTP graph is bound to
-        # its staging buffers, so a cache hit MUST refresh them (copy_) before
-        # replay — otherwise the DAG reads stale data at the bound addresses.
-        self._stagings: dict[int, _MTPGraphStaging] = {}
-
-    def _on_graph_evicted(self, key_hash: int) -> None:
-        """ModelCache eviction callback — drop per-key side state.
-
-        ``_outputs`` retains graph-bound output tensors and ``_stagings`` owns
-        the graph-bound input buffers; keeping either after eviction leaks them
-        forever.
-        """
-        self._outputs.pop(key_hash, None)
-        self._draft_token_buffers.pop(key_hash, None)
-        self._later_sample_indices.pop(key_hash, None)
-        self._stagings.pop(key_hash, None)
-
     def _capture(
         self,
         first_batch_info: ForwardBatchInfo,
@@ -711,10 +688,14 @@ class Glm52MTPGraphRunner(nn.Module):
                 flush=True,
             )
 
-        draft_token_ids_tensor = self._draft_token_buffers.get(key_hash)
-        later_sample_indices = self._later_sample_indices.get(key_hash)
-
-        if draft_token_ids_tensor is None:
+        # Cached graphs bind fixed external tensor addresses.  Every graph is
+        # captured against the key's staging buffers (see _MTPGraphStaging); on
+        # a hit the caller's fresh per-step tensors are copied into those fixed
+        # buffers before replay.  Without this the DAG would keep reading stale
+        # data at the originally bound addresses.
+        units = self.graph_cache.get_graph(key)
+        self._last_call_was_miss = units is None
+        if units is None:
             # This buffer is fed to the embedding gather as token ids during
             # capture. torch.empty leaves whatever the allocator had there, and
             # a stale value turns into an out-of-range index in the gather
@@ -724,24 +705,13 @@ class Glm52MTPGraphRunner(nn.Module):
                 dtype=torch.int,
                 device=input_ids.device,
             )
-            self._draft_token_buffers[key_hash] = draft_token_ids_tensor
-
-        if num_spec_steps > 1 and later_sample_indices is None:
-            later_sample_indices = torch.arange(
-                batch_size,
-                dtype=torch.int64,
-                device=input_ids.device,
-            )
-            self._later_sample_indices[key_hash] = later_sample_indices
-
-        # Cached graphs bind fixed external tensor addresses.  Every graph is
-        # captured against the key's staging buffers (see _MTPGraphStaging); on
-        # a hit the caller's fresh per-step tensors are copied into those fixed
-        # buffers before replay.  Without this the DAG would keep reading stale
-        # data at the originally bound addresses.
-        graph = self.graph_cache.get_graph(key)
-        self._last_call_was_miss = graph is None
-        if graph is None:
+            later_sample_indices = None
+            if num_spec_steps > 1:
+                later_sample_indices = torch.arange(
+                    batch_size,
+                    dtype=torch.int64,
+                    device=input_ids.device,
+                )
             # Prewarm builds (warm_run=False) are replayed later with real
             # requests, so they must keep copying into staging; direct binding is
             # only safe for graphs built from a real serving call.
@@ -756,7 +726,6 @@ class Glm52MTPGraphRunner(nn.Module):
                 next_batch_infos=next_batch_infos,
                 bind_direct=bind_direct,
             )
-            self._stagings[key_hash] = staging
             if os.environ.get("MK_MTP_DEBUG", "").strip().lower() in (
                 "1", "true", "yes", "on",
             ):
@@ -821,8 +790,19 @@ class Glm52MTPGraphRunner(nn.Module):
                 later_sample_indices,
                 return_step_logits,
             )
-            self.graph_cache.insert_graph(key, graph)
-            self._outputs[key_hash] = output
+            def _update(**kwargs):
+                return staging.sync_inputs(**kwargs)
+
+            unit = GraphUnit(
+                replay=graph.run,
+                outputs=output,
+                update=_update,
+                runtime=graph,
+            )
+            unit.staging = staging
+            # Keep the capture-time buffers alive for as long as the unit is cached.
+            unit.bound_inputs = (draft_token_ids_tensor, later_sample_indices)
+            self.graph_cache.insert_graph(key, [unit])
             torch.npu.synchronize()
             print("[forward]cached graph", flush=True)
             # Target-model-equivalent prewarm point: this call's graph is built
@@ -846,15 +826,11 @@ class Glm52MTPGraphRunner(nn.Module):
                         flush=True,
                     )
         else:
-            staging = self._stagings.get(key_hash)
-            if staging is None:
-                raise RuntimeError(
-                    "MTP graph cache HIT without a staging entry; the runtime "
-                    "was not rebuilt (clear_graph_cache) after an input-address "
-                    "change or eviction."
-                )
+            unit = units[0]
+            graph = unit.runtime
+            staging = unit.staging
             try:
-                staging.sync_inputs(
+                unit.update(
                     first_batch_info=first_batch_info,
                     input_ids=input_ids,
                     positions=positions,
@@ -934,21 +910,11 @@ class Glm52MTPGraphRunner(nn.Module):
             # MegaKernel joins its private AICore stream back into the caller's
             # stream with a device-side completion event.  Consumers submitted by
             # SGLang therefore remain ordered without blocking the Python thread.
-        return self._outputs[key_hash]
+        return unit.outputs
 
     def clear(self) -> None:
-        """Drop every cached graph and its bound side state.
-
-        ``ModelCache.clear()`` does not fire the eviction callback, so the
-        per-key dictionaries must be emptied here to release the graph-bound
-        output tensors and staging buffers (``_stagings`` owns the fixed input
-        buffers that captured graphs are bound to).
-        """
+        """Drop every cached graph. Outputs and staging live on each GraphUnit."""
         self.graph_cache.clear()
-        self._outputs.clear()
-        self._draft_token_buffers.clear()
-        self._later_sample_indices.clear()
-        self._stagings.clear()
 
 
 __all__ = [
