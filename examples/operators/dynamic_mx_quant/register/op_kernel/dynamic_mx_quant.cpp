@@ -4,6 +4,7 @@
  * Uses AscendC::Reg:: API with TBuf and 3-phase compute.
  */
 
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "../dynamic_mx_quant_tiling_data.h"
 
@@ -565,9 +566,13 @@ __aicore__ inline void DynamicMxQuantOp::ComputeData(
 // ========================================================================
 // Entry points (matching megakernel convention)
 // ========================================================================
-extern "C" __attribute__((noinline)) __aicore__ void tiled_dynamic_mx_quant_impl(
-    __gm__ uint8_t *ios, __gm__ uint8_t *args, uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void tiled_dynamic_mx_quant_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *io = (__gm__ uint64_t *)((__gm__ char *)ios);
     __gm__ bfloat16_t *xGm = (__gm__ bfloat16_t *)(io[0]);
     __gm__ uint8_t    *yGm = (__gm__ uint8_t *)(io[1]);
@@ -596,22 +601,41 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_dynamic_mx_quant_impl
 
     DynamicMxQuantOp op;
     op.Init(xGm, yGm, sGm, &td, tId);
+    mk::OperatorWait(sysArgs);
     op.Process();
 }
 
-extern "C" __attribute__((noinline, used)) __aicore__ void tiled_dynamic_mx_quant_mk_impl(
-    __gm__ uint8_t *ios, __gm__ uint8_t *args, uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline, used)) __aicore__ void tiled_dynamic_mx_quant_mk_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t *)args;
     uint32_t totalTiles = static_cast<uint32_t>(args_ptr[0]);
     uint32_t perCore = (totalTiles + tCnt - 1) / tCnt;
     uint32_t start = tId * perCore;
     uint32_t end = start + perCore;
     if (end > totalTiles) end = totalTiles;
-    for (uint32_t tid = start; tid < end; ++tid)
-        tiled_dynamic_mx_quant_impl(ios, args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles));
+    bool first = true;
+    for (uint32_t tid = start; tid < end; ++tid) {
+        if (first) {
+            {
+                const mk::OperatorCall invocation(args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles), mk::OperatorDependencies(sysArgs));
+                tiled_dynamic_mx_quant_impl_v2((__gm__ const uint64_t *)ios, &invocation.system);
+            }
+            first = false;
+        } else {
+            {
+                const mk::OperatorCall invocation(args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles));
+                tiled_dynamic_mx_quant_impl_v2((__gm__ const uint64_t *)ios, &invocation.system);
+            }
+        }
+    }
 }
 
 extern "C" __attribute__((used)) __global__ __aicore__ void tiled_dynamic_mx_quant_mk() {
-    tiled_dynamic_mx_quant_mk_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    tiled_dynamic_mx_quant_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

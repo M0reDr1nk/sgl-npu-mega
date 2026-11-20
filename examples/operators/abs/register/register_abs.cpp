@@ -14,6 +14,7 @@ mk::SchemaBuilder defineAbsSchema() {
         .poolHint(MemoryPool::Recyclable);
 
     op.coarse();
+    op.inlineSync();
 
     return op;
 }

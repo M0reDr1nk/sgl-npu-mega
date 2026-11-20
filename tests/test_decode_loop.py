@@ -8,7 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
-from sgl_npu_mega.integration import draft
+from sgl_npu_mega.integration.glm52 import Binding
+from sglang.srt.kernel_plugins.npu import eagle
+
+
+ModelStub = torch.nn.Module
 
 
 class TestDecode(unittest.TestCase):
@@ -17,7 +21,15 @@ class TestDecode(unittest.TestCase):
         # substitutes that device module and supplies a deterministic MTP layer.
         no_npu = find_spec("torch_npu") is None
         with (
-            patch.dict(sys.modules, {"torch_npu": SimpleNamespace()})
+            patch.dict(
+                sys.modules,
+                {
+                    "torch_npu": SimpleNamespace(),
+                    "sgl_npu_mega.layers.glm5_2_layer": SimpleNamespace(
+                        Glm52DecoderLayer=ModelStub
+                    ),
+                },
+            )
             if no_npu
             else nullcontext()
         ):
@@ -43,11 +55,12 @@ class TestDecode(unittest.TestCase):
             positions=torch.tensor([125]),
             out_cache_loc=torch.arange(7) + 256,
         )
-        io = SimpleNamespace(
-            batch=batch,
-            forward_batch=forward,
+        forward.forward_mode = SimpleNamespace(is_idle=lambda: False)
+        worker = SimpleNamespace(
+            speculative_num_steps=7,
             hot_token_id=None,
-            attention_backend=object(),
+            draft_attn_backend=SimpleNamespace(attn_backends=[object()]),
+            draft_runner=SimpleNamespace(model_config=SimpleNamespace(hidden_size=1)),
         )
 
         class Model(torch.nn.Module):
@@ -99,34 +112,31 @@ class TestDecode(unittest.TestCase):
                 later_sample_indices=torch.tensor([0]),
             )
 
-        binding = SimpleNamespace(
-            steps=7,
-            mode="decode_loop",
-            pd_decode=False,
-            suffix=suffix,
-            bridge=SimpleNamespace(
-                model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
-            ),
+        bridge = SimpleNamespace(
+            model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
         )
+        binding = Binding("nextn", "decode_loop", 7, bridge)
+        binding.suffix = suffix
+        runtime = eagle.NpuEagleDraftRuntime(worker, binding)
         with (
             patch.object(torch.ops, "mk_ascendc", ops),
             patch.object(mtp, "ops", ops),
-            patch.object(draft, "forward_context", return_value=nullcontext()),
-            patch.object(draft, "all_admit", side_effect=bool),
+            patch.object(eagle, "forward_context", return_value=nullcontext()),
+            patch.object(eagle, "all_admit", side_effect=bool),
         ):
-            out = draft.draft_chain(binding, io)
+            out = runtime.propose_chain(batch, forward)
             self.assertEqual(entries, [6])
             self.assertEqual(calls, list(range(17, 23)))
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(17, 24))])
             binding.pd_decode = True
-            self.assertIsNone(draft.draft_chain(binding, io))
+            self.assertIsNone(runtime.propose_chain(batch, forward))
             self.assertEqual(entries, [6])
             request.npu_draft_kv_ready = True
-            remote_seed = draft.draft_chain(binding, io)
+            remote_seed = runtime.propose_chain(batch, forward)
             self.assertEqual(remote_seed.tolist(), [list(range(17, 24))])
             batch.sampling_info.is_all_greedy = False
-            self.assertIsNone(draft.draft_chain(binding, io))
+            self.assertIsNone(runtime.propose_chain(batch, forward))
             self.assertEqual(entries, [6, 6])
 
 

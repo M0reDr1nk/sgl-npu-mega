@@ -194,7 +194,7 @@ def _impl_silu_mul_up(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     ctx = _get_capture_context()
     out = _silu_mul_up_triton(gate, up)
     if ctx is not None:
-        print(f"[DEBUG] {_silu_mul_up_kernel.constexprs=}")
+        # print(f"[DEBUG] {_silu_mul_up_kernel.constexprs=}")
         M = math.prod(gate.shape[:-1])
         N = gate.shape[-1]
         gate_2d = gate.reshape(M, N)

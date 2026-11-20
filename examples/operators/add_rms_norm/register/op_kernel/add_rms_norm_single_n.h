@@ -254,6 +254,45 @@ private:
 
         // Normalize the original FP32 add result. x1Local is the separately
         // BF16-rounded residual output and would introduce an extra rounding.
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        constexpr uint32_t kFp32PerVector = AscendC::VECTOR_REG_WIDTH / sizeof(float);
+        if (numCol != 0 && numCol % kFp32PerVector == 0) {
+            // Match ModelSlim Triton's lowered reduction: sum each FP32
+            // vector, then accumulate those scalar sums in order.
+            const uint16_t numVectors = static_cast<uint16_t>(numCol / kFp32PerVector);
+            auto src = (__local_mem__ float*)xFp32Local.GetPhyAddr();
+            auto dst = (__local_mem__ float*)sqxLocal.GetPhyAddr();
+            __VEC_SCOPE__ {
+                using namespace AscendC::MicroAPI;
+                RegTensor<float> values, partial, sum;
+                MaskReg full = CreateMask<float, MaskPattern::ALL>();
+                MaskReg one = CreateMask<float, MaskPattern::VL1>();
+                Duplicate(sum, 0.0f, full);
+                for (uint16_t i = 0; i < numVectors; ++i) {
+                    DataCopy(values, src + i * kFp32PerVector);
+                    Mul(values, values, values, full);
+                    ReduceSum(partial, values, full);
+                    Add(sum, sum, partial, one);
+                }
+                DataCopy<float, StoreDist::DIST_FIRST_ELEMENT_B32>(dst, sum, one);
+            }
+            auto vs = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
+            SetFlag<HardEvent::V_S>(vs);
+            WaitFlag<HardEvent::V_S>(vs);
+            sqxLocal.SetValue(0, sqxLocal.GetValue(0) / static_cast<float>(numCol));
+            auto sv = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_V));
+            SetFlag<HardEvent::S_V>(sv);
+            WaitFlag<HardEvent::S_V>(sv);
+            Adds(sqxLocal, sqxLocal, epsilon, 1);
+            PipeBarrier<PIPE_V>();
+            Sqrt(sqxLocal, sqxLocal, 1);
+            SetFlag<HardEvent::V_S>(vs);
+            WaitFlag<HardEvent::V_S>(vs);
+            sqxLocal.SetValue(0, 1.0f / sqxLocal.GetValue(0));
+            SetFlag<HardEvent::S_V>(sv);
+            WaitFlag<HardEvent::S_V>(sv);
+        } else {
+#endif
         Mul(sqxLocal, xFp32Local, xFp32Local, numCol);
         PipeBarrier<PIPE_V>();
         Muls(sqxLocal, sqxLocal, avgFactor, numCol);
@@ -267,6 +306,10 @@ private:
         PipeBarrier<PIPE_V>();
         Div(sqxLocal, tmpLocal, sqxLocal, 1);
         PipeBarrier<PIPE_V>();
+
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+        }
+#endif
 
         // copyout rstd
 #if defined(__CCE_AICORE__) && (__CCE_AICORE__ == 220 || __CCE_AICORE__ == 310)
@@ -285,10 +328,9 @@ private:
         WaitFlag<HardEvent::S_V>(eventSV);
         Muls(xFp32Local, xFp32Local, rstdValue, numCol);
         PipeBarrier<PIPE_V>();
-        // Match torch_npu AddRmsNorm semantics: keep the normalized value in
-        // FP32 through the gamma multiplication and round to BF16 only once at
-        // the final output.  Casting to BF16 here caused layer-to-layer error
-        // growth even when the add result, rstd, and gamma were identical.
+        // Keep the normalized value in
+        // FP32 through the gamma multiplication and round to BF16 only once
+        // at the final output, matching the lowered ModelSlim Triton kernel.
         WaitFlag<HardEvent::MTE3_V>(eventMTE3V);
         WaitFlag<HardEvent::MTE2_V>(eventMTE2V2);
 #if defined(__CCE_AICORE__) && (__CCE_AICORE__ == 220 || __CCE_AICORE__ == 310)

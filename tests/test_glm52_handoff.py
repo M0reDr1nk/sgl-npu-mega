@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
-from sgl_npu_mega.integration import draft
 from sgl_npu_mega.integration import glm52_packed_handoff as packed
 from sgl_npu_mega.integration import policy as plugin
 
@@ -154,57 +153,6 @@ class TestGlm52Handoff(unittest.TestCase):
                 )
                 for step, info in enumerate((first[1], *later)):
                     check(info, pos[step : step + 1])
-
-    def test_replay_output_has_one_consumer(self):
-        for accepted in (1, 3, 8):
-            req = SimpleNamespace(kv=SimpleNamespace(req_pool_idx=3))
-            batch = SimpleNamespace(reqs=[req])
-            positions = torch.arange(124, 132)
-            tokens = torch.arange(7).reshape(1, 7)
-            hidden = torch.ones(1, 4)
-            binding = SimpleNamespace(
-                mode="fused_extend",
-                steps=7,
-                hit=lambda route: None,
-                bridge=SimpleNamespace(
-                    model=SimpleNamespace(config=SimpleNamespace(hidden_size=4))
-                ),
-                fused=lambda *_: SimpleNamespace(
-                    token_ids=tokens, first_hidden_states=hidden
-                ),
-            )
-            seed = SimpleNamespace()
-            draft.publish(
-                binding,
-                batch,
-                SimpleNamespace(positions=positions),
-                torch.tensor([accepted - 1]),
-                seed,
-            )
-            tokens.zero_()
-            hidden.zero_()
-            self.assertEqual(seed.hidden_states.tolist(), [[1] * 4])
-            next_batch = SimpleNamespace(positions=torch.tensor([124 + accepted]))
-            with patch.object(
-                draft,
-                "candidate_present",
-                side_effect=lambda present, valid: present and valid,
-            ):
-                chain = draft.draft_chain(
-                    binding,
-                    SimpleNamespace(
-                        batch=batch, forward_batch=next_batch, hot_token_id=None
-                    ),
-                )
-                self.assertEqual(chain.tolist(), [list(range(7))])
-                self.assertIsNone(
-                    draft.draft_chain(
-                        binding,
-                        SimpleNamespace(
-                            batch=batch, forward_batch=next_batch, hot_token_id=None
-                        ),
-                    )
-                )
 
     def test_sampling_admission(self):
         sampling = SimpleNamespace(is_all_greedy=True)

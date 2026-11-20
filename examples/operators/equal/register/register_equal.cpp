@@ -24,6 +24,7 @@ mk::SchemaBuilder defineEqualSchema() {
         .reads("x", { axismap::dim("n") });
 
     // op.coarse();
+    op.inlineSync();
 
     return op;
 }

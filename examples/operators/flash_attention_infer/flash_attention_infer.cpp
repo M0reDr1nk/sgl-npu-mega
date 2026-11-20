@@ -214,7 +214,7 @@ int main(int argc, char *argv[]) {
 
     MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
-        plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0));
+        plan.serializedCbCtx.data(), plan.serializedCbCtx.size()));
 
     MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 

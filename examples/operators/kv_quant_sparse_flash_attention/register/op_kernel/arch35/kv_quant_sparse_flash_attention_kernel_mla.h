@@ -59,7 +59,7 @@ public:
                                 __gm__ uint8_t *attentionOut, __gm__ uint8_t *workspace,
                                 const KvQuantSparseFlashAttentionTilingDataMla *__restrict tiling,
 			                TPipe *tPipe);
-    __aicore__ inline void SetMegakernelDecodeTile(uint32_t s1Idx);
+    __aicore__ inline void SetMegakernelDecodeTile(uint32_t s1Idx, bool contiguousIndices);
     __aicore__ inline void Process();
     __aicore__ inline void ReleaseMegakernelResources();
 
@@ -178,13 +178,14 @@ __aicore__ inline void KvQuantSparseFlashAttentionMla<CubeBlockType, VecBlockTyp
 
 template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void
-KvQuantSparseFlashAttentionMla<CubeBlockType, VecBlockType>::SetMegakernelDecodeTile(uint32_t s1Idx)
+KvQuantSparseFlashAttentionMla<CubeBlockType, VecBlockType>::SetMegakernelDecodeTile(uint32_t s1Idx, bool contiguousIndices)
 {
     // Megakernel owns the outer (batch, S1, head-group) scheduling. The pointers
     // passed to Init already reference one query-token/head slice, so the original
     // kernel must execute exactly its local b=0, s1=0 task on every worker.
     usedCoreNum = 0xFFFFFFFFU;
     constInfo.megakernelS1Offset = s1Idx;
+    constInfo.megakernelContiguousIndices = contiguousIndices;
     constInfo.bN2Start = 0;
     constInfo.bN2End = 0;
     constInfo.gS1Start = 0;
@@ -434,6 +435,7 @@ __aicore__ inline void KvQuantSparseFlashAttentionMla<CubeBlockType, VecBlockTyp
 
     constInfo.sparseMode = sharedParams.maskMode;
     constInfo.megakernelS1Offset = 0;
+    constInfo.megakernelContiguousIndices = false;
     constInfo.n2G = constInfo.n2Size * constInfo.gSize;
 
     constInfo.s1Dv = constInfo.s1Size * constInfo.dSizeV;

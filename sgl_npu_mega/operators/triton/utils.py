@@ -21,6 +21,7 @@ def megakernel(
     kernel_type: KernelType=None,
     schema_fn=None,
     tiling_fn=None,
+    mk_kernel: bool = True,
 ):
     """Decorator that records mega-kernel metadata and captures constexprs.
 
@@ -70,6 +71,7 @@ def megakernel(
                     kernel_type=kernel_type,
                     schema_fn=schema_fn,
                     tiling_fn=tiling_fn,
+                    mk_kernel=mk_kernel,
                 )
 
             @property

@@ -56,6 +56,18 @@ add_library(mk_operators STATIC)
 # ── mk_add_operator function ───────────────────────────────────────────
 
 function(mk_add_operator OP_NAME ARCH_KIND)
+    # Optional 3rd arg: compile KERNEL_SRC_OP's device sources again under a
+    # distinct OP_NAME / .o. Host tiling stays in the source operator.
+    # register_${OP_NAME}.cpp must live next to the source op's register file.
+    set(KERNEL_SRC_OP "${OP_NAME}")
+    if(ARGC GREATER 2)
+        set(KERNEL_SRC_OP "${ARGV2}")
+    endif()
+    set(OP_IS_KERNEL_ALIAS FALSE)
+    if(NOT "${KERNEL_SRC_OP}" STREQUAL "${OP_NAME}")
+        set(OP_IS_KERNEL_ALIAS TRUE)
+    endif()
+
     if(ARCH_KIND STREQUAL "cube")
         if(AICORE_ARCH STREQUAL "c220")
             set(KERNEL_ARCH "dav-c220-cube")
@@ -79,7 +91,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     endif()
     message(STATUS "Adding operator: ${OP_NAME}")
 
-    set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${OP_NAME}")
+    set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${KERNEL_SRC_OP}")
     set(OP_REGISTER_DIR "${OP_BASE_DIR}/register")
     set(OP_HOST_DIR "${OP_REGISTER_DIR}/op_host")
     set(OP_API_DIR "${OP_HOST_DIR}/op_api")
@@ -88,13 +100,22 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     # ── C++ 侧源文件 (for .a / exe) ──────────────────────────────
     # 收集 register_<op>.cpp 和独立的 host tiling 实现，
     # 不包含 op_api 和 torch_register。
+    # An alias reuses the source op's tiling TUs and only adds its own registrar.
     set(REGISTER_SRC "${OP_REGISTER_DIR}/register_${OP_NAME}.cpp")
-    file(GLOB TILING_SRCS CONFIGURE_DEPENDS "${OP_HOST_DIR}/*tiling*.cpp")
-    target_sources(mk_operators
-        PRIVATE
-            ${REGISTER_SRC}
-            ${TILING_SRCS}
-    )
+    if(OP_IS_KERNEL_ALIAS)
+        if(NOT EXISTS "${REGISTER_SRC}")
+            message(FATAL_ERROR
+                "mk_add_operator(${OP_NAME}): alias of ${KERNEL_SRC_OP} requires ${REGISTER_SRC}")
+        endif()
+        target_sources(mk_operators PRIVATE ${REGISTER_SRC})
+    else()
+        file(GLOB TILING_SRCS CONFIGURE_DEPENDS "${OP_HOST_DIR}/*tiling*.cpp")
+        target_sources(mk_operators
+            PRIVATE
+                ${REGISTER_SRC}
+                ${TILING_SRCS}
+        )
+    endif()
 
     # ── Python 侧源文件 (for blockrt_ops.so) ──────────────────────
     set(PYTORCH_REGISTER_SRC "${OP_HOST_DIR}/torch_register.cpp")
@@ -106,7 +127,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     message(OP_API_SRCS:${OP_API_SRCS})
 
 
-    if(EXISTS ${PYTORCH_REGISTER_SRC} AND BUILD_BLOCKRT)
+    if(NOT OP_IS_KERNEL_ALIAS AND EXISTS ${PYTORCH_REGISTER_SRC} AND BUILD_BLOCKRT)
         list(APPEND _BLOCKRT_OP_NAMES ${OP_NAME})
         list(APPEND _BLOCKRT_OP_PYBIND_SRCS ${PYTORCH_REGISTER_SRC})
         list(APPEND _BLOCKRT_OP_PYBIND_SRCS ${OP_API_SRCS})
@@ -135,6 +156,10 @@ function(mk_add_operator OP_NAME ARCH_KIND)
         "${OP_HOST_DIR}/*.hpp"
         "${OP_HOST_DIR}/*.h")
 
+    if(OP_NAME MATCHES "^moe_(dispatch|combine|metadata_exchange)$")
+        list(APPEND KERNEL_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/common/moe_ep_workspace.h")
+    endif()
+
     set(KERNEL_TMP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/${OP_NAME}/register/${OP_NAME}.tmp.o")
     set(KERNEL_OBJ "${CMAKE_CURRENT_BINARY_DIR}/${OP_NAME}/register/${OP_NAME}.o")
 
@@ -159,6 +184,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
+                ${MK_SOURCE_DIR}/blade/runtime/include/operator_args.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/native_block_context.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/mk_sync.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
@@ -175,6 +203,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     add_custom_target(build_${OP_NAME}_kernel ALL
         DEPENDS ${KERNEL_OBJ}
     )
+    set_property(TARGET build_${OP_NAME}_kernel PROPERTY MK_KERNEL_OBJECT "${KERNEL_OBJ}")
 
     list(APPEND _BLOCKRT_KERNEL_OBJECTS ${KERNEL_OBJ})
     set(_BLOCKRT_KERNEL_OBJECTS "${_BLOCKRT_KERNEL_OBJECTS}" PARENT_SCOPE)
@@ -238,12 +267,15 @@ function(mk_add_example EXAMPLE_NAME)
     set(OP_KERNEL_DIR "${OP_REGISTER_DIR}/op_kernel")
     file(GLOB_RECURSE EXAMPLE_HEADERS
         "${OP_REGISTER_DIR}/*.h"
-        "${OP_REGISTER_DIR}/*.hpp")
+        "${OP_REGISTER_DIR}/*.hpp"
+        "${OP_BASE_DIR}/tests/*.h"
+        "${OP_BASE_DIR}/tests/*.hpp")
 
     set(REGISTER_SRC "${OP_REGISTER_DIR}/register_${EXAMPLE_NAME}.cpp")
     set(REGISTER_OBJ "${${EXAMPLE_NAME}_BUILD_DIR}/register_${EXAMPLE_NAME}.o")
 
     set(_EXAMPLE_REG_INC_DIRS
+        -I${CMAKE_CURRENT_SOURCE_DIR}
         -I${OP_BASE_DIR}
         -I${OP_REGISTER_DIR}
         -I${OP_HOST_DIR}
@@ -263,13 +295,41 @@ function(mk_add_example EXAMPLE_NAME)
             -o ${REGISTER_OBJ}
             ${REGISTER_SRC}
         DEPENDS ${REGISTER_SRC} ${EXAMPLE_HEADERS}
+            ${CMAKE_CURRENT_SOURCE_DIR}/common/matmul_dispatch_tiling.h
         WORKING_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR}
         COMMENT "Compiling ${EXAMPLE_NAME} registration with host compiler"
         VERBATIM
     )
 
+    # Sibling / alias registrars are not pulled from libmk_operators (example
+    # link has no --whole-archive). Compile them next to the primary registrar
+    # so MK_DEFINE_OP global ctors actually run in the exe.
+    set(EXTRA_REGISTER_OBJS "")
+    foreach(_alias_suffix cast fine)
+        set(_alias_src "${OP_REGISTER_DIR}/register_${EXAMPLE_NAME}_${_alias_suffix}.cpp")
+        if(EXISTS "${_alias_src}")
+            set(_alias_obj "${${EXAMPLE_NAME}_BUILD_DIR}/register_${EXAMPLE_NAME}_${_alias_suffix}.o")
+            list(APPEND EXTRA_REGISTER_OBJS "${_alias_obj}")
+            add_custom_command(
+                OUTPUT ${_alias_obj}
+                COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
+                    ${_EXAMPLE_REG_INC_DIRS}
+                    ${${EXAMPLE_NAME}_INCLUDE_DIR}
+                    -DTORCH_EXTENSION_NAME=blockrt_ops
+                    ${LIBMEGA_EXTRA_FLAGS}
+                    -o ${_alias_obj}
+                    ${_alias_src}
+                DEPENDS ${_alias_src} ${EXAMPLE_HEADERS}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/common/matmul_dispatch_tiling.h
+                WORKING_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR}
+                COMMENT "Compiling ${EXAMPLE_NAME}_${_alias_suffix} registration with host compiler"
+                VERBATIM
+            )
+        endif()
+    endforeach()
+
     add_custom_target(compile_${EXAMPLE_NAME}_register ALL
-        DEPENDS ${REGISTER_OBJ}
+        DEPENDS ${REGISTER_OBJ} ${EXTRA_REGISTER_OBJS}
     )
 
     # 步骤2a: 用 ccec 编译 example 主程序 → .o
@@ -293,10 +353,11 @@ function(mk_add_example EXAMPLE_NAME)
 
     # 步骤2b: 用 ccec 链接 example.o + register.o → exe
     add_custom_target(build_${EXAMPLE_NAME} ALL
-        DEPENDS ${EXAMPLE_OBJ} ${REGISTER_OBJ}
+        DEPENDS ${EXAMPLE_OBJ} ${REGISTER_OBJ} ${EXTRA_REGISTER_OBJS}
         COMMAND ${CCEC}
             ${EXAMPLE_OBJ}
             ${REGISTER_OBJ}
+            ${EXTRA_REGISTER_OBJS}
             ${CCEC_HOST_LIB_FLAGS}
             -L${TORCH_LIB_DIR}
             -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
@@ -367,6 +428,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
     set(REGISTER_OBJ "${${EXAMPLE_NAME}_BUILD_DIR}/register_${EXAMPLE_NAME}.o")
 
     set(_EXAMPLE_REG_INC_DIRS
+        -I${CMAKE_CURRENT_SOURCE_DIR}
         -I${OP_BASE_DIR}
         -I${OP_REGISTER_DIR}
         -I${OP_HOST_DIR}
@@ -392,6 +454,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             -o ${REGISTER_OBJ}
             ${REGISTER_SRC}
         DEPENDS ${REGISTER_SRC} ${EXAMPLE_HEADERS}
+            ${CMAKE_CURRENT_SOURCE_DIR}/common/matmul_dispatch_tiling.h
         WORKING_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR}
         COMMENT "Compiling ${EXAMPLE_NAME} registration with host compiler"
         VERBATIM
@@ -425,6 +488,11 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/tikcpp/tikcfw
             -I${MK_INCLUDE_DIR}
             -I${MK_SOURCE_DIR}
+            # all_reduce/register is needed by examples that chain into
+            # ops::all_reduce (e.g. matmulA5_fp8_2d's Bug-B repro mode).
+            -I${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/register
+            # dynamic_mx_quant/register likewise for the quant -> matmul chain.
+            -I${CMAKE_CURRENT_SOURCE_DIR}/dynamic_mx_quant/register
             ${SHMEM_INC_FLAGS}
             ${LIBMEGA_EXTRA_FLAGS}
             -o ${EXAMPLE_OBJ}
@@ -440,10 +508,13 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
     )
 
     # 步骤2b: 用 ccec 链接 example.o + register.o → exe
+    # NOTE: ${REGISTER_OBJ} is intentionally NOT linked here: with
+    # --whole-archive the identical member inside libmk_operators.a is
+    # already force-linked, and pulling in the separately-built copy would
+    # produce duplicate-symbol errors (e.g. defineAllReduceSchema).
     add_custom_target(build_${EXAMPLE_NAME} ALL
         COMMAND ${CCEC}
             ${EXAMPLE_OBJ}
-            ${REGISTER_OBJ}
             ${CCEC_HOST_LIB_FLAGS}
             -L${TORCH_LIB_DIR}
             -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
@@ -454,7 +525,14 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             ${SHMEM_LIB_FLAGS}
             -Wl,--disable-new-dtags
             -Wl,-rpath,${RPATH_VALUE}
+            # --whole-archive: MK_DEFINE_OP registrations live in static
+            # initializers of libmk_operators members. Without forcing the
+            # archive members in, unreferenced registrations (e.g.
+            # register_all_reduce.o from a matmul->AR test graph) are
+            # dropped and the op is missing from the registry at runtime.
+            -Wl,--whole-archive
             -lmk_operators
+            -Wl,--no-whole-archive
             -lmk_system_builder
             -lascendcl -lruntime -lmega -lstdc++ -lnnopbase -lm
             -lasrtc -lascendalog -lacl_rtc
@@ -588,6 +666,12 @@ if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON"
     mk_add_operator(matmul_transpose cube)
     mk_add_operator(dynamic_mx_quant vec)
     mk_add_operator(matmul_rope mix)
+    # Cast half of matmul_rope (alias of its source tree): the workSpace is a
+    # real graph tensor between cast and matmul, so no in-kernel CrossCore.
+    mk_add_operator(matmul_rope_cast vec matmul_rope)
+    # Fine-grained single-op path (MK_MATMUL_ROPE_CAST_IN_PREV=1): X is BF16
+    # from q_b_proj's fixpipe cast; no cast half, no workSpace.
+    mk_add_operator(matmul_rope_fine mix matmul_rope)
     mk_add_operator(indexer_rope vec)
     mk_add_example(gather_v2)
     mk_add_example(matmul_mxfp8)
@@ -595,6 +679,13 @@ if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON"
     mk_add_example(quant_lightning_indexer)
     mk_add_example_with_shmem(all_gather)
     mk_add_operator(all_gather vec)
+    mk_add_example_with_shmem(moe_dispatch)
+    mk_add_operator(moe_dispatch vec)
+    mk_add_example_with_shmem(moe_combine)
+    mk_add_operator(moe_combine vec)
+    mk_add_example_with_shmem(moe_metadata_exchange)
+    mk_add_operator(moe_metadata_exchange vec)
+    mk_add_operator(moe_finalize_routing_v2 vec)
     mk_add_operator(add_rms_norm vec)
     mk_add_example_with_shmem(all_reduce)
     mk_add_operator(all_reduce vec)
@@ -602,7 +693,7 @@ if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON"
     mk_add_example(matmulA5)
     mk_add_example(matmulA5_fp8)
     mk_add_operator(matmulA5_fp8_2d cube)
-    mk_add_example(matmulA5_fp8_2d)
+    mk_add_example_with_shmem(matmulA5_fp8_2d)
     mk_add_example(matmulA5_w4a8)
     mk_add_example(swiglu_group_quant)
     mk_add_example(rms_norm_rope_scatter)
@@ -622,7 +713,6 @@ if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON"
     mk_add_operator(cumsum vec)
     mk_add_example(cumsum)
     mk_add_operator(compact_active_experts vec)
-    mk_add_operator(moe_finalize_routing_v2 vec)
     mk_add_example(moe_finalize_routing_v2)
     mk_add_operator(moe_init_routing_v3 vec)
     mk_add_example(moe_init_routing_v3)
@@ -690,6 +780,13 @@ else()
     mk_add_example_with_shmem(all_reduce)
     mk_add_example_with_shmem(all_gather)
 endif()
+
+# _ALL_OPERATOR_INCLUDES is populated by mk_add_operator() above; attach it to
+# mk_operators now (at line 612 it was still empty).
+target_include_directories(mk_operators
+    PUBLIC
+        ${_ALL_OPERATOR_INCLUDES}
+)
 
 
 # ── 构建 blockrt_ops.so 动态库（给 Python 用）──────────────────────
@@ -778,11 +875,15 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
             ${TORCH_NPU_DIR}/lib/libtorch_npu.so
     )
 
+    # Build directly into a relocatable output/lib with local MK libraries first.
     set_target_properties(blockrt_ops PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${MK_OUTPUT_DIR}/lib"
         OUTPUT_NAME "blockrt_ops"
         PREFIX ""
         SUFFIX ".so"
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN"
+        INSTALL_RPATH_USE_LINK_PATH TRUE
     )
 
     # add_dependencies(blockrt_ops build_add_rms_norm_kernel)
@@ -802,4 +903,50 @@ if(BUILD_BLOCKRT AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/registration.cpp")
         "PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {\n"
         "    register_all_pybind(m);\n"
         "}\n")
+endif()
+
+# Native compiler/runtime support is part of the standard platform build.
+if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
+    # Keep SDK headers separate from MK's graph/*.h. This helper initializes
+    # the CANN compiler only; graph capture/inference belongs to MK and Torch.
+    add_library(native_torch_compiler OBJECT EXCLUDE_FROM_ALL
+        ${MK_SOURCE_DIR}/blade/builder/python/native_compiler.cpp)
+    set_target_properties(native_torch_compiler PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(native_torch_compiler PRIVATE pybind11::module)
+    target_compile_options(native_torch_compiler PRIVATE ${LIBMEGA_EXTRA_FLAGS})
+    target_include_directories(native_torch_compiler PRIVATE
+        ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include)
+    pybind11_add_module(native_torch_rt MODULE
+        ${MK_SOURCE_DIR}/blade/builder/python/native_bind.cpp
+        ${MK_SOURCE_DIR}/blade/builder/python/native_capture.cpp
+        ${MK_SOURCE_DIR}/blade/builder/python/native_collective.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register/register_add_rms_norm.cpp
+        $<TARGET_OBJECTS:native_torch_compiler>)
+    set_target_properties(native_torch_rt PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${MK_OUTPUT_DIR}/lib"
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN"
+        INSTALL_RPATH_USE_LINK_PATH TRUE)
+    file(MAKE_DIRECTORY ${MK_OUTPUT_DIR}/include)
+    configure_file(${MK_SOURCE_DIR}/blade/runtime/include/native_block_context.h
+        ${MK_OUTPUT_DIR}/include/native_block_context.h COPYONLY)
+    configure_file(${MK_SOURCE_DIR}/blade/runtime/include/native_sync.h
+        ${MK_OUTPUT_DIR}/include/native_sync.h COPYONLY)
+    target_compile_options(native_torch_rt PRIVATE ${LIBMEGA_EXTRA_FLAGS})
+    target_include_directories(native_torch_rt PRIVATE
+        ${MK_SOURCE_DIR}/blade/builder/include ${MK_SOURCE_DIR}/blade/runtime/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register
+        ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn
+        ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn/opdev)
+    mk_target_cann_runtime_headers(native_torch_rt)
+    mk_target_cann_capture_features(native_torch_rt)
+    target_link_directories(native_torch_rt PRIVATE ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64)
+    target_link_libraries(native_torch_rt PRIVATE mk_system_builder
+        ${CMAKE_BINARY_DIR}/blade/runtime/libmega.so ascendcl runtime graph ge_compiler ${CMAKE_DL_LIBS})
+    add_dependencies(native_torch_rt build_libmega build_add_rms_norm_kernel mk_capture)
+    add_custom_command(TARGET native_torch_rt POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${MK_OUTPUT_DIR}/examples/operators/add_rms_norm
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_PROPERTY:build_add_rms_norm_kernel,MK_KERNEL_OBJECT>
+            ${MK_OUTPUT_DIR}/examples/operators/add_rms_norm/add_rms_norm.o)
 endif()

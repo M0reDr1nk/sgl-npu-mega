@@ -869,8 +869,7 @@ bool RunCase(const TestCase &testCase, aclrtStream stream, uint32_t aiCoreNum)
         stream,
         callbackPath.c_str(),
         plan.serializedCbCtx.data(),
-        plan.serializedCbCtx.size(),
-        0));
+        plan.serializedCbCtx.size()));
     MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stream));
 
     std::vector<int32_t> hostOutput(outputElements, -2);

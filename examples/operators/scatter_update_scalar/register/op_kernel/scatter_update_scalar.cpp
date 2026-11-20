@@ -5,6 +5,7 @@
  * y 可由图内存规划器分配到与 data 不同的地址，kernel 必须写 y。
  */
 
+#include "operator_args.h"
 #include "scatter_update_scalar.h"
 
 using namespace AscendC;
@@ -16,10 +17,13 @@ template class KernelScatterUpdateScalar<int8_t>;
 template class KernelScatterUpdateScalar<int32_t>;
 template class KernelScatterUpdateScalar<int64_t>;
 
-extern "C" __attribute__((noinline)) __aicore__ void scatter_update_scalar_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args,
-    uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void scatter_update_scalar_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     const __gm__ ScatterUpdateScalarTilingData* tiling =
         (const __gm__ ScatterUpdateScalarTilingData*)args;
     uint32_t dtypeKey = tiling->dtypeKey;
@@ -35,31 +39,37 @@ extern "C" __attribute__((noinline)) __aicore__ void scatter_update_scalar_impl(
         // FP8 / int8 / uint8
         KernelScatterUpdateScalar<int8_t> op;
         op.Init(data, updates, y, tiling, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypeKey == 2) {
         // bf16 / fp16
         KernelScatterUpdateScalar<bfloat16_t> op;
         op.Init(data, updates, y, tiling, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypeKey == 4) {
         // int32
         KernelScatterUpdateScalar<int32_t> op;
         op.Init(data, updates, y, tiling, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypeKey == 5) {
         // int64
         KernelScatterUpdateScalar<int64_t> op;
         op.Init(data, updates, y, tiling, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else {
         // float32
         KernelScatterUpdateScalar<float> op;
         op.Init(data, updates, y, tiling, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     }
 }
 
 extern "C" __global__ __aicore__ void scatter_update_scalar()
 {
-    scatter_update_scalar_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    scatter_update_scalar_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

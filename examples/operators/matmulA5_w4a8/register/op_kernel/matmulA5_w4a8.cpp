@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -15,27 +16,51 @@
 using namespace Catlass;
 using namespace tla;
 
-// LargeN (N大, K小)
-struct W4A8ConfigLargeN {
-    using L1TileShape = Shape<Int<16>, Int<256>, Int<256>>;
-    using L0TileShape = Shape<Int<16>, Int<256>, Int<128>>;
+
+struct W4A8ConfigN16K256 {
+    using L1TileShape = Shape<Int<16>, Int<16>, Int<256>>;
+    using L0TileShape = Shape<Int<16>, Int<16>, Int<128>>;
 };
 
-// LargeK (N小, K大)
-struct W4A8ConfigLargeK {
+struct W4A8ConfigN16K1024 {
+    using L1TileShape = Shape<Int<16>, Int<16>, Int<1024>>;
+    using L0TileShape = Shape<Int<16>, Int<16>, Int<512>>;
+};
+
+struct W4A8ConfigN16K2048 {
+    using L1TileShape = Shape<Int<16>, Int<16>, Int<2048>>;
+    using L0TileShape = Shape<Int<16>, Int<16>, Int<512>>;
+};
+
+struct W4A8ConfigN16K3072 {
+    using L1TileShape = Shape<Int<16>, Int<16>, Int<3072>>;
+    using L0TileShape = Shape<Int<16>, Int<16>, Int<512>>;
+};
+
+struct W4A8ConfigN32 {
     using L1TileShape = Shape<Int<16>, Int<32>, Int<2048>>;
     using L0TileShape = Shape<Int<16>, Int<32>, Int<512>>;
 };
 
+struct W4A8ConfigN64 {
+    using L1TileShape = Shape<Int<16>, Int<64>, Int<1024>>;
+    using L0TileShape = Shape<Int<16>, Int<64>, Int<256>>;
+};
+
+struct W4A8ConfigN128 {
+    using L1TileShape = Shape<Int<16>, Int<128>, Int<512>>;
+    using L0TileShape = Shape<Int<16>, Int<128>, Int<128>>;
+};
+
 // Balanced
-struct W4A8ConfigBalanced {
+struct W4A8ConfigN256 {
     using L1TileShape = Shape<Int<128>, Int<256>, Int<256>>;
     using L0TileShape = Shape<Int<128>, Int<256>, Int<128>>;
 };
 
 template <typename L1Config>
 __aicore__ inline void tiled_matmulA5_w4a8_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
+    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs
 ){
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
@@ -123,27 +148,62 @@ __aicore__ inline void tiled_matmulA5_w4a8_impl(
             deviceC, layoutC, strideC};
 
     MatmulKernel matmulOp;
+    mk::OperatorWait(sysArgs);
     matmulOp(params);
 }
 
 // 根据 shape 选择配置
-extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_w4a8_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-){
+extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_w4a8_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
+    uint32_t m = (uint32_t)(args_ptr[0]);
     uint32_t n = (uint32_t)(args_ptr[1]);
     uint32_t k = (uint32_t)(args_ptr[2]);
+    uint32_t batchCount = (uint32_t)(args_ptr[3]);
+    uint32_t tm = (uint32_t)(args_ptr[4]);
+    uint32_t tn = (uint32_t)(args_ptr[5]);
     
-    if (n <= 512 && k >= 2048) {
-        tiled_matmulA5_w4a8_impl<W4A8ConfigLargeK>(ios, args, tId, tCnt);
-    } else if (n > 512 && k < 2048) {
-        tiled_matmulA5_w4a8_impl<W4A8ConfigLargeN>(ios, args, tId, tCnt);
+    // 应该以实际tile大小选kernel进行分发
+    if (tn == 16) {
+        if (k <= 256) {
+            tiled_matmulA5_w4a8_impl<W4A8ConfigN16K256>(ios, args, tId, tCnt, sysArgs);
+        } else {
+            if (k % 3072 == 0) {
+                tiled_matmulA5_w4a8_impl<W4A8ConfigN16K3072>(ios, args, tId, tCnt, sysArgs);
+            } else if (k % 2048 == 0) {
+                tiled_matmulA5_w4a8_impl<W4A8ConfigN16K2048>(ios, args, tId, tCnt, sysArgs);
+            } else if (k % 1024 == 0) {
+                tiled_matmulA5_w4a8_impl<W4A8ConfigN16K1024>(ios, args, tId, tCnt, sysArgs);
+            } else {
+                tiled_matmulA5_w4a8_impl<W4A8ConfigN16K1024>(ios, args, tId, tCnt, sysArgs);
+            }
+        }
+    } else if (tn == 32) {
+        tiled_matmulA5_w4a8_impl<W4A8ConfigN32>(ios, args, tId, tCnt, sysArgs);
+    } else if (tn == 64) {
+        tiled_matmulA5_w4a8_impl<W4A8ConfigN64>(ios, args, tId, tCnt, sysArgs);
+    } else if (tn == 128) {
+        tiled_matmulA5_w4a8_impl<W4A8ConfigN128>(ios, args, tId, tCnt, sysArgs);
     } else {
-        tiled_matmulA5_w4a8_impl<W4A8ConfigBalanced>(ios, args, tId, tCnt);
+        if (k % 256 == 0){
+            tiled_matmulA5_w4a8_impl<W4A8ConfigN256>(ios, args, tId, tCnt, sysArgs);
+        } else if (k % 128 == 0) {
+            tiled_matmulA5_w4a8_impl<W4A8ConfigN128>(ios, args, tId, tCnt, sysArgs);
+        } else {
+            tiled_matmulA5_w4a8_impl<W4A8ConfigN256>(ios, args, tId, tCnt, sysArgs);
+        }
     }
 }
 
 extern "C" __global__ __aicore__ void tiled_matmulA5_w4a8(){
     __gm__ uint8_t* null_ptr = nullptr;
-    tiled_matmulA5_w4a8_impl(null_ptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        tiled_matmulA5_w4a8_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
+    }
 }

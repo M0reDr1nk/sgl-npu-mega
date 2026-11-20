@@ -1,9 +1,15 @@
+#include "operator_args.h"
 #include "matmul_mxfp8.h"
 
 using namespace matmulQuant;
 
-extern "C" __attribute__((noinline)) __aicore__ void matmul_mxfp8_impl(
-    __gm__ uint8_t *ios, __gm__ uint8_t *args, uint16_t tId, uint16_t tCnt) {
+extern "C" __attribute__((noinline)) __aicore__ void matmul_mxfp8_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -38,6 +44,17 @@ extern "C" __attribute__((noinline)) __aicore__ void matmul_mxfp8_impl(
     if ((mmParam.k / mmParam.baseK) % mmParam.stepK != 0) {
         mmParam.stepK = 3; // support k = 7680, mmInputType int8, no tail
     }
+    // Half of each L1-B slot is reserved for scales. A wider N block
+    // therefore uses two K256 stages, preserving the K accumulation order.
+    const uint32_t requestedBaseN = args_ptr[5];
+    const uint32_t wideN = 128;
+    const uint64_t scaleBytes = static_cast<uint64_t>(k / FP8_E4M3_BLOCK_SIZE) *
+        (Align(mmParam.m, BLOCK_CUBE_SIZE) + wideN);
+    if (requestedBaseN == wideN && mmParam.m <= 8 && mmParam.n >= wideN &&
+        k % (2 * mmParam.baseK) == 0 && scaleBytes <= L1_B_SIZE / 2) {
+        mmParam.baseN = wideN;
+        mmParam.stepK = 2;
+    }
     mmParam.kL1StepSize = mmParam.baseK * mmParam.stepK;
     mmParam.kScale = mmParam.k / FP8_E4M3_BLOCK_SIZE;
 
@@ -49,9 +66,11 @@ extern "C" __attribute__((noinline)) __aicore__ void matmul_mxfp8_impl(
     TPipe pipe;
     MatmulQuant<FP8E4M3, float, FP8E8M0> matmulMxfp8Kernel(&pipe);
     matmulMxfp8Kernel.Init(tilePtrC, tilePtrA, tilePtrB, tileDequantScaleA, tileDequantScaleB);
+    mk::OperatorWait(sysArgs);
     matmulMxfp8Kernel.Process(mmParam);
 }
 
 extern "C" __global__ __aicore__ void matmul_mxfp8() {
-    matmul_mxfp8_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    matmul_mxfp8_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "acl/acl.h"
 #include "../op_host/reshape_and_cache_tiling_data.h"
@@ -5,9 +6,13 @@
 
 using namespace AscendC;
 
-extern "C" __attribute__((noinline)) __aicore__ void reshape_and_cache_nd_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void reshape_and_cache_nd_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     // ios: 输入输出tensor指针
     __gm__ uint64_t* args_ptr = (__gm__ uint64_t*)((__gm__ char*)ios);
     __gm__ uint8_t *keyIn = (__gm__ uint8_t*)(args_ptr[0]);
@@ -67,6 +72,9 @@ extern "C" __attribute__((noinline)) __aicore__ void reshape_and_cache_nd_impl(
 
 extern "C" __global__ __aicore__ void reshape_and_cache_nd()
 {
-    reshape_and_cache_nd_impl(nullptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        reshape_and_cache_nd_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
+    }
     return;
 }

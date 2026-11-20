@@ -12,37 +12,36 @@ using namespace std;
 #include <algorithm>
 #include <limits>
 #include <random>
-#include <cstdio>
-#include <fstream>
+#include <utility>
 
-bool ReadFile(const string &filePath, void *buffer, size_t bufferSize)
+// This case uses one expert group and normalized sigmoid weights. Generate
+// its reference from the actual inputs instead of relying on stale binary
+// fixtures whose k/scaling parameters may differ from the launch attributes.
+void ComputeReference(const std::vector<float> &x, const std::vector<float> &bias,
+    int64_t rows, int64_t columns, int64_t k, std::vector<float> &weights,
+    std::vector<int32_t> &indices)
 {
-    if (buffer == nullptr) {
-        printf("Read file %s failed. Buffer is nullptr.\n", filePath.c_str());
-        return false;
+    std::vector<float> activated(columns);
+    std::vector<std::pair<float, int32_t>> scored(columns);
+    for (int64_t row = 0; row < rows; ++row) {
+        for (int64_t expert = 0; expert < columns; ++expert) {
+            const float rounded = static_cast<float>(bfloat16(x[row * columns + expert]));
+            activated[expert] = 1.0f / (1.0f + std::exp(-rounded));
+            scored[expert] = {activated[expert] + bias[expert], static_cast<int32_t>(expert)};
+        }
+        std::partial_sort(scored.begin(), scored.begin() + k, scored.end(),
+            [](const auto &a, const auto &b) { return a.first > b.first; });
+        float sum = 0;
+        for (int64_t i = 0; i < k; ++i) {
+            sum += activated[scored[i].second];
+        }
+        for (int64_t i = 0; i < k; ++i) {
+            indices[row * k + i] = scored[i].second;
+            // Model routing applies its scaling after finalize, so this
+            // operator's selected weights are normalized and unscaled.
+            weights[row * k + i] = static_cast<float>(bfloat16(activated[scored[i].second] / sum));
+        }
     }
-
-    // Open file
-    ifstream fd(filePath, ios::binary);
-    if (!fd) {
-        printf("Open file failed. path = %s.\n", filePath.c_str());
-        return false;
-    }
-
-    // Load file data in buffer
-    filebuf *buf = fd.rdbuf();
-    size_t size = buf->pubseekoff(0, ios::end, ios::in);
-    if (size == 0) {
-        printf("File %s size is 0\n", filePath.c_str());
-        return false;
-    }
-    if (size > bufferSize) {
-        printf("File %s size is larger than buffer size.\n", filePath.c_str());
-        return false;
-    }
-    buf->pubseekpos(0, ios::in);
-    buf->sgetn(static_cast<char *>(buffer), size);
-    return true;
 }
 
 
@@ -51,10 +50,10 @@ int main() {
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
-    aclInit(nullptr);
-    aclrtSetDevice(deviceId);
+    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
     aclrtStream stm = nullptr;
-    aclrtCreateStream(&stm);
+    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     GraphBuilder gb;
     int64_t row = 8;
@@ -65,7 +64,7 @@ int main() {
     int64_t kGroup = 1;
     int64_t groupCount = 1;
     int64_t groupSelectMode = 1;
-    int64_t renorm = 0;
+    int64_t renorm = 1;
     int64_t normType = 1;
     int64_t outFlag = 0;
     int64_t hashFlag = 0;
@@ -99,7 +98,7 @@ int main() {
 
     size_t y_size = row * k;
     size_t expertIdx_size = row * k;
-    size_t out_size = row * k;
+    size_t out_size = row * col;
 
     std::vector<float> hostX(x_size);
     std::vector<float> hostBias(bias_size);
@@ -108,13 +107,14 @@ int main() {
     std::vector<int32_t> hostExpertIdx(expertIdx_size, 0);
     std::vector<float> hostOut(out_size, float(0.0f));
 
-    ReadFile("./x.bin", hostX.data(), x_size*sizeof(float));
-    ReadFile("./bias.bin", hostBias.data(), bias_size*sizeof(float));
+    std::mt19937 random(42);
+    std::uniform_real_distribution<float> distribution(0.0f, 2.0f);
+    std::generate(hostX.begin(), hostX.end(), [&] { return distribution(random); });
+    std::generate(hostBias.begin(), hostBias.end(), [&] { return distribution(random); });
 
     std::vector<float> hostY_golden(y_size, float(0.0f));
     std::vector<int32_t> hostExpertIdx_golden(expertIdx_size, 0);
-    ReadFile("./y.bin", hostY_golden.data(), y_size*sizeof(float));
-    ReadFile("./expert_idx.bin", hostExpertIdx_golden.data(), expertIdx_size*sizeof(int32_t));
+    ComputeReference(hostX, hostBias, row, col, k, hostY_golden, hostExpertIdx_golden);
 
     for (int64_t r = 0; r < row; r++) {
         for (int64_t c = 0; c < col; c++) {
@@ -129,11 +129,11 @@ int main() {
     bufferManager.copyToTensor("workspace", hostWorkspace.data());
     bufferManager.bindOpHandles();
 
-    aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
+    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                     1, 1, stm,
                     compileOpts.mega_kernel_home + "/libprint_callback.so",
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
-    aclrtSynchronizeStream(stm);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size()));
+    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
     int y = op_result.output(0).id();
     int expertIdx = op_result.output(1).id();
     int out = op_result.output(2).id();
@@ -159,6 +159,7 @@ int main() {
         std::cout << "Total error count is " << err_cnt << std::endl;
     }
 
+    const int weightErrors = err_cnt;
     err_cnt = 0;
     for(uint32_t i = 0; i < hostExpertIdx.size(); ++i){
         if(hostExpertIdx[i] != hostExpertIdx_golden[i]) {
@@ -175,9 +176,9 @@ int main() {
         std::cout << "Total error count is " << err_cnt << std::endl;
     }
 
-    aclrtDestroyStream(stm);
-    aclrtResetDevice(deviceId);
-    aclFinalize();
+    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
-    return (err_cnt) ? 1 : 0;
+    return (weightErrors || err_cnt) ? 1 : 0;
 }

@@ -54,6 +54,8 @@ struct GatherOutComputeTilingData {
 };
 #pragma pack()
 
+#ifndef MK_MOE_V3_ARCH35_GATHER_OUT_COMPUTE_TILING_DATA_DEFINED
+#define MK_MOE_V3_ARCH35_GATHER_OUT_COMPUTE_TILING_DATA_DEFINED
 #pragma pack(1)
 struct MoeV3Arch35GatherOutComputeTilingData {
     int64_t needCoreNum{0};
@@ -73,6 +75,7 @@ struct MoeV3Arch35GatherOutComputeTilingData {
     int64_t useCompactGatherOutDropPad{0};
 };
 #pragma pack()
+#endif
 
 #pragma pack(1)
 struct MoeExpertTokensCountTilingData {
@@ -129,6 +132,9 @@ struct MoeSortExpertIdxAndTokenCountOpArgs {
     SortOutComputeTilingData sortOutComputeParamsOp;
     MoeExpertTokensCountTilingData expertTokensCountParamsOp;
     int64_t tilingkey = 0;
+    int64_t enableMoeSortHistogram = 0;
+    // Packed vector-walk phase selection, see the op_host tiling header.
+    int64_t enableMoeSortVecCumsum = 0;
 };
 #pragma pack()
 

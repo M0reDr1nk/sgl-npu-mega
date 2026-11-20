@@ -43,7 +43,7 @@ def _impl_gather_v2(weight: Tensor, indices: Tensor) -> Tensor:
             *indices.shape, weight.shape[-1],
             dtype=weight.dtype, device=weight.device,
         )
-        print(f"[_impl_gather_v2]{out.shape=}")
+        # print(f"[_impl_gather_v2]{out.shape=}")
         opnode = OpNode.from_capture(
             op_name="gather_v2",
             inputs=[weight, indices],

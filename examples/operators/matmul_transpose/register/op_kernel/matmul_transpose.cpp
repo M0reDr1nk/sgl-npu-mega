@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include <iostream>
 #include <vector>
 #include <cstdlib>
@@ -28,8 +29,13 @@ constexpr bool transB = false;
 constexpr bool transC = true;
 
 extern "C" __attribute__((noinline)) __aicore__ 
-void tiled_matmul_transpose_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args, 
-                                uint16_t tId , uint16_t tCnt) { 
+void tiled_matmul_transpose_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios; 
     __gm__ uint8_t *deviceA = (__gm__ uint8_t*)(ios_ptr[0]); 
     __gm__ uint8_t *deviceB = (__gm__ uint8_t*)(ios_ptr[1]); 
@@ -106,7 +112,7 @@ void tiled_matmul_transpose_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args,
         typename MatmulKernel::Params params{
             batchCount, (uint32_t)tId, (uint32_t)tCnt, 
             problemShape, deviceA, layoutA, deviceB, layoutB, deviceC, layoutC};
-
+        mk::OperatorWait(sysArgs);
         matmulOp(params);
     } else {
         // Swizzle offset is 3 and direction is 1.
@@ -118,12 +124,13 @@ void tiled_matmul_transpose_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args,
         typename MatmulKernel::Params params{
             batchCount, (uint32_t)tId, (uint32_t)tCnt, 
             problemShape, deviceA, layoutA, deviceB, layoutB, deviceC, layoutC};
-
+        mk::OperatorWait(sysArgs);
         matmulOp(params);
     }
 } 
 
 extern "C" __global__ __aicore__ 
-void tiled_matmul_transpose() { 
-    tiled_matmul_transpose_impl(nullptr, nullptr, 0, 0); 
+void tiled_matmul_transpose() {
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    tiled_matmul_transpose_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

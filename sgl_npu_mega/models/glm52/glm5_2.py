@@ -1,12 +1,17 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 import torch_npu
+from blockrt.constants import MEGA_KERNEL_DIR
+import torch.distributed as dist
 from blockrt.runtime.tracer import DAGCapture
+from blockrt.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.glm5_2_model import Embedding, Glm52MegaModel
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
+from sgl_npu_mega.models.glm52.parallel import ParallelTopology
 from blockrt.runtime.model_cache import compute_graph_cache_key, ModelCache
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
@@ -267,7 +272,43 @@ class Glm52MegaKernel:
             flush=True,
         )
 
-    def __init__(self, model_args: ModelArgsGLM5, weight_dict=None, tp_size: int = 1, tp_rank: int = 0):
+    @classmethod
+    def _configure_routed_expert_quantization(cls, model_args, weights, tp_size: int) -> None:
+        configured = model_args.routed_expert_quantization
+        if configured not in {"auto", cls.W4A8_MXFP, cls.W8A8_MXFP8}:
+            raise ValueError(f"Invalid routed expert quantization: {configured}")
+
+        hidden = model_args.hidden_size
+        intermediate = model_args.moe_intermediate_size // tp_size
+        per_expert_elements = {
+            "w13_weight": 2 * hidden * intermediate,
+            "w2_weight": hidden * intermediate,
+        }
+        actual = set()
+        for name, tensor in (weights or {}).items():
+            suffix = name.rsplit(".mlp.experts.", 1)[-1]
+            if suffix not in per_expert_elements:
+                continue
+            # ModelSlim can expose packed FP4 storage with an FP8 tensor dtype.
+            fp8_bytes = tensor.shape[0] * per_expert_elements[suffix]
+            is_fp8 = (
+                tensor.dtype == torch.float8_e4m3fn
+                and tensor.untyped_storage().nbytes() == fp8_bytes
+            )
+            actual.add(cls.W8A8_MXFP8 if is_fp8 else cls.W4A8_MXFP)
+        if len(actual) > 1 or (configured != "auto" and actual and actual != {configured}):
+            raise ValueError(
+                f"Routed expert quantization {configured} does not match loaded weights {sorted(actual)}"
+            )
+        if configured == "auto":
+            model_args.routed_expert_quantization = next(iter(actual), cls.W4A8_MXFP)
+
+    def __init__(self, model_args: ModelArgsGLM5, weight_dict=None,
+                 tp_size: int = 1, tp_rank: int = 0,
+                 ep_size: int = 1, ep_rank: int = 0,
+                 vllm_ascend_weights: bool = False,
+                 compute_lm_head: bool = True,
+                 enable_static_fusion: bool | None = None):
         """Build a GLM5.2 megakernel model.
 
         Passing ``weight_dict=None`` enables the fast smoke-test path: the
@@ -275,7 +316,32 @@ class Glm52MegaKernel:
         directly on the current NPU without reading or initializing checkpoint
         data.  The tensors intentionally contain unspecified values, so this
         mode validates graph construction and execution, not numerical output.
+
+        SCHEDULING_MODE is captured once at entry. The first actual static
+        forward calibrates its queue; build-only prewarm never executes it.
         """
+        self.topology = ParallelTopology.from_coords(
+            ep_size=ep_size, ep_rank=ep_rank, tp_size=tp_size, tp_rank=tp_rank
+        )
+        if dist.is_initialized() and (
+            dist.get_rank() != self.topology.world_rank
+            or dist.get_world_size() != self.topology.world_size
+        ):
+            raise ValueError(
+                "GLM parallel coordinates do not match the distributed world: "
+                f"expected rank/size={self.topology.world_rank}/"
+                f"{self.topology.world_size}, actual={dist.get_rank()}/"
+                f"{dist.get_world_size()}"
+            )
+        self.vllm_ascend_weights = vllm_ascend_weights
+        self.compute_lm_head = compute_lm_head
+        self.enable_static_fusion = enable_static_fusion
+        if vllm_ascend_weights and weight_dict is not None:
+            from sgl_npu_mega.models.glm52.vllm_handoff import normalize_vllm_weights
+
+            weight_dict = normalize_vllm_weights(weight_dict, model_args)
+        model_args.ep_size = ep_size
+        self._configure_routed_expert_quantization(model_args, weight_dict, tp_size)
         self.weight_dict = weight_dict
         self.outs = None
         self.last_hidden_states = None
@@ -289,6 +355,23 @@ class Glm52MegaKernel:
         self._last_graph = None
         self._runtime_weights_prepared = False
         self._last_forward_batch_info = None
+        # ── Prewarm support (see sgl_npu_mega.models.glm52.prewarm) ──────────
+        # Attached Glm52GraphPrewarmer, or None. When set, every cache HIT in
+        # forward() goes through prewarmer.sync_inputs(): the prewarmed graph
+        # is bound to the prewarmer's staging buffers, so the caller's fresh
+        # per-step tensors must be copied into them before replay.
+        self._prewarmer = None
+        # Key hashes whose "use existing graph" hit log was already printed —
+        # hit logging is once-per-key to avoid per-decode-step spam.
+        self._hit_logged_keys = set()
+        # One-shot lazy-prewarm trigger flag (driven by the
+        # MK_PREWARM_BATCH_SIZES env var, see _maybe_lazy_prewarm). Set after
+        # the first forward miss; clear_graph_cache() re-arms it.
+        self._lazy_prewarm_done = False
+        # Keep _graph_outputs / prewarm entries in sync with ModelCache
+        # eviction (both dicts are otherwise insert-only and would retain
+        # output buffers of evicted graphs forever).
+        self.model_cache.set_evict_callback(self._on_graph_evicted)
         if weight_dict is not None:
             self._configure_mlp_quantization_plan(
                 model_args,
@@ -296,7 +379,12 @@ class Glm52MegaKernel:
                 tp_size,
             )
         with torch.device("meta"):
-            self.model = Glm52MegaModel(model_args, weight_dict, tp_size=tp_size, tp_rank=tp_rank)
+            self.model = Glm52MegaModel(
+                model_args, weight_dict,
+                tp_size=tp_size, tp_rank=tp_rank,
+                ep_size=ep_size, ep_rank=ep_rank,
+                vllm_ascend_weights=vllm_ascend_weights,
+            )
         device = torch.npu.current_stream().device
         if weight_dict is None:
             # to_empty() allocates the final parameter storage in-place.  It
@@ -309,6 +397,7 @@ class Glm52MegaKernel:
         # ``load_state_dict(assign=True)`` replaces the meta Parameter objects;
         # keep live handles so dump filtering can recognize graph weight inputs.
         self.param_dict = dict(self.model.named_parameters())
+
 
     def _prepare_runtime_weights(self) -> None:
         """Finalize weight layouts and shared scratch storage before capture."""
@@ -342,6 +431,84 @@ class Glm52MegaKernel:
         self.param_dict = dict(self.model.named_parameters())
         self._runtime_weights_prepared = True
 
+    @staticmethod
+    def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: int = 0, graph_id: int = 0) -> None:
+        """Write captured DAG nodes to a fixed file under ``tools/profile/``.
+
+        The file is consumed by ``tools/profile/get_opname.py`` to build
+        opId→op_name mappings for the profiling pipeline.  The ``# GRAPH_ID``
+        header line records the C++ graph identity assigned at session
+        construction so the parser can correlate AICore/AICPU events (which
+        carry ``graph_id``) to this model.  Format::
+
+            # MODEL=<model_label>
+            # GRAPH_ID=<graph_id>
+            # TIMESTAMP=<iso8601>
+            # TP_RANK=<rank>
+            # NODE_COUNT=<n>
+            opId=0<TAB>op=matmul<TAB>layer_id=layer0<TAB>inputs=...<TAB>outputs=...
+
+        ``nodes`` may be either:
+        * a list of ``OpNode`` objects (pre-fusion capture, has ``op_name``,
+          ``layer_id``, ``inputs``, ``outputs``), or
+        * a list of ``str`` op names (post-fusion, from C++ ``Session`` —
+          the authoritative source that matches profile opIds).
+
+        The target directory is ``$MK_PROFILE_DIR`` or
+        ``$MEGA_KERNEL_DIR/tools/profile`` (resolved from the ``MEGA_KERNEL_DIR``
+        environment variable set by ``set_env.sh``, with a package-location
+        fallback).  Independent of the process working directory.
+        Failures are logged to stderr and never raise — profiling is best-effort.
+        """
+        import datetime
+        import os
+
+        profile_dir = os.environ.get(
+            "MK_PROFILE_DIR",
+            str(MEGA_KERNEL_DIR / "tools" / "profile"),
+        )
+        try:
+            os.makedirs(profile_dir, exist_ok=True)
+            dag_file = os.path.join(profile_dir, filename)
+            with open(dag_file, "w", encoding="utf-8") as f:
+                f.write(f"# MODEL={model_label}\n")
+                f.write(f"# GRAPH_ID={int(graph_id)}\n")
+                f.write(f"# TIMESTAMP={datetime.datetime.now().isoformat()}\n")
+                f.write(f"# TP_RANK={tp_rank}\n")
+                f.write(f"# NODE_COUNT={len(nodes)}\n")
+                for op_id, node in enumerate(nodes):
+                    # Accept both OpNode objects (pre-fusion) and plain strings
+                    # (post-fusion from C++ Session.getOpNames()).
+                    if isinstance(node, str):
+                        op_name = node
+                        layer_id = ""
+                        inputs_desc = ""
+                        outputs_desc = ""
+                    else:
+                        op_name = node.op_name
+                        layer_id = node.layer_id
+                        inputs_desc = str([(tuple(t.shape), str(t.dtype)) for t in node.inputs])
+                        outputs_desc = str([(tuple(t.shape), str(t.dtype)) for t in node.outputs])
+                    f.write(
+                        f"opId={op_id}\t"
+                        f"op={op_name}\t"
+                        f"layer_id={layer_id}\t"
+                        f"inputs={inputs_desc}\t"
+                        f"outputs={outputs_desc}\n"
+                    )
+            print(
+                f"[DAG dump] {model_label} DAG nodes ({len(nodes)} ops, "
+                f"graph_id={int(graph_id)}) written to {dag_file}",
+                flush=True,
+            )
+        except OSError as e:
+            import sys
+            print(
+                f"[DAG dump] WARNING: failed to write {model_label} DAG nodes "
+                f"file: {type(e).__name__}: {e}",
+                file=sys.stderr, flush=True,
+            )
+
     def __capture(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
         # Finalize derived attention weights and bind every MoE layer to one
         # shared routing workspace before capture.  Without this call each
@@ -362,22 +529,156 @@ class Glm52MegaKernel:
             cap.retain_output(hidden_states)
             _lm_token = _set_layer_id("lm_head")
             try:
-                self.outs = self.model.lm_head(hidden_states)
+                self.outs = (
+                    self.model.lm_head(hidden_states)
+                    if self.compute_lm_head else hidden_states
+                )
             finally:
                 _reset_layer_id(_lm_token)
             # Retain the final-normalized target hidden tensor produced by this
             # same graph.  SGLang consumes it only for TARGET_VERIFY/MTP.
             self.last_hidden_states = hidden_states
-        #print(f"{cap._nodes=}")
-        num_experts = getattr(self.model.model_args, 'n_routed_experts', 0)
-        skip_steps = 2 if num_experts else 0  # up_gate → swiglu → down_proj: skip 2 on inactive
+        has_routed_tiles = any(
+            node.op_name.startswith("tiled_grouped_matmul") for node in cap._nodes
+        )
+        # EP consumes dispatch output; dense graphs have no expert tiles to skip.
+        num_experts = (
+            getattr(self.model.model_args, "n_routed_experts", 0)
+            if has_routed_tiles and self.topology.ep_size == 1 else 0
+        )
+        callback_options = moe_callback_options(num_experts)
         graph = cap.build(device_id=self.device_id,
-                          callback="libskip_inactive_callback.so",
-                          num_experts=num_experts,
-                          skip_steps=skip_steps,
-                          enable_static_fusion=True)
+                          enable_static_fusion=self.enable_static_fusion,
+                          **callback_options)
+        if self.topology.world_rank == 0:
+            # Use post-fusion op names from C++ Session (authoritative — matches
+            # the opIds in profile events).  Fall back to pre-fusion cap._nodes
+            # if the C++ binding is unavailable (older build).
+            fused_names = graph.op_names
+            dump_nodes = fused_names if fused_names else cap._nodes
+            print("\n===== TARGET DAG NODES (post-fusion) =====", flush=True)
+            for op_id, item in enumerate(dump_nodes):
+                op_name = item if isinstance(item, str) else item.op_name
+                print(f"opId={op_id:<4} op={op_name:<40}", flush=True)
+            print("===== END TARGET DAG NODES =====\n", flush=True)
+            self._dump_dag_nodes_to_file(
+                dump_nodes, model_label="TARGET",
+                filename="dag_nodes_target.txt",
+                tp_rank=self.model.tp_rank,
+                graph_id=graph.graph_id,
+            )
         self._last_graph = graph
         return graph
+
+    def _on_graph_evicted(self, key_hash: int) -> None:
+        """ModelCache eviction callback — drop per-key side state.
+        ``_graph_outputs`` retains the graph-bound logits/hidden tensors; if
+        it is not cleaned on eviction those buffers stay alive forever. The
+        prewarmer likewise releases its staging buffers and unpins the key.
+        """
+        self._graph_outputs.pop(key_hash, None)
+        self._hit_logged_keys.discard(key_hash)
+        if self._prewarmer is not None:
+            self._prewarmer.discard_entry(key_hash)
+
+    def attach_prewarmer(self, prewarmer) -> None:
+        """Attach a ``Glm52GraphPrewarmer`` (see prewarm.py).
+        Once attached, forward() cache hits consult the prewarmer: managed
+        keys get their staging buffers refreshed from the caller's tensors
+        (sync_inputs) before replay; unmanaged keys behave exactly as before.
+        """
+        self._prewarmer = prewarmer
+
+    def build_graph_for(self, forward_batch_info: ForwardBatchInfo, input_ids,
+                        positions, intermediate_tensors=None, inputs_embeds=None):
+        """Capture + compile + cache the graph for one batch shape.
+
+        Shared by forward()'s miss path and the prewarmer so that prewarmed
+        graphs and on-demand graphs are produced by *exactly* the same code
+        path (bit-identical build semantics). Returns ``(graph, key)``.
+
+        Side effects (identical to the old inline miss path):
+        * inserts the graph into ``model_cache`` under the computed key;
+        * records ``(logits, hidden_states)`` in ``_graph_outputs`` — the
+          retained output buffers every replay of this graph writes into;
+        * leaves ``self.outs`` / ``self.last_hidden_states`` pointing at this
+          graph's outputs (set inside ``__capture``);
+        * synchronizes the device (matches the historical miss-path
+          behavior).
+        """
+        graph = self.__capture(forward_batch_info, input_ids, positions,
+                               intermediate_tensors, inputs_embeds)
+        key = compute_graph_cache_key(forward_batch_info, input_ids)
+        self.model_cache.insert_graph(key, graph)
+        self._graph_outputs[key.hash()] = (
+            self.outs,
+            self.last_hidden_states,
+        )
+        torch.npu.synchronize()
+        return graph, key
+
+    def _maybe_lazy_prewarm(self, forward_batch_info, input_ids) -> None:
+        """Lazy prewarm: after the first real forward builds its graph,
+        batch-build the remaining shapes listed in MK_PREWARM_BATCH_SIZES.
+
+        Enabled by the env var (e.g. "8,16,...,128" — the verify num_tokens
+        space under speculative decoding; sizes not divisible by
+        tokens_per_request are skipped automatically). When unset this
+        short-circuits immediately with zero impact on existing behavior.
+        Designed for integration paths whose caller cannot be modified
+        (SGLang): the first real request provides a perfect template (real
+        KV pool references, real num_blocks/mask_type), and the build window
+        lands inside the server's warmup phase.
+
+        Safety constraints:
+        * one-shot per instance (_lazy_prewarm_done; clear_graph_cache
+          re-arms it);
+        * skipped when an explicit prewarmer is already attached (never
+          overwrite it, or its managed entries would go stale);
+        * warm_run is forced off: the replay is collective (TP lockstep
+          cannot be guaranteed for a lazily triggered build) and writes
+          garbage into KV slots;
+        * the whole body is try/except: a prewarm failure is logged and
+          never affects this forward — serving availability first; unbuilt
+          shapes fall back to on-demand construction.
+        """
+        if self._lazy_prewarm_done:
+            return
+        self._lazy_prewarm_done = True
+        if self._prewarmer is not None:
+            return
+        import os
+        spec = os.getenv("MK_PREWARM_BATCH_SIZES", "").strip()
+        if not spec:
+            return
+        try:
+            from sgl_npu_mega.models.glm52.prewarm import (
+                Glm52GraphPrewarmer,
+                parse_batch_size_spec,
+            )
+            n0 = int(input_ids.shape[0])
+            sizes = [n for n in parse_batch_size_spec(spec) if n != n0]
+            if not sizes:
+                return
+            try:
+                min_free_mb = int(os.getenv("MK_PREWARM_MIN_FREE_MB", "4096"))
+            except ValueError:
+                min_free_mb = 4096
+            trigger_key = compute_graph_cache_key(forward_batch_info, input_ids)
+            prewarmer = Glm52GraphPrewarmer(
+                self, forward_batch_info, template_num_tokens=n0)
+            print(f"[PREWARM-LAZY] triggered by first forward "
+                  f"(N0={n0}, trigger key hash={trigger_key.hash()}, "
+                  f"tokens_per_request={prewarmer.tokens_per_request}), "
+                  f"building {sizes} ...", flush=True)
+            # 先 attach：随后建成的每个 shape 立即进入托管（hit 时 sync_inputs）。
+            self.attach_prewarmer(prewarmer)
+            report = prewarmer.prewarm(
+                sizes, warm_run=False, min_free_mb=min_free_mb)
+            print(f"[PREWARM-LAZY] {report.summary()}", flush=True)
+        except Exception as exc:
+            print(f"[PREWARM-LAZY][ERROR] lazy prewarm failed: {exc!r}",
+                  flush=True)
 
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
         self._last_forward_batch_info = forward_batch_info
@@ -388,18 +689,33 @@ class Glm52MegaKernel:
         )
         graph = self.model_cache.get_graph(graph_cache_key)
         if graph is None:
+            # ── MISS: full capture + compile for this batch shape ──
             print("[forward]rebuild graph", flush = True)
-            graph = self.__capture(forward_batch_info, input_ids, positions, intermediate_tensors, inputs_embeds)
-            self.model_cache.insert_graph(graph_cache_key, graph)
-            self._graph_outputs[graph_output_key] = (
-                self.outs,
-                self.last_hidden_states,
+            graph, _ = self.build_graph_for(
+                forward_batch_info, input_ids, positions,
+                intermediate_tensors, inputs_embeds,
             )
-            torch.npu.synchronize()
             print("[forward]cached graph", flush=True)
+            # Lazy-prewarm hook: when MK_PREWARM_BATCH_SIZES is set, use this
+            # real request as the template to batch-build the remaining
+            # shapes (one-shot; zero-cost short-circuit when unset).
+            self._maybe_lazy_prewarm(forward_batch_info, input_ids)
         else:
-            pass
-            #print("[forward]use exist graph", flush=True)
+            # ── HIT: replay the cached graph ──
+            # If this key is prewarm-managed, the graph is bound to the
+            # prewarmer's staging buffers (NOT the caller's tensors): verify
+            # persistent addresses (KV pools etc.) and copy this step's
+            # dynamic inputs into staging before replay. For on-demand-built
+            # graphs sync_inputs returns False immediately — the caller's
+            # tensors are already the bound ones, preserving the historical
+            # zero-copy in-place-update contract.
+            if self._prewarmer is not None:
+                self._prewarmer.sync_inputs(
+                    graph_output_key, forward_batch_info, input_ids, positions,
+                )
+            if graph_output_key not in self._hit_logged_keys:
+                self._hit_logged_keys.add(graph_output_key)
+                print("[forward]use existing graph", flush=True)
         # dump_layer_outputs() must inspect the graph that executed for this
         # invocation.  __capture() alone cannot maintain this invariant when
         # ModelCache returns an older graph for a different shape/cache key.
@@ -412,16 +728,16 @@ class Glm52MegaKernel:
             )
         self.outs, self.last_hidden_states = outputs
         # run内部直接获取并使用当前stream
-        graph.run()
+        graph._run_with_static_tuning()
         return self.outs
 
-    def dump_layer_outputs(self, dump_dir: str) -> None:
+    def dump_layer_outputs(self, dump_dir: str, *, dump_mode=None, layers=None, name_regex=None) -> None:
         """Dump Native-compatible anchors or captured graph op tensors.
 
-        ``MK_DUMP_MODE=semantic`` (the default) writes only the per-layer
-        tensors recorded at the same mathematical boundaries as SGLang's
-        TensorDumper. ``ops`` writes graph-node inputs/outputs, and ``both``
-        writes both sets.
+        ``MK_DUMP_MODE=semantic`` (the default) writes per-layer tensors at
+        SGLang's semantic boundaries, plus the target model's final-normalized
+        hidden states and LM-head output. ``ops`` writes graph-node
+        inputs/outputs, and ``both`` writes both sets.
 
         Call AFTER :meth:`forward` so the captured tensors have been
         filled with real results by ``graph.run()``.  Each tensor is saved
@@ -482,17 +798,17 @@ class Glm52MegaKernel:
                     result.add(int(item))
             return result
 
-        dump_mode = os.getenv("MK_DUMP_MODE", "semantic").strip().lower()
+        dump_mode = (dump_mode or os.getenv("MK_DUMP_MODE", "semantic")).strip().lower()
         if dump_mode not in {"semantic", "ops", "both"}:
             raise ValueError(
                 "MK_DUMP_MODE must be one of semantic, ops, both; "
                 f"got {dump_mode!r}"
             )
-        layer_filter_value = os.getenv("MK_DUMP_LAYERS", "").strip()
+        layer_filter_value = (layers if layers is not None else os.getenv("MK_DUMP_LAYERS", "")).strip()
         selected_layers = (
             parse_ranges(layer_filter_value) if layer_filter_value else None
         )
-        name_filter_value = os.getenv("MK_DUMP_NAME_REGEX", "").strip()
+        name_filter_value = (name_regex if name_regex is not None else os.getenv("MK_DUMP_NAME_REGEX", "")).strip()
         name_filter = re.compile(name_filter_value) if name_filter_value else None
         dump_inputs = os.getenv("MK_DUMP_INPUTS", "1").strip().lower() not in {
             "0", "false", "no", "off",
@@ -522,6 +838,14 @@ class Glm52MegaKernel:
                             os.path.join(dump_dir, f"{stage}_{name}.npy"),
                             tensor,
                         )
+            for stage, name, tensor in (
+                ("final_norm", "output", self.last_hidden_states),
+                ("lm_head", "output", self.outs),
+            ):
+                if tensor is not None and selected(stage, name):
+                    self._safe_save(
+                        os.path.join(dump_dir, f"{stage}_{name}.npy"), tensor
+                    )
             info = self._last_forward_batch_info
             if info is not None:
                 slots = info.slot_mapping.reshape(-1).to(torch.long)
@@ -555,7 +879,10 @@ class Glm52MegaKernel:
                         and block_tables.shape[0] == 1
                     ):
                         logical = topk.reshape(-1).to(torch.long)
-                        logical = logical[logical >= 0]
+                        # Native dumps selected rows in sorted logical-index
+                        # order. Preserve duplicates, which represent repeated
+                        # selections by different query tokens.
+                        logical = torch.sort(logical[logical >= 0]).values
                         block_size = int(cache.shape[1])
                         logical_blocks = torch.div(
                             logical, block_size, rounding_mode="floor"
@@ -1060,7 +1387,37 @@ class Glm52MegaKernel:
         return weight
 
     @classmethod
+    def _view_mxfp8_expert(cls, key, source, target):
+        value = source
+        if target.ndim == 3 and value.ndim == 4 and key.endswith("_weight_scale"):
+            # ModelSlim exposes [E, K/64, N, 2] over contiguous [E, N, K/32].
+            value = value.transpose(1, 2)
+            if value.is_contiguous():
+                value = value.flatten(-2)
+        elif target.ndim == value.ndim == 3 and not value.is_contiguous():
+            # SGLang passes a logical [E, K, N] view over the ND [E, N, K] bytes.
+            value = value.transpose(1, 2)
+
+        value = cls._adapt_dtype(value, target)
+        if not source.is_npu or torch_npu.get_npu_format(source) != 2:  # ACL_FORMAT_ND
+            raise ValueError(f"{key} requires resident ND NPU weights for shared MXFP8")
+        if (
+            value.shape != target.shape or value.dtype != target.dtype
+            or not value.is_contiguous() or value.data_ptr() != source.data_ptr()
+        ):
+            raise ValueError(
+                f"{key} cannot share MXFP8 storage: {source.shape}/{source.dtype} "
+                f"for {target.shape}/{target.dtype}"
+            )
+        return value
+
+    @classmethod
     def _adapt_weight(cls, key, weight, meta_t):
+        if ".mlp.experts." in key and meta_t.dtype in (
+            torch.float8_e4m3fn, torch.float8_e8m0fnu,
+        ):
+            return cls._view_mxfp8_expert(key, weight, meta_t)
+
         adapted = weight
 
         if tuple(adapted.shape) != tuple(meta_t.shape):
@@ -1116,6 +1473,7 @@ class Glm52MegaKernel:
         dtype_mismatch = []
 
         for key, meta_t in target_sd.items():
+            # print(f"[Debug] {key} shape is {tuple(meta_t.shape)}")
             if key not in weights_dict:
                 missing.append((key, tuple(meta_t.shape), meta_t.dtype))
                 continue
@@ -1134,11 +1492,11 @@ class Glm52MegaKernel:
                 and tuple(source_weight.shape) == tuple(meta_t.shape)
             ):
                 source_weight = source_weight.transpose(0, 1)
-                print(
-                    f"[q_b TP square fix] restored SGLang [in,out] to "
-                    f"[out,in]: key={key} shape={tuple(source_weight.shape)}",
-                    flush=True,
-                )
+                # print(
+                #     f"[q_b TP square fix] restored SGLang [in,out] to "
+                #     f"[out,in]: key={key} shape={tuple(source_weight.shape)}",
+                #     flush=True,
+                # )
 
             weight = self._adapt_weight(key, source_weight, meta_t)
             if tuple(meta_t.shape) != tuple(weight.shape):
@@ -1185,6 +1543,10 @@ class Glm52MegaKernel:
     def clear_graph_cache(self) -> None:
         self.model_cache.clear()
         self._graph_outputs.clear()
+        self._hit_logged_keys.clear()
+        if self._prewarmer is not None:
+            self._prewarmer.clear_entries()
+        self._lazy_prewarm_done = False
         self.outs = None
         self.last_hidden_states = None
 
@@ -1232,6 +1594,13 @@ class _Glm52SGLangMTPProposer(Glm52MTPProposer):
     # positive, so the generic gather and position-zero masking are redundant.
     identity_recurrent_sampling = True
     skip_position_zero_mask = True
+    # final_positions for num_spec_steps > 1 aliases the upstream per-step
+    # metadata (next_batch_infos[*].index_rope_positions), which is NOT
+    # produced by this DAG and therefore must not enter retainedOutputIndices.
+    # Mirror the fused proposer's contract: keep graph-external positions out
+    # of the retained output set (fixes "Retained output is not present in
+    # the captured graph" on the first sequence-stream capture).
+    positions_are_metadata = True
 
     def forward(
         self,
@@ -1350,8 +1719,17 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
                 tp_size=tp_size,
                 tp_rank=tp_rank,
             )
-        with torch.device(torch.npu.current_stream().device):
+        device = torch.npu.current_stream().device
+        with torch.device(device):
             self.load_weights(weight_dict)
+            rotation = weight_dict.get("rot.weight")
+            if rotation is not None:
+                expected = (model_args.hidden_size, model_args.hidden_size)
+                if tuple(rotation.shape) != expected or rotation.dtype != torch.bfloat16:
+                    raise ValueError(f"Expected draft rotation {expected}/bfloat16")
+                rotation = rotation.to(device).contiguous()
+                for layer in self.model.mtp_model.layers:
+                    layer.hidden_rotation = rotation
 
         self.param_dict = dict(self.model.named_parameters())
         self._mtp_proposer = getattr(self, "suffix_proposer", _Glm52SGLangMTPProposer)(
@@ -1366,7 +1744,12 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             skip_steps=2 if num_experts else 0,
             cache_capacity=16,
         )
+        # Prewarm the other MTP shapes from inside the runner's capture path
+        # (after the graph is built + synchronised, before this call's replay),
+        # mirroring Glm52MegaKernel._maybe_lazy_prewarm for the target model.
+        self._mtp_graph_runner._prewarm_hook = self._maybe_lazy_mtp_prewarm
         self._all_token_indices = {}
+        self._mtp_lazy_prewarm_done = False
 
     def _map_sglang_mtp_weight_name(self, name: str) -> str | None:
         """Map post-processed SGLang NextN names to this runtime's names."""
@@ -1435,6 +1818,8 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             f"{len(mapped_weights)}/{len(weights_dict)} SGLang state tensors",
             flush=True,
         )
+
+        import os
 
         fix_fused_q_b_layout = getattr(self, "sglang_postprocessed_layout", False)
         sglang_postprocessed_weight_keys = (
@@ -1553,18 +1938,418 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
                 f"num_spec_steps={num_spec_steps}, "
                 f"next_batch_infos={len(next_batch_infos or ())}."
             )
-        return self._mtp_graph_runner(
-            first_batch_info=first_batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=num_spec_steps,
-            next_batch_infos=next_batch_infos,
-            return_step_logits=return_step_logits,
-        )
+        self._mtp_graph_runner._in_sequence_call = True
+        try:
+            output = self._mtp_graph_runner(
+                first_batch_info=first_batch_info,
+                input_ids=input_ids,
+                positions=positions,
+                target_hidden_states=target_hidden_states,
+                token_indices_to_sample=token_indices_to_sample,
+                num_spec_steps=num_spec_steps,
+                next_batch_infos=next_batch_infos,
+                return_step_logits=return_step_logits,
+            )
+        finally:
+            self._mtp_graph_runner._in_sequence_call = False
+        # The prewarm normally runs inside the runner, after the triggering
+        # call's graph is captured and the device is synchronised, but before
+        # that call's replay (same timing as the target model's lazy prewarm).
+        # Fall back to the old post-call trigger only if the very first call was
+        # already a cache hit, in which case the hook never ran.
+        if not self._mtp_lazy_prewarm_done and not self._mtp_graph_runner._last_call_was_miss:
+            torch.npu.synchronize()
+            try:
+                self._maybe_lazy_mtp_prewarm(
+                    first_batch_info, input_ids, positions,
+                    target_hidden_states, token_indices_to_sample,
+                    num_spec_steps, next_batch_infos,
+                )
+            except Exception as exc:
+                print(
+                    f"[PREWARM-MTP][WARN] fallback prewarm failed: {exc!r}",
+                    flush=True,
+                )
+        return output
 
     sglang_fused_extend_abi = 2
+
+    @staticmethod
+    def _tile_template_field(
+        value: torch.Tensor,
+        m: int,
+    ) -> torch.Tensor:
+        """Tile a template tensor's rows up to ``m`` rows.
+
+        C++ tiling for paged/attention kernels reads per-row values (e.g.
+        ``block_tables`` page ids, ``kv_seq_len``) at graph build time, so a
+        synthesized capture input must carry realistic (non-zero) values, not
+        ``torch.zeros`` — otherwise the compiled graph bakes an illegal
+        geometry that faults on the first real replay (``scalar to access GM
+        is invalid``).  Rows cycle the template; fields wider than ``m`` rows
+        are truncated.
+        """
+        tpl = value
+        if tpl.dim() < 1 or tpl.shape[0] == 0 or m <= 0:
+            return tpl
+        if m <= tpl.shape[0]:
+            return tpl[:m].contiguous()
+        nrows = tpl.shape[0]
+        repeats = (m + nrows - 1) // nrows
+        flat = tpl.repeat(repeats, *([1] * (tpl.dim() - 1)))
+        return flat[:m].contiguous()
+
+    @staticmethod
+    def _synthesize_upper_geometry(
+        template_fbi: ForwardBatchInfo,
+        kv_upper: int,
+        n: int,
+        bs_n: int,
+        device,
+    ) -> dict[str, torch.Tensor]:
+        """Geometry-consistent upper-bound capture inputs (MK_PREWARM_KV_UPPER).
+
+        The compiled MTP DAG bakes workspace / loop bounds from the paging
+        field values at build time, so a synthesized capture must both (a)
+        declare a large enough ``kv_seq_len`` and (b) provide page-table and
+        slot geometry derived from the SAME page table as that KV depth.
+        Raising ``kv_seq_len`` alone (previous attempt) makes the indexer/FAI
+        iterate ``ceil(K/128)`` pages while the synthesized ``block_tables``
+        still holds only the template's single valid page — the rest are ``-1``
+        padding, so replay dereferences negative block indices (``scalar to
+        access GM is invalid``).
+
+        Returns ``{field_name: tensor}`` covering ``kv_seq_len`` / ``block_tables``
+        / ``slot_mapping`` / ``index_rope_positions``, all self-consistent and
+        clamped inside the pool capacity (uses the smallest of the
+        ``index_k_buffer`` / ``k_cache`` row counts as the slot ceiling).
+        """
+        page = 128  # indexer block size (index_k_buffer reshaped [-1,128,...])
+        pool_rows: int | None = None
+        for attr in ("index_k_buffer", "k_cache"):
+            pool = getattr(template_fbi, attr, None)
+            if (
+                isinstance(pool, (list, tuple))
+                and pool
+                and isinstance(pool[0], torch.Tensor)
+            ):
+                rows = int(pool[0].shape[0])
+                pool_rows = rows if pool_rows is None else min(pool_rows, rows)
+        bt = getattr(template_fbi, "block_tables", None)
+        bt_cols = (
+            int(bt.shape[1])
+            if isinstance(bt, torch.Tensor) and bt.dim() == 2
+            else 1
+        )
+        pages_needed = max(1, (kv_upper + page - 1) // page)
+        if pool_rows is not None and pool_rows > 0:
+            pages_needed = min(pages_needed, max(1, pool_rows // page))
+        kv_eff = pages_needed * page
+        # 骨架收敛到真实形态：真实首次 MTP 请求的页表是 [1, -1, -1, ...]
+        # （仅第 1 页持有块号 1，其余页 -1 占位）。tiling 会把「正数页必访 /
+        # -1 页需检查」固化进编译产物，因此合成值必须与真实骨架一致 —— 只有
+        # 第 1 页正数、其余全 -1。若沿用 v2 的 [1..pages_needed, -1...]
+        # （前 32 页全正数），replay 遇到真实第 2 页的 -1 却按「必访页」直接
+        # 寻址 → AICore trap（log11 崩溃现场）。
+        row = [1] + [-1] * max(0, bt_cols - 1)
+        block_tables = (
+            torch.tensor([row] * bs_n, dtype=torch.int32, device=device)
+            if bs_n > 0
+            else torch.empty((0, bt_cols), dtype=torch.int32, device=device)
+        )
+
+        slot = torch.zeros((n,), dtype=torch.int64, device=device)
+        if n > 0:
+            for k in range(n):
+                slot[k] = page + (k % page)
+        slot_mapping = slot.unsqueeze(-1)
+
+        return {
+            "kv_seq_len": torch.full(
+                (bs_n,), kv_eff, dtype=torch.int32, device=device
+            ),
+            "block_tables": block_tables,
+            "slot_mapping": slot_mapping,
+            "index_rope_positions": torch.full(
+                (n,), kv_eff - 1, dtype=torch.int64, device=device
+            ),
+        }
+
+    def _synthesize_fbi_like(
+        self,
+        template_fbi: ForwardBatchInfo,
+        n: int,
+        device,
+    ) -> ForwardBatchInfo:
+        """Synthesize one ForwardBatchInfo for a target token count ``n``.
+
+        Field walk mirroring ``Glm52GraphPrewarmer._synthesize``: per-token
+        fields scale to ``n``, per-request fields scale to the request count
+        derived from the template (``tokens_per_request = N0/bs0``), persistent
+        pools (KV/rope) reference the template objects so a prewarmed graph
+        binds the same pool addresses a real forward of that shape would.
+        Used only for graph capture (warm_run=False), never for replay.
+        """
+        import dataclasses
+        import os
+        from sgl_npu_mega.models.glm52.prewarm import (
+            _classify_tensor_field,
+            _IGNORED_FIELDS,
+            _OVERRIDE_FIELDS,
+        )
+        # 未显式设置时默认 128：保证合成图与其后的当场验真（verify 现场 replay）
+        # 都使用同一套合成上界几何（block_tables=[1,-1,...]、slot=128+k、
+        # kv_seq_len=128、index_rope_positions=127），即“现场 replay 的数据直接
+        # 使用合成图（bs=2）的那套数据”，且不混入模板真实请求的 KV 布局值。
+        kv_upper = int(os.getenv("MK_PREWARM_KV_UPPER", "128") or "128")
+        n0 = int(getattr(template_fbi, "num_tokens", 0) or 0)
+        qsl = getattr(template_fbi, "q_seq_len", None)
+        bs0 = (
+            int(qsl.shape[0])
+            if isinstance(qsl, torch.Tensor) and qsl.dim() >= 1
+            else max(1, n0)
+        )
+        tokens_per_request = max(1, n0 // bs0)
+        if n % tokens_per_request != 0:
+            raise ValueError(
+                f"batch size {n} is not divisible by tokens_per_request="
+                f"{tokens_per_request}; not a valid per-request shape"
+            )
+        bs_n = n // tokens_per_request
+
+        upper_fields = (
+            self._synthesize_upper_geometry(
+                template_fbi, kv_upper, n, bs_n, device
+            )
+            if kv_upper > 0
+            else None
+        )
+
+        fbi = object.__new__(ForwardBatchInfo)
+        for field in dataclasses.fields(template_fbi):
+            name = field.name
+            if not hasattr(template_fbi, name):
+                continue
+            value = getattr(template_fbi, name)
+            if name in _OVERRIDE_FIELDS or name in _IGNORED_FIELDS:
+                setattr(fbi, name, None)
+                continue
+            if upper_fields is not None and name in upper_fields:
+                setattr(fbi, name, upper_fields[name])
+                continue
+            if (
+                value is None
+                or isinstance(value, (list, tuple))
+                or not isinstance(value, torch.Tensor)
+            ):
+                setattr(fbi, name, value)
+                continue
+            if value.ndim == 0:
+                setattr(fbi, name, value)
+                continue
+            category = _classify_tensor_field(
+                name, int(value.shape[0]), n0, bs0
+            )
+            if category == "token":
+                # Per-token index fields (slot_mapping, index_rope_positions)
+                # are read by C++ tiling during graph build too; zeros would
+                # again bake an illegal geometry.  Tile template rows to n.
+                setattr(
+                    fbi, name,
+                    self._tile_template_field(value, n),
+                )
+            elif category == "request":
+                # Per-request fields (block_tables, kv_seq_len, q_seq_len) are
+                # read by C++ tiling during graph build, so the synthesized fbi
+                # must carry template-realistic values (not zeros): a real
+                # forward of this shape builds from real values, and B/on-demand
+                # showed zeros produce an illegal-tiling AICore crash at replay
+                # (``scalar to access GM is invalid``).  Tile the template rows
+                # up to bs_n so the captured graph matches a real one.
+                setattr(
+                    fbi, name,
+                    self._tile_template_field(value, bs_n),
+                )
+            else:
+                setattr(fbi, name, value)
+        if hasattr(fbi, "num_tokens"):
+            fbi.num_tokens = n
+        return fbi
+
+    def _synthesize_mtp_inputs(
+        self,
+        template_fbi: ForwardBatchInfo,
+        n: int,
+        input_ids_dtype: torch.dtype,
+        positions_dtype: torch.dtype,
+        hidden_dtype: torch.dtype,
+        hidden_dim: int,
+        device,
+    ) -> tuple[ForwardBatchInfo, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Synthesize MTP capture inputs for a single-step forward of size ``n``.
+
+        Used for the BS=1 / one-step MTP family (``forward_mtp_phase``).  For
+        the recurrent sequence family use ``_synthesize_mtp_sequence_inputs``,
+        which also synthesizes every ``next_batch_infos`` step.
+        """
+        fbi = self._synthesize_fbi_like(template_fbi, n, device)
+        input_ids = torch.zeros((n,), dtype=input_ids_dtype, device=device)
+        positions = torch.zeros((n,), dtype=positions_dtype, device=device)
+        target_hidden_states = torch.zeros(
+            (n, hidden_dim), dtype=hidden_dtype, device=device
+        )
+        token_indices_to_sample = torch.arange(
+            n, dtype=torch.int64, device=device
+        )
+        return (
+            fbi, input_ids, positions, target_hidden_states,
+            token_indices_to_sample,
+        )
+
+    def _synthesize_mtp_sequence_inputs(
+        self,
+        template_first: ForwardBatchInfo,
+        template_next: Sequence[ForwardBatchInfo] | None,
+        n: int,
+        input_ids_dtype: torch.dtype,
+        positions_dtype: torch.dtype,
+        hidden_dtype: torch.dtype,
+        hidden_dim: int,
+        device,
+    ) -> tuple[
+        ForwardBatchInfo,
+        tuple[ForwardBatchInfo, ...] | None,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]:
+        """Synthesize inputs for a recurrent MTP sequence of batch size ``n``.
+
+        Mirrors SGLang's sequence handoff, where every step carries exactly one
+        token per request (``num_tokens == batch_size``): the first
+        ``ForwardBatchInfo`` and each of the ``num_spec_steps-1`` recurrent
+        steps are scaled to ``n`` so a real forward of that batch hits the
+        prewarmed graph.  Persistent pools stay bound to the template's.
+        """
+        first = self._synthesize_fbi_like(template_first, n, device)
+        next_fbis = None
+        if template_next:
+            next_fbis = tuple(
+                self._synthesize_fbi_like(t, n, device) for t in template_next
+            )
+        input_ids = torch.zeros((n,), dtype=input_ids_dtype, device=device)
+        positions = torch.zeros((n,), dtype=positions_dtype, device=device)
+        target_hidden_states = torch.zeros(
+            (n, hidden_dim), dtype=hidden_dtype, device=device
+        )
+        token_indices_to_sample = torch.arange(
+            n, dtype=torch.int64, device=device
+        )
+        return (
+            first, next_fbis, input_ids, positions,
+            target_hidden_states, token_indices_to_sample,
+        )
+
+    def _maybe_lazy_mtp_prewarm(
+        self,
+        first_batch_info,
+        input_ids,
+        positions,
+        target_hidden_states,
+        token_indices_to_sample,
+        num_spec_steps,
+        next_batch_infos,
+    ) -> None:
+        """Lazy MTP graph prewarm driven by ``MK_PREWARM_MTP``.
+
+        After the first real ``run_mtp_sequence`` builds its graph (that real
+        request is the template: it carries the true KV-pool addresses, so
+        prewarmed graphs bind the same pools), pre-capture the remaining
+        batch sizes listed in the env var (e.g. ``"1,2,4,8,16"`` or ``"1-16"``).
+
+        Every prewarmed graph is captured with ``warm_run=False``: it is only
+        compiled and cached, never replayed, so no garbage is written into the
+        real KV slots.  Later forwards of those shapes are pure cache hits —
+        the stage-1 staging layer refreshes bound inputs on each hit.
+
+        Safety: one-shot per instance; unset env is a zero-cost return; the
+        body is best-effort (each shape independently try/except + the whole
+        loop try/except), so a failure only logs and the shape falls back to
+        on-demand building at first real forward.
+        """
+        if self._mtp_lazy_prewarm_done:
+            return
+        self._mtp_lazy_prewarm_done = True
+        import os
+        spec = os.getenv("MK_PREWARM_MTP", "").strip()
+        if not spec:
+            return
+        try:
+            from sgl_npu_mega.models.glm52.prewarm import parse_batch_size_spec
+            batch0 = int(token_indices_to_sample.numel())
+            sizes = [n for n in parse_batch_size_spec(spec) if n != batch0]
+            if not sizes:
+                return
+            runner = self._mtp_graph_runner
+            runner.graph_cache.set_capacity(
+                max(runner.graph_cache.capacity, len(sizes) + 1)
+            )
+            hidden_dim = int(target_hidden_states.shape[1])
+            is_sequence = num_spec_steps > 1 and bool(next_batch_infos)
+            print(
+                f"[PREWARM-MTP] triggered by first MTP forward "
+                f"(batch0={batch0}, steps={num_spec_steps}, "
+                f"sequence={is_sequence}), building {sizes} ...",
+                flush=True,
+            )
+            for n in sizes:
+                try:
+                    if is_sequence:
+                        fbi, nxt, inp, pos, hidden, idx = (
+                            self._synthesize_mtp_sequence_inputs(
+                                first_batch_info, next_batch_infos, n,
+                                input_ids_dtype=input_ids.dtype,
+                                positions_dtype=positions.dtype,
+                                hidden_dtype=target_hidden_states.dtype,
+                                hidden_dim=hidden_dim,
+                                device=input_ids.device,
+                            )
+                        )
+                    else:
+                        fbi, inp, pos, hidden, idx = self._synthesize_mtp_inputs(
+                            first_batch_info, n,
+                            input_ids_dtype=input_ids.dtype,
+                            positions_dtype=positions.dtype,
+                            hidden_dtype=target_hidden_states.dtype,
+                            hidden_dim=hidden_dim,
+                            device=input_ids.device,
+                        )
+                        nxt = None
+                    runner(
+                        first_batch_info=fbi, input_ids=inp, positions=pos,
+                        target_hidden_states=hidden,
+                        token_indices_to_sample=idx,
+                        num_spec_steps=num_spec_steps,
+                        next_batch_infos=nxt,
+                        return_step_logits=False, warm_run=False,
+                    )
+                    torch.npu.synchronize()
+                    print(
+                        f"[PREWARM-MTP] built batch={n} (build only)",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    print(
+                        f"[PREWARM-MTP][WARN] batch={n} failed: {exc!r}",
+                        flush=True,
+                    )
+            print("[PREWARM-MTP] done", flush=True)
+        except Exception as exc:
+            print(
+                f"[PREWARM-MTP][ERROR] lazy MTP prewarm failed: {exc!r}",
+                flush=True,
+            )
 
     def forward_mtp_fused_extend(
         self, *, first_batch_info, input_ids, positions, target_hidden_states,
@@ -1736,7 +2521,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         )
 
     def clear_graph_cache(self) -> None:
-        self._mtp_graph_runner.graph_cache.clear()
+        self._mtp_graph_runner.clear()
         fused = getattr(self, "_fused_extend_graph_runner", None)
         if fused is not None:
             fused.graph_cache.clear()

@@ -33,12 +33,18 @@ _kernel_bundle = KernelBundle(
 )
 
 
-def _impl_matmul_colmajor(A: torch.Tensor, B: torch.Tensor, rankSize: int) -> torch.Tensor:
+def _impl_matmul_colmajor(A: torch.Tensor, B: torch.Tensor, rankSize: int, total_tiles: int = -1) -> torch.Tensor:
     """Capture-aware AscendC allreduce.
 
     - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
       carrying ``mega_allreduce`` and returns a placeholder output.
     - In eager mode: calls the C++ host wrapper via pybind11.
+
+    Args:
+        total_tiles: Total tile count hint forwarded to the C++ TilingFunc via
+            ``attrs["tile_count"]``.  When ``>= 1`` the C++ side uses this value
+            instead of computing the tile count internally; ``-1`` (default)
+            means "let C++ decide" (backward compatible).
     """
     ctx = _get_capture_context()
     
@@ -52,16 +58,18 @@ def _impl_matmul_colmajor(A: torch.Tensor, B: torch.Tensor, rankSize: int) -> to
         N = B.shape[0]
         out = torch.empty((M, B.shape[0]), dtype=A.dtype, device=A.device)
         if K!=  B.shape:
-            print(f"{A.shape=} {B.shape=}", flush=True)
+            # print(f"{A.shape=} {B.shape=}", flush=True)
             assert(K == B.shape[1])
         A_2d = A.view(M, K)
-        print(f"[_impl_matmul_colmajor]  {A_2d.size()=} {B.size()=} {out.size()=} {A_2d.data_ptr()=} {B.data_ptr()=} {out.data_ptr()=}")
+        # print(f"[_impl_matmul_colmajor]  {A_2d.size()=} {B.size()=} {out.size()=} {A_2d.data_ptr()=} {B.data_ptr()=} {out.data_ptr()=}")
+        attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             #! note: 这个opName与MK DEFINE OP 对齐, _KERNEL_NAME与实现对齐.
             op_name="matmul_lmheadA5",
             inputs=[A_2d, B],
             outputs=[out],
             kernel_bundle=_kernel_bundle,
+            attrs=attrs,
         )
         ctx.record(opnode)
 

@@ -1,10 +1,16 @@
+#include "operator_args.h"
 #include "rms_norm_dynamic_mxfp8.h"
 #include "../op_host/rms_norm_dynamic_mxfp8_tiling.h"
 
 using namespace rmsNormDynamicMxQuant;
 
-extern "C" __attribute__((noinline)) __aicore__ void rms_norm_dynamic_mxfp8_impl(
-    __gm__ uint8_t *ios, __gm__ uint8_t *args, uint16_t tId, uint16_t tCnt) {
+extern "C" __attribute__((noinline)) __aicore__ void rms_norm_dynamic_mxfp8_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *X = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -42,9 +48,11 @@ extern "C" __attribute__((noinline)) __aicore__ void rms_norm_dynamic_mxfp8_impl
     TPipe pipe;
     RmsNormDynamicMxfp8 rmsNormDynamicMxfp8(&pipe);
     rmsNormDynamicMxfp8.Init(tilePtrOut, tilePtrOutScale, tilePtrX, Gamma, numRows, col);
+    mk::OperatorWait(sysArgs);
     rmsNormDynamicMxfp8.Process(rmsNormParam);
 }
 
 extern "C" __global__ __aicore__ void rms_norm_dynamic_mxfp8() {
-    rms_norm_dynamic_mxfp8_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    rms_norm_dynamic_mxfp8_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

@@ -119,8 +119,19 @@ class MoeInitRoutingTilingBase {
  public:
   explicit MoeInitRoutingTilingBase() {}
   ~MoeInitRoutingTilingBase() = default;
-  TilingStatus DoTiling(MoeInitRoutingV3TilingData *TilingData, const char* OpName, size_t active_rows,
-                                                std::vector<MoeInitRoutingTensorShape> InputShape, std::vector<MoeInitRoutingTensorShape> OutputShape);
+  // aivLanes: the AIV lane count this op may use. It is resolved by the register
+  //   side TilingFunc - which is the only place with an OpTilingContext - via
+  //   ::mk::rowTileLanes(ctx.attrs.get<int64_t>("lane_count", 0), ::mk::hardwareAivLanes())
+  // and passed down. It is a REQUIRED parameter on purpose: a default would let a
+  // platform constant silently drift back in, which is exactly how `aivNum = 8`
+  // (a 56 -> 8 debug regression) survived for months. Resolve it once, at the edge.
+  // NOTE: numExperts stays an explicit parameter here. This branch parses it from
+  // the "num_experts" attribute (动态化MoE路由算子, ad406edee); megakernel's copy
+  // hard-codes 256, which would regress that.
+  TilingStatus DoTiling(MoeInitRoutingV3TilingData *TilingData, const char* OpName,
+                                                int64_t numExperts, size_t active_rows,
+                                                std::vector<MoeInitRoutingTensorShape> InputShape, std::vector<MoeInitRoutingTensorShape> OutputShape,
+                                                uint32_t aivLanes);
   uint64_t GetUserWorkspace();
 
  protected:
@@ -132,7 +143,7 @@ class MoeInitRoutingTilingBase {
   bool IsCapable() {
     return true;
   }
-  TilingStatus GetPlatformInfo();
+  TilingStatus GetPlatformInfo(uint32_t aivLanes);
   TilingStatus GetShapeAttrsInfo(const char* OpNodeName, size_t active_row, std::vector<MoeInitRoutingTensorShape> InputShape,
                                                             std::vector<MoeInitRoutingTensorShape> OutputShape);
   TilingStatus DoOpTiling();
@@ -154,14 +165,14 @@ class MoeInitRoutingTilingBase {
   void SetIndicesLoopParams4GatherOut(int64_t perLoopMaxIndicesElements);
 
 
-  int64_t aivNum;
+  int64_t aivNum = 0;   // written only by GetPlatformInfo(aivLanes); never a literal
   int64_t sortLoopMaxElement = 0;
   int64_t mrgSortListMaxElement = 1024;
   int64_t totalLength = 0;
   int64_t activateNum = 0;
-  int64_t expertEnd = 256;
+  int64_t expertEnd = 0;
   int64_t expertStart = 0;
-  int64_t expertNum = 256;
+  int64_t expertNum = 0;
   int64_t expertTokensNumType = 1;
   int64_t expertTokensNumFlag = 1;
   int64_t dropPadMode = 0;

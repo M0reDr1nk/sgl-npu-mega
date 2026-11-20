@@ -1,3 +1,5 @@
+#include "operator_args.h"
+
 #ifdef ENABLE_PLATFORM_A3
 #include "kernel_operator.h"
 #ifdef __clang__
@@ -11,8 +13,13 @@
 #include "../op_host/allreduce_tiling.h"
 #include "allreduce.h"
 
-extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl(__gm__ uint8_t *ios, __gm__ uint8_t *args, uint16_t tileI, uint16_t tileCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileI = sysArgs->blockIdx;
+    const uint16_t tileCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t *)ios;
     GM_ADDR inData = (GM_ADDR)(ios_ptr[0]);
     GM_ADDR outData = (GM_ADDR)(ios_ptr[1]);
@@ -25,13 +32,16 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl(__gm_
     uint32_t rankSize = tiling_ptr->rankSize;
 
     if (tileI >= rankSize) {
+        mk::OperatorWait(sysArgs);
         return;
     }
+    mk::OperatorWait(sysArgs);
     all_reduce_shmem<bfloat16_t>(inData, outData, shmemBuf, len, rank, rankSize, tileI);
 }
 
 extern "C" __global__ __aicore__ void allreduce_kernel(){
-    allreduce_kernel_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    allreduce_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 
 #else
@@ -48,8 +58,14 @@ extern "C" __global__ __aicore__ void allreduce_kernel(){
 #include "../op_host/allreduce_tiling.h"
 #include "allreduce.h"
 
-extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl(__gm__ uint8_t *ios, __gm__ uint8_t *args, uint16_t tileI, uint16_t tileCnt)
-{
+// ios: [x, y, stage, sync]
+extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileI = sysArgs->blockIdx;
+    const uint16_t tileCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t *)ios;
     GM_ADDR inData = (GM_ADDR)(ios_ptr[0]);
     GM_ADDR outData = (GM_ADDR)(ios_ptr[1]);
@@ -64,18 +80,98 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl(__gm_
     uint32_t rowSize = tiling_ptr->rowSize;
     uint32_t rank = tiling_ptr->rank;
     uint32_t rankSize = tiling_ptr->rankSize;
+    (void)tileCnt;
 
     if (tileI >= rankSize) {
+        mk::OperatorWait(sysArgs);
         return;
     }
 
+    mk::OperatorWait(sysArgs);
     allreduce_one<bfloat16_t>(
         inData, outData, stageShmem, syncShmem,
         len, rowSize, rank, rankSize, tileI);
 }
 
 extern "C" __global__ __aicore__ void allreduce_kernel(){
-    allreduce_kernel_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    allreduce_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
+
+// ios: [x, stage, sync]
+extern "C" __attribute__((noinline)) __aicore__ void allreduce_publish_kernel_impl_v2(
+    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+{
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileI = sysArgs->blockIdx;
+    const uint16_t tileCnt = sysArgs->blockDim;
+
+    __gm__ uint64_t *ios_ptr = (__gm__ uint64_t *)ios;
+    GM_ADDR inData = (GM_ADDR)(ios_ptr[0]);
+    GM_ADDR stageShmem = (GM_ADDR)(ios_ptr[1]);
+    GM_ADDR syncShmem = (GM_ADDR)(ios_ptr[2]);
+
+    __gm__ AllReduceTilingData *tiling_ptr = (__gm__ AllReduceTilingData *)args;
+    uint32_t len = tiling_ptr->len;
+    uint32_t rowSize = tiling_ptr->rowSize;
+    uint32_t rank = tiling_ptr->rank;
+    uint32_t rankSize = tiling_ptr->rankSize;
+    (void)tileCnt;
+
+    mk::OperatorWait(sysArgs);
+    if (tileI >= rankSize) {
+        return;
+    }
+    allreduce_publish_stage<bfloat16_t>(
+        inData, stageShmem, syncShmem,
+        len, rowSize, rank, rankSize, tileI);
+}
+
+// ios: [stage, sync, y]
+extern "C" __attribute__((noinline)) __aicore__ void allreduce_consume_kernel_impl_v2(
+    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+{
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileI = sysArgs->blockIdx;
+    const uint16_t tileCnt = sysArgs->blockDim;
+
+    __gm__ uint64_t *ios_ptr = (__gm__ uint64_t *)ios;
+    GM_ADDR stageShmem = (GM_ADDR)(ios_ptr[0]);
+    GM_ADDR syncShmem = (GM_ADDR)(ios_ptr[1]);
+    GM_ADDR outData = (GM_ADDR)(ios_ptr[2]);
+
+    __gm__ AllReduceTilingData *tiling_ptr = (__gm__ AllReduceTilingData *)args;
+    uint32_t len = tiling_ptr->len;
+    uint32_t rowSize = tiling_ptr->rowSize;
+    uint32_t rank = tiling_ptr->rank;
+    uint32_t rankSize = tiling_ptr->rankSize;
+    (void)tileCnt;
+
+    if (tileI >= rankSize) {
+        mk::OperatorWait(sysArgs);
+        return;
+    }
+
+    mk::OperatorWait(sysArgs);
+    allreduce_consume_stage<bfloat16_t>(
+        outData, stageShmem, syncShmem,
+        len, rowSize, rank, rankSize, tileI);
+}
+
+extern "C" __global__ __aicore__ void allreduce_publish_kernel(){
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    allreduce_publish_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
+}
+
+extern "C" __global__ __aicore__ void allreduce_consume_kernel(){
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    allreduce_consume_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
+}
+
+#ifdef ENABLE_PLATFORM_A5
+#include "allreduce_rsag.h"
+#endif
 
 #endif

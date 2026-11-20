@@ -68,6 +68,7 @@ class Glm52MTPDecoderLayer(nn.Module):
         super().__init__()
         self.tp_size = tp_size
         self.tp_rank = tp_rank
+        self.register_buffer("hidden_rotation", None, persistent=False)
         self.enorm = RMSNorm(model_args.hidden_size, model_args.rms_norm_eps, dtype=torch.bfloat16)
         self.hnorm = RMSNorm(model_args.hidden_size, model_args.rms_norm_eps, dtype=torch.bfloat16)
         self.eh_proj = Linear(2 * model_args.hidden_size, model_args.hidden_size, quantized=False)
@@ -104,6 +105,9 @@ class Glm52MTPDecoderLayer(nn.Module):
             token_hidden = torch.ops.mk_ascendc.select_v2(mask, zero_hidden, token_hidden) #[X,H]
 
         token_hidden, _ = self.enorm(token_hidden)
+        if self.hidden_rotation is not None:
+            # Match SGLang NextN: apply checkpoint QuaRot before hnorm.
+            previous_hidden_states = ops.matmul(previous_hidden_states, self.hidden_rotation)
         previous_hidden_states, _ = self.hnorm(previous_hidden_states)
 
         xx = torch.ops.mk_ascendc.concat_D(token_hidden, previous_hidden_states)
@@ -170,7 +174,7 @@ class Glm52MTPModel(nn.Module):
         )
         if self.num_mtp_layers <= 0:
             raise ValueError("num_nextn_predict_layers must be greater than zero")
-
+        self.tp_rank = tp_rank
         self.layers = nn.ModuleList([
             Glm52MTPDecoderLayer(
                 model_args,
@@ -240,11 +244,14 @@ class Glm52MTPProposer(nn.Module):
     def _select_rows(tensor: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
         flattened = tensor.reshape(-1, *tensor.shape[2:]) if tensor.ndim >= 3 else tensor
         #不做+1的操作，仅仅index
+        # ``index`` / ``index_3d`` 返回 (y, yBefore)：BF16 的 kernel 只写 y（纯拷贝），
+        # INT32 时 y 是 +1 后的结果而 yBefore 才是原始 gather。按 dtype 选择正确输出，
+        # 否则 BF16 hidden 会读到未写入的 yBefore（全 0），使 recurrent 状态失效。
         if flattened.ndim >=3 :
-            _ , y =torch.ops.mk_ascendc.index_3d(flattened, indices) #[B*S, N ,D] ,indices: [X]
+            y, y_before = torch.ops.mk_ascendc.index_3d(flattened, indices) #[B*S, N ,D] ,indices: [X]
         else:
-            _ , y =torch.ops.mk_ascendc.index(flattened, indices) #[X,H] ,indices: [X]
-        return y
+            y, y_before = torch.ops.mk_ascendc.index(flattened, indices) #[X,H] ,indices: [X]
+        return y if flattened.is_floating_point() else y_before
 
     def _select_topk_rows(
         self,
@@ -428,6 +435,20 @@ class Glm52FusedMTPProposer(Glm52MTPProposer):
     # particular, IndexShare skips the raw-position consumer after decode #1.
     positions_are_metadata = True
 
+    def __init__(self, mtp_model, token_embedder):
+        super().__init__(mtp_model, token_embedder)
+        import os
+
+        # This changes DAG topology, not replay-time inputs. Freeze the flag
+        # per fused proposer; changing the environment requires a restart.
+        # The original decode proposer never reads or uses this switch.
+        enabled_values = ("1", "true", "yes", "y", "on")
+        self._fused_draft_step_opt = (
+            os.environ.get("MK_FUSED_DRAFT", "0").strip().lower() in enabled_values
+            and os.environ.get("MK_FUSED_DRAFT_STEP_OPT", "0").strip().lower()
+            in enabled_values
+        )
+
     @staticmethod
     def _select_extend_hidden(tensor, indices):
         if tensor.ndim != 2 or tensor.dtype != torch.bfloat16:
@@ -487,7 +508,8 @@ class Glm52FusedMTPProposer(Glm52MTPProposer):
                 mask_position_zero=False,
             )
             if step == 0:
-                sampled_hidden = self._select_extend_hidden(raw_hidden, token_indices_to_sample)
+                if not self._fused_draft_step_opt:
+                    sampled_hidden = self._select_extend_hidden(raw_hidden, token_indices_to_sample)
                 current_hidden = self._select_extend_hidden(recycle_hidden, token_indices_to_sample)
                 first_hidden = current_hidden
                 if capture is not None:
@@ -514,7 +536,19 @@ class Glm52FusedMTPProposer(Glm52MTPProposer):
                         # than once; retain before the first such consumer.
                         capture.retain_output(recurrent_topk)
 
-            logits = self.mtp_model.compute_logits(sampled_hidden, step)
+            if self._fused_draft_step_opt:
+                # Decoder already applied this exact layer's shared final
+                # norm to recycle_hidden. RMSNorm is row-local, so selecting
+                # its A-1 row is equivalent to normalizing the selected raw
+                # row. Keep the same ParallelLinear (and TP collectives).
+                if capture is not None and step + 1 == num_spec_steps:
+                    # The final hidden is a public output AND now an LM-head
+                    # input. Retain before that consumer can release storage.
+                    capture.retain_output(current_hidden)
+                logits = self.mtp_model.layers[0].shared_head.head(current_hidden)
+            else:
+                # Exact pre-STEP_OPT path: selected raw hidden -> norm -> head.
+                logits = self.mtp_model.compute_logits(sampled_hidden, step)
             if return_step_logits:
                 step_logits.append(logits)
                 if capture is not None:

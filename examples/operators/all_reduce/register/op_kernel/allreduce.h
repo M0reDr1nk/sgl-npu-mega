@@ -199,10 +199,12 @@ inline __aicore__ void all_reduce_shmem(GM_ADDR inData, GM_ADDR outData, GM_ADDR
 
 #include "kernel_operator.h"
 #include "shmem.h"
+#include "../../../common/mk_collective_sync_layout.h"
+#include "../../../common/mk_collective_peer_flag.h"
 
 using namespace AscendC;
 
-constexpr uint32_t ONE_SHOT_FLAG_STRIDE = ALL_REDUCE_SYNC_FLAG_STRIDE;
+constexpr uint32_t ONE_SHOT_FLAG_STRIDE = mk_collective::kFlagStride;
 constexpr uint32_t ONE_SHOT_A3_UB_SIZE = 90 * 1024;
 constexpr uint32_t ONE_SHOT_UB_ALIGN_BYTES = 32;
 
@@ -296,6 +298,51 @@ inline __aicore__ void GetOneShotChunkInfo(
     chunkElementOffset = chunkId * chunkElements;
 }
 
+// Ready/done waits use CMP_GE: Sessions multiplex ShmemPersistent from offset 0
+// (MTP vs target), so a slot can already be past this generation. EQ hangs.
+inline __aicore__ int readyCmp()
+{
+    return ACLSHMEM_CMP_GE;
+}
+
+inline __aicore__ void waitChunkDoneGe(
+    __gm__ int32_t *stageReadyFlags,
+    uint32_t chunkId,
+    uint32_t consumer,
+    uint32_t myRank,
+    uint32_t rankSize,
+    int32_t previousGeneration)
+{
+    __gm__ int32_t *doneLocal =
+        stageReadyFlags + mk_collective::doneSlot(chunkId, consumer, rankSize) * ONE_SHOT_FLAG_STRIDE;
+    mk_collective::waitPeerFlagGe(doneLocal, consumer, myRank, previousGeneration);
+}
+
+inline __aicore__ void waitChunkReadyGe(
+    __gm__ int32_t *stageReadyFlags,
+    uint32_t chunkId,
+    uint32_t sourceRank,
+    uint32_t myRank,
+    uint32_t rankSize,
+    int32_t generation)
+{
+    __gm__ int32_t *readyLocal =
+        stageReadyFlags + mk_collective::readySlot(chunkId, sourceRank, rankSize) * ONE_SHOT_FLAG_STRIDE;
+    mk_collective::waitPeerFlagGe(readyLocal, sourceRank, myRank, generation);
+}
+
+inline __aicore__ void publishChunkReady(
+    __gm__ int32_t *stageReadyFlags,
+    uint32_t chunkId,
+    uint32_t myRank,
+    uint32_t rankSize,
+    int32_t generation)
+{
+    __gm__ int32_t *myChunkReady =
+        stageReadyFlags + mk_collective::readySlot(chunkId, myRank, rankSize) * ONE_SHOT_FLAG_STRIDE;
+    mk_collective::publishLocalFlag(myChunkReady, generation, myRank);
+}
+
 template <typename T>
 inline __aicore__ void ReduceBlockPrologue(
     GM_ADDR stageShmem,
@@ -303,17 +350,16 @@ inline __aicore__ void ReduceBlockPrologue(
     int32_t generation,
     uint32_t blockElementOffset,
     uint32_t blockElements,
-    uint32_t rank)
+    uint32_t rank,
+    uint32_t rankSize,
+    uint32_t chunkId)
 {
     AscendC::DataCopyExtParams copyParams(1, blockElements * sizeof(T), 0, 0, 0);
     AscendC::DataCopyPadExtParams<T> padParams(false, 0, 0, 0);
 
-    // rank 0 是所有 PE 共同的累加起点。这里只保证 rank 0 的 DMA 已发射，
-    // 不等待搬运完成，让 Mainloop 可以继续发射其他 rank 的搬运任务。
-    __gm__ int32_t *rankZeroFlag = stageReadyFlags;
-    __gm__ int32_t *rankZeroReady =
-        reinterpret_cast<__gm__ int32_t *>(shmem_ptr(rankZeroFlag, rank));
-    shmem_signal_wait_until(rankZeroReady, ACLSHMEM_CMP_EQ, generation);
+    // rank 0 是所有 PE 共同的累加起点。等的是对端 chunk 自己发出的 ready，
+    // 不是本卡另一个 tile（peer-flag：读 source PE 上的字）。
+    waitChunkReadyGe(stageReadyFlags, chunkId, /*sourceRank=*/0, rank, rankSize, generation);
 
     AscendC::LocalTensor<T> sumBuffer;
     sumBuffer.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECIN);
@@ -337,7 +383,8 @@ inline __aicore__ void ReduceBlockMainloop(
     uint32_t blockElements,
     uint32_t ubSlotElements,
     uint32_t rank,
-    uint32_t rankSize)
+    uint32_t rankSize,
+    uint32_t chunkId)
 {
     AscendC::LocalTensor<T> sumBuffer;
     sumBuffer.address_.logicPos = static_cast<uint8_t>(AscendC::TPosition::VECIN);
@@ -363,10 +410,9 @@ inline __aicore__ void ReduceBlockMainloop(
                     }
 
                     __gm__ int32_t *sourceFlag =
-                        stageReadyFlags + sourceRank * ONE_SHOT_FLAG_STRIDE;
-                    __gm__ int32_t *sourceReady =
-                        reinterpret_cast<__gm__ int32_t *>(shmem_ptr(sourceFlag, rank));
-                    if (!aclshmem_int32_test(sourceReady, ACLSHMEM_CMP_EQ, generation)) {
+                        stageReadyFlags + mk_collective::readySlot(chunkId, sourceRank, rankSize) * ONE_SHOT_FLAG_STRIDE;
+                    if (!mk_collective::testPeerFlag(
+                            sourceFlag, sourceRank, rank, readyCmp(), generation)) {
                         continue;
                     }
 
@@ -425,6 +471,152 @@ inline __aicore__ void ReduceBlockEpilogue(
     AscendC::PipeBarrier<PIPE_MTE3>();
 }
 
+// Publish and consume are separate tile waves.  A static AIV queue can run
+// several chunks of this op back to back, and TP ranks do not share one queue
+// order.  Publish only writes this chunk and signals; it must not wait for
+// another chunk.  Consume waits for remote publish signals, never for a
+// sibling consume tile.  The tile graph barrier guarantees every local
+// publish tile has finished before any local consume tile starts.
+template <typename T>
+inline __aicore__ void allreduce_publish_stage(
+    GM_ADDR inData,
+    GM_ADDR stageShmem,
+    GM_ADDR syncShmem,
+    uint32_t totalElements,
+    uint32_t rowSize,
+    uint32_t rank,
+    uint32_t rankSize,
+    uint32_t chunkId)
+{
+    uint32_t totalRows = totalElements / rowSize;
+    uint32_t chunkElementOffset = 0;
+    uint32_t chunkElements = 0;
+    GetOneShotChunkInfo(
+        totalRows, rowSize, rankSize, chunkId, chunkElementOffset, chunkElements);
+
+    // 每个 chunk 一份 epoch，和其它 chunk 无关。读之前先把本核 cacheline 丢掉，
+    // 避免拿到上一轮写者留在别的核上的旧值。
+    __gm__ int32_t *stageReadyFlags = reinterpret_cast<__gm__ int32_t *>(syncShmem);
+    const uint32_t epochSlot = mk_collective::epochSlot(chunkId, rankSize);
+    __gm__ int32_t *localEpoch =
+        stageReadyFlags + epochSlot * ONE_SHOT_FLAG_STRIDE;
+    dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
+    int32_t generation = *localEpoch + 1;
+    const int32_t previousGeneration = generation - 1;
+    // Before reusing this chunk's stage, ensure every consumer finished the
+    // previous generation.  This wait belongs to the next invocation, not the
+    // end of the current one, so it cannot couple this chunk to a sibling that
+    // is still queued behind it in the peer's AIV FIFO.
+    if (previousGeneration > 0) {
+        for (uint32_t consumer = 0; consumer < rankSize; ++consumer) {
+            // GE: Sessions multiplex one shmem heap and can leave done already
+            // past previousGeneration; EQ would hang publish forever.
+            waitChunkDoneGe(
+                stageReadyFlags, chunkId, consumer, rank, rankSize, previousGeneration);
+        }
+    }
+
+    // 本 chunk 只写自己那一段，和本卡其它 chunk 的地址不重叠，所以不用等 tile 0。
+    // 拷完后在本 PE 落下 ready；consume 用 shmem_ptr 来读。
+    if (chunkElements > 0) {
+        AscendC::GlobalTensor<T> src;
+        AscendC::GlobalTensor<T> dst;
+        src.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(inData) + chunkElementOffset);
+        dst.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(stageShmem) + chunkElementOffset);
+        CopyOneShotGMToGM(dst, src, static_cast<int32_t>(chunkElements),
+            static_cast<int32_t>(chunkElements));
+        shmem_quiet();
+        AscendC::PipeBarrier<PIPE_ALL>();
+    }
+    publishChunkReady(stageReadyFlags, chunkId, rank, rankSize, generation);
+}
+
+template <typename T>
+inline __aicore__ void allreduce_consume_stage(
+    GM_ADDR outData,
+    GM_ADDR stageShmem,
+    GM_ADDR syncShmem,
+    uint32_t totalElements,
+    uint32_t rowSize,
+    uint32_t rank,
+    uint32_t rankSize,
+    uint32_t chunkId)
+{
+    uint32_t totalRows = totalElements / rowSize;
+    uint32_t chunkElementOffset = 0;
+    uint32_t chunkElements = 0;
+    GetOneShotChunkInfo(
+        totalRows, rowSize, rankSize, chunkId, chunkElementOffset, chunkElements);
+
+    __gm__ int32_t *stageReadyFlags = reinterpret_cast<__gm__ int32_t *>(syncShmem);
+    const uint32_t epochSlot = mk_collective::epochSlot(chunkId, rankSize);
+    __gm__ int32_t *localEpoch =
+        stageReadyFlags + epochSlot * ONE_SHOT_FLAG_STRIDE;
+    dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
+    // Publish did not advance epoch.  Both waves of this invocation share it.
+    int32_t generation = *localEpoch + 1;
+
+    uint32_t ubSize = GetOneShotUbSize();
+    uint32_t ubSlotBytes = ubSize / rankSize;
+    ubSlotBytes = ubSlotBytes / ONE_SHOT_UB_ALIGN_BYTES * ONE_SHOT_UB_ALIGN_BYTES;  // 32B 对齐
+    uint32_t ubSlotElements = ubSlotBytes / sizeof(T);  // 每个 rank 的 UB 槽位容量
+    uint32_t blockCount = chunkElements == 0 ? 0 : AscendC::DivCeil(chunkElements, ubSlotElements);
+
+    // An empty chunk still has to observe every peer's publish.  Skipping the
+    // reduce loop must not signal done ahead of a remote publish tile.
+    if (blockCount == 0) {
+        for (uint32_t sourceRank = 0; sourceRank < rankSize; ++sourceRank) {
+            waitChunkReadyGe(
+                stageReadyFlags, chunkId, sourceRank, rank, rankSize, generation);
+        }
+    }
+
+    for (uint32_t blockId = 0; blockId < blockCount; ++blockId) {
+        uint32_t blockOffsetInChunk = blockId * ubSlotElements;
+        uint32_t blockElements =
+            (blockOffsetInChunk + ubSlotElements < chunkElements)
+            ? ubSlotElements
+            : chunkElements - blockOffsetInChunk;
+        uint32_t blockElementOffset = chunkElementOffset + blockOffsetInChunk;
+
+        ReduceBlockPrologue<T>(
+            stageShmem,
+            stageReadyFlags,
+            generation,
+            blockElementOffset,
+            blockElements,
+            rank,
+            rankSize,
+            chunkId);
+
+        ReduceBlockMainloop<T>(
+            stageShmem,
+            stageReadyFlags,
+            generation,
+            blockElementOffset,
+            blockElements,
+            ubSlotElements,
+            rank,
+            rankSize,
+            chunkId);
+
+        ReduceBlockEpilogue<T>(
+            outData,
+            blockElementOffset,
+            blockElements);
+
+        AscendC::PipeBarrier<PIPE_ALL>();
+    }
+
+    // 消费完成后报告 done。不要在本轮等待 done：等待发生在下一次 invocation
+    // 写 stage 之前（publish 用 waitChunkDoneGe 读本 PE 的 done）。
+    __gm__ int32_t *myChunkDone =
+        stageReadyFlags + mk_collective::doneSlot(chunkId, rank, rankSize) * ONE_SHOT_FLAG_STRIDE;
+    mk_collective::publishLocalFlag(myChunkDone, generation, rank);
+    *localEpoch = generation;
+    dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
+}
+
 template <typename T>
 inline __aicore__ void allreduce_one(
     GM_ADDR inData,
@@ -443,39 +635,44 @@ inline __aicore__ void allreduce_one(
     GetOneShotChunkInfo(
         totalRows, rowSize, rankSize, chunkId, chunkElementOffset, chunkElements);
 
-    // generation 跨轮自增，持久化在 sync_shmem 后半段的 per-chunk localEpoch 计数器里。
-    // 每轮 generation = *localEpoch + 1；reduce 结束写回 *localEpoch = generation + dcci。
-    // 这样 ready flag 残留的旧 generation 不会与新值相等，无需每轮清零。
     __gm__ int32_t *stageReadyFlags = reinterpret_cast<__gm__ int32_t *>(syncShmem);
-    __gm__ int32_t *localEpochs = stageReadyFlags + rankSize * ONE_SHOT_FLAG_STRIDE;
-    __gm__ int32_t *localEpoch = localEpochs + chunkId * ONE_SHOT_FLAG_STRIDE;
-    int32_t generation = *localEpoch + 1;
+    __gm__ int32_t *localEpoch =
+        stageReadyFlags + mk_collective::epochSlot(chunkId, rankSize) * ONE_SHOT_FLAG_STRIDE;
+    dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
+    const int32_t generation = *localEpoch + 1;
+    const int32_t previousGeneration = generation - 1;
+    if (previousGeneration > 0) {
+        for (uint32_t consumer = 0; consumer < rankSize; ++consumer) {
+            waitChunkDoneGe(
+                stageReadyFlags, chunkId, consumer, rank, rankSize, previousGeneration);
+        }
+    }
 
     uint32_t ubSize = GetOneShotUbSize();
     uint32_t ubSlotBytes = ubSize / rankSize;
-    ubSlotBytes = ubSlotBytes / ONE_SHOT_UB_ALIGN_BYTES * ONE_SHOT_UB_ALIGN_BYTES;  // 32B 对齐
-    uint32_t ubSlotElements = ubSlotBytes / sizeof(T);  // 每个 rank 的 UB 槽位容量
-    uint32_t blockCount = AscendC::DivCeil(chunkElements, ubSlotElements);  // 需要处理的 block 轮数
+    ubSlotBytes = ubSlotBytes / ONE_SHOT_UB_ALIGN_BYTES * ONE_SHOT_UB_ALIGN_BYTES;
+    uint32_t ubSlotElements = ubSlotBytes / sizeof(T);
+    uint32_t blockCount = chunkElements == 0 ? 0 : AscendC::DivCeil(chunkElements, ubSlotElements);
 
-    // 阶段 0：ChunkId 0 负责把本 rank 的完整输入复制到对称 stage 一次，无需考虑轮次。
-    // 后续各个 block 从同一个 stage 中读取不同的数据片段。
-    __gm__ int32_t *localStageReady =
-        stageReadyFlags + rank * ONE_SHOT_FLAG_STRIDE;  // 本 rank 的 stage 数据就绪 flag
-    if (chunkId == 0) {
+    // Each tile publishes its own slice before waiting, so no tile waits for a
+    // sibling that might still be queued behind it on the same AIV.
+    if (chunkElements > 0) {
         AscendC::GlobalTensor<T> src;
         AscendC::GlobalTensor<T> dst;
-        src.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(inData));
-        dst.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(stageShmem));
-        CopyOneShotGMToGM(dst, src, totalElements, totalElements);
+        src.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(inData) + chunkElementOffset);
+        dst.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(stageShmem) + chunkElementOffset);
+        CopyOneShotGMToGM(dst, src, static_cast<int32_t>(chunkElements),
+            static_cast<int32_t>(chunkElements));
         shmem_quiet();
         AscendC::PipeBarrier<PIPE_ALL>();
-        shmemx_signal_op(localStageReady, generation, ACLSHMEM_SIGNAL_SET, rank);
     }
-    if (chunkId != 0) {
-        shmem_signal_wait_until(localStageReady, ACLSHMEM_CMP_EQ, generation);
-    }
-    if (chunkId != rank) {
-        shmemx_signal_op(localStageReady, generation, ACLSHMEM_SIGNAL_SET, chunkId);
+    publishChunkReady(stageReadyFlags, chunkId, rank, rankSize, generation);
+
+    if (blockCount == 0) {
+        for (uint32_t sourceRank = 0; sourceRank < rankSize; ++sourceRank) {
+            waitChunkReadyGe(
+                stageReadyFlags, chunkId, sourceRank, rank, rankSize, generation);
+        }
     }
 
     for (uint32_t blockId = 0; blockId < blockCount; ++blockId) {
@@ -486,37 +683,19 @@ inline __aicore__ void allreduce_one(
             : chunkElements - blockOffsetInChunk;
         uint32_t blockElementOffset = chunkElementOffset + blockOffsetInChunk;
 
-        // state - 1  待远端数据就绪后，每个AIV拉远端数据到本地UB slot
         ReduceBlockPrologue<T>(
-            stageShmem,
-            stageReadyFlags,
-            generation,
-            blockElementOffset,
-            blockElements,
-            rank);
-
-        // state - 2
+            stageShmem, stageReadyFlags, generation, blockElementOffset, blockElements,
+            rank, rankSize, chunkId);
         ReduceBlockMainloop<T>(
-            stageShmem,
-            stageReadyFlags,
-            generation,
-            blockElementOffset,
-            blockElements,
-            ubSlotElements,
-            rank,
-            rankSize);
-
-        // state - 3
-        ReduceBlockEpilogue<T>(
-            outData,
-            blockElementOffset,
-            blockElements);
-
+            stageShmem, stageReadyFlags, generation, blockElementOffset, blockElements,
+            ubSlotElements, rank, rankSize, chunkId);
+        ReduceBlockEpilogue<T>(outData, blockElementOffset, blockElements);
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    // 持久化本轮 generation，供下一轮 +1。dcci 刷 shmem cacheline，保证本卡下次
-    // 读到最新值（localEpoch 仅供本卡本 chunk 读写，无跨卡竞争）。
+    __gm__ int32_t *myChunkDone =
+        stageReadyFlags + mk_collective::doneSlot(chunkId, rank, rankSize) * ONE_SHOT_FLAG_STRIDE;
+    mk_collective::publishLocalFlag(myChunkDone, generation, rank);
     *localEpoch = generation;
     dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
 }

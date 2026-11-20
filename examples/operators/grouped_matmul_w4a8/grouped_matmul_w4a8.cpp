@@ -567,7 +567,7 @@ static int runGroupedMatmulTest(
     aclError launchErr = aclrtLaunchMega(
         plan.opHandles.data(), plan.opHandles.size(), 24, 2, stream,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
-        plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0, true);
+        plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true);
 
     if (launchErr != ACL_SUCCESS) {
         std::cerr << "aclrtLaunchMega failed: " << launchErr << std::endl;

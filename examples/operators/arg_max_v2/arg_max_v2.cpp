@@ -166,7 +166,7 @@ int main() {
     aclError launchRet = aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                     numBlocks, 1, stm,
                     callbackPath.c_str(),
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
 
     std::cout << "aclrtLaunchMega" << std::endl;
     if (launchRet != ACL_ERROR_NONE) {

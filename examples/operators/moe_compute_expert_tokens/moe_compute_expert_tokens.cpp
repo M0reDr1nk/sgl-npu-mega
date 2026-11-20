@@ -83,7 +83,7 @@ static int runMoeComputeExpertTokensTest(
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                     24, 1, stream,
                     compileOpts.mega_kernel_home + "/libprint_callback.so",
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0, true);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true);
 
     aclrtSynchronizeStream(stream);
 

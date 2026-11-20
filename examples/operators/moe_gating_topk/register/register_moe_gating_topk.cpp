@@ -3,18 +3,20 @@
 #include "op_host/moe_gating_top_k_tiling_arch35.h"
 #include "blade.h"
 
+#include <stdexcept>
+
 namespace mk::operators {
 
 mk::SchemaBuilder defineMoeGatingTopKSchema() {
     using namespace mk;
-    const int topk = 8;
     auto op = schemaBuilder("moe_gating_topk")
         .inputs("x", "bias", "workspace")
         .outputs("y", "expertIdx", "out");
-    op.output("y").shape({dim("x", 0), cst(topk)}).dtype(DType::F32).poolHint(MemoryPool::Recyclable);
-    op.output("expertIdx").shape({dim("x", 0), cst(topk)}).dtype(DType::I32).poolHint(MemoryPool::Recyclable);
+    op.output("y").shape({dim("x", 0), attr("k")}).dtype(DType::F32).poolHint(MemoryPool::Recyclable);
+    op.output("expertIdx").shape({dim("x", 0), attr("k")}).dtype(DType::I32).poolHint(MemoryPool::Recyclable);
     op.output("out").like(op.input("x")).shape({dim("x", 0), dim("x", 1)}).poolHint(MemoryPool::Recyclable);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 
@@ -22,7 +24,19 @@ std::vector<mk::TileSize> MoeGatingTopKTilingFunc(
     const OpTilingContext &ctx,
     MoeGatingTopKOpArgs &tilingData) {
 
+    if (ctx.inputs.size() != 3) {
+        throw std::runtime_error("moe_gating_topk expects three inputs");
+    }
     const auto &inputShape = ctx.inputs[0].shape;
+    if (inputShape.size() != 2 ||
+        ctx.inputs[1].shape.size() != 1 ||
+        ctx.inputs[2].shape != inputShape ||
+        ctx.inputs[0].dtype != DType::F32 ||
+        ctx.inputs[1].dtype != DType::F32 ||
+        ctx.inputs[2].dtype != DType::F32) {
+        throw std::runtime_error(
+            "moe_gating_topk expects x[M,E], bias[E], workspace[M,E] F32");
+    }
     int64_t row = static_cast<int64_t>(inputShape[0]);
     int64_t col = static_cast<int64_t>(inputShape[1]);
 
@@ -36,6 +50,20 @@ std::vector<mk::TileSize> MoeGatingTopKTilingFunc(
     int64_t normType = ctx.attrs.get<int64_t>("normType", 1);
     int64_t outFlag = ctx.attrs.get<int64_t>("outFlag", 0);
     int64_t hashFlag = ctx.attrs.get<int64_t>("hashFlag", 0);
+
+    if (row <= 0 || col <= 0 || col > MAX_EXPERT_COUNT ||
+        k <= 0 || k > col || coreNum <= 0 ||
+        ctx.inputs[1].shape[0] != col || groupCount <= 0 ||
+        col % groupCount != 0 || kGroup <= 0 || kGroup > groupCount ||
+        (groupSelectMode != GROUP_SELECT_MODE_MAX &&
+            groupSelectMode != GROUP_SELECT_MODE_SUM) ||
+        (renorm != RENORM_NO && renorm != RENORM_L1) ||
+        normType < NORM_TYPE_SOFTMAX || normType > NORM_TYPE_SOFTPLUS ||
+        (outFlag != OUT_FLAG_FALSE && outFlag != OUT_FLAG_TRUE) ||
+        (hashFlag != 0 && hashFlag != 1) ||
+        (hashFlag == 1 && k > MAX_K_FOR_HASH)) {
+        throw std::runtime_error("invalid shape or attributes for moe_gating_topk");
+    }
 
     tilingData = DoOpTiling(row, col, k, addBias, kGroup, groupCount, groupSelectMode, renorm, normType, outFlag, hashFlag, coreNum);
 

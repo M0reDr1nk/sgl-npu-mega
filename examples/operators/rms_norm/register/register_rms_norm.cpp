@@ -12,6 +12,7 @@ mk::SchemaBuilder defineRmsNormSchema() {
         .tileDims("m", "n")
         .reads("x", {axismap::dim("m"), axismap::all()})
         .reads("gamma", {axismap::all()});
+    op.inlineSync();
     return op;
 }
 

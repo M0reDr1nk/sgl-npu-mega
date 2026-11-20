@@ -28,6 +28,7 @@ mk::SchemaBuilder defineScatterUpdateScalarSchema() {
         .reads("data", { axismap::all(), axismap::all() })
         .reads("updates", { axismap::all(), axismap::all() });
 
+    op.inlineSync();
     return op;
 }
 

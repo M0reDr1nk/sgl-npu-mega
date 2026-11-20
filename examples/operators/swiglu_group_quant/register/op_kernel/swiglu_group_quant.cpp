@@ -8,12 +8,18 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "operator_args.h"
 #include "swiglu_mx_quant_perf.h"
 
 using namespace AscendC;
 
-extern "C" __attribute__((noinline)) __aicore__ void swiglu_group_quant_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tileIdx, uint16_t tileNum)
-{
+extern "C" __attribute__((noinline)) __aicore__ void swiglu_group_quant_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileIdx = sysArgs->blockIdx;
+    const uint16_t tileNum = sysArgs->blockDim;
+
     // ios: input/output tensor pointers
     // Input order: x, groupList, expert_depend
     // Output order: y, yScale, yOrigin, expert
@@ -52,6 +58,7 @@ extern "C" __attribute__((noinline)) __aicore__ void swiglu_group_quant_impl(__g
     tiling.gFactor = params->gFactor;
     tiling.tailGFactor = params->tailGFactor;
     tiling.coreNum = params->coreNum;
+    tiling.expertTileCount = params->expertTileCount;
 
     TPipe tPipe;
     
@@ -59,9 +66,11 @@ extern "C" __attribute__((noinline)) __aicore__ void swiglu_group_quant_impl(__g
     // GLM-5.2 accuracy alignment. Instantiate the path that writes it.
     SwigluGroupQuant::SwigluMxQuantPerf<bfloat16_t, FP8E4M3, FP8E8M0, true> op;
     op.Init(x, nullptr, groupList, y, yScale, yOrigin, &tiling, &tPipe, tileIdx, tileNum);
+    mk::OperatorWait(sysArgs);
     op.Process(tileIdx, tileNum);
 }
 
 extern "C" __global__ __aicore__ void swiglu_group_quant(){
-    swiglu_group_quant_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    swiglu_group_quant_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

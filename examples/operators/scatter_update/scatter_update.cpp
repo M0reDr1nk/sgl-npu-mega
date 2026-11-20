@@ -181,7 +181,7 @@ int main() {
     int mega_ret = aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                     NUM_CORES, 1, stm,
                     compileOpts.mega_kernel_home + "/libprint_callback.so",
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     aclrtSynchronizeStream(stm);
     
     std::cout << "aclrtLaunchMega returned " << mega_ret << std::endl;

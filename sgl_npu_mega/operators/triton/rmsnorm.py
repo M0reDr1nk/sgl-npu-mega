@@ -18,12 +18,12 @@ def _rmsnorm_schema():
     sb = SchemaBuilder("rmsnorm")
     sb.inputs(["x", "gamma"])
     sb.outputs(["y"]).output("y").shapeLike(sb.input("x")).poolHint(MemoryPool.Recyclable)
-    sb.outputTile("y").tileDims(["m"]).reads("x", [dim("m"), all()]).reads("gamma", [all()])
+    sb.outputTile("y").tileDims(["m", "n"]).reads("x", [dim("m"), all()]).reads("gamma", [all()])
     return sb
 
 
 def _rmsnorm_tiling(constexprs: Dict, inputs: List[Tensor], outputs: List[Tensor]):
-    return [{"outputName": "y", "sizes": [1]}]
+    return [{"outputName": "y", "sizes": [1, inputs[0].shape[-1]]}]
 
 
 # ── Shared block kernel ──────────────────────────────────────────────────────────
@@ -40,27 +40,27 @@ def tile_rmsnorm(
     N: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
-    if tile_id >= M:
-        return
-    row = tile_id
-    offs_n = tl.arange(0, BLOCK_N)
-    square_sum = tl.zeros((1,), dtype=tl.float32)
+    # Avoid an early return: the shared JIT helper must remain inlineable.
+    if tile_id < M:
+        row = tile_id
+        offs_n = tl.arange(0, BLOCK_N)
+        square_sum = tl.zeros((1,), dtype=tl.float32)
 
-    for n_start in range(0, N, BLOCK_N):
-        cols = n_start + offs_n
-        mask = cols < N
-        x = tl.load(X_ptr + row * N + cols, mask=mask, other=0.0)
-        square_sum += tl.sum(x * x)
+        for n_start in range(0, N, BLOCK_N):
+            cols = n_start + offs_n
+            mask = cols < N
+            x = tl.load(X_ptr + row * N + cols, mask=mask, other=0.0).to(tl.float32)
+            square_sum += tl.sum(x * x)
 
-    rms = tl.rsqrt(square_sum / N + EPS)
+        rms = tl.rsqrt(square_sum / N + EPS)
 
-    for n_start in range(0, N, BLOCK_N):
-        cols = n_start + offs_n
-        mask = cols < N
-        x = tl.load(X_ptr + row * N + cols, mask=mask, other=0.0)
-        w = tl.load(W_ptr + cols, mask=mask, other=0.0)
-        y = w * (x * rms)
-        tl.store(Y_ptr + row * N + cols, y, mask=mask)
+        for n_start in range(0, N, BLOCK_N):
+            cols = n_start + offs_n
+            mask = cols < N
+            x = tl.load(X_ptr + row * N + cols, mask=mask, other=0.0)
+            w = tl.load(W_ptr + cols, mask=mask, other=0.0)
+            y = w * (x * rms)
+            tl.store(Y_ptr + row * N + cols, y, mask=mask)
 
 
 # ── Triton mega kernel ─────────────────────────────────────────────────────────
@@ -75,13 +75,11 @@ def mega_rmsnorm(
     N: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
-    if tile_id >= tile_count:
-        return
-
-    X_ptr = restore_ptr_from_b64(io_tensors + 0, tl.bfloat16)
-    W_ptr = restore_ptr_from_b64(io_tensors + 1, tl.bfloat16)
-    Y_ptr = restore_ptr_from_b64(io_tensors + 2, tl.bfloat16)
-    tile_rmsnorm(tile_id, tile_count, X_ptr, W_ptr, Y_ptr, M, EPS, N, BLOCK_N)
+    if tile_id < tile_count:
+        X_ptr = restore_ptr_from_b64(io_tensors + 0, tl.bfloat16)
+        W_ptr = restore_ptr_from_b64(io_tensors + 1, tl.bfloat16)
+        Y_ptr = restore_ptr_from_b64(io_tensors + 2, tl.bfloat16)
+        tile_rmsnorm(tile_id, tile_count, X_ptr, W_ptr, Y_ptr, M, EPS, N, BLOCK_N)
 
 
 # ── Triton kernel (autotune + jit) ─────────────────────────────────────────────

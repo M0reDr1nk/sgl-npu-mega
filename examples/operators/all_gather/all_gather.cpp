@@ -4,13 +4,18 @@
 #include "register_all_gather.h"
 
 #include <iostream>
+#include <string>
 #include <vector>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "bfloat16.h"
 
 // ── 简易 shmem init（不依赖 Qwen3 通信模块） ──
+#ifndef ENABLE_PLATFORM_A3
+#include "host/data_plane/shmem_host_cc.h"
+#endif
 #include "host/shmem_host_def.h"
 #include "host/init/shmem_host_init.h"
 #include "host/mem/shmem_host_heap.h"
@@ -18,8 +23,21 @@
 using bfloat16 = op::bfloat16;
 
 static constexpr size_t BLOCK_MB_SIZE = 100 * 1024 * 1024;
+#ifdef ENABLE_PLATFORM_A3
 static constexpr size_t ALLGATHER_MB_SIZE = 1024 * 1024;
+#endif
 static void *g_shmemPtr = nullptr;
+
+// Launch width must match the resident AIC count: the AICPU handshake waits for
+// exactly blockDim*(1+vdc) workers, so an oversized width never completes.
+static uint32_t QueryAicCoreNum(int deviceId) {
+    int64_t coreNum = 0;
+    if (aclrtGetDeviceInfo(static_cast<uint32_t>(deviceId),
+            ACL_DEV_ATTR_AICORE_CORE_NUM, &coreNum) != ACL_SUCCESS || coreNum <= 0) {
+        return 24;
+    }
+    return static_cast<uint32_t>(coreNum);
+}
 
 static bool simple_shmem_init(uint32_t rank, uint32_t nRanks, const std::string &ipport) {
     shmem_init_attr_t attrs;
@@ -40,6 +58,20 @@ static bool simple_shmem_init(uint32_t rank, uint32_t nRanks, const std::string 
     }
     size_t localMemBlocks = attrs.local_mem_size / BLOCK_MB_SIZE;
     g_shmemPtr = aclshmem_malloc(localMemBlocks * BLOCK_MB_SIZE);
+#ifndef ENABLE_PLATFORM_A3
+    if (g_shmemPtr == nullptr) {
+        return false;
+    }
+    // Collective heap init: all ranks must finish zeroing their local symmetric
+    // flag/stage region before any rank launches a graph that signals peers.
+    const auto zeroRet = aclrtMemset(g_shmemPtr, localMemBlocks * BLOCK_MB_SIZE, 0,
+                localMemBlocks * BLOCK_MB_SIZE);
+    if (zeroRet != ACL_ERROR_NONE) {
+        std::cerr << "  [rank" << rank << "] shmem zero failed: " << zeroRet << std::endl;
+        return false;
+    }
+    aclshmem_barrier_all();
+#endif
     std::cout << "  [rank" << rank << "] shmem init OK, ptr=" << g_shmemPtr << std::endl;
     return true;
 }
@@ -90,6 +122,9 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+#ifndef ENABLE_PLATFORM_A3
+    setenv("MK_ALL_GATHER_ONEHOT", "0", 1);
+#endif
     using namespace mk;
     aclrtStream stm = nullptr;
     aclrtCreateStream(&stm);
@@ -111,10 +146,32 @@ int main(int argc, char* argv[]) {
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
 
+#ifdef ENABLE_PLATFORM_A3
     auto result = ops::all_gather(attrs, x, allgather_ranks);
+#else
+    // Explicit publish/consume: coarse edge between the two ops keeps every
+    // local publish tile ahead of every consume tile on static/dynamic queues.
+    const auto published = ops::all_gather_publish(attrs, x, allgather_ranks);
+    auto result = ops::all_gather_consume(
+        attrs, published[0], published[1], allgather_ranks);
+#endif
     int y_id = result.id();
 
     OpGraph graph = gb.buildOpGraph();
+#ifndef ENABLE_PLATFORM_A3
+    if (graph.ops.size() != 2) {
+        std::cerr << "  [rank" << rank << "] expected 2 graph ops, got "
+                  << graph.ops.size() << std::endl;
+        return 1;
+    }
+    if (graph.ops[0].type != "all_gather_publish" ||
+        graph.ops[1].type != "all_gather_consume") {
+        std::cerr << "  [rank" << rank << "] unexpected op types: "
+                  << graph.ops[0].type << ", " << graph.ops[1].type << std::endl;
+        return 1;
+    }
+#endif
+
     LaunchPlanner compiler;
     mk::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
@@ -126,6 +183,21 @@ int main(int argc, char* argv[]) {
         std::cout << "  [rank" << rank << "]   handle[" << i << "] kernel=" << h.kernelName
                   << " tilingDataSize=" << h.tilingDataSize << std::endl;
     }
+#ifndef ENABLE_PLATFORM_A3
+    if (plan.opHandles.size() != 2) {
+        std::cerr << "  [rank" << rank << "] expected 2 opHandles, got "
+                  << plan.opHandles.size() << std::endl;
+        return 1;
+    }
+    const std::string publishName(plan.opHandles[0].kernelName);
+    const std::string consumeName(plan.opHandles[1].kernelName);
+    if (publishName.find("publish") == std::string::npos ||
+        consumeName.find("consume") == std::string::npos) {
+        std::cerr << "  [rank" << rank << "] expected publish/consume kernels, got "
+                  << publishName << " / " << consumeName << std::endl;
+        return 1;
+    }
+#endif
 
     // ── 准备数据 ──
     // rank0: all 1.0, rank1: all 3.0
@@ -143,16 +215,17 @@ int main(int argc, char* argv[]) {
         bufferManager.setShmemMemory(g_shmemPtr, static_cast<int>(localMemBlocks * BLOCK_MB_SIZE));
     }
     bufferManager.allocate();
-    // 为 y (External) 分配 GM 缓冲并绑定
+    // y is External (caller-owned network output); bind a GM buffer.
     size_t outDataBytes = elem_count * sizeof(uint16_t) * rankSize;
     void *yDevPtr = nullptr;
     aclrtMalloc(&yDevPtr, outDataBytes, ACL_MEM_MALLOC_HUGE_FIRST);
     bufferManager.updateTensorAddress(y_id, yDevPtr);
-    // shmem_buf (ShmemRecyclable) 由框架在 shmem 上自动分配
+    // stage/sync stay on the symmetric heap from the schema pools.
     bufferManager.bindOpHandles();
 
-    // ── H2D (x) + 清零 flag 区域 ──
+    // ── H2D (x) ──
     bufferManager.copyToTensor("x", hostX.data());
+#ifdef ENABLE_PLATFORM_A3
     // 清零 flag 区域 (99MB~100MB)
     {
         const size_t flagOffset = 99 * ALLGATHER_MB_SIZE;
@@ -161,17 +234,42 @@ int main(int argc, char* argv[]) {
             static_cast<uint8_t *>(g_shmemPtr) + flagOffset, flagSize, 0, flagSize, stm));
     }
     aclrtSynchronizeStream(stm);
+#else
+    // flag/stage 区已在 simple_shmem_init 统一清零并跨 rank barrier；
+    // BufferManager::allocate 不再按 Session 重复清共享 shmem。
+#endif
 
     // ── launch ──
     const char* megaHome = std::getenv("MEGA_KERNEL_HOME");
     std::string cbPath = megaHome ? (std::string(megaHome) + "/libdefault_callback.so") : "./callbacks/libdefault_callback.so";
+    const uint32_t blockDim = QueryAicCoreNum(deviceId);
+    std::cout << "  [rank" << rank << "] launch blockDim=" << blockDim << std::endl;
+#ifdef ENABLE_PLATFORM_A3
     int mega_ret = aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
-                    24, 1, stm, cbPath.c_str(),
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    blockDim, 1, stm, cbPath.c_str(),
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     std::cout << "  [rank" << rank << "] aclrtLaunchMega returned " << mega_ret << std::endl;
     if (mega_ret != 0) return 1;
 
     aclrtSynchronizeStream(stm);
+#else
+    uint32_t stressIters = 1;
+    if (const char *env = std::getenv("ALLGATHER_STRESS_ITERS")) {
+        stressIters = static_cast<uint32_t>(std::stoul(env));
+    }
+    // Deliberately no host barrier or sync-flag clear between iterations.  The
+    // ready/done/epoch protocol must keep the shared stage reusable by itself.
+    // publish→consume ordering comes from the op edge.
+    for (uint32_t iter = 0; iter < stressIters; ++iter) {
+        int mega_ret = aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
+                        blockDim, 1, stm, cbPath.c_str(),
+                        plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
+        std::cout << "  [rank" << rank << "] aclrtLaunchMega returned " << mega_ret
+                  << " iter=" << iter << std::endl;
+        if (mega_ret != 0) return 1;
+        aclrtSynchronizeStream(stm);
+    }
+#endif
 
     // ── 读取结果 ──
     size_t outElemCount = elem_count * rankSize;
@@ -185,7 +283,7 @@ int main(int argc, char* argv[]) {
 
     // ── 验证: all gather → [m, n*rankSize] token-major (concat along dim 1) ──
     // rank0: all 1.0, rank1: all 3.0
-    // output[t][r*n + j] = rank r's value (matches kernel all_gather_shmem)
+    // output[t][r*n + j] = rank r's value (matches all_gather_consume_stage)
     std::vector<bfloat16> expected(outElemCount);
     for (int64_t t = 0; t < m; ++t) {
         for (int r = 0; r < rankSize; r++) {

@@ -25,12 +25,16 @@ class MXFP8Linear(nn.Module):
         in_features: Input dimension.
         out_features: Output dimension.
         block_size: MX block size for quantization (default 32).
+        total_tiles: Total tile count hint passed to the C++ TilingFunc via
+            ``attrs["tile_count"]``.  ``-1`` (default) lets C++ compute the
+            tile count internally; ``>= 1`` overrides it.
     """
-    def __init__(self, in_features: int, out_features: int, block_size: int = 32, is_gate_up = False):
+    def __init__(self, in_features: int, out_features: int, block_size: int = 32, is_gate_up = False, total_tiles: int = -1):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.is_gate_up = is_gate_up
+        self.total_tiles = total_tiles
 
         actual_out = out_features * 2 if is_gate_up else out_features
         self.weight = nn.Parameter(
@@ -61,18 +65,19 @@ class MXFP8Linear(nn.Module):
         """
         orig_shape = x.shape
         out = torch.ops.mk_ascendc.matmul_mxfp8_colmajor(
-            x, self.weight, x_scale, self.weight_scale
+            x, self.weight, x_scale, self.weight_scale, self.total_tiles
         )
         #print(f"MXFP8Linear{out.shape=}", flush=True)
         return out.reshape(*orig_shape[:-1], -1)
 
 
 class W4A8Linear(nn.Module):
-    def __init__(self, in_features: int, out_features: int, blk_in: int = 16, blk_out: int = 16, is_gate_up = False):
+    def __init__(self, in_features: int, out_features: int, blk_in: int = 16, blk_out: int = 16, is_gate_up = False, total_tiles: int = -1):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.is_gate_up = is_gate_up
+        self.total_tiles = total_tiles
 
         # Weights stored as FP4 packed uint8 (1 byte = 2 FP4 elements).
         # `in_features` is the K dimension in BYTES (i.e. after dynamic_mx_quant
@@ -112,7 +117,7 @@ class W4A8Linear(nn.Module):
         # K-block dimension (physical FP4x2 storage has K_blocks/2) through an
         # input-shape override before invoking matmulA5_w4a8.
         out = torch.ops.mk_ascendc.batchmatmul(
-            x, self.weight, x_scale, self.weight_scale
+            x, self.weight, x_scale, self.weight_scale, self.total_tiles
         )
         #print(f"MXFP8Linear{out.shape=}", flush=True)
         return out.reshape(*orig_shape[:-1], -1)
@@ -185,7 +190,9 @@ class W4A8GroupedLinear(nn.Module):
         self.is_gate_up = is_gate_up
         self.num_experts = num_experts
 
-    def forward(self, x: Tensor, expert_idx: Tensor, x_scale: Tensor, ready_expert:Tensor,weight:Tensor,weight_scale:Tensor) -> Tuple[Tensor,Tensor]:
+    def forward(self, x: Tensor, expert_idx: Tensor, x_scale: Tensor, ready_expert: Tensor,
+                weight: Tensor, weight_scale: Tensor,
+                active_experts: Tensor | None = None) -> Tuple[Tensor, Tensor]:
         """Forward with grouped_matmul, dequantizing weights on the fly.
         TODO: Replace with ``grouped_matmul_mxfp8`` once available.
         """
@@ -203,4 +210,42 @@ class W4A8GroupedLinear(nn.Module):
                 f"activation_shape={tuple(x.shape)}"
             )
         
-        return torch.ops.mk_ascendc.grouped_matmul_w4a8(x, weight, expert_idx, x_scale, weight_scale, ready_expert, self.num_experts, self.num_experts, gate_up = self.is_gate_up)
+        if active_experts is None:
+            active_experts = ready_expert
+        return torch.ops.mk_ascendc.grouped_matmul_w4a8(
+            x, weight, expert_idx, x_scale, weight_scale,
+            active_experts, ready_expert,
+            self.num_experts, self.num_experts, gate_up=self.is_gate_up)
+
+    def forward_swiglu_quant(
+        self,
+        x: Tensor,
+        expert_idx: Tensor,
+        x_scale: Tensor,
+        ready_expert: Tensor,
+        weight: Tensor,
+        weight_scale: Tensor,
+        active_experts: Tensor,
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """Run routed gate-up GMM and SwiGLU MX quantization in one tile node."""
+        if not self.is_gate_up:
+            raise RuntimeError("forward_swiglu_quant requires a gate-up projection")
+        scale_blocks = (x.shape[1] + self.block_in - 1) // self.block_in
+        expected_scale_shape = (x.shape[0], (scale_blocks + 1) // 2, 2)
+        if tuple(x_scale.shape) != expected_scale_shape:
+            raise RuntimeError(
+                "W4A8GroupedLinear activation scale shape mismatch: "
+                f"actual={tuple(x_scale.shape)}, expected={expected_scale_shape}, "
+                f"activation_shape={tuple(x.shape)}"
+            )
+        return torch.ops.mk_ascendc.grouped_matmul_w4a8_swiglu_quant(
+            x,
+            weight,
+            expert_idx,
+            x_scale,
+            weight_scale,
+            active_experts,
+            ready_expert,
+            self.num_experts,
+            self.num_experts,
+        )

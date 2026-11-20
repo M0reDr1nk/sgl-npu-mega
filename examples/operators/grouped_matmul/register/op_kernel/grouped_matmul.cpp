@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -29,8 +30,13 @@ using BlockScheduler = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 1>;
     L1M, L1N, L1K, L0K, \
     UNIT_FLAG) \
 extern "C" __attribute__((noinline)) __aicore__ \
-void tiled_grouped_matmul_##NAME##_impl(__gm__ uint8_t* ios, \
-    __gm__ uint8_t* args, uint16_t tId /* problemId */, uint16_t tCnt /* problemCnt */) { \
+void tiled_grouped_matmul_##NAME##_impl_v2(__gm__ const uint64_t *packedArgs, \
+    const mk::NativeSystemArgs *sysArgs) { \
+    auto *ios = (__gm__ uint8_t *)packedArgs; \
+    auto *args = mk::OperatorTiling(sysArgs); \
+    const uint16_t tId = sysArgs->blockIdx; \
+    const uint16_t tCnt = sysArgs->blockDim; \
+ \
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios; \
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]); \
     __gm__ uint8_t *B = (__gm__ uint8_t*)(ios_ptr[1]); \
@@ -58,7 +64,10 @@ void tiled_grouped_matmul_##NAME##_impl(__gm__ uint8_t* ios, \
 } \
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME() { \
-    tiled_grouped_matmul_##NAME##_impl(nullptr, nullptr, 0, 0); \
+    { \
+        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        tiled_grouped_matmul_##NAME##_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
+    } \
 }
 // BS16 1k/0.3k 6k/1.5k
 // 修改前16.42 19.46
@@ -81,8 +90,13 @@ DEFINE_TILED_GROUPEDMATMUL(down, 64, 256, 256, 32, false)
 
 #define DEFINE_TILED_GROUPEDMATMUL_MK(NAME) \
 extern "C" __attribute__((noinline)) __aicore__ \
-void tiled_grouped_matmul_##NAME##_mk_impl(__gm__ uint8_t* ios, \
-    __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt) { \
+void tiled_grouped_matmul_##NAME##_mk_impl_v2(__gm__ const uint64_t *packedArgs, \
+    const mk::NativeSystemArgs *sysArgs) { \
+    auto *ios = (__gm__ uint8_t *)packedArgs; \
+    auto *args = mk::OperatorTiling(sysArgs); \
+    const uint16_t tId = sysArgs->blockIdx; \
+    const uint16_t tCnt = sysArgs->blockDim; \
+ \
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args; \
     unsigned int N = (unsigned int)(args_ptr[1]); \
     unsigned int TN = (unsigned int)(args_ptr[3]); \
@@ -95,12 +109,18 @@ void tiled_grouped_matmul_##NAME##_mk_impl(__gm__ uint8_t* ios, \
     unsigned int end = start + perCore; \
     if (end > totalTiles) end = totalTiles; \
     for (unsigned int tid = start; tid < end; tid++) { \
-        tiled_grouped_matmul_##NAME##_impl(ios, args, (uint16_t)tid, (uint16_t)totalTiles); \
+        { \
+            const mk::OperatorCall invocation(args, (uint16_t)tid, (uint16_t)totalTiles); \
+            tiled_grouped_matmul_##NAME##_impl_v2((__gm__ const uint64_t *)ios, &invocation.system); \
+        } \
     } \
 } \
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME##_mk() { \
-    tiled_grouped_matmul_##NAME##_mk_impl(nullptr, nullptr, 0, 0); \
+    { \
+        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        tiled_grouped_matmul_##NAME##_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
+    } \
 }
 
 DEFINE_TILED_GROUPEDMATMUL_MK(up_gate)
@@ -117,8 +137,13 @@ DEFINE_TILED_GROUPEDMATMUL_MK(down)
     L1M, L1N, L1K, \
     UNIT_FLAG) \
 extern "C" __attribute__((noinline)) __aicore__ \
-void tiled_grouped_matmul_##NAME##_nsplit_impl(__gm__ uint8_t* ios, \
-    __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt) { \
+void tiled_grouped_matmul_##NAME##_nsplit_impl_v2(__gm__ const uint64_t *packedArgs, \
+    const mk::NativeSystemArgs *sysArgs) { \
+    auto *ios = (__gm__ uint8_t *)packedArgs; \
+    auto *args = mk::OperatorTiling(sysArgs); \
+    const uint16_t tId = sysArgs->blockIdx; \
+    const uint16_t tCnt = sysArgs->blockDim; \
+ \
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios; \
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]); \
     __gm__ uint8_t *B = (__gm__ uint8_t*)(ios_ptr[1]); \
@@ -149,13 +174,21 @@ void tiled_grouped_matmul_##NAME##_nsplit_impl(__gm__ uint8_t* ios, \
 } \
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME##_nsplit() { \
-    tiled_grouped_matmul_##NAME##_nsplit_impl(nullptr, nullptr, 0, 0); \
+    { \
+        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        tiled_grouped_matmul_##NAME##_nsplit_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
+    } \
 }
 
 #define DEFINE_TILED_GROUPEDMATMUL_N_SPLIT_MK(NAME) \
 extern "C" __attribute__((noinline)) __aicore__ \
-void tiled_grouped_matmul_##NAME##_nsplit_mk_impl(__gm__ uint8_t* ios, \
-    __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt) { \
+void tiled_grouped_matmul_##NAME##_nsplit_mk_impl_v2(__gm__ const uint64_t *packedArgs, \
+    const mk::NativeSystemArgs *sysArgs) { \
+    auto *ios = (__gm__ uint8_t *)packedArgs; \
+    auto *args = mk::OperatorTiling(sysArgs); \
+    const uint16_t tId = sysArgs->blockIdx; \
+    const uint16_t tCnt = sysArgs->blockDim; \
+ \
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args; \
     unsigned int N = (unsigned int)(args_ptr[1]); \
     unsigned int TN = (unsigned int)(args_ptr[3]); \
@@ -165,12 +198,18 @@ void tiled_grouped_matmul_##NAME##_nsplit_mk_impl(__gm__ uint8_t* ios, \
     unsigned int end = start + perCore; \
     if (end > tileNNum) end = tileNNum; \
     for (unsigned int tid = start; tid < end; ++tid) { \
-        tiled_grouped_matmul_##NAME##_nsplit_impl(ios, args, (uint16_t)tid, (uint16_t)tileNNum); \
+        { \
+            const mk::OperatorCall invocation(args, (uint16_t)tid, (uint16_t)tileNNum); \
+            tiled_grouped_matmul_##NAME##_nsplit_impl_v2((__gm__ const uint64_t *)ios, &invocation.system); \
+        } \
     } \
 } \
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME##_nsplit_mk() { \
-    tiled_grouped_matmul_##NAME##_nsplit_mk_impl(nullptr, nullptr, 0, 0); \
+    { \
+        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        tiled_grouped_matmul_##NAME##_nsplit_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
+    } \
 }
 
 DEFINE_TILED_GROUPEDMATMUL_N_SPLIT(up_gate, 16, 32, 384, true)

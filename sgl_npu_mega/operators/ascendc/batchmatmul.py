@@ -38,15 +38,20 @@ _kernel_bundle = KernelBundle(
 )
 
 
-def _impl_batchmatmul(x: Tensor, w: Tensor, x_scale: Tensor, w_scale: Tensor) -> Tensor:
+def _impl_batchmatmul(
+    x: Tensor, w: Tensor, x_scale: Tensor, w_scale: Tensor, total_tiles: int = -1
+) -> Tensor:
     """Capture-aware quantized matmul.
 
     Args:
-        x:       FP8 activation ``[M, K]``.
-        w:       Quantized weight — V3: ``[N, K]`` FP8; V4 physical
-                 FP4x2 storage ``[K/64,N/16,16,32]``.
-        x_scale: E8M0 per-block activation scales.
-        w_scale: E8M0 per-block weight scales.
+        x:         FP8 activation ``[M, K]``.
+        w:         Quantized weight — V3: ``[N, K]`` FP8; V4 physical
+                   FP4x2 storage ``[K/64,N/16,16,32]``.
+        x_scale:   E8M0 per-block activation scales.
+        w_scale:   E8M0 per-block weight scales.
+        total_tiles: Total tile count hint forwarded to the C++ TilingFunc via
+                   ``attrs["tile_count"]``.  ``>= 1`` sends the value; ``-1``
+                   (default) lets C++ compute it internally (backward compat).
 
     Returns:
         Output ``[M, N]`` (bfloat16).
@@ -95,12 +100,14 @@ def _impl_batchmatmul(x: Tensor, w: Tensor, x_scale: Tensor, w_scale: Tensor) ->
             N = w.shape[0]
         out = torch.empty((M, N), dtype=torch.bfloat16, device=x.device)
 
+        attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             op_name="matmulA5_w4a8",
             inputs=[x, w, x_scale, w_scale],
             outputs=[out],
             kernel_bundle=_kernel_bundle,
             input_shape_overrides=input_shape_overrides,
+            attrs=attrs,
         )
         ctx.record(opnode)
         return out

@@ -12,6 +12,7 @@
  * \file add_rms_norm.cpp
  * \brief
  */
+#include "operator_args.h"
 #include "add_rms_norm.h"
 #include "add_rms_norm_split_d.h"
 #include "add_rms_norm_merge_n.h"
@@ -40,16 +41,10 @@ inline __aicore__ void InitTilingData(const __gm__ uint8_t* p_tilingdata, AddRms
         op.Process();                                    \
     } while (0)
 
-extern "C" __attribute__((noinline)) __aicore__ void add_rms_norm_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args,
-                                                                       uint16_t tId, uint16_t tCnt)
+inline __aicore__ void add_rms_norm_compute(
+    GM_ADDR x1, GM_ADDR x2, GM_ADDR gamma, GM_ADDR y, GM_ADDR x, GM_ADDR rstd,
+    __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs)
 {
-    __gm__ uint64_t* args_ptr = (__gm__ uint64_t*)((__gm__ char*)ios);
-    GM_ADDR x1 = (GM_ADDR)(args_ptr[0]);
-    GM_ADDR x2 = (GM_ADDR)(args_ptr[1]);
-    GM_ADDR gamma = (GM_ADDR)(args_ptr[2]);
-    GM_ADDR y = (GM_ADDR)(args_ptr[3]);
-    GM_ADDR x = (GM_ADDR)(args_ptr[4]);
-    GM_ADDR rstd = (GM_ADDR)(args_ptr[5]);
     AddRmsNormForwardTilingData tilingData;
     __gm__ AddRmsNormForwardTilingData* ptr2 = (__gm__ AddRmsNormForwardTilingData*)args;
     tilingData.numRow = ptr2->numRow;
@@ -65,60 +60,85 @@ extern "C" __attribute__((noinline)) __aicore__ void add_rms_norm_impl(__gm__ ui
     if (dtypekey == 10) {
         KernelAddRmsNorm<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 20) {
         KernelAddRmsNorm<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 30) {
         KernelAddRmsNorm<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 11) {
         KernelAddRmsNormSplitD<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 21) {
         KernelAddRmsNormSplitD<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 31) {
         KernelAddRmsNormSplitD<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 12) {
         TPipe pipe;
         KernelAddRmsNormMergeN<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 22) {
         TPipe pipe;
         KernelAddRmsNormMergeN<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 32) {
         TPipe pipe;
         KernelAddRmsNormMergeN<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 13) {
         KernelAddRmsNormSingleN<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 23) {
         KernelAddRmsNormSingleN<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 33) {
         KernelAddRmsNormSingleN<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 14) {
         TPipe pipe;
         KernelAddRmsNormMultiN<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
+        mk::OperatorWait(sysArgs);
         op.Process();
     }
+}
+
+extern "C" __attribute__((noinline)) __aicore__ void add_rms_norm_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
+    __gm__ uint64_t* pointers = reinterpret_cast<__gm__ uint64_t*>(ios);
+    add_rms_norm_compute((GM_ADDR)pointers[0], (GM_ADDR)pointers[1], (GM_ADDR)pointers[2],
+        (GM_ADDR)pointers[3], (GM_ADDR)pointers[4], (GM_ADDR)pointers[5], args, tId, tCnt, sysArgs);
 }
 
 // Address-based BF16 entry used by the direct all-reduce fusion.  It avoids
@@ -147,8 +167,8 @@ inline __aicore__ void add_rms_norm_bf16_addr_impl(
     op.Process();
 }
 
-extern "C" __global__ __aicore__ void add_rms_norm()
+extern "C" __global__ __aicore__ void add_rms_norm(
+    GM_ADDR x1, GM_ADDR x2, GM_ADDR gamma, GM_ADDR y, GM_ADDR x, GM_ADDR rstd, GM_ADDR tiling)
 {
-    add_rms_norm_impl(nullptr, nullptr, 0, 0);
-    return;
+    add_rms_norm_compute(x1, x2, gamma, y, x, rstd, tiling, GetBlockIdx(), GetBlockNum(), nullptr);
 }

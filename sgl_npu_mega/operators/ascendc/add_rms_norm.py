@@ -4,7 +4,8 @@ Under DAG capture records an ``OpNode`` with the pre-compiled kernel bundle.
 In eager mode calls the C++ host wrapper directly via pybind11.
 """
 
-from typing import List, Tuple
+from math import prod
+from typing import Tuple
 
 import torch
 from torch import Tensor
@@ -13,8 +14,6 @@ from blockrt.opnode import OpNode
 from blockrt.opnode.kernel import KernelBundle
 from blockrt.opnode.types import KernelType, OpType
 from blockrt.runtime.registry import _get_capture_context
-from pathlib import Path
-
 from sgl_npu_mega.operators.ascendc import blockrt_ops
 
 # ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
@@ -28,6 +27,15 @@ _kernel_bundle = KernelBundle(
     op_type=OpType.ADDRMSNORM,
     kernel_type=KernelType.AscendC_VEC,
 )
+
+
+@torch.library.register_fake("mk_ascendc::add_rms_norm")
+def _fake_add_rms_norm(x1, x2, gamma, epsilon=1e-5):
+    # Match the eager launcher's flattened row layout, including non-2-D
+    # inputs that the static backend may decline and return to eager.
+    rows = prod(x1.shape[:-1])
+    return (torch.empty_like(x1), torch.empty_like(x1),
+            x1.new_empty((rows, 1), dtype=torch.float32))
 
 
 def _impl_add_rms_norm(

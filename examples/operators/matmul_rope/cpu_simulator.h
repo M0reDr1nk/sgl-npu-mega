@@ -9,10 +9,19 @@ using bfloat16 = op::bfloat16;
 namespace cpuSimulator {
 class MatmulRope {
 public:
-    MatmulRope(int64_t batch, int64_t seqLen, int64_t numHead, int64_t qcHeadSize, int64_t qrHeadSize, int64_t qnHeadSize) {
+    // xIsBf16 mirrors the fine path (matmul_rope_fine): X is q_b's BF16
+    // output, so A is rounded to BF16 once here and BOTH the matmul and the
+    // rope reference below see exactly the values the kernel will read.
+    MatmulRope(int64_t batch, int64_t seqLen, int64_t numHead, int64_t qcHeadSize,
+        int64_t qrHeadSize, int64_t qnHeadSize, bool xIsBf16 = false) {
         // matrixA
         auto matrixA = generateRandomData<float>(batch * seqLen * numHead * (qcHeadSize + qrHeadSize), std::uniform_real_distribution<float>(-1.0f, 1.0f));
         initMatrix<float>(matrixA, matrixA_, {batch * seqLen, numHead * (qcHeadSize + qrHeadSize)});
+        if (xIsBf16) {
+            for (auto &v : matrixA_.matrix_) {
+                v = (float)(bfloat16)v;
+            }
+        }
         // matrixB
         auto matrixB = generateRandomData<float>(numHead * qcHeadSize * qnHeadSize, std::uniform_real_distribution<float>(-1.0f, 1.0f));
         initMatrix<bfloat16>(matrixB, matrixB_, {numHead, qcHeadSize, qnHeadSize});
@@ -33,6 +42,17 @@ public:
 
     std::vector<float> a() const {
         return matrixA_.matrix_;
+    }
+    // BF16 host buffer for the fine path (X uploaded as BF16). Exact when the
+    // xIsBf16 constructor flag pre-quantized matrixA_: re-rounding a value
+    // that already round-tripped through BF16 is idempotent.
+    std::vector<bfloat16> aBf16() const {
+        std::vector<bfloat16> res;
+        res.reserve(matrixA_.matrix_.size());
+        for (float v : matrixA_.matrix_) {
+            res.push_back((bfloat16)v);
+        }
+        return res;
     }
     std::vector<int64_t> aShape() const {
         return matrixA_.shape_;
@@ -112,22 +132,32 @@ private:
         }
     }
 
+    // Mirror RotaryPosEmb + SplitHalfToInterleavedBf16:
+    //   input X rope cols are interleaved [e0,o0,e1,o1,...];
+    //   rotate in split-half, then emit interleaved to match the kernel ABI.
     void computeRope(int64_t bs, int64_t row, int64_t col, int64_t inOffset, int64_t outOffset) {
+        const int64_t inHeadStride = col + inOffset;   // qc + qr
+        const int64_t outHeadStride = col + outOffset;  // qn + qr
+        const int64_t half = col / 2;
         for (int64_t curBs = 0; curBs < bs; ++curBs) {
             for (int64_t i = 0; i < row; ++i) {
-                for (int64_t j = 0; j < col / 2; ++j) {
-                    matrixC_.matrix_[outOffset + curBs * row * (col + outOffset) + i * (col + outOffset) + j] =
-                        matrixA_.matrix_[inOffset + curBs * row * (col + inOffset) + i * (col + inOffset) + j * 2] *
-                            (float)matrixCos_.matrix_[curBs * col + j] -
-                        matrixA_.matrix_[inOffset + curBs * row * (col + inOffset) + i * (col + inOffset) + j * 2 + 1] *
-                            (float)matrixSin_.matrix_[curBs * col + j];
-                }
-                for (int64_t j = 0; j < col / 2; ++j) {
-                    matrixC_.matrix_[outOffset + curBs * row * (col + outOffset) + i * (col + outOffset) + col / 2 + j] =
-                        matrixA_.matrix_[inOffset + curBs * row * (col + inOffset) + i * (col + inOffset) + j * 2 + 1] *
-                            (float)matrixCos_.matrix_[curBs * col + col / 2 + j] +
-                        matrixA_.matrix_[inOffset + curBs * row * (col + inOffset) + i * (col + inOffset) + j * 2] *
-                            (float)matrixSin_.matrix_[curBs * col + col / 2 + j];
+                const int64_t inBase =
+                    inOffset + curBs * row * inHeadStride + i * inHeadStride;
+                const int64_t outBase =
+                    outOffset + curBs * row * outHeadStride + i * outHeadStride;
+                for (int64_t j = 0; j < half; ++j) {
+                    const float evenIn = matrixA_.matrix_[inBase + j * 2];
+                    const float oddIn = matrixA_.matrix_[inBase + j * 2 + 1];
+                    const float cosEven = (float)matrixCos_.matrix_[curBs * col + j];
+                    const float sinEven = (float)matrixSin_.matrix_[curBs * col + j];
+                    const float cosOdd =
+                        (float)matrixCos_.matrix_[curBs * col + half + j];
+                    const float sinOdd =
+                        (float)matrixSin_.matrix_[curBs * col + half + j];
+                    const float evenOut = evenIn * cosEven - oddIn * sinEven;
+                    const float oddOut = oddIn * cosOdd + evenIn * sinOdd;
+                    matrixC_.matrix_[outBase + j * 2] = evenOut;
+                    matrixC_.matrix_[outBase + j * 2 + 1] = oddOut;
                 }
             }
         }

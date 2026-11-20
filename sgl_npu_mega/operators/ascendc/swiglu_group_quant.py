@@ -19,6 +19,7 @@ from sgl_npu_mega.operators.ascendc import blockrt_ops
 
 # ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
 from blockrt.constants import kernel_object_path
+from .moe_tiling import expert_tile_count
 _KERNEL_O = kernel_object_path("swiglu_group_quant")
 _KERNEL_NAME = "swiglu_group_quant"
 
@@ -64,6 +65,9 @@ def _impl_swiglu_group_quant(x: Tensor, group_list: Tensor, expert_depend: Tenso
             inputs=[x, group_list, expert_depend],
             outputs=[y, yScale, yOrigin, expert],
             kernel_bundle=_kernel_bundle,
+            attrs={"expert_tile_count": expert_tile_count(
+                int(group_list.shape[0])
+            )},
         )
         return ctx.record(opnode)
 

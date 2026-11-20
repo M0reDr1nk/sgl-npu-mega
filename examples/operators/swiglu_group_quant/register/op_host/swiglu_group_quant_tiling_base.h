@@ -43,6 +43,7 @@ struct SwigluGroupQuantTilingData {
     int64_t gFactor = 0;     // groupList elements per copy iteration (aligned to 32B/8B=4)
     int64_t tailGFactor = 0; // tail element count for last copy iteration
     int64_t coreNum = 0;     // numGroups for expert-based tiling
+    int64_t expertTileCount = 1;
 };
 
 #endif // SWIGLU_GROUP_QUANT_TILING_BASE_H

@@ -35,6 +35,19 @@ constexpr uint16_t MXFP8_BF16_MANT_MASK = 0x007f;
 constexpr uint16_t MXFP8_FP8_MAX_MANT = 0x0060;
 constexpr uint16_t MXFP8_E8M0_INV_EXP_SUB = 0x00fe;
 constexpr uint16_t MXFP8_E5M2_EMAX = 15;
+
+// The host tiling aligns perLoopCols to VF_VL_ELEMS = 256 (see
+// op_host/moe_init_routing_v3_tiling.cpp). Why exactly vRegSize_: every
+// vfComputeData* repetition consumes vlForT*2 T-elements (= vRegSize_ elements
+// for a 2-byte T) and stores a FULL VL with (void)xElemNum - the element tail is
+// ignored - while xQuantOutQueue_ is sized from perLoopCols. A perLoopCols that
+// is not a whole number of VLs lets the last store run past the buffer into
+// mxScaleOutQueue_ and corrupt the scales. VF_VL_ELEMS is a HOST COPY of this
+// device constant: this assert turns any future drift between the two into a
+// compile error instead of a silent overflow.
+static_assert(GetVRegSize() == 256,
+              "VF_VL_ELEMS in op_host/moe_init_routing_v3_tiling.cpp mirrors "
+              "GetVRegSize(); update both together");
 constexpr uint16_t MXFP8_E4M3_EMAX = 8;
 
 template <typename T, typename U, bool CLAMP_AMAX>
@@ -395,8 +408,13 @@ template <typename T, typename U, bool CLAMP_AMAX = false>
 class MoeGatherOutMxfp8Quant {
 public:
     __aicore__ inline MoeGatherOutMxfp8Quant(){};
-    __aicore__ inline void Init(GM_ADDR xAddr, GM_ADDR sortedExpertIdxAddr, GM_ADDR expandedRowIdxAddr, GM_ADDR expandedXAddr, GM_ADDR expandedScaleAddr, const MoeInitRoutingV3TilingData *tilingData, TPipe *tPipe, uint16_t tileIdx, uint16_t tileNum);
+    // expandedRowIdx (the K-major inverse map) is not taken here: only the
+    // token-scatter path consumes it, and that path receives it directly. Passing it
+    // through Init only created a dead parameter nobody noticed.
+    __aicore__ inline void Init(GM_ADDR xAddr, GM_ADDR sortedExpertIdxAddr, GM_ADDR expandedXAddr, GM_ADDR expandedScaleAddr, const MoeInitRoutingV3TilingData *tilingData, TPipe *tPipe, uint16_t tileIdx, uint16_t tileNum);
     __aicore__ inline void Process();
+    __aicore__ inline void ProcessTokenScatter(
+        GM_ADDR inverseMap);
 
 private:
     __aicore__ inline void InitKernelTiling(GM_ADDR sortedExpertIdxAddr, const MoeInitRoutingV3TilingData *tilingData);
@@ -444,6 +462,7 @@ private:
     int64_t lastLoopScaleCols_;
     int64_t indicesOffset_;
     int64_t rowIdxType_ = 0;
+    int64_t dropPadMode_ = 0;
 
     uint16_t fp8Emax_ = 0;
 
@@ -462,7 +481,7 @@ private:
 
 template <typename T, typename U, bool CLAMP_AMAX>
 __aicore__ inline void MoeGatherOutMxfp8Quant<T, U, CLAMP_AMAX>::Init(GM_ADDR xAddr,
-                                                          GM_ADDR sortedExpertIdxAddr, GM_ADDR expandedRowIdxAddr,
+                                                          GM_ADDR sortedExpertIdxAddr,
                                                           GM_ADDR expandedXAddr, GM_ADDR expandedScaleAddr,
                                                           const MoeInitRoutingV3TilingData *tilingData, TPipe *tPipe, uint16_t tileIdx, uint16_t tileNum)
 {
@@ -479,8 +498,10 @@ __aicore__ inline void MoeGatherOutMxfp8Quant<T, U, CLAMP_AMAX>::Init(GM_ADDR xA
 
     expandedXOutGm_.SetGlobalBuffer((__gm__ uint8_t *)expandedXAddr);
     // The sort kernel keeps dst(sorted row)->src(token*topk+k) in its second
-    // workspace segment.  Its public expandedRowIdx output is the inverse map
-    // for finalize-routing and must not be used for gathering activations.
+    // workspace segment; the gather path below reads it from there.  Its public
+    // expandedRowIdx output is the K-major inverse map (moe_sort_histogram.h:
+    // expandedRowIdx[slot*n + token] = dst); the token-scatter path consumes THAT
+    // map directly and never touches this segment.
     sortedRowIdxGm_.SetGlobalBuffer(
         (__gm__ int32_t *)sortedExpertIdxAddr + Align(n_ * k_, sizeof(int32_t)) +
             blockIdx_ * perCoreRow_,
@@ -511,6 +532,7 @@ __aicore__ inline void MoeGatherOutMxfp8Quant<T, U, CLAMP_AMAX>::InitKernelTilin
     n_ = tilingData->n;
     k_ = tilingData->k;
     rowIdxType_ = tilingData->rowIdxType;
+    dropPadMode_ = tilingData->dropPadMode;
 
     // core split
     int64_t actualExpertNum_ = tilingData->actualExpertNum;

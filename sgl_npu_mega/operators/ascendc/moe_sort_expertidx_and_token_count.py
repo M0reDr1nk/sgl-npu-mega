@@ -35,7 +35,8 @@ def _impl_moe_sort_expertidx_and_token_count(
 ) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
     """Capture-aware AscendC moe_sort_expertidx_and_token_count.
 
-    Returns ``(expanded_x, expanded_row_idx, expanded_expert_idx)``.
+    Returns ``(sort_scratch, expanded_row_idx, local_expert_cumsum,
+    active_experts)``.
 
     - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
       and returns placeholder outputs.
@@ -46,11 +47,14 @@ def _impl_moe_sort_expertidx_and_token_count(
         num_tokens = expert_idx.shape[0]
         top_k = expert_idx.shape[-1]
         total = num_tokens * top_k
+        aligned_total = ((total + 7) // 8) * 8
+        aligned_experts = ((num_experts + 7) // 8) * 8
         sort_expert_and_token_count = torch.empty(
-            total*2 + num_experts *2, dtype= torch.int32, device=expert_idx.device)
+            aligned_total * 2 + aligned_experts + 1,
+            dtype=torch.int32, device=expert_idx.device)
         expanded_row_idx = torch.empty(
             total, dtype = torch.int32, device=expert_idx.device)
-        expanded_expert_idx = torch.empty(
+        local_expert_cumsum = torch.empty(
             num_experts, dtype = torch.int64, device=expert_idx.device)
         active_experts = torch.empty(
             num_experts + 1, dtype=torch.int32, device=expert_idx.device)
@@ -58,9 +62,11 @@ def _impl_moe_sort_expertidx_and_token_count(
         opnode = OpNode.from_capture(
             op_name="moe_sort_expertidx_and_token_count",
             inputs=[expert_idx],
-            outputs=[sort_expert_and_token_count, expanded_row_idx, expanded_expert_idx, active_experts],
+            outputs=[sort_expert_and_token_count, expanded_row_idx, local_expert_cumsum, active_experts],
             kernel_bundle=_kernel_bundle,
+            attrs={"num_experts": int(num_experts)},
         )
         return ctx.record(opnode)
 
-    return blockrt_ops.moe_sort_expertidx_and_token_count(expert_idx)
+    return blockrt_ops.moe_sort_expertidx_and_token_count(
+        expert_idx, int(num_experts))

@@ -12,6 +12,7 @@
  * \file moe_token_unpermute.cpp
  * \brief
  */
+#include "operator_args.h"
 #include "moe_token_unpermute.h"
 #include "kernel_operator.h"
 #include "../op_host/moe_token_unpermute_tiling.h"
@@ -88,9 +89,13 @@ inline __aicore__ bool TilingKeyIs(const MoeTokenUnpermuteTilingData& tilingData
 
 // Modified to work with MegaKernel framework: use ios for input/output addresses, args for tiling data.
 // Parameter i is the tile index (replaces GetBlockIdx in the original CANN kernel).
-extern "C" __attribute__((noinline)) __aicore__ void moe_token_unpermute_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t i, uint16_t j)
-{
+extern "C" __attribute__((noinline)) __aicore__ void moe_token_unpermute_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t i = sysArgs->blockIdx;
+    const uint16_t j = sysArgs->blockDim;
+
     // Get input/output addresses from ios
     __gm__ uint64_t* ios_ptr = (__gm__ uint64_t*)ios;
     GM_ADDR permuted_tokens = (GM_ADDR)(ios_ptr[0]);
@@ -188,5 +193,6 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_token_unpermute_impl(
 
 extern "C" __global__ __aicore__ void moe_token_unpermute()
 {
-    moe_token_unpermute_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    moe_token_unpermute_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

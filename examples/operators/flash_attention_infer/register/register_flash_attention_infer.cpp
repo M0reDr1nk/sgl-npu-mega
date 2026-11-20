@@ -28,6 +28,7 @@ mk::SchemaBuilder defineFaiSchema() {
         .reads("blockTables", {axismap::all(), axismap::all()})
         .reads("qSeq", {axismap::all()})
         .reads("kvSeq", {axismap::all()});
+    op.inlineSync();
     return op;
 }
 

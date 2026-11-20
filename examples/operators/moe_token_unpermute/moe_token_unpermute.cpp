@@ -124,7 +124,7 @@ int main() {
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                     24, 1, stm,
                     compileOpts.mega_kernel_home + "/libprint_callback.so",
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     aclrtSynchronizeStream(stm);
 
     // ---- 8. Get results ----

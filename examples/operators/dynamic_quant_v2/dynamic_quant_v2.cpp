@@ -170,7 +170,7 @@ static bool runTest(aclrtStream stm, const mk::CompileOptions &opts,
     MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
                                     plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
                                     opts.mega_kernel_home + "/libprint_callback.so",
-                                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0, refreshCtx));
+                                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), refreshCtx));
     MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     // Read outputs

@@ -37,6 +37,9 @@ class Linear(nn.Module):
             uses ``K_blocks / 2`` in its first dimension.
         weight_dtype: Dtype for the quantised weight.
         scale_shape: Explicit shape for ``self.weight_scale``.
+        total_tiles: Total tile count hint passed to the C++ TilingFunc via
+            ``attrs["tile_count"]``.  ``-1`` (default) lets C++ compute the
+            tile count internally; ``>= 1`` overrides it.
     """
 
     def __init__(
@@ -47,11 +50,13 @@ class Linear(nn.Module):
         weight_shape: Optional[Tuple[int, ...]] = None,
         weight_dtype: torch.dtype = torch.bfloat16,
         scale_shape: Optional[Tuple[int, ...]] = None,
+        total_tiles: int = -1,
     ):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.quantized = quantized
+        self.total_tiles = total_tiles
 
         if quantized:
             w_shape = weight_shape or (out_features, in_features)
@@ -92,13 +97,13 @@ class Linear(nn.Module):
         """
         if scale is not None and hasattr(self, "weight_scale"):
             return torch.ops.mk_ascendc.batchmatmul(
-                x, self.weight, scale, self.weight_scale
+                x, self.weight, scale, self.weight_scale, self.total_tiles
             )
-        return torch.ops.mk_ascendc.matmul_colmajor(x, self.weight, 1)
+        return torch.ops.mk_ascendc.matmul_colmajor(x, self.weight, 1, self.total_tiles)
 
 
 class ParallelLinear(nn.Module):
-    """Distributed linear — row/column partitioned with all_gather."""
+    """TP-partitioned linear; EP ranks own independent model inputs."""
 
     def __init__(
         self,
@@ -106,35 +111,45 @@ class ParallelLinear(nn.Module):
         out_dim: int,
         major: str = "row",
         dtype: torch.dtype = torch.bfloat16,
+        total_tiles: int = -1,
+        tp_size: int | None = None,
+        tp_rank: int | None = None,
     ):
         super().__init__()
-        self.rank = dist.get_rank()
-        self.world_size = dist.get_world_size()
+        self.tp_size = dist.get_world_size() if tp_size is None else tp_size
+        self.tp_rank = dist.get_rank() if tp_rank is None else tp_rank
+        if self.tp_size < 1 or not 0 <= self.tp_rank < self.tp_size:
+            raise ValueError("invalid TP size or rank for ParallelLinear")
+        if self.tp_size > 1 and self.tp_size != dist.get_world_size():
+            raise NotImplementedError("TP subgroups are not implemented")
+        if out_dim % self.tp_size:
+            raise ValueError("ParallelLinear output dimension must be TP divisible")
         if major == "row":
-            out_dim = out_dim // self.world_size
+            out_dim = out_dim // self.tp_size
             self.weight = nn.Parameter(torch.empty(in_dim, out_dim, dtype=dtype))
         else:
-            out_dim = out_dim // self.world_size
+            out_dim = out_dim // self.tp_size
             self.weight = nn.Parameter(torch.empty(out_dim, in_dim, dtype=dtype))
-        self.rank = dist.get_rank()
-        self.world_size = dist.get_world_size()
+        self.rank = self.tp_rank
+        self.world_size = self.tp_size
         self.major = major
         self.dtype = dtype
+        self.total_tiles = total_tiles
 
     def forward(self, hidden_states: Tensor) -> Tensor:
         if self.major == "row":
             if self.dtype == torch.bfloat16:
-                out = torch.ops.mk_ascendc.matmul(hidden_states, self.weight)
+                out = torch.ops.mk_ascendc.matmul(hidden_states, self.weight, self.total_tiles)
             elif self.dtype == torch.float8_e4m3fn:
-                out = torch.ops.mk_ascendc.matmul_mxfp8(hidden_states, self.weight)
+                out = torch.ops.mk_ascendc.matmul_mxfp8(hidden_states, self.weight, self.total_tiles)
             else:
                 raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
         else:
             if self.dtype == torch.bfloat16:
-                out = torch.ops.mk_ascendc.matmul_colmajor(hidden_states, self.weight, self.world_size)
+                out = torch.ops.mk_ascendc.matmul_colmajor(hidden_states, self.weight, self.tp_size, self.total_tiles)
             else:
                 raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
-        if self.world_size > 1:
+        if self.tp_size > 1:
             return torch.ops.mk_ascendc.all_gather(out, dim=1)
         return out
 
@@ -143,11 +158,13 @@ class GateLinear(nn.Module):
         self,
         in_features: int,
         out_features: int,
-        weight_dtype = torch.float32
+        weight_dtype = torch.float32,
+        total_tiles: int = -1,
     ):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
+        self.total_tiles = total_tiles
         w_shape = [out_features, in_features]
         self.weight = nn.Parameter(
             torch.empty(w_shape, dtype=weight_dtype),
@@ -159,4 +176,4 @@ class GateLinear(nn.Module):
         x: Tensor,
         scale: Optional[Tensor] = None,
     ) -> Tensor:
-        return torch.ops.mk_ascendc.matmul_f32_bf16(x, self.weight)
+        return torch.ops.mk_ascendc.matmul_f32_bf16(x, self.weight, self.total_tiles)

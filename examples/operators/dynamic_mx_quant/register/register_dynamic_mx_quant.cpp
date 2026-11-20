@@ -185,6 +185,7 @@ mk::SchemaBuilder defineDynamicMxQuantSchema() {
     op.outputTile("scale")
         .tileDims("m", "s", "two")
         .reads("x", {axismap::dim("m"), axismap::all()});
+    op.inlineSync();
     return op;
 }
 
@@ -206,6 +207,7 @@ mk::SchemaBuilder defineDynamicMxQuant3DSchema() {
         .shape({dim("x", 0), dim("x", 1), scaleDim, cst(2)})
         .poolHint(MemoryPool::Recyclable);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 

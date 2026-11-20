@@ -228,7 +228,7 @@ int main(int argc, char* argv[]) {
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                     static_cast<uint32_t>(numBlocks), 1, stm,
                     compileOpts.mega_kernel_home + "/libprint_callback.so",
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
 
     aclrtSynchronizeStream(stm);
 

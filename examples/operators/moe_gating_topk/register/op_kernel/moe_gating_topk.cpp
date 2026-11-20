@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "../op_host/moe_gating_top_k_tiling.h"
 #include "moe_gating_topk.h"
@@ -20,8 +21,13 @@ using namespace MoeGatingTopK;
 #define TILING_KEY_HASH_INT64_INT64 10003
 #define TILING_KEY_HASH_INT64_INT32 10004
 
-extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tileIdx, uint16_t tileNum)
-{
+extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileIdx = sysArgs->blockIdx;
+    const uint16_t tileNum = sysArgs->blockDim;
+
     // ios: input/output tensor pointers
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)ios;
     GM_ADDR x = reinterpret_cast<GM_ADDR>(args_ptr[0]);
@@ -55,13 +61,15 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_impl(__gm__
     tiling.hashFlag = params->hashFlag;
 
     TPipe tPipe;
-    
+
     MoeGatingTopKRegbase<float> op;
     op.Init(x, bias, nullptr, nullptr, y, expertIdx, out, workspace, &tiling, &tPipe, tileIdx, tileNum);
+    mk::OperatorWait(sysArgs);
     op.Process();
     
 }
 
 extern "C" __global__ __aicore__ void moe_gating_topk(){
-    moe_gating_topk_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    moe_gating_topk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

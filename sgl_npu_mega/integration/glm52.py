@@ -3,7 +3,9 @@ import os
 
 from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 
-from .policy import all_admit, draft_mode, greedy, linear_config, window_fits
+from sglang.srt.kernel_plugins.npu.admission import all_admit
+
+from .policy import blockrt_owns_graphs, draft_mode, greedy, linear_config, window_fits
 
 logger = logging.getLogger(__name__)
 
@@ -58,22 +60,35 @@ class Binding:
             next_token_logits=logits.clone(), hidden_states=hidden
         )
 
-    def draft_loop(self, io):
-        from .draft import draft_chain
+    def supports_decode(self, batch, forward_batch, hot_token_id):
+        from .draft import can_decode
 
-        return draft_chain(self, io)
+        return can_decode(self, batch, forward_batch, hot_token_id)
 
-    def plan_extend(self, batch, result, hot_token_id):
+    def supports_extend(self, batch, result, hot_token_id):
         from .draft import can_fuse
 
-        if self.mode == "fused_extend":
-            return can_fuse(self, batch, result, hot_token_id)
-        return False
+        return can_fuse(self, batch, result, hot_token_id)
 
-    def run_extend(self, batch, forward_batch, select, next_input):
-        from .draft import publish
+    def covers(self, phase, batch):
+        # BlockRT can build on a cache miss for every model-admitted shape.
+        return True
 
-        publish(self, batch, forward_batch, select, next_input)
+    def execute_decode(self, io):
+        return self.suffix(
+            forward_batch=io.forward_batch,
+            input_ids=io.input_ids,
+            positions=io.positions,
+            previous_hidden_states=io.previous_hidden_states,
+            per_step_out_cache_loc=io.per_step_out_cache_loc,
+            num_forward_steps=self.steps - 1,
+        ).token_ids
+
+    def execute_extend(self, io):
+        from sglang.kernels.plugin_kernels.npu.spec import DraftExtendOutput
+
+        result = self.fused(io.forward_batch, io.select_index)
+        return DraftExtendOutput(result.token_ids, result.first_hidden_states)
 
     def target_supported(self, batch, embeds, proxy):
         mode = batch.forward_mode
@@ -154,7 +169,8 @@ def prepare(runner, cfg, role):
 
     mode = draft_mode()
     if (
-        not linear_config(cfg)
+        not blockrt_owns_graphs(cfg)
+        or not linear_config(cfg)
         or not runner.physical_slots
         or envs.SGLANG_ENABLE_OVERLAP_PLAN_STREAM.get()
     ):

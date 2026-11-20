@@ -41,8 +41,8 @@ public:
 
         pipe->InitBufPool(tBufPool, tilingData->ubSize);
 
-        // Expert-based tiling: set up groupList GM buffer.
-        // tileIdx = expert index, usedCoreNums = numGroups (stored in tilingData->g).
+        // Expert-based tiling: tileIdx is an AICore lane and usedCoreNums is
+        // numGroups. Process() dynamically stripes active experts over lanes.
         if (groupIndex != nullptr) {
             hasGroupIndex_ = true;
             groupIndexGm.SetGlobalBuffer((__gm__ int64_t*)groupIndex);
@@ -86,28 +86,30 @@ public:
 
     __aicore__ inline void Process(uint16_t tileIdx, uint16_t tileNum)
     {
-        if (tileIdx >= usedCoreNums) {
+        if (!hasGroupIndex_) {
+            ProcessRows(0, tilingData->bs);
             return;
         }
 
-        // Expert-based tiling: tileIdx = expert index.
-        // Read per-expert row range from groupList (cumsum array).
-        int64_t expertIdx = static_cast<int64_t>(tileIdx);
-        int64_t startRow = 0;
-        int64_t rowOfExpert = 0;
-        if (hasGroupIndex_) {
-            int64_t endRow = 0;
-            if (expertIdx == 0) {
-                endRow = groupIndexGm.GetValue(0);
-            } else {
-                startRow = groupIndexGm.GetValue(expertIdx - 1);
-                endRow = groupIndexGm.GetValue(expertIdx);
+        int64_t activeSeen = 0;
+        int64_t nextActive = tileIdx;
+        int64_t previous = 0;
+        for (int64_t expert = 0; expert < usedCoreNums; ++expert) {
+            const int64_t current = groupIndexGm.GetValue(expert);
+            if (current > previous) {
+                if (activeSeen == nextActive) {
+                    ProcessRows(previous, current - previous);
+                    nextActive += tileNum;
+                }
+                ++activeSeen;
             }
-            rowOfExpert = endRow - startRow;
-        } else {
-            // Fallback: no groupList, process all rows as a single block
-            rowOfExpert = tilingData->bs;
+            previous = current;
         }
+    }
+
+private:
+    __aicore__ inline void ProcessRows(int64_t startRow, int64_t rowOfExpert)
+    {
 
         if (rowOfExpert <= 0) {
             return;  // Empty expert, skip
@@ -252,7 +254,6 @@ public:
         }
     }
 
-private:
     TPipe* pipe;
     const SwigluGroupQuantTilingData* tilingData;
     GlobalTensor<T0> xGm;

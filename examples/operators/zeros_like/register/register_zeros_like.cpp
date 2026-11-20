@@ -25,6 +25,7 @@ mk::SchemaBuilder defineZerosLikeSchema() {
 
     // op.coarse();
 
+    op.inlineSync();
     return op;
 }
 

@@ -22,15 +22,20 @@ def draft_mode():
     return mode
 
 
+def blockrt_owns_graphs(args):
+    return (
+        args.cuda_graph_config.decode.backend
+        == args.cuda_graph_config.prefill.backend
+        == "disabled"
+    )
+
+
 def linear_config(args):
     return (
         args.device == "npu"
         and args.max_running_requests == 1
         and args.page_size == 128
         and args.kv_cache_dtype == "fp8_e4m3"
-        and args.cuda_graph_config.decode.backend
-        == args.cuda_graph_config.prefill.backend
-        == "disabled"
         and args.disaggregation_mode in ("null", "decode")
         and not args.disable_overlap_schedule
         and args.attn_dp_size == 1
@@ -93,29 +98,3 @@ def window_fits(batch, ahead, *, positive=False):
         return False
     length = int(lengths[0])
     return int(positive) <= length and length + ahead <= 128 * 128
-
-
-def all_admit(local):
-    import torch
-    import torch.distributed as dist
-    from sglang.srt.runtime_context import get_parallel
-
-    vote = torch.tensor(int(local), dtype=torch.int32, device="cpu")
-    dist.all_reduce(vote, op=dist.ReduceOp.MIN, group=get_parallel().tp_group.cpu_group)
-    return bool(vote.item())
-
-
-def candidate_present(local, valid=True):
-    import torch
-    import torch.distributed as dist
-    from sglang.srt.runtime_context import get_parallel
-
-    group = get_parallel().tp_group.cpu_group
-    vote = torch.tensor(
-        int(local) if valid else dist.get_world_size(group) + 1, dtype=torch.int32
-    )
-    dist.all_reduce(vote, group=group)
-    count = int(vote.item())
-    if count not in (0, dist.get_world_size(group)):
-        raise RuntimeError("Ascend candidate ownership diverged across TP ranks")
-    return count != 0

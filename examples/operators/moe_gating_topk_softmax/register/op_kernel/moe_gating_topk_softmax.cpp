@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "../op_host/moe_gating_top_k_softmax_tiling_def.h"
 #include "moe_gating_topk_softmax.h"
@@ -21,8 +22,13 @@ using namespace MoeGatingTopKSoftmax;
     op.Process(&tiling);                                                                        \
   } while (0)
 
-extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_softmax_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t i, uint16_t j)
-{
+extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_softmax_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t i = sysArgs->blockIdx;
+    const uint16_t j = sysArgs->blockDim;
+
     // ios: input/output tensor pointers
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)ios;
     GM_ADDR inp1 = reinterpret_cast<GM_ADDR>(args_ptr[0]);  // gating input
@@ -56,5 +62,6 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_softmax_imp
 }
 
 extern "C" __global__ __aicore__ void moe_gating_topk_softmax(){
-    moe_gating_topk_softmax_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    moe_gating_topk_softmax_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

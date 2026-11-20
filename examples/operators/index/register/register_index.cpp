@@ -39,6 +39,7 @@ mk::SchemaBuilder defineIndexSchema() {
 
     // op.coarse();
 
+    op.inlineSync();
     return op;
 }
 
@@ -132,6 +133,7 @@ mk::SchemaBuilder defineIndex3dSchema() {
         .reads("x",       { axismap::all(), axismap::all(), axismap::all() })
         .reads("indices", { axismap::dim("m") });
 
+    op.inlineSync();
     return op;
 }
 

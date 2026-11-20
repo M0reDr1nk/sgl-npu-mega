@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "../op_host/layer_norm_v4_a5_tiling.h"
 #include "arch35/layer_norm_v4_two_pass_perf.h"
@@ -31,9 +32,13 @@ __aicore__ inline void LaunchLayerNormV4A5(
     op.Process();
 }
 
-extern "C" __attribute__((noinline)) __aicore__ void tiled_layer_norm_v4_a5_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void tiled_layer_norm_v4_a5_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     (void)tCnt;
     __gm__ uint64_t* io = (__gm__ uint64_t*)ios;
     GM_ADDR x = (GM_ADDR)(io[0]);
@@ -62,5 +67,6 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_layer_norm_v4_a5_impl
 
 extern "C" __global__ __aicore__ void tiled_layer_norm_v4_a5()
 {
-    tiled_layer_norm_v4_a5_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    tiled_layer_norm_v4_a5_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

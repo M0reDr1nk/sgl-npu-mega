@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -30,10 +31,13 @@ extern "C" __attribute__((noinline)) __aicore__ unsigned int div(unsigned int a,
 }
 
 // MegaKernel-compatible tiled_matmul_qkv: reads A,B,C from ios, M,N,K,TM,TN from args
-extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_qkv_mk_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-    // __gm__ uint8_t*& ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-){
+extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_qkv_mk_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -49,7 +53,9 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_qkv_mk_impl(
     unsigned int numRows = (m + tm - 1) / tm;
     unsigned int numCols = (n + tn - 1) / tn;
 
-    using DispatchPolicy = Gemm::MmadAtlasA2PreloadAsync<1, 2, 4, 2, 2, 0, 1>;
+    // A tile can run on different physical cores across launches. Keep K
+    // traversal fixed so core assignment cannot change FP32 accumulation order.
+    using DispatchPolicy = Gemm::MmadAtlasA2PreloadAsync<1, 2, 4, 2, 2, false, false>;
     using L1TileShape = GemmShape<32, 128, 512>;
     using L0TileShape = GemmShape<32, 128, 128>;
 
@@ -90,15 +96,21 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_qkv_mk_impl(
 
 extern "C" __global__ __aicore__ void tiled_matmul_qkv_mk(){
     __gm__ uint8_t* null_ptr = nullptr;
-    tiled_matmul_qkv_mk_impl(null_ptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        tiled_matmul_qkv_mk_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
+    }
 }
 
 // MegaKernel-compatible tiled_matmul_gate: reads A,B,C from ios, M,N,K,TM,TN from args
 // L1TileShape 16x16x1024 (same as DEFINE_TILED_MATMUL(gate,...))
-extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_gate_mk_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-    // __gm__ uint8_t*& ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-){
+extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_gate_mk_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -114,7 +126,8 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_gate_mk_impl(
     unsigned int numRows = (m + tm - 1) / tm;
     unsigned int numCols = (n + tn - 1) / tn;
 
-    using DispatchPolicy = Gemm::MmadAtlasA2PreloadAsync<1, 2, 2, 4, 2, 0, 1>;
+    // Match QKV's core-independent accumulation order.
+    using DispatchPolicy = Gemm::MmadAtlasA2PreloadAsync<1, 2, 2, 4, 2, false, false>;
     using L1TileShape = GemmShape<16, 16, 1024>;
     using L0TileShape = GemmShape<16, 16, 256>;
 
@@ -155,13 +168,19 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_gate_mk_impl(
 
 extern "C" __global__ __aicore__ void tiled_matmul_gate_mk(){
     __gm__ uint8_t* null_ptr = nullptr;
-    tiled_matmul_gate_mk_impl(null_ptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        tiled_matmul_gate_mk_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
+    }
 }
 
-extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-    // __gm__ uint8_t*& ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-){
+extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -224,18 +243,25 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_impl(
 
     MatmulKernel::Params params{actualTileShape, tilePtrA, layoutATile, tilePtrB, layoutBTile, tilePtrC, layoutCTile};
 
+    mk::OperatorWait(sysArgs);
     gemm_op(params);
 }
 
 extern "C" __global__ __aicore__ void tiled_matmul(){
     __gm__ uint8_t* null_ptr = nullptr;
-    tiled_matmul_impl(null_ptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        tiled_matmul_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
+    }
 }
 
-extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_columnmajor_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-    // __gm__ uint8_t*& ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-){
+extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_columnmajor_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     // ---------------------------------------------------------------------------
     // Bug fix: the original implementation swapped A↔B and M↔N, computing
     // C^T = lmHeadWeight^T * normOutput^T and writing the result in [N,M]
@@ -315,5 +341,8 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_columnmajor_im
 
 extern "C" __global__ __aicore__ void tiled_matmul_columnmajor(){
     __gm__ uint8_t* null_ptr = nullptr;
-    tiled_matmul_columnmajor_impl(null_ptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        tiled_matmul_columnmajor_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
+    }
 }

@@ -15,6 +15,7 @@ mk::SchemaBuilder defineSwigluForwardSchema()
         .tileDims("e", "m", "d")
         .reads("input", {axismap::dim("e"), axismap::dim("m"), axismap::dim("d")})
         .reads("input", {axismap::dim("e"), axismap::dim("m"), axismap::offset("d", dimHalf)});
+    op.inlineSync();
     return op;
 }
 mk::SchemaBuilder defineSwigluForwardSchema2d()
@@ -27,6 +28,7 @@ mk::SchemaBuilder defineSwigluForwardSchema2d()
         .tileDims("m", "d")
         .reads("input", {axismap::dim("m"), axismap::dim("d")})
         .reads("input", {axismap::dim("m"), axismap::offset("d", dimHalf)});
+    op.inlineSync();
     return op;
 }
 

@@ -22,6 +22,17 @@ static constexpr size_t BLOCK_MB_SIZE = 100 * 1024 * 1024;
 static constexpr size_t ALLREDUCE_MB_SIZE = 1024 * 1024;
 static void *g_shmemPtr = nullptr;
 
+// Launch width must match the resident AIC count: the AICPU handshake waits for
+// exactly blockDim*(1+vdc) workers, so an oversized width never completes.
+static uint32_t QueryAicCoreNum(int deviceId) {
+    int64_t coreNum = 0;
+    if (aclrtGetDeviceInfo(static_cast<uint32_t>(deviceId),
+            ACL_DEV_ATTR_AICORE_CORE_NUM, &coreNum) != ACL_SUCCESS || coreNum <= 0) {
+        return 24;
+    }
+    return static_cast<uint32_t>(coreNum);
+}
+
 static bool simple_shmem_init(uint32_t rank, uint32_t nRanks, const std::string &ipport) {
     shmem_init_attr_t attrs;
     memset(&attrs, 0, sizeof(attrs));
@@ -161,9 +172,11 @@ int main(int argc, char* argv[]) {
     // ── launch ──
     const char* megaHome = std::getenv("MEGA_KERNEL_HOME");
     std::string cbPath = megaHome ? (std::string(megaHome) + "/libdefault_callback.so") : "./callbacks/libdefault_callback.so";
+    const uint32_t blockDim = QueryAicCoreNum(deviceId);
+    std::cout << "  [rank" << rank << "] launch blockDim=" << blockDim << std::endl;
     int mega_ret = aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
-                    24, 1, stm, cbPath.c_str(),
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    blockDim, 1, stm, cbPath.c_str(),
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     std::cout << "  [rank" << rank << "] aclrtLaunchMega returned " << mega_ret << std::endl;
     if (mega_ret != 0) return 1;
 
@@ -224,7 +237,7 @@ using bfloat16 = op::bfloat16;
 static constexpr size_t BLOCK_SIZE = 100 * 1024 * 1024;
 static constexpr uint32_t DEFAULT_MEASURE_ITERS = 20;
 static constexpr uint32_t DEFAULT_WARMUP_ITERS = 5;
-static constexpr uint32_t MAX_RANK_SIZE = 32;
+static constexpr uint32_t MAX_RANK_SIZE = 8;
 static void *g_shmemPtr = nullptr;
 
 static bool InitShmem(uint32_t rank, uint32_t rankSize)
@@ -244,7 +257,17 @@ static bool InitShmem(uint32_t rank, uint32_t rankSize)
 
     size_t blockCount = attrs.local_mem_size / BLOCK_SIZE;
     g_shmemPtr = aclshmem_malloc(blockCount * BLOCK_SIZE);
-    return g_shmemPtr != nullptr;
+    if (g_shmemPtr == nullptr) {
+        return false;
+    }
+    const auto zeroRet = aclrtMemset(g_shmemPtr, blockCount * BLOCK_SIZE, 0,
+                                     blockCount * BLOCK_SIZE);
+    if (zeroRet != ACL_ERROR_NONE) {
+        std::cerr << "rank " << rank << ": shmem zero failed, ret=" << zeroRet << std::endl;
+        return false;
+    }
+    aclshmem_barrier_all();
+    return true;
 }
 
 static float InputValue(uint32_t rank, uint32_t token)
@@ -355,6 +378,7 @@ int main(int argc, char *argv[])
     aclrtStream stream = nullptr;
     aclrtCreateStream(&stream);
 
+    setenv("MK_ALLREDUCE_ONEHOT", "0", 1);
     mk::GraphBuilder graphBuilder;
     auto x = graphBuilder.tensor("x", {dim0, dim1}, mk::DType::BF16)
                  .pool(mk::MemoryPool::Persistent);
@@ -362,14 +386,50 @@ int main(int argc, char *argv[])
     mk::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
-    auto result = mk::ops::all_reduce(attrs, x);
+    // Explicit publish/consume so the planner inserts a coarse edge between
+    // the two ops.  The convenience wrapper ops::all_reduce does the same.
+    const auto published = mk::ops::all_reduce_publish(attrs, x);
+    auto result = mk::ops::all_reduce_consume(attrs, published[0], published[1]);
 
     auto graph = graphBuilder.buildOpGraph();
+    if (graph.ops.size() != 2) {
+        std::cerr << "rank " << rank << ": expected 2 graph ops (publish+consume), got "
+                  << graph.ops.size() << std::endl;
+        return 1;
+    }
+    if (graph.ops[0].type != "all_reduce_publish" ||
+        graph.ops[1].type != "all_reduce_consume") {
+        std::cerr << "rank " << rank << ": unexpected op types: "
+                  << graph.ops[0].type << ", " << graph.ops[1].type << std::endl;
+        return 1;
+    }
+
     mk::LaunchPlanner compiler;
     mk::CompileOptions options;
     const char *megaKernelHome = std::getenv("MEGA_KERNEL_HOME");
     options.mega_kernel_home = megaKernelHome ? megaKernelHome : "";
     auto plan = compiler.buildLaunchPlan(graph, options);
+
+    std::cout << "[all_reduce][rank=" << rank << "] plan has "
+              << plan.opHandles.size() << " opHandle(s)" << std::endl;
+    for (size_t i = 0; i < plan.opHandles.size(); ++i) {
+        const auto &h = plan.opHandles[i];
+        std::cout << "  handle[" << i << "] kernel=" << h.kernelName
+                  << " tilingDataSize=" << h.tilingDataSize << std::endl;
+    }
+    if (plan.opHandles.size() != 2) {
+        std::cerr << "rank " << rank << ": expected 2 opHandles, got "
+                  << plan.opHandles.size() << std::endl;
+        return 1;
+    }
+    const std::string publishName(plan.opHandles[0].kernelName);
+    const std::string consumeName(plan.opHandles[1].kernelName);
+    if (publishName.find("publish") == std::string::npos ||
+        consumeName.find("consume") == std::string::npos) {
+        std::cerr << "rank " << rank << ": expected publish/consume kernels, got "
+                  << publishName << " / " << consumeName << std::endl;
+        return 1;
+    }
 
     mk::BufferManager<> bufferManager(plan);
     bufferManager.setShmemMemory(g_shmemPtr, 10 * BLOCK_SIZE);
@@ -387,12 +447,9 @@ int main(int argc, char *argv[])
     }
     bufferManager.copyToTensor("x", hostX.data());
 
-    // sync_shmem is ios[3]: stage_shmem=ios[2], sync_shmem=ios[3].
-    // One launch performs exactly one AllReduce; the host loops for benchmarking
-    // and clears the ready-flag region before each launch.
-    const size_t syncBytes = static_cast<size_t>(rankSize) *
-        ALL_REDUCE_SYNC_FLAG_STRIDE * sizeof(int32_t);
-    void *syncShmem = plan.opHandles[0].io[3];
+    // One launch performs exactly one AllReduce.  Deliberately do not clear
+    // sync flags or call aclshmem_barrier_all between iterations: the kernel's
+    // ready/done/epoch protocol must survive repeated invocations on its own.
 
     const char *megaHome = std::getenv("MEGA_KERNEL_HOME");
     std::string callbackPath = megaHome
@@ -402,39 +459,27 @@ int main(int argc, char *argv[])
     std::vector<double> iterUs;
     iterUs.reserve(measureIters);
 
+    // Launch width must match the resident AIC count: the AICPU handshake waits
+    // for exactly blockDim*(1+vdc) workers, so a hardcoded width can hang.
+    int64_t aicCoreNum = 0;
+    if (aclrtGetDeviceInfo(deviceId, ACL_DEV_ATTR_AICORE_CORE_NUM, &aicCoreNum) != ACL_SUCCESS ||
+        aicCoreNum <= 0) {
+        aicCoreNum = 24;
+    }
+    const uint32_t blockDim = static_cast<uint32_t>(aicCoreNum);
+    std::cout << "[all_reduce][rank=" << rank << "] launch blockDim=" << blockDim << std::endl;
+
     for (uint32_t iter = 0; iter < totalIters; ++iter) {
-        // Barrier (A): every rank finished the previous launch, so it is safe to
-        // zero the local ready-flag region without corrupting a remote peer that
-        // is still reading it.
-        aclshmem_barrier_all();
-
-        aclError resetRet = aclrtMemsetAsync(syncShmem, syncBytes, 0, syncBytes, stream);
-        if (resetRet != ACL_ERROR_NONE) {
-            std::cerr << "rank " << rank << ": sync reset failed, ret=" << resetRet << std::endl;
-            return 1;
-        }
-        aclError preLaunchSyncRet = aclrtSynchronizeStream(stream);
-        if (preLaunchSyncRet != ACL_ERROR_NONE) {
-            std::cerr << "rank " << rank << ": pre-launch sync failed, ret="
-                      << preLaunchSyncRet << std::endl;
-            return 1;
-        }
-
-        // Barrier (B): every rank's sync region is zeroed, so no launch reads
-        // stale ready flags from a peer that has not memset yet.
-        aclshmem_barrier_all();
-
         const auto start = std::chrono::steady_clock::now();
         int ret = aclrtLaunchMega(
             plan.opHandles.data(),
             plan.opHandles.size(),
-            24,
+            blockDim,
             1,
             stream,
             callbackPath.c_str(),
             plan.serializedCbCtx.data(),
-            plan.serializedCbCtx.size(),
-            0);
+            plan.serializedCbCtx.size());
         if (ret != 0) {
             std::cerr << "rank " << rank << ": launch failed, ret=" << ret << std::endl;
             return 1;

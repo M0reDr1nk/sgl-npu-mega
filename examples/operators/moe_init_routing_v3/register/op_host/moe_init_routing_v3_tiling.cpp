@@ -9,6 +9,13 @@ constexpr int64_t SIMT_DCACHE_SIZE = 64 * 1024LL;
 constexpr int64_t UB_BLOCK_SIZE = 32LL;
 constexpr int64_t NUM_TWO = 2LL;
 constexpr int64_t DIM_TWO = 2ULL;
+// One vector-register pass = VECTOR_REG_WIDTH bytes. vfComputeDataOCP stores a full
+// VL per repetition and deliberately ignores the tail element count ((void)xElemNum),
+// while xQuantOutQueue_ is sized from perLoopCols. If perLoopCols is not a whole
+// number of VLs the last store runs past the buffer by up to one block and lands in
+// mxScaleOutQueue_ (the next InitBuffer), corrupting this column block's scales.
+// Keep every per-loop column block a multiple of the VL element count.
+constexpr int64_t VF_VL_ELEMS = 256LL;
 
 constexpr int64_t EXPERT_TOKENS_TYPE_CUMSUM = 0LL;
 constexpr int64_t EXPERT_TOKENS_TYPE_COUNT = 1LL;
@@ -92,14 +99,20 @@ uint64_t MoeInitRoutingTilingBase::GetUserWorkspace()
 }
 
 TilingStatus MoeInitRoutingTilingBase::DoTiling(MoeInitRoutingV3TilingData* TilingData, const char* OpName,
-                                                size_t active_rows, std::vector<MoeInitRoutingTensorShape> InputShape,
-                                                std::vector<MoeInitRoutingTensorShape> OutputShape)
+                                                int64_t numExperts, size_t active_rows, std::vector<MoeInitRoutingTensorShape> InputShape,
+                                                std::vector<MoeInitRoutingTensorShape> OutputShape, uint32_t aivLanes)
 {
+    if (numExperts <= 0) {
+        return TilingStatus::TILING_FAILED;
+    }
+    expertNum = numExperts;
+    expertStart = 0;
+    expertEnd = numExperts;
     auto ret = GetShapeAttrsInfo(OpName, active_rows, InputShape, OutputShape);
     if (ret != TilingStatus::TILING_SUCCESS) {
         return ret;
     }
-    ret = GetPlatformInfo();
+    ret = GetPlatformInfo(aivLanes);
     if (ret != TilingStatus::TILING_SUCCESS) {
         return ret;
     }
@@ -116,20 +129,24 @@ TilingStatus MoeInitRoutingTilingBase::DoTiling(MoeInitRoutingV3TilingData* Tili
     return TilingStatus::TILING_SUCCESS;
 }
 
-TilingStatus MoeInitRoutingTilingBase::GetPlatformInfo()
+TilingStatus MoeInitRoutingTilingBase::GetPlatformInfo(uint32_t aivLanes)
 {
-    const char* socVersion = "Ascend950PR";
-//  auto ascendcPlatform = platform_ascendc::PlatformAscendCManager::GetInstance(socVersion);
-//  if(ascendcPlatform == nullptr)return puts("fail to get platform info"),TilingStatus::TILING_FAILED;
-//   auto platformInfo = context_->GetPlatformInfo();
-//   OPS_CHECK(platformInfo == nullptr, OPS_REPORT_VECTOR_INNER_ERR(opName, "fail to get platform info"),
-//                   return ge::GRAPH_FAILED);
-//   auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
-//  aivNum = ascendcPlatform->GetCoreNumAiv();
-    aivNum = 8;
+    // The AIV lane count is resolved by the register side (the only place with an
+    // OpTilingContext) through mk::rowTileLanes()/mk::hardwareAivLanes() and handed
+    // down. It used to be the literal `8`, left behind by 92515154f ("fix 多轮卡死
+    // 问题"), which cut the original 56 (= 28 AIC x 2, full width at the time) down
+    // to 8 cores while the real defect was a missing FreeTensor. That pinned this
+    // VEC op to 8 of 64 AIV lanes. Never assign a literal here.
+    if (aivLanes == 0) {
+        // rowTileLanes() never returns 0, so a zero here is a caller bug - and
+        // silently running on 1 core would be a 64x cliff that looks like a hang.
+        // Fail loudly instead.
+        return TilingStatus::TILING_FAILED;
+    }
+    aivNum = static_cast<int64_t>(aivLanes);
 
     aicoreParams_.blockDim = aivNum;
-    std::cout<< "aivNum "<<  aivNum <<std::endl;
+    // std::cout<< "aivNum "<<  aivNum <<std::endl;
     uint64_t ubSizePlatForm = 196352;
     uint64_t l1SizePlatForm = 524032;
     uint64_t l0CSizePlatForm = 131072;
@@ -325,10 +342,10 @@ void MoeInitRoutingTilingBase::Tiling4GatherOutMxQuant()
     int64_t needCoreNum = CeilDiv(totalLength, perCoreIndicesElements);
     int64_t lastCoreIndicesElements = totalLength - (needCoreNum - 1) * perCoreIndicesElements;
 
-    int64_t perLoopCols = CeilAlign(moeInitRoutingV3TilingData.cols, MX_QUANT_BLOCK_SIZE);
+    int64_t perLoopCols = CeilAlign(moeInitRoutingV3TilingData.cols, VF_VL_ELEMS);
     int64_t perLoopMaxIndicesElements = CalcMaxRowIdxPerLoopMxQuant(perLoopCols);
-    while (perLoopMaxIndicesElements <= 0 && perLoopCols > MX_QUANT_BLOCK_SIZE) {
-        perLoopCols = CeilAlign(CeilDiv(perLoopCols, NUM_TWO), MX_QUANT_BLOCK_SIZE);
+    while (perLoopMaxIndicesElements <= 0 && perLoopCols > VF_VL_ELEMS) {
+        perLoopCols = CeilAlign(CeilDiv(perLoopCols, NUM_TWO), VF_VL_ELEMS);
         perLoopMaxIndicesElements = CalcMaxRowIdxPerLoopMxQuant(perLoopCols);
     }
     if (perLoopMaxIndicesElements <= 0) {

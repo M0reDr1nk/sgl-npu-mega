@@ -52,7 +52,7 @@ mk::SchemaBuilder defineQuantLightningIndexerSchema()
     //     .reads("actual_seq_lengths_query", {axismap::all()})
     //     .reads("actual_seq_lengths_key", {axismap::all()})
     //     .reads("block_table", {axismap::all(), axismap::all()});
-
+    op.inlineSync();
     return op;
 }
 

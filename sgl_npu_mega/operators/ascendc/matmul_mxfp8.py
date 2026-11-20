@@ -32,7 +32,8 @@ _kernel_bundle = KernelBundle(
 
 
 def _impl_matmul_mxfp8(
-        A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor
+        A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor,
+        total_tiles: int = -1,
 ) -> Tensor:
     """Capture-aware AscendC matmul (mxfp8 inputs).
 
@@ -41,17 +42,25 @@ def _impl_matmul_mxfp8(
     - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
       and returns placeholder outputs.
     - In eager mode: calls the C++ host wrapper via pybind11.
+
+    Args:
+        total_tiles: Total tile count hint forwarded to the C++ TilingFunc via
+            ``attrs["tile_count"]``.  When ``>= 1`` the C++ side uses this value
+            instead of computing the tile count internally; ``-1`` (default)
+            means "let C++ decide" (backward compatible).
     """
     ctx = _get_capture_context()
     if ctx is not None:
         if A.ndim != 2 or B.ndim != 4:
             raise ValueError(f"A must be 2D and B must be 4D(nz). A.dim is ${A.ndim}, shape is ${A.shape}, B.dim is ${B.ndim}, shape is ${B.shape}")
         out = torch.empty((A.shape[0], B.shape[0] * B.shape[-1]), dtype=torch.float32, device=A.device)
+        attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             op_name="matmul_mxfp8",
             inputs=[A, B, dequantScaleA, dequantScaleB],
             outputs=[out],
             kernel_bundle=_kernel_bundle,
+            attrs=attrs,
         )
         return ctx.record(opnode)
 

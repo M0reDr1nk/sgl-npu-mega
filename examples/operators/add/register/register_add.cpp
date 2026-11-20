@@ -20,6 +20,7 @@ mk::SchemaBuilder defineAddSchema() {
         .reads("x1", {axismap::dim("m"), axismap::all()})
         .reads("x2", {axismap::all(), axismap::all()});
 
+    op.inlineSync();
     return op;
 }
 

@@ -10,12 +10,16 @@ struct MoeInitRoutingOpArgs;
 
 #include <iostream>
 #include <vector>
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include "bfloat16.h"
+#include "tiling/hardware_cores.h"
 using bfloat16 = op::bfloat16;
 using namespace std;
 
@@ -51,8 +55,10 @@ static inline uint16_t float_to_bf16(float v)
 // register/op_kernel/moe_v3_gather_mxfp8_quant.h).
 //
 // x            : [n, cols] bf16 bit patterns (raw uint16)
-// rowIdxValue  : [n*k] per-expanded-output source-row index values; the kernel
-//                computes srcRow = rowIdxValue[i] / k
+// rowIdxValue  : [n*k] dst -> src flat index (token*k + slot); the kernel computes
+//                srcRow = rowIdxValue[dst] / k. This is the gather path's view; the
+//                token-scatter path derives the same mapping from the K-major inverse
+//                map, so one golden validates both.
 // ex           : out [n*k, cols]  fp8_e4m3 bytes
 // esc          : out [n*k, scaleCols(CeilAlign2(CeilDiv(cols,32)))] e8m0 bytes
 // ---------------------------------------------------------------------------
@@ -127,23 +133,33 @@ int main()
 
     GraphBuilder gb;
 
-    int64_t numTokens = 8;   // n
+    // n (routed tokens per forward). Default = 64 = the BS8/MTP8 geometry, which is
+    // the smallest one that exercises the token-scatter fast path (n == 64 used to be
+    // hard-gated; the gate is now structural). Override with MK_MOE_V3_NUM_TOKENS=128
+    // for the BS16/MTP8 geometry or 8 for the tiny legacy case.
+    const char *tokensEnv = std::getenv("MK_MOE_V3_NUM_TOKENS");
+    int64_t numTokens = tokensEnv != nullptr ? std::stoll(tokensEnv) : 64;   // n
     int64_t numExperts = 256;
     int64_t k = 8;           // top-k
     int64_t hiddenSize = 6144;
     int64_t activeRows = numTokens;
     int64_t nk = numTokens * k;
     int64_t scaleCols = ((hiddenSize + 31) / 32 + 1) / 2 * 2; // CeilAlign(CeilDiv(cols,32),2) = 192 here
+    // moe_sort workspace: [nk) ids | [nk, 2nk) dst->src flat | [2nk + Align(E)) totalCount.
+    // Size it from nk instead of a 4096 literal so a larger n cannot silently overflow
+    // the scratch (the old fixed 4096 works up to nk=1920 only).
+    int64_t scratchElems = std::max<int64_t>(4096, 2 * nk + 2 * ((numExperts * 4 + 31) / 32 * 32 / 4));
 
     // --- Declare the 4 schema inputs (x, expertIdx, expandedRowIdx, sortExpertAndTokenCount) ---
     GraphTensor x = gb.tensor("x", {numTokens, hiddenSize}, DType::BF16).pool(MemoryPool::Recyclable);
     GraphTensor expertx = gb.tensor("expertIdx", {numTokens, k}, DType::I32).pool(MemoryPool::Recyclable);
     GraphTensor expandedRowIdx = gb.tensor("expandedRowIdx", {nk}, DType::I32).pool(MemoryPool::Recyclable);
     GraphTensor sortScratch =
-        gb.tensor("sortExpertAndTokenCount", {4096}, DType::I32).pool(MemoryPool::Recyclable);
+        gb.tensor("sortExpertAndTokenCount", {scratchElems}, DType::I32).pool(MemoryPool::Recyclable);
 
     OpAttributes attrs;
     attrs.items["active_rows"] = std::vector<int64_t>{activeRows};
+    attrs.items["num_experts"] = numExperts;
 
     auto op_result = gb.addOpWithShapeInfer("moe_init_routing_v3", "moe_init_routing_v3",
         {x.id(), expertx.id(), expandedRowIdx.id(), sortScratch.id()}, attrs);
@@ -167,27 +183,52 @@ int main()
     }
 
     std::vector<int32_t> hostExpertIdx(nk);
-    std::vector<int32_t> hostExpandedRowIdx(nk);
-    for (int64_t i = 0; i < nk; i++) {
-        hostExpertIdx[i] = static_cast<int32_t>((i * 3) % numExperts); // unused by gather kernel
-        // SCATTER(rowIdxType=1): kernel reads per-output source index from here,
-        // srcRow = expandedRowIdx[i]/k. i=0..63 -> srcRow 0..7 (within n=8).
-        hostExpandedRowIdx[i] = static_cast<int32_t>(i);
+    std::vector<int32_t> dstToSrcFlat(nk);          // dst row -> src flat index (token*k + slot)
+    std::vector<int32_t> hostExpandedRowIdx(nk, 0); // K-major inverse map (see below)
+    {
+        // Build a REAL MoE routing instead of an identity table.
+        //
+        // moe_sort emits two views of the same permutation, and the two kernel paths
+        // consume different ones:
+        //   * workspace segment 1  : dst -> src flat index (token*k + slot)   [gather path]
+        //   * expandedRowIdx       : inverse[slot * n + token] = dst row     [token-scatter]
+        // An identity table is NOT a valid instance of the second one (it encodes a
+        // different contract), so the old golden could never catch a scatter-path bug.
+        std::vector<int32_t> order(nk);
+        for (int64_t t = 0; t < numTokens; t++) {
+            for (int64_t s = 0; s < k; s++) {
+                const int64_t flat = t * k + s;
+                hostExpertIdx[flat] = static_cast<int32_t>(((t % 32) * k + s) % numExperts); // k distinct per token
+                order[flat] = static_cast<int32_t>(flat);
+            }
+        }
+        // stable_sort by (expertId, flatIndex) == the documented moe_sort contract.
+        std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+            if (hostExpertIdx[a] != hostExpertIdx[b]) return hostExpertIdx[a] < hostExpertIdx[b];
+            return a < b;
+        });
+        for (int64_t dst = 0; dst < nk; dst++) {
+            const int32_t flat = order[dst];
+            const int64_t token = flat / k;
+            const int64_t slot = flat % k;
+            dstToSrcFlat[dst] = flat;
+            hostExpandedRowIdx[slot * numTokens + token] = static_cast<int32_t>(dst);
+        }
     }
 
     // sortExpertAndTokenCount is read by the kernel at fixed offsets.
-    //   Align(nk,4)   = 64 : (GATHER mode only) per-output source-row index values start here
-    //   Align(nk,4)*2 + Align(actualExpertNum,4) = 128 + 256 = 384:
-    //                       expertTotalCount (= nk) is read here via GetValue(0)
-    // rowIdxType=1(SCATTER): the per-output source indices are read from the
-    //   expandedRowIdx input, NOT from this scratch region.
-    int64_t alignIdx = (nk * 4 + 31) / 32 * 32 / 4; // Align(nk,4) = 64
-    int64_t actualExpertNum = 256; // must match tiling (DoOpTiling writes expertNum=256)
+    //   Align(nk,4)                    : per-output src flat index (dst -> token*k+slot),
+    //                                    read by the GATHER path only
+    //   Align(nk,4)*2 + Align(expertNum,4) : expertTotalCount (= nk), read via GetValue(0)
+    // The token-scatter path reads the expandedRowIdx input instead, so both views must
+    // be filled consistently from the same permutation.
+    int64_t alignIdx = (nk * 4 + 31) / 32 * 32 / 4; // Align(nk,4)
+    int64_t actualExpertNum = numExperts; // must match tiling (DoOpTiling writes expertNum)
     int64_t countOffset =
-        alignIdx * 2 + (actualExpertNum * 4 + 31) / 32 * 32 / 4; // + Align(actualExpertNum,4) = 256 -> 384
-    std::vector<int32_t> hostScratch(4096, 0);
-    for (int64_t i = 0; i < nk; i++) {
-        hostScratch[alignIdx + i] = static_cast<int32_t>(i); // GATHER-mode value (unused in SCATTER)
+        alignIdx * 2 + (actualExpertNum * 4 + 31) / 32 * 32 / 4; // + Align(actualExpertNum,4)
+    std::vector<int32_t> hostScratch(static_cast<size_t>(scratchElems), 0);
+    for (int64_t dst = 0; dst < nk; dst++) {
+        hostScratch[alignIdx + dst] = dstToSrcFlat[dst];
     }
     hostScratch[countOffset] = static_cast<int32_t>(nk); // expertTotalCount
 
@@ -196,9 +237,9 @@ int main()
     // -----------------------------------------------------------------------
     std::vector<uint8_t> goldenX(nk * hiddenSize);
     std::vector<uint8_t> goldenScale(nk * scaleCols);
-    std::vector<int32_t> rowIdxValue(nk);
-    for (int64_t i = 0; i < nk; i++) rowIdxValue[i] = hostExpandedRowIdx[i]; // SCATTER mode source
-    goldenMoeGatherMxfp8(hostX, numTokens, k, hiddenSize, rowIdxValue, goldenX, goldenScale);
+    // Both paths write the same bytes for a given dst row, so one golden covers both:
+    // the row content depends only on the source token, never on the dst numbering.
+    goldenMoeGatherMxfp8(hostX, numTokens, k, hiddenSize, dstToSrcFlat, goldenX, goldenScale);
 
     // -----------------------------------------------------------------------
     // Allocate, copy inputs, launch
@@ -222,10 +263,27 @@ int main()
     bufferManager.copyToTensor(expanded_scale_id, sentinelScale.data());
     bufferManager.bindOpHandles();
 
+    // The static launch owns `blockDim` AIC lanes plus 2*blockDim AIV lanes, and each
+    // VEC tile is placed on exactly one AIV lane. The tiling now resolves its AIV lane
+    // count from the device, so the launch must cover EVERY emitted tile: with the old
+    // hard-coded 24 (= 48 AIV lanes) a 64-tile launch left 16 tiles with no lane and
+    // their rows were never written - silently, since the kernel only checks
+    // blockIdx_ < needCoreNum_. Derive blockDim from the plan's real tile count.
+    uint32_t maxTiles = 0;
+    for (uint32_t i = 0; i < plan.ctx.opCount; ++i) {
+        maxTiles = std::max(maxTiles, plan.ctx.ops[i].totalTiles);
+    }
+    const uint32_t neededAic = (maxTiles + 1u) / 2u;   // two AIV lanes per AIC lane
+    const uint32_t hwAic = mk::hardwareAicCoreCount();
+    uint32_t blockDim = std::max(neededAic, hwAic);
+    if (blockDim > 64u) blockDim = 64u;                // static schedule limit
+    MK_ASSERT(blockDim * 2u >= maxTiles);              // every tile must have a lane
+    std::cout << "[launch] tiles=" << maxTiles << " blockDim=" << blockDim
+              << " (aic=" << hwAic << ", aivLanes=" << blockDim * 2u << ")" << std::endl;
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
-                    24, 1, stm,
+                    blockDim, 1, stm,
                     compileOpts.mega_kernel_home + "/libprint_callback.so",
-                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+                    plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
 
     aclrtSynchronizeStream(stm);
 
@@ -277,9 +335,10 @@ int main()
                   << " rscale=" << rscale << "\n";
         std::cout << "[DIAG] invScale bits: kernel/golden(0xfe-r)<<7=0x" << std::hex << kInvBits
                   << " correct(0x7f-r)<<7=0x" << cInvBits << std::dec << "\n";
-        std::cout << "[DIAG] first8: idx got(X) golden(B) xbits(srcRow0)\n";
+        std::cout << "[DIAG] first8: idx got(X) golden(B) xbits(srcRow of dst0)\n";
+        const int64_t srcRowDst0 = dstToSrcFlat[0] / k;
         for (int i = 0; i < 8 && i < (int)hostExpandedX.size(); i++) {
-            uint16_t xb = hostX[i]; // srcRow = rowIdxValue[i]/k; here i<k -> srcRow 0, col i
+            uint16_t xb = hostX[srcRowDst0 * hiddenSize + i]; // dst row 0 comes from token srcRowDst0
             std::cout << "[DIAG]   " << i << " X=" << (int)hostExpandedX[i] << " G=" << (int)goldenX[i]
                       << " x=0x" << std::hex << xb << std::dec << "\n";
         }

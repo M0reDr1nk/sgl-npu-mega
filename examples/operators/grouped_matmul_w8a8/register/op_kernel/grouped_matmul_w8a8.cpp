@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include <iostream>
 #include <vector>
 #include <cstdlib>
@@ -47,7 +48,7 @@ struct W8A8GroupedConfigBalanced {
 // ============================================================================
 // 模板化的 Grouped Matmul 实现 (W8A8)
 // ============================================================================
-template <typename L1Config>
+template <typename L1Config, typename WeightLayout, bool CompactExperts>
 __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
     __gm__ uint8_t* ios, __gm__ uint8_t* args, 
     uint16_t tId, uint16_t tCnt) {
@@ -58,7 +59,7 @@ __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
     __gm__ uint8_t *deviceGroupList = (__gm__ uint8_t*)(ios_ptr[2]); 
     __gm__ uint8_t *deviceMxScaleA = (__gm__ uint8_t*)(ios_ptr[3]); 
     __gm__ uint8_t *deviceMxScaleB = (__gm__ uint8_t*)(ios_ptr[4]); 
-    __gm__ uint8_t *deviceC = (__gm__ uint8_t*)(ios_ptr[5]);
+    __gm__ uint8_t *deviceC = (__gm__ uint8_t*)(ios_ptr[CompactExperts ? 6 : 5]);
 
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args; 
     uint32_t m = (uint32_t)(args_ptr[0]); 
@@ -90,7 +91,7 @@ __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
     using ElementBiasType = std::conditional_t<std::is_void_v<ElementBias>, uint8_t, ElementBias>;
 
     using LayoutA = layout::RowMajor;
-    using LayoutB = layout::nZ;
+    using LayoutB = WeightLayout;
     using LayoutMxScaleB = layout::ColumnMajor;
     using LayoutC = layout::RowMajor;
 
@@ -121,7 +122,8 @@ __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
     using BlockScheduler = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 0>;
 
     using MatmulKernel =
-        Gemm::Kernel::A8W8GroupedMxMatmul<BlockMmad, BlockEpilogue, BlockScheduler, ElementGroupList>;
+        Gemm::Kernel::A8W8GroupedMxMatmul<BlockMmad, BlockEpilogue, BlockScheduler,
+                                         ElementGroupList, CompactExperts>;
 
     typename MatmulKernel::Params params{
         problemShape, problemCount, 
@@ -130,6 +132,9 @@ __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
         layoutA, deviceB, layoutB, deviceMxScaleA,
         layoutMxScaleA, deviceMxScaleB, layoutMxScaleB, deviceC, 
         layoutC};
+    if constexpr (CompactExperts) {
+        params.ptrActiveExperts = (__gm__ uint8_t *)ios_ptr[5];
+    }
 
     MatmulKernel gemm_op;
     gemm_op(params);
@@ -138,28 +143,55 @@ __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
 // ============================================================================
 // 根据 shape 选择配置的入口函数
 // ============================================================================
-extern "C" __attribute__((noinline)) __aicore__ 
-void tiled_grouped_matmul_w8a8_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args, 
-                                uint16_t tId, uint16_t tCnt) {
-    __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
-    uint32_t n = (uint32_t)(args_ptr[1]);
-    uint32_t k = (uint32_t)(args_ptr[2]);
-    
-    // 根据 shape 选择不同的 TileShape 配置
+template <typename WeightLayout, bool CompactExperts = false>
+__aicore__ inline void RunGroupedMatmulW8A8(
+    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+{
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+    const auto *tiling = (__gm__ const uint64_t *)args;
+    const uint32_t n = tiling[1];
+    const uint32_t k = tiling[2];
+
     if (n <= 512 && k >= 2048) {
-        // N 小, K 大
-        tiled_grouped_matmul_w8a8_impl<W8A8GroupedConfigLargeK>(ios, args, tId, tCnt);
+        tiled_grouped_matmul_w8a8_impl<W8A8GroupedConfigLargeK, WeightLayout, CompactExperts>(
+            ios, args, tId, tCnt);
     } else if (n >= 2048 && k <= 512) {
-        // N 大, K 小
-        tiled_grouped_matmul_w8a8_impl<W8A8GroupedConfigLargeN>(ios, args, tId, tCnt);
+        tiled_grouped_matmul_w8a8_impl<W8A8GroupedConfigLargeN, WeightLayout, CompactExperts>(
+            ios, args, tId, tCnt);
     } else {
-        // 默认配置
-        tiled_grouped_matmul_w8a8_impl<W8A8GroupedConfigBalanced>(ios, args, tId, tCnt);
+        tiled_grouped_matmul_w8a8_impl<W8A8GroupedConfigBalanced, WeightLayout, CompactExperts>(
+            ios, args, tId, tCnt);
     }
 }
 
-extern "C" __global__ __aicore__ 
-void tiled_grouped_matmul_w8a8() { 
-    __gm__ uint8_t* null_ptr = nullptr;
-    tiled_grouped_matmul_w8a8_impl(null_ptr, nullptr, 0, 0);
+extern "C" __attribute__((noinline)) __aicore__
+void tiled_grouped_matmul_w8a8_impl_v2(
+    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+{
+    RunGroupedMatmulW8A8<layout::nZ>(packedArgs, sysArgs);
+}
+
+extern "C" __attribute__((noinline)) __aicore__
+void tiled_grouped_matmul_w8a8_nd_impl_v2(
+    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+{
+    // SGLang stores each ND expert as [N, K], equivalent to column-major [K, N].
+    RunGroupedMatmulW8A8<layout::ColumnMajor, true>(packedArgs, sysArgs);
+}
+
+extern "C" __global__ __aicore__
+void tiled_grouped_matmul_w8a8()
+{
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    tiled_grouped_matmul_w8a8_impl_v2(nullptr, &invocation.system);
+}
+
+extern "C" __global__ __aicore__
+void tiled_grouped_matmul_w8a8_nd()
+{
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    tiled_grouped_matmul_w8a8_nd_impl_v2(nullptr, &invocation.system);
 }

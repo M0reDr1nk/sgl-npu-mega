@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "../op_host/compact_active_experts_tiling.h"
 
@@ -53,11 +54,13 @@ __aicore__ inline void CompactActiveExperts(
 
 } // namespace
 
-extern "C" __attribute__((noinline)) __aicore__ void compact_active_experts_impl(
-    __gm__ uint8_t *ios,
-    __gm__ uint8_t *args,
-    uint16_t tileId,
-    uint16_t tileCount) {
+extern "C" __attribute__((noinline)) __aicore__ void compact_active_experts_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileId = sysArgs->blockIdx;
+    const uint16_t tileCount = sysArgs->blockDim;
+
     (void)tileCount;
     __gm__ uint64_t *io = reinterpret_cast<__gm__ uint64_t *>(ios);
     GM_ADDR counts = reinterpret_cast<GM_ADDR>(io[0]);
@@ -73,5 +76,6 @@ extern "C" __attribute__((noinline)) __aicore__ void compact_active_experts_impl
 }
 
 extern "C" __global__ __aicore__ void compact_active_experts() {
-    compact_active_experts_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    compact_active_experts_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

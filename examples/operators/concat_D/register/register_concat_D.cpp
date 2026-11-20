@@ -13,6 +13,7 @@ mk::SchemaBuilder defineConcat2dSchema() {
         .tileDims("m", "n")
         .reads("x1", {axismap::dim("m"), axismap::all()})
         .reads("x2", {axismap::dim("m"), axismap::all()});
+    op.inlineSync();
     return op;
 }
 
@@ -25,6 +26,7 @@ mk::SchemaBuilder defineConcat3dSchema() {
         .tileDims("b", "m", "n")
         .reads("x1", {axismap::dim("b"), axismap::dim("m"), axismap::all()})
         .reads("x2", {axismap::dim("b"), axismap::dim("m"), axismap::all()});
+    op.inlineSync();
     return op;
 }
 

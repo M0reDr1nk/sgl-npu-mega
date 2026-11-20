@@ -343,8 +343,7 @@ int main(int argc, char *argv[])
         stm,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
         plan.serializedCbCtx.data(),
-        plan.serializedCbCtx.size(),
-        0);
+        plan.serializedCbCtx.size());
 
     // std::cout << "aclrtLaunchMega ret=" << ret << aclGetRecentErrMsg() << std::endl;
     // MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));

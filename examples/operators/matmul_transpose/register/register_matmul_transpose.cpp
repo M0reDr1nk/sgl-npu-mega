@@ -18,6 +18,7 @@ mk::SchemaBuilder defineMatmulTransposeSchema() {
         .tileDims("e", "m", "h")
         .reads("A", {axismap::all(), axismap::all(), axismap::all()})
         .reads("B", {axismap::all(), axismap::all(), axismap::all()});
+    op.inlineSync();
     return op;
 }
 

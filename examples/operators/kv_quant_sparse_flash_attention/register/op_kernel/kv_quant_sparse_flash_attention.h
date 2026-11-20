@@ -167,7 +167,11 @@ __aicore__ inline void RunKvQuantSparseFlashAttentionTile(
         nullptr, nullptr, params.blockTable,
         params.actualSeqLengthsQ, params.actualSeqLengthsKv,
         params.attentionOut, params.workspace, tilingData, &pipe);
-    op.SetMegakernelDecodeTile(params.s1Idx);
+#if defined(__DAV_C310_CUBE__)
+    op.SetMegakernelDecodeTile(params.s1Idx, false);
+#else
+    op.SetMegakernelDecodeTile(params.s1Idx, tilingDataIn.reserved1 == 1);
+#endif
     op.Process();
     op.ReleaseMegakernelResources();
 }

@@ -620,7 +620,9 @@ __aicore__ inline void MoeFinalizeRoutingV2Bf16Cuth<T, ScaleT, ISBIASEXIST>::Com
         }
         Cast(outLocal, skip1CastUb, RoundMode::CAST_RINT, dataLen);
     } else {
-        Cast(outLocal, skip1CastUb, RoundMode::CAST_ROUND, dataLen);
+        // BF16 activations use nearest-even rounding. Halfway weighted sums
+        // must not be rounded away from zero on every decoder layer.
+        Cast(outLocal, skip1CastUb, RoundMode::CAST_RINT, dataLen);
     }
     set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
     outQueue_.EnQue(outLocal);
@@ -689,11 +691,22 @@ __aicore__ inline void MoeFinalizeRoutingV2Bf16Cuth<T, ScaleT, ISBIASEXIST>::Pro
     }
 
     for (int64_t n = 0; n < loopCount; n++) {
-        bool isNormalH = (n + 1) % (tilingData_.hSliceNum + 1) != 0;
-        int64_t bias = isNormalH ? (n % tilingData_.hSliceNum) * tilingData_.normalH : tilingData_.hSliceNum * tilingData_.normalH;
-        int64_t dataLen = isNormalH ? tilingData_.normalH : tilingData_.unnormalH;
-        int64_t rightPaddingH = isNormalH ? rightPaddingNormalH_ : rightPaddingUnnormalH_;
-        int64_t isPadH = isNormalH ? isPadNormalH_ : isPadUnnormalH_;
+        // Full-hidden BS8 sets hSliceNum=0 (one pass over H). Do not evaluate
+        // `n % hSliceNum` — that is modulo-by-zero when the slice fast path
+        // is active; treat every loop as a single full-H token instead.
+        bool isNormalH = false;
+        int64_t bias = 0;
+        int64_t dataLen = tilingData_.unnormalH;
+        int64_t rightPaddingH = rightPaddingUnnormalH_;
+        int64_t isPadH = isPadUnnormalH_;
+        if (tilingData_.hSliceNum > 0) {
+            isNormalH = (n + 1) % (tilingData_.hSliceNum + 1) != 0;
+            bias = isNormalH ? (n % tilingData_.hSliceNum) * tilingData_.normalH
+                             : tilingData_.hSliceNum * tilingData_.normalH;
+            dataLen = isNormalH ? tilingData_.normalH : tilingData_.unnormalH;
+            rightPaddingH = isNormalH ? rightPaddingNormalH_ : rightPaddingUnnormalH_;
+            isPadH = isNormalH ? isPadNormalH_ : isPadUnnormalH_;
+        }
         CopyIn(n, bias, dataLen, isPadH, rightPaddingH);
         Compute(n, bias, dataLen, isPadH, rightPaddingH, tileIdx);
         CopyOut(n, bias, dataLen);

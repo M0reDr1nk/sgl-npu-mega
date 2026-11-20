@@ -29,6 +29,7 @@ mk::SchemaBuilder defineSelectV2Schema() {
 
     // op.coarse();
 
+    op.inlineSync();
     return op;
 }
 

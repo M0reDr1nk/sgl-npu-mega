@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
+#include <cstdlib>
+#include <string>
 
 constexpr int64_t DTYPE_X_SIZE = 2;  // sizeof(bfloat16_t)
 constexpr int64_t SIMT_DCACHE_SIZE = 64 * 1024LL;
@@ -92,9 +95,15 @@ uint64_t MoeSortExpertIdxAndTokenCountTilingBase::GetUserWorkspace()
 }
 
 TilingStatus MoeSortExpertIdxAndTokenCountTilingBase::DoTiling(MoeSortExpertIdxAndTokenCountTilingData* TilingData, const char* OpName,
-                                                size_t active_rows, std::vector<MoeSortExpertIdxAndTokenCountTensorShape> InputShape,
+                                                int64_t numExperts, size_t active_rows, std::vector<MoeSortExpertIdxAndTokenCountTensorShape> InputShape,
                                                 std::vector<MoeSortExpertIdxAndTokenCountTensorShape> OutputShape)
 {
+    if (numExperts <= 0) {
+        return TilingStatus::TILING_FAILED;
+    }
+    expertNum = numExperts;
+    expertStart = 0;
+    expertEnd = numExperts;
     auto ret = GetShapeAttrsInfo(OpName, active_rows, InputShape, OutputShape);
     if (ret != TilingStatus::TILING_SUCCESS) {
         return ret;
@@ -122,15 +131,101 @@ TilingStatus MoeSortExpertIdxAndTokenCountTilingBase::GetPlatformInfo()
     aivNum = 1;
 
     aicoreParams_.blockDim = aivNum;
-    std::cout<< "aivNum "<<  aivNum <<std::endl;
+    // std::cout<< "aivNum "<<  aivNum <<std::endl;
     uint64_t ubSizePlatForm = 196352;
     uint64_t l1SizePlatForm = 524032;
     uint64_t l0CSizePlatForm = 131072;
     aicoreParams_.ubSize = ubSizePlatForm;
     aicoreParams_.l1Size = l1SizePlatForm;
     aicoreParams_.l0cSize = l0CSizePlatForm;
-    moeSortExpertIdxAndTokenCountTilingData.coreNum = 1;
-    //   moeSortExpertIdxAndTokenCountTilingData.set_coreNum(aivNum);
+    // MK_MOE_SORT_HISTOGRAM=OFF/0/FALSE reverts to the legacy path without a
+    // rebuild. Keep the feature switch separate from coreNum: coreNum is used
+    // by the downstream tiling calculations and must retain its actual meaning.
+    bool histogramEnabled = true;
+    if (const char* value = std::getenv("MK_MOE_SORT_HISTOGRAM")) {
+        std::string upper(value);
+        std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+        histogramEnabled = !(upper == "OFF" || upper == "0" || upper == "FALSE");
+    }
+    moeSortExpertIdxAndTokenCountTilingData.coreNum = aivNum;
+    // MoeSortHistogram accepts any n/k/E that fits one Sort pass in UB. Its
+    // footprint (see moe_sort_histogram.h Init) is ~44 bytes per sorted element
+    // (key/payload queues + sort scratch + kMajor work) plus ~12 bytes per
+    // expert, so gate on the measured budget instead of a fixed geometry.
+    const int64_t nk = n_ * k_;
+    const int64_t histogramSortNum = CeilAlign(nk, static_cast<int64_t>(32));
+    const int64_t histogramExpertNum = expertEnd - expertStart;
+    const int64_t histogramUbBytes =
+        44 * histogramSortNum + 12 * histogramExpertNum + 256;
+    moeSortExpertIdxAndTokenCountTilingData.enableMoeSortHistogram =
+        (histogramEnabled && nk >= 1 && nk <= MOE_SORT_HISTOGRAM_MAX_NK &&
+         histogramExpertNum >= 1 &&
+         histogramUbBytes <= static_cast<int64_t>(aicoreParams_.ubSize))
+            ? 1
+            : 0;
+    // Vector walk inside the fast path. Same gate/logic as the source branch,
+    // but ON by default: the vectorised cumsum is the default optimisation and
+    // the scalar walk remains the runtime fallback (nk/expert bounds, or an
+    // explicit disable below).
+    //   MK_MOE_SORT_VEC_CUMSUM=0 / OFF / FALSE : scalar walk
+    //   unset / 1 / anything else            : vector walk (default)
+    //   MK_MOE_SORT_VEC_PHASE=1/2/3 (optional, debug only): when the vector
+    //     walk is on, run ONLY that phase vectorised and the rest scalar. For
+    //     isolating a fault to one phase. Unset (default) = all phases.
+    bool vecCumsumEnabled = true;
+    if (const char* value = std::getenv("MK_MOE_SORT_VEC_CUMSUM")) {
+        std::string upper(value);
+        std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+        vecCumsumEnabled = !(upper == "OFF" || upper == "0" || upper == "FALSE" || upper.empty());
+    }
+    int64_t vecPhase = 0;  // 0 = all phases
+    if (const char* value = std::getenv("MK_MOE_SORT_VEC_PHASE")) {
+        char* end = nullptr;
+        const long parsed = std::strtol(value, &end, 10);
+        if (end != value && *end == '\0' && parsed >= 1 && parsed <= 3) {
+            vecPhase = static_cast<int64_t>(parsed);
+        }
+    }
+    // Optional nk lower bound for the vector walk (MK_MOE_SORT_VEC_MIN_NK).
+    // Default 1 = no bound: the measured-good configuration runs the vector
+    // walk at every nk.
+    int64_t vecMinNk = MOE_SORT_VEC_WALK_MIN_NK_DEFAULT;
+    if (const char* value = std::getenv("MK_MOE_SORT_VEC_MIN_NK")) {
+        char* end = nullptr;
+        const long parsed = std::strtol(value, &end, 10);
+        if (end != value && *end == '\0' && parsed >= 1) {
+            vecMinNk = static_cast<int64_t>(parsed);
+        }
+    }
+    const bool vecWalkAllowed =
+        moeSortExpertIdxAndTokenCountTilingData.enableMoeSortHistogram == 1 &&
+        histogramExpertNum >= 1 && histogramExpertNum <= MOE_SORT_VEC_WALK_MAX_EXPERTS &&
+        nk >= vecMinNk;
+    // Pack: [0] = master switch, [1] = V1 only, [2] = V2 only, [3] = V3 only.
+    // vecPhase=0 (all) is encoded as master=1, no phase bits.
+    // vecPhase=N is encoded as master=1, bit N set.
+    int64_t packed = 0;
+    if (vecCumsumEnabled && vecWalkAllowed) {
+        packed = 1;
+        if (vecPhase >= 1 && vecPhase <= 3) {
+            packed |= (1LL << vecPhase);
+        }
+    }
+    moeSortExpertIdxAndTokenCountTilingData.enableMoeSortVecCumsum = packed;
+    // Diagnostics: MK_MOE_SORT_VEC_DEBUG=1 prints which walk this geometry takes
+    // (nk, expert count, the vec-walk gate inputs and the packed phase mode).
+    if (const char* dbg = std::getenv("MK_MOE_SORT_VEC_DEBUG")) {
+        if (dbg[0] != '\0' && dbg[0] != '0') {
+            printf("[moe_sort tiling] n=%lld k=%lld nk=%lld experts=%lld hist=%lld "
+                   "minNk=%lld vecMode=0x%llx walk=%s\n",
+                   static_cast<long long>(n_), static_cast<long long>(k_),
+                   static_cast<long long>(nk), static_cast<long long>(histogramExpertNum),
+                   static_cast<long long>(moeSortExpertIdxAndTokenCountTilingData.enableMoeSortHistogram),
+                   static_cast<long long>(vecMinNk), static_cast<long long>(packed),
+                   packed != 0 ? "VEC" : "SCALAR");
+            fflush(stdout);
+        }
+    }
     return TilingStatus::TILING_SUCCESS;
 }
 

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,13 +31,14 @@ mk::SchemaBuilder defineKvQuantSparseFlashAttentionSchema()
         .poolHint(MemoryPool::Recyclable);
     op.outputTile("attention_out")
         .tileDims("b", "s1", "n1", "d")
-        .reads("query", {axismap::dim("b"), axismap::dim("s1"), axismap::dim("n1"), axismap::all()})
+        .reads("query", {axismap::all(), axismap::all(), axismap::all(), axismap::all()})
         .reads("key", {axismap::all(), axismap::all(), axismap::all(), axismap::all()})
         .reads("value", {axismap::all(), axismap::all(), axismap::all(), axismap::all()})
         .reads("sparse_indices", {axismap::dim("b"), axismap::dim("s1"), axismap::all(), axismap::all()})
         .reads("block_table", {axismap::dim("b"), axismap::all()})
         .reads("actual_seq_lengths_query", {axismap::dim("b")})
         .reads("actual_seq_lengths_kv", {axismap::dim("b")});
+    op.inlineSync();
     return op;
 }
 
@@ -78,6 +80,44 @@ uint32_t ParseKeyLayout(const std::string &layout)
     }
     throw std::runtime_error(
         "KvQuantSparseFlashAttention MK decode/target-verification path supports BSND or PA_BSND key layout.");
+}
+
+// Experimental host-only control, read when the graph is built. Zero/unset
+// preserves the existing layout; captured graphs retain their original tiles.
+uint32_t SelectHeadsPerTile(uint32_t headNum)
+{
+    const char *value = std::getenv("MK_SFA_HEADS_PER_TILE");
+    uint32_t limit = 0;
+    if (value != nullptr) {
+        if (*value == '\0') {
+            throw std::invalid_argument(
+                "MK_SFA_HEADS_PER_TILE must be 0 or a power of two in [1, 64].");
+        }
+        for (const char *p = value; *p != '\0'; ++p) {
+            if (*p < '0' || *p > '9') {
+                throw std::invalid_argument(
+                    "MK_SFA_HEADS_PER_TILE must be 0 or a power of two in [1, 64].");
+            }
+            limit = limit * 10 + static_cast<uint32_t>(*p - '0');
+            if (limit > MAX_HEADS_PER_TILE) {
+                throw std::invalid_argument(
+                    "MK_SFA_HEADS_PER_TILE must be 0 or a power of two in [1, 64].");
+            }
+        }
+        if (limit != 0 && (limit & (limit - 1)) != 0) {
+            throw std::invalid_argument(
+                "MK_SFA_HEADS_PER_TILE must be 0 or a power of two in [1, 64].");
+        }
+    }
+    const uint32_t headsPerTile = std::min(
+        headNum, limit == 0 ? MAX_HEADS_PER_TILE : limit);
+    // BuildDecodeTileParams requires a complete head group. Do not produce
+    // a final partial group whose device invocation would return unwritten.
+    if (headNum % headsPerTile != 0) {
+        throw std::invalid_argument(
+            "MK_SFA_HEADS_PER_TILE must divide the query head count after clamping.");
+    }
+    return headsPerTile;
 }
 
 } // namespace
@@ -207,7 +247,7 @@ std::vector<mk::TileSize> KvQuantSparseFlashAttentionTilingFunc(
             "KvQuantSparseFlashAttention MK only supports Ascend950 MLA-absorb decode/target verification, combine scales, tile128 and token-wise sparse mode.");
     }
 
-    const uint32_t headsPerTile = std::min(headNum, MAX_HEADS_PER_TILE);
+    const uint32_t headsPerTile = SelectHeadsPerTile(headNum);
     const uint32_t headTilesPerBatch = (headNum + headsPerTile - 1) / headsPerTile;
 
     tiling.baseParams.batchSize = 1;
@@ -249,6 +289,14 @@ std::vector<mk::TileSize> KvQuantSparseFlashAttentionTilingFunc(
     tiling.mkBatchSize = batchSize;
     tiling.mkDecodeOnly = 1;
     tiling.originalQSeqSize = qSeqSize;
+    const bool contiguous = ctx.attrs.get<int64_t>("contiguous_indices", 0) == 1;
+    if (contiguous && (batchSize != 1 || qSeqSize != 8 || headNum != 8 ||
+        blockSize != 128 || sparseCount != 2048 || sparseMode != 3 ||
+        keyLayout != Mega::QSFA_LAYOUT_PA_BSND ||
+        keyDtype != Mega::QSFA_DTYPE_FLOAT8_E4M3FN || queryDtype != Mega::QSFA_DTYPE_BFLOAT16)) {
+        throw std::runtime_error("Contiguous SFA indices require the A5 BS1 Q8 C8 layout.");
+    }
+    tiling.reserved1 = contiguous ? 1U : 0U;
 
     return {mk::TileSize{"attention_out", std::vector<int64_t>{
         1, 1, static_cast<int64_t>(headsPerTile), 512}}};

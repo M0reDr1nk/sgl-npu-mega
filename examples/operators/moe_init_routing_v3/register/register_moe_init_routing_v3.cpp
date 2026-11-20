@@ -1,18 +1,27 @@
 #include "register_moe_init_routing_v3.h"
 #include "op_host/moe_init_routing_v3_tiling.h"
 #include "blade.h"
+#include "tiling/row_tile.h"
+#include "tiling/hardware_cores.h"
+
+#include <stdexcept>
 
 namespace mk::operators {
 
 mk::SchemaBuilder defineMoeInitRoutingV3Schema() {
     using namespace mk;
-    int64_t expertNum = 256;
     auto op = schemaBuilder("moe_init_routing_v3")
         .inputs("x", "expertIdx", "expandedRowIdx", "sortExpertAndTokenCount")
         .outputs("expandedX", "expandedScale");
     op.output("expandedX").shape({dim("expertIdx", 0) * dim("expertIdx", 1), dim("x", 1)}).dtype(DType::FP8_E4M3).poolHint(MemoryPool::Recyclable);
-    op.output("expandedScale").shape({dim("expertIdx", 0) * dim("expertIdx", 1), dim("x", 1) / 32 / 2, cst(2)}).dtype(DType::FP8_E8M0).poolHint(MemoryPool::Recyclable);
+    // One E8M0 scale per 32 activations, stored as adjacent pairs, so the row width
+    // is 2 * ceil(cols / 64). This MUST be ceil: the kernel derives
+    // scaleCols_ = CeilAlign(CeilDiv(cols, 32), 2) == 2 * ceil(cols / 64), so a floor
+    // formula here under-declares the row by 2 B for every cols that is not a
+    // multiple of 64 and the kernel then writes past the tensor.
+    op.output("expandedScale").shape({dim("expertIdx", 0) * dim("expertIdx", 1), (dim("x", 1) + cst(63)) / cst(64), cst(2)}).dtype(DType::FP8_E8M0).poolHint(MemoryPool::Recyclable);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 
@@ -64,6 +73,19 @@ std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
     const OpTilingContext &ctx,
     MoeInitRoutingV3OpArgs &tilingData) {
 
+    constexpr int64_t kMaxExperts = 4096;
+    if (ctx.inputs.size() != 4 || ctx.inputs[0].shape.size() != 2 ||
+        ctx.inputs[1].shape.size() != 2 || ctx.inputs[2].shape.size() != 1 ||
+        ctx.inputs[3].shape.size() != 1 ||
+        ctx.inputs[0].dtype != DType::BF16 ||
+        ctx.inputs[1].dtype != DType::I32 ||
+        ctx.inputs[2].dtype != DType::I32 ||
+        ctx.inputs[3].dtype != DType::I32) {
+        throw std::runtime_error(
+            "moe_init_routing_v3 expects BF16 x[N,H], I32 expertIdx[N,K], "
+            "I32 expandedRowIdx[N*K], and I32 sort scratch");
+    }
+
     // Build input shapes for DoTiling (only first 3 inputs: x, expertIdx, expertIdx)
     std::vector<::TileOps::MoeInitRoutingTensorShape> inputShapes;
     for (size_t i = 0; i < 4 && i < ctx.inputs.size(); i++) {
@@ -78,8 +100,22 @@ std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
     int64_t k = ctx.inputs[1].shape[1];  // expertIdx cols (= topK)
     int64_t cols = ctx.inputs[0].shape[1];  // x cols (= hidden_size)
     int64_t totalLength = n * k;
-    int64_t expertNum = 256;
-    int64_t scaleCols = cols / 32 / 2;
+    int64_t expertNum = ctx.attrs.get<int64_t>("num_experts", 0);
+    // Ceil, not floor: this counts E8M0 *pairs* per row (the declared shape is
+    // [nk, pairs, 2]), and the kernel's row width is 2*ceil(cols/64) bytes. A floor
+    // here under-declares the row by 2 B for every cols that is not a multiple of 64.
+    int64_t scaleCols = (cols + 63) / 64;
+    const int64_t alignedRows = ((totalLength + 7) / 8) * 8;
+    const int64_t alignedExperts = ((expertNum + 7) / 8) * 8;
+    const int64_t minScratchElements =
+        alignedRows * 2 + alignedExperts + 1;
+    if (n <= 0 || k <= 0 || cols <= 0 || expertNum <= 0 ||
+        expertNum > kMaxExperts || ctx.inputs[0].shape[0] != n ||
+        ctx.inputs[2].shape[0] != totalLength ||
+        ctx.inputs[3].shape[0] < minScratchElements) {
+        throw std::runtime_error(
+            "invalid shape or num_experts for moe_init_routing_v3");
+    }
     std::vector<::TileOps::MoeInitRoutingTensorShape> outputShapes;
     ::TileOps::MoeInitRoutingTensorShape expandedXShape;
     expandedXShape.DimInfo = {totalLength, cols};
@@ -90,10 +126,21 @@ std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
 
     // active_rows: number of active tokens, derived from expertIdx.shape[0]
     int64_t activeRows = ctx.inputs[1].shape[0];
+    // AIV lane count: resolved here because this is the only layer holding an
+    // OpTilingContext. Same rule as abs / add / add_rms_norm / dynamic_mx_quant /
+    // gather_v2, so this op's row partition stays consistent with its row-tiled
+    // neighbours. `coreNum` inside the tiling data then drives BOTH the tile count
+    // emitted below and the kernel-side perCoreRow_, so there is a single source of
+    // truth. Never fall back to a literal: `aivNum = 8` was a hang-fix regression.
+    const uint32_t aivLanes =
+        ::mk::rowTileLanes(ctx.attrs.get<int64_t>("lane_count", 0), ::mk::hardwareAivLanes());
     ::TileOps::MoeInitRoutingV3TilingData fullTiling;
     ::TileOps::MoeInitRoutingTilingBase tilingBase;
-    tilingBase.DoTiling(&fullTiling, "moe_init_routing_v3",
-                        static_cast<size_t>(activeRows), inputShapes, outputShapes);
+    if (tilingBase.DoTiling(&fullTiling, "moe_init_routing_v3",
+            expertNum, static_cast<size_t>(activeRows), inputShapes,
+            outputShapes, aivLanes) != ::TileOps::TilingStatus::TILING_SUCCESS) {
+        throw std::runtime_error("moe_init_routing_v3 tiling failed");
+    }
 
     CopyTilingFromTileOps(fullTiling, tilingData);
 

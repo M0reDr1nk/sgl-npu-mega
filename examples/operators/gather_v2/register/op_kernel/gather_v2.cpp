@@ -19,13 +19,19 @@
  * \brief
  */
 
+#include "operator_args.h"
 #include "gather_v2_simd.h"
 
 using namespace AscendC;
 using namespace gatherv2;
 
-extern "C" __attribute__((noinline)) __aicore__ void gather_v2_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void gather_v2_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint8_t *x = (__gm__ uint8_t*)(ios_ptr[0]);
     __gm__ uint8_t *indices = (__gm__ uint8_t*)(ios_ptr[1]);
@@ -59,14 +65,17 @@ extern "C" __attribute__((noinline)) __aicore__ void gather_v2_impl(__gm__ uint8
     if (tiling.indicesDtypeSize == 8) {
         Gatherv2Simd<int64_t> gatherv2Op;
         gatherv2Op.Init(x_gm, indices_gm, nullptr, y_gm, &tiling);
+        mk::OperatorWait(sysArgs);
         gatherv2Op.Process(tId, tCnt);
     } else {
         Gatherv2Simd<int32_t> gatherv2Op;
         gatherv2Op.Init(x_gm, indices_gm, nullptr, y_gm, &tiling);
+        mk::OperatorWait(sysArgs);
         gatherv2Op.Process(tId, tCnt);
     }
 }
 
 extern "C" __global__ __aicore__ void gather_v2(){
-    gather_v2_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    gather_v2_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

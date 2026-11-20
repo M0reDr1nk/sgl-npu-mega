@@ -1,11 +1,15 @@
+import argparse
+import os
+
 import torch
 import torch_npu
 import numpy as np
 
 
 
-x = np.random.uniform(0, 2, (8, 256)).astype(np.float32)
-bias = np.random.uniform(0, 2, (256,)).astype(np.float32)
+rng = np.random.default_rng(42)
+x = rng.uniform(0, 2, (8, 256)).astype(np.float32)
+bias = rng.uniform(0, 2, (256,)).astype(np.float32)
 x.tofile("./x.bin")
 bias.tofile("./bias.bin")
 # torch.set_printoptions(
@@ -17,8 +21,12 @@ bias.tofile("./bias.bin")
 # x = np.fromfile("./x.bin", dtype=np.float32).reshape(8, 256)
 # bias = np.fromfile("./bias.bin", dtype=np.float32)
 
-x_tensor = torch.tensor(x).to("npu:0")
-bias_tensor = torch.tensor(bias).to("npu:0")
+parser = argparse.ArgumentParser(description="Generate fixtures for the unscaled routing operator test")
+parser.add_argument("--device-id", type=int, default=int(os.environ.get("DEVICE_ID", 0)))
+args = parser.parse_args()
+device = f"npu:{args.device_id}"
+x_tensor = torch.tensor(x).to(device)
+bias_tensor = torch.tensor(bias).to(device)
 
 # The Mega kernel accepts FP32 router logits, but the GLM5.2 accuracy path
 # intentionally materializes the values through BF16 before applying the
@@ -34,7 +42,9 @@ group_select_mode = 1
 renorm = 1
 norm_type = 1
 out_flag = False
-routed_scaling_factor = 2.5
+# The model applies its scaling after finalize. The standalone operator emits
+# normalized, unscaled weights, matching moe_gating_topk.cpp.
+routed_scaling_factor = 1.0
 eps = 1e-20
 
 y_npu, expert_idx_npu, out_npu = torch_npu.npu_moe_gating_top_k(

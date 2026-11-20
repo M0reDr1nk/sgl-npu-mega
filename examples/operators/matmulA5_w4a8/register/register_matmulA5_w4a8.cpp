@@ -9,16 +9,12 @@ namespace mk::operators {
 static mk::SchemaBuilder defineMatmulSchema() {
     using namespace mk;
     auto op = schemaBuilder("MatmulA5_w4a8").inputs("A", "B", "scaleA", "scaleB").outputs("C");
-    // 2D output [M, N] BF16
-    // A=[M,K] FP8, logical B=[K/32,N/16,16,32] 4D NZ or
-    // B=[N,K/2] 2D packed, C=[M,N] BF16.
-    // For 2D B=[N,K/2]: N = dim("B",0).
-    // For 4D NZ B=[K/32,N/16,16,32]: N = dim("B",1) * dim("B",2).
     op.output("C").dtype(DType::BF16).shape({dim("A", 0), dim("B", 1) * dim("B", 2)});
     op.outputTile("C")
         .tileDims("m", "n")
         .reads("A", {axismap::dim("m"), axismap::all()})
         .reads("B", {axismap::dim("n"), axismap::all(), axismap::all(), axismap::all()});
+    op.inlineSync();
     return op;
 }
 
@@ -63,15 +59,41 @@ static std::vector<mk::TileSize> MatmulTilingFunc(
     }
     tilingData.batchCount = 1;
 
-    uint64_t totalTiles = (tilingData.M + 128 - 1) / 128 * ((tilingData.N + 256 - 1) / 256);
-    if (tilingData.N <= 512 && tilingData.K >= 2048) {
-        totalTiles = (tilingData.M + 16 - 1) / 16 * ((tilingData.N + 32 - 1) / 32);
-    } else if (tilingData.N > 512 && tilingData.K < 2048) {
-        totalTiles = (tilingData.M + 16 - 1) / 16 * ((tilingData.N + 256 - 1) / 256);
+    uint64_t totalTiles = 0;
+    int align_n = 32;
+    int num_cores = ctx.attrs.get<int64_t>("tile_count", 32);
+    if (tilingData.N <= align_n * num_cores * 2) {
+        align_n = 16;
     }
-    return {mk::repeatedTile("C", {static_cast<int64_t>(tilingData.M),
-                                   static_cast<int64_t>(tilingData.N)},
-                             static_cast<int64_t>(totalTiles))};
+
+    if (tilingData.M <= 16) {
+        int tn = (tilingData.N + num_cores - 1) / num_cores;
+        tn = (tn + align_n - 1) / align_n * align_n;
+        if (tn < align_n) {
+            tn = align_n;
+        }
+        totalTiles = ((tilingData.N + tn - 1) / tn);
+        tilingData.TM = tilingData.M;
+        tilingData.TN = tn;
+    } else {
+        tilingData.TM = 16;
+        int mTiles = tilingData.M / tilingData.TM;
+        if (mTiles > num_cores) {
+            mTiles = num_cores;
+            tilingData.TM = (tilingData.M + mTiles - 1) / mTiles;
+        }
+        int nTiles = num_cores / mTiles;
+        int tn = (tilingData.N + nTiles - 1) / nTiles;
+        tn = (tn + align_n - 1) / align_n * align_n;
+        if (tn < align_n) {
+            tn = align_n;
+        }
+        tilingData.TN = tn;
+    }
+    tilingData.TN = std::min(tilingData.TN, tilingData.N);
+    tilingData.TM = std::min(tilingData.TM, tilingData.M);
+    std::vector<int64_t> sizes = {static_cast<int64_t>(tilingData.TM), static_cast<int64_t>(tilingData.TN)};
+    return {{"C", sizes}};
 }
 
 } // namespace mk::operators

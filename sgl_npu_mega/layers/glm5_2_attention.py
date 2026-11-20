@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import torch
 import torch.nn as nn
 import torch_npu
@@ -11,6 +13,7 @@ from sgl_npu_mega.layers.communicator import AllReduce
 from sgl_npu_mega.layers.linear import Linear
 
 ops = torch.ops.mk_ascendc
+triton_ops = torch.ops.mk_triton
 
 # ACL_FORMAT_FRACTAL_NZ = 29
 _NZ_FORMAT = 29
@@ -29,6 +32,7 @@ class MxFp8Linear(nn.Module):
             in_dim: int,
             out_dim: int,
             trans_b: bool = False,
+            total_tiles: int = -1
     ):
         super().__init__()
         self.in_dim = in_dim
@@ -37,6 +41,7 @@ class MxFp8Linear(nn.Module):
         self.weight_scale = nn.Parameter(torch.empty(out_dim, in_dim // MX_BLOCK_SIZE, dtype=torch.uint8),
                                          requires_grad=False)
         self.trans_b = trans_b
+        self.total_tiles = total_tiles
 
     def preprocess_weights(self):
         block_size = (32, 16)
@@ -96,10 +101,9 @@ class MxFp8Linear(nn.Module):
                     "MxFp8Linear weight must be ND [N,K] or prepared NZ 4-D; "
                     f"got shape={tuple(self.weight.shape)}"
                 )
-            return ops.matmul_mxfp8(x, self.weight, x_scale, self.weight_scale)
+            return ops.matmul_mxfp8(x, self.weight, x_scale, self.weight_scale, self.total_tiles)
         else:
-            return ops.matmul_mxfp8_colmajor(x, self.weight, x_scale, self.weight_scale)
-
+            return ops.matmul_mxfp8_colmajor(x, self.weight, x_scale, self.weight_scale, self.total_tiles)
 
 class RMSNormDynamicMxFp8(nn.Module):
     def __init__(
@@ -195,22 +199,42 @@ class DSAIndexer(nn.Module):
         self.index_head_dim = model_args.index_head_dim
         self.qk_rope_head_dim = model_args.qk_rope_head_dim
         self.index_topk = model_args.index_topk
+        self.native_c8 = model_args.indexer_native_c8
         self.epsilon = model_args.rms_norm_eps
 
         # wq_b: q_lora_rank → index_n_heads * index_head_dim
+        # [TILE-PARITY] tc 32 -> TN=128/32t: match 6bcd0e6d tile count
+        # (N128K2048; green in the Bug B era per the EXP-3 note).
         self.wq_b = MxFp8Linear(
-            in_dim=self.q_lora_rank,
-            out_dim=self.index_n_heads * self.index_head_dim,
-            trans_b=True
+            in_dim=self.q_lora_rank, #2048
+            out_dim=self.index_n_heads * self.index_head_dim, # 32*128=4096
+            trans_b=True,
+            total_tiles=32
         )
         # wk: hidden_size → index_head_dim
-        self.wk = Linear(self.hidden_size, self.index_head_dim, quantized=False)
+        self.wk = Linear(self.hidden_size, self.index_head_dim, quantized=False, total_tiles=8)
         # weights_proj: hidden_size → index_n_heads
-        self.weights_proj = Linear(self.hidden_size, self.index_n_heads, quantized=False)
+        self.weights_proj = Linear(self.hidden_size, self.index_n_heads, quantized=False, total_tiles=4)
 
         # k_norm: layernorm over index_head_dim
         self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
+        self.fuse_rope_quant = os.getenv("MK_GLM52_FUSED_ROPE_QUANT", "1") == "1"
         self._alignment_tensors: dict[str, torch.Tensor] = {}
+
+    def _rope_quant(self, x, cache, positions):
+        if self.native_c8:
+            return triton_ops.rope_dynamic_quant(
+                x, cache, positions, self.qk_rope_head_dim, False, True,
+            )
+        if self.fuse_rope_quant:
+            return triton_ops.rope_dynamic_quant(
+                x, cache, positions, self.qk_rope_head_dim, False,
+            )
+        rotated = triton_ops.rope_siso(
+            x, cache, positions, self.qk_rope_head_dim, False,
+        )
+        quant, scale, _ = ops.dynamic_quant_v2(rotated.reshape(-1, self.index_head_dim))
+        return quant.reshape(x.shape), scale.reshape(x.shape[:-1])
 
     def forward(
             self,
@@ -226,29 +250,37 @@ class DSAIndexer(nn.Module):
         index_k_buffer = forward_batch_info.index_k_buffer
         index_k_scale_buffer = forward_batch_info.index_k_scale_buffer
 
-        idx_q = self.wq_b(q_lora_output, q_scale)
-        idx_k = self.k_norm(self.wk(hidden_state), self.epsilon)
-        idx_q, idx_k = ops.indexer_rope(
-            index_rope_positions,
-            idx_q,
-            idx_k,
+        short_indices = getattr(forward_batch_info, "short_context_indices", None)
+        if short_indices is None:
+            idx_q = self.wq_b(q_lora_output, q_scale)
+        wk = self.wk(hidden_state) #14
+        idx_k = self.k_norm(wk, self.epsilon)
+        idx_k_shape = idx_k.shape
+        if short_indices is None:
+            idx_q, idx_q_scale = self._rope_quant(
+                idx_q.reshape(-1, self.index_n_heads, self.index_head_dim),
+                index_cos_sin_cache,
+                index_rope_positions,
+            )
+        idx_k, idx_k_scale = self._rope_quant(
+            idx_k.reshape(-1, 1, self.index_head_dim),
             index_cos_sin_cache,
+            index_rope_positions,
         )
-        idx_q_for_alignment = idx_q.reshape(
-            -1, self.index_n_heads, self.index_head_dim
-        )
-        idx_k_for_alignment = idx_k
-
-        idx_q, idx_q_scale, _ = ops.dynamic_quant_v2(
-            idx_q.reshape(-1, self.index_head_dim)
-        )
-
-        idx_k, idx_k_scale, _ = ops.dynamic_quant_v2(idx_k)
+        idx_k = idx_k.reshape(idx_k_shape)
 
         index_k_buffer = ops.scatter_update(index_k_buffer[self.layer_id], slot_mapping, idx_k)
         index_k_scale_buffer = ops.scatter_update(index_k_scale_buffer[self.layer_id], slot_mapping, idx_k_scale.reshape(-1, 1))
 
-        weights = self.weights_proj(hidden_state)
+        if short_indices is not None:
+            # Keep the indexer K and scale writes for later queries that need top-k.
+            self._alignment_tensors = {
+                "attention_indexer_q_seq_len": forward_batch_info.q_seq_len,
+                "attention_indexer_kv_seq_len": forward_batch_info.kv_seq_len,
+            }
+            return short_indices
+
+        weights = self.weights_proj(hidden_state) #21
         weights_for_alignment = weights
 
         # todo
@@ -268,8 +300,6 @@ class DSAIndexer(nn.Module):
             3,
         )
         self._alignment_tensors = {
-            "attention_indexer_query": idx_q_for_alignment,
-            "attention_indexer_key": idx_k_for_alignment,
             "attention_indexer_weights": weights_for_alignment,
             "attention_indexer_q_seq_len": forward_batch_info.q_seq_len,
             "attention_indexer_kv_seq_len": forward_batch_info.kv_seq_len,
@@ -302,12 +332,23 @@ class Glm52Attention(nn.Module):
             model_args: ModelArgsGLM5,
             layer_id: int,
             prefix: str = "",
+            tp_size: int | None = None,
+            tp_rank: int | None = None,
     ):
         super().__init__()
         self.prefix = prefix
         self.layer_id = layer_id
         self.hidden_size = model_args.hidden_size
-        self.num_heads = model_args.num_attention_heads // dist.get_world_size()
+        self.tp_size = dist.get_world_size() if tp_size is None else tp_size
+        self.tp_rank = dist.get_rank() if tp_rank is None else tp_rank
+        if self.tp_size < 1 or not 0 <= self.tp_rank < self.tp_size:
+            raise ValueError("invalid TP size or rank for GLM Attention")
+        if self.tp_size > 1 and self.tp_size != dist.get_world_size():
+            raise NotImplementedError("TP subgroups are not implemented")
+        if model_args.num_attention_heads % self.tp_size:
+            raise ValueError("attention head count must be TP divisible")
+        self.world_size = self.tp_size
+        self.num_heads = model_args.num_attention_heads // self.tp_size
         self.q_lora_rank = model_args.q_lora_rank
         self.kv_lora_rank = model_args.kv_lora_rank
         self.qk_head_dim = model_args.qk_head_dim
@@ -322,23 +363,22 @@ class Glm52Attention(nn.Module):
         # kv_lora_rank + qk_rope_head_dim physical elements, its dot product
         # is algebraically the original qk_head_dim dot product.
         self.attention_scale = self.qk_head_dim ** -0.5
-        self.world_size = dist.get_world_size()
 
         # ── Q projection (low-rank absorbed) ──────────────────────────────
         # q_a_proj: hidden_size → q_lora_rank
         self.q_a_proj = MxFp8Linear(
-            in_dim=self.hidden_size, out_dim=self.q_lora_rank,
+            in_dim=self.hidden_size, out_dim=self.q_lora_rank, total_tiles = 16
         )
         self.q_a_layernorm = RMSNormDynamicMxFp8(hidden_size=self.q_lora_rank, dtype=torch.float32)
         # q_b_proj: q_lora_rank → num_heads * qk_head_dim
         self.q_b_proj = MxFp8Linear(
-            in_dim=self.q_lora_rank, out_dim=self.num_heads * self.qk_head_dim,
+            in_dim=self.q_lora_rank, out_dim=self.num_heads * self.qk_head_dim, total_tiles = 16
         )
 
         # ── KV projection (fused latent + MQA k_rope) ─────────────────────
         # kv_a_proj_with_mqa: hidden_size → kv_lora_rank + qk_rope_head_dim
         self.kv_a_proj_with_mqa = MxFp8Linear(
-            in_dim=self.hidden_size, out_dim=self.kv_a_dim,
+            in_dim=self.hidden_size, out_dim=self.kv_a_dim, total_tiles = 8
         )
         self.kv_a_layernorm = RMSNormRopeScatter(hidden_size=self.kv_lora_rank, dtype=torch.float32)
         # kv_b_proj: loaded as a whole via state_dict, then split
@@ -355,11 +395,16 @@ class Glm52Attention(nn.Module):
 
         # ── Output projection ─────────────────────────────────────────────
         # o_proj: num_heads * v_head_dim → hidden_size
+        # [TILE-32] tc 24 -> TN=256/24t: d90770ce config; N256K2048 branch
+        # is network-proven (wq_b runs it green). Supersedes the EXP-3
+        # tc=96 workaround (TN=64/96t) forced by the Bug B {64,128} era:
+        # TN=128/48t feeding fused_all_reduce loses precision.
         self.o_proj = MxFp8Linear(
             in_dim=self.num_heads * self.v_head_dim,
-            out_dim=self.hidden_size,
+            out_dim=self.hidden_size, #6144
             trans_b=True,
-        )
+            total_tiles=24
+        ) # oproj 32tile对比24tile不会更快
 
         # ── DSA indexer ──
         if self.dsa_layer_skips_topk(self.layer_id, model_args.num_hidden_layers):
@@ -369,8 +414,8 @@ class Glm52Attention(nn.Module):
                 model_args, layer_id, prefix=f"{prefix}.indexer",
             )
 
-        if self.world_size > 1:
-            self.all_reduce = AllReduce()
+        if self.tp_size > 1:
+            self.all_reduce = AllReduce(self.tp_size)
         self._alignment_tensors: dict[str, torch.Tensor] = {}
 
     def preprocess_weights(self):
@@ -450,13 +495,13 @@ class Glm52Attention(nn.Module):
         # todo
         x_scale = x_scale.reshape(x_scale.shape[0], -1)
 
-        q_a_proj_out = self.q_a_proj(x, x_scale)
+        q_a_proj_out = self.q_a_proj(x, x_scale) #7
 
         q_a_normed_out, q_a_normed_scale = self.q_a_layernorm(
             q_a_proj_out, self.variance_epsilon
         )
 
-        q_b_proj_out = self.q_b_proj(q_a_normed_out, q_a_normed_scale)
+        q_b_proj_out = self.q_b_proj(q_a_normed_out, q_a_normed_scale) #9 降低tile数 与 #13并行
 
         q_out = ops.matmul_rope(
             q_b_proj_out, self.w_kc, forward_batch_info.mla_sin_cache, forward_batch_info.mla_cos_cache
@@ -465,9 +510,9 @@ class Glm52Attention(nn.Module):
         q_out = q_out.reshape(forward_batch_info.q_seq_len.shape[0],
                               q_out.shape[0] // forward_batch_info.q_seq_len.shape[0], q_out.shape[1], q_out.shape[2])
 
-        kv_a_out = self.kv_a_proj_with_mqa(x, x_scale)
+        kv_a_out = self.kv_a_proj_with_mqa(x, x_scale) #11
 
-        kvkr_cache = self.kv_a_layernorm(
+        kvkr_cache = self.kv_a_layernorm(#12
             kv_a_out,
             forward_batch_info.mla_sin_cache,
             forward_batch_info.mla_cos_cache,
@@ -554,6 +599,7 @@ class Glm52Attention(nn.Module):
             self.qk_head_dim ** -0.5,
             3,
             self.qk_rope_head_dim,
+            contiguous_indices=getattr(forward_batch_info, "short_context_indices", None) is not None,
         )
 
         # todo, (B, S, N, D) -> (B * S, N, D)
@@ -579,7 +625,7 @@ class Glm52Attention(nn.Module):
             o_proj_local_output
         )
 
-        if self.world_size > 1:
+        if self.tp_size > 1:
             o_output = self.all_reduce(o_proj_local_output)
         else:
             o_output = o_proj_local_output

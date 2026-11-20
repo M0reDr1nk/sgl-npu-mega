@@ -15,6 +15,7 @@ mk::SchemaBuilder defineGatherV2Schema()
         .tileDims("m", "n")
         .reads("x", {axismap::all(), axismap::all()})
         .reads("index", {axismap::dim("m")});
+    op.inlineSync();
     return op;
 }
 

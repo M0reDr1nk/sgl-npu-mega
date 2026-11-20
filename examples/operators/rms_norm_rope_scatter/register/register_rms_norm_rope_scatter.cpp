@@ -19,6 +19,7 @@ mk::SchemaBuilder defineRmsNormRopeScatterSchema() {
     auto op = schemaBuilder("rms_norm_rope_scatter").inputs("X", "Gamma", "Sin", "Cos", "KvKrCache", "CacheIndex").outputs("KvKrCacheUpdate");
     op.output("KvKrCacheUpdate").like(op.input("KvKrCache")).shapeLike(op.input("KvKrCache")).dtype(DType::FP8_E4M3);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 

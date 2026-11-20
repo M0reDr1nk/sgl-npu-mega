@@ -1,7 +1,6 @@
-// #include "moe_sort_one_core.h"
-// #include "moe_src_to_dst_op.h"
+#include "operator_args.h"
 #include "moe_v3_gather_mxfp8_quant.h"
-// #include "moe_expert_tokens_count.h"
+#include "moe_v3_token_scatter.h"
 #include "moe_common.h"
 
 using namespace MoeInitRoutingV3;
@@ -9,12 +8,17 @@ using namespace TileOps;
 
 #define DTYPE_X half
 
-extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_v3_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tileIdx, uint16_t tileNum)
-{
-    // ios layout (schema: inputs x,expertIdx,expertIdx,workspace; outputs expandedX,expandedRowIdx,expandedExpertIdx):
-    //   io[0]=x, io[1]=expertIdx, io[2]=expertIdx, io[3]=workspace,
-    //   io[4]=expandedX, io[5]=expandedRowIdx, io[6]=expandedExpertIdx
+extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_v3_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileIdx = sysArgs->blockIdx;
+    const uint16_t tileNum = sysArgs->blockDim;
+
+    // ios layout (schema: inputs x, expertIdx, expandedRowIdx, sortExpertAndTokenCount;
+    // outputs expandedX, expandedScale):
+    //   io[0]=x, io[1]=expertIdx, io[2]=expandedRowIdx (K-major inverse map),
+    //   io[3]=sortExpertAndTokenCount (moe_sort workspace), io[4]=expandedX, io[5]=expandedScale
     // assist is read from moe_common.h __gm__ const (only used by tilingkey=1/3)
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     GM_ADDR x = (GM_ADDR)(ios_ptr[0]);
@@ -38,9 +42,20 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_v3_impl(
 
     // Native GLM-5.2 quantizes the routed BF16 rows with
     // npu_dynamic_mx_quant(scaleAlg=0), whose OCP path does not clamp amax.
+    mk::OperatorWait(sysArgs);
     MoeGatherOutMxfp8Quant<bfloat16_t, fp8_e4m3fn_t, false> gatherMxfp8QuantOp;
-    gatherMxfp8QuantOp.Init(x, sortExpertAndTokenCount, expandedRowIdx, expandedX, expandedScale, tilingDataConstPtr, &pipe, tileIdx, tileNum);
+    gatherMxfp8QuantOp.Init(x, sortExpertAndTokenCount, expandedX, expandedScale, tilingDataConstPtr, &pipe, tileIdx, tileNum);
+#ifdef ENABLE_PLATFORM_A5
+    // Single dispatch decision point. ProcessTokenScatter self-gates on dropPadMode,
+    // the topK capacity bound and the inverse-map sanity, and calls Process() itself
+    // when the routing data does not qualify. The shape gate that used to live here
+    // (n==64 && k==8 && cols==6144) is gone on purpose: it duplicated a second gate
+    // inside the header, so fixing only one of them silently kept the 8x-redundant
+    // generic path for every other geometry.
+    gatherMxfp8QuantOp.ProcessTokenScatter(expandedRowIdx);
+#else
     gatherMxfp8QuantOp.Process();
+#endif
     pipe_barrier(PIPE_ALL);
 
 }

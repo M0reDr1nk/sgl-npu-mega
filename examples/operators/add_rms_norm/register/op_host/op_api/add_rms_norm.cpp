@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <tuple>
 
@@ -88,40 +89,25 @@ extern "C" void launch_add_rms_norm_kernel(
     uint64_t x1, uint64_t x2, uint64_t gamma, uint64_t y,
     uint64_t x, uint64_t rstd, uint64_t tiling_gm)
 {
-    static const std::string kernel_binary_path = get_kernel_binary_path();
-    if (kernel_binary_path.empty()) {
-        std::printf("[ERROR] Kernel binary not found, aborting launch\n");
-        return;
-    }
-
-    uint32_t bin_size = 0;
-    char* bin_data = read_kernel_binary(kernel_binary_path, &bin_size);
-    if (bin_data == nullptr) {
-        std::printf("[ERROR] Failed to read kernel binary\n");
-        return;
-    }
-
-    rtDevBinary_t binary;
-    binary.data = bin_data;
-    binary.length = bin_size;
-    binary.magic = RT_DEV_BINARY_MAGIC_ELF_AIVEC;
-    binary.version = 0;
-
-    void* bin_handle = nullptr;
-    rtError_t rt_ret = rtDevBinaryRegister(&binary, &bin_handle);
-    if (rt_ret != RT_ERROR_NONE) {
-        std::printf("[ERROR] rtDevBinaryRegister failed: %d\n", rt_ret);
-        delete[] bin_data;
-        return;
-    }
-
-    rt_ret = rtFunctionRegister(
-        bin_handle, "add_rms_norm", "add_rms_norm", (void*)"add_rms_norm", 0);
-    if (rt_ret != RT_ERROR_NONE) {
-        std::printf("[ERROR] rtFunctionRegister failed: %d\n", rt_ret);
-        delete[] bin_data;
-        return;
-    }
+    // Registration is process-wide. Re-registering the same host stub on
+    // every eager call fails; retain the binary backing storage for its lifetime.
+    static const auto binary_data = [] {
+        const std::string path = get_kernel_binary_path();
+        TORCH_CHECK(!path.empty(), "AddRmsNorm kernel binary not found");
+        uint32_t size = 0;
+        std::unique_ptr<char[]> data(read_kernel_binary(path, &size));
+        TORCH_CHECK(data != nullptr, "Cannot read AddRmsNorm kernel: ", path);
+        rtDevBinary_t binary{};
+        binary.data = data.get();
+        binary.length = size;
+        binary.magic = RT_DEV_BINARY_MAGIC_ELF_AIVEC;
+        void* handle = nullptr;
+        auto status = rtDevBinaryRegister(&binary, &handle);
+        TORCH_CHECK(status == RT_ERROR_NONE, "AddRmsNorm binary registration failed: ", status);
+        status = rtFunctionRegister(handle, "add_rms_norm", "add_rms_norm", (void*)"add_rms_norm", 0);
+        TORCH_CHECK(status == RT_ERROR_NONE, "AddRmsNorm function registration failed: ", status);
+        return data;
+    }();
 
     struct KernelArgs {
         void* x1;
@@ -147,14 +133,10 @@ extern "C" void launch_add_rms_norm_kernel(
     rtTaskCfgInfo_t config = {};
     config.localMemorySize = 192 * 1024;
 
-    rt_ret = rtKernelLaunchWithFlagV2(
+    const auto rt_ret = rtKernelLaunchWithFlagV2(
         (void*)"add_rms_norm", block_dim, &args_info, nullptr,
         stream, 0, &config);
-    if (rt_ret != RT_ERROR_NONE) {
-        std::printf("[ERROR] rtKernelLaunchWithFlagV2 failed: %d\n", rt_ret);
-    }
-
-    delete[] bin_data;
+    TORCH_CHECK(rt_ret == RT_ERROR_NONE, "AddRmsNorm kernel launch failed: ", rt_ret);
 }
 
 namespace {

@@ -34,7 +34,7 @@ _kernel_bundle = KernelBundle(
 
 
 def _impl_moe_gating_topk(
-    x: Tensor, bias: Tensor, workspace: Tensor,
+    x: Tensor, bias: Tensor, workspace: Tensor, k: int = 8,
 ) -> Tuple[Tensor, Tensor, Tensor]:
     """Capture-aware AscendC moe_gating_topk.
 
@@ -52,7 +52,6 @@ def _impl_moe_gating_topk(
     ctx = _get_capture_context()
     if ctx is not None:
         row, col = x.shape
-        k = 8  # default top-k
         y = torch.empty(row, k, dtype=torch.float32, device=x.device)
         expert_idx = torch.empty(row, k, dtype=torch.int32, device=x.device)
         out = torch.empty(row, col, dtype=torch.float32, device=x.device)
@@ -61,7 +60,8 @@ def _impl_moe_gating_topk(
             inputs=[x, bias, workspace],
             outputs=[y, expert_idx, out],
             kernel_bundle=_kernel_bundle,
+            attrs={"k": int(k)},
         )
         return ctx.record(opnode)
 
-    return blockrt_ops.moe_gating_topk(x, bias, workspace)
+    return blockrt_ops.moe_gating_topk(x, bias, workspace, int(k))

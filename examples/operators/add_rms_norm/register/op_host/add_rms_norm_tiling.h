@@ -154,7 +154,7 @@ inline Status AddRmsNormTiling(TilingTensor xTensor,TilingTensor gammaTensor,
         rowFactor = static_cast<uint32_t>(ubSize) /
                     (numColAlign * static_cast<uint32_t>(numColAlignWeight) + static_cast<uint32_t>(DIV_FACTOR));
         ubFactor = rowFactor * numColAlign;
-    } else if (dataType == DTYPE_KEY_FP16 && numCol == numColAlign) {
+    } else if (dtypeKey == DTYPE_KEY_FP16 && numCol == numColAlign) {
         modeKey = MODE_MULTI_N;
         rowFactor = (static_cast<uint32_t>(ubSize) - static_cast<uint32_t>(USE_SIZE) -
                      numColAlign * static_cast<uint32_t>(NUM)) /

@@ -18,7 +18,8 @@ namespace Catlass::Gemm::Kernel {
 
 #if (defined(CATLASS_ARCH) && CATLASS_ARCH == 3510)
 
-template <class BlockMmad_, class BlockEpilogue_, class BlockScheduler_, class ElementGroupList_>
+template <class BlockMmad_, class BlockEpilogue_, class BlockScheduler_, class ElementGroupList_,
+          bool CompactExperts>
 class A8W8GroupedMxMatmul {
 public:
     using BlockMmad = BlockMmad_;
@@ -61,6 +62,7 @@ public:
         GM_ADDR ptrC;
         LayoutC layoutC;
         GM_ADDR ptrBias;
+        GM_ADDR ptrActiveExperts{nullptr};
 
         CATLASS_HOST_DEVICE
         Params()
@@ -154,9 +156,34 @@ public:
     {
         BlockMmad blockMmad(resource);
 
-        uint32_t groupIdx = params.tileId;
-        if (groupIdx >= params.problemCount) return;
+        if constexpr (CompactExperts) {
+            AscendC::GlobalTensor<int32_t> activeExperts;
+            activeExperts.SetGlobalBuffer((__gm__ int32_t *)params.ptrActiveExperts);
+            const uint32_t activeCount = Min(
+                static_cast<uint32_t>(activeExperts.GetValue(0)), params.problemCount);
+            if (activeCount == 0 || params.tileN == 0) return;
 
+            // Spread each active expert's independent output columns over idle lanes.
+            const uint32_t nBlocks = CeilDiv(params.problemShape.n(), L1_TILE_N);
+            const uint32_t nSlices = Min(CeilDiv(params.tileN, activeCount), nBlocks);
+            for (uint32_t task = params.tileId; task < activeCount * nSlices; task += params.tileN) {
+                const uint32_t groupIdx = activeExperts.GetValue(task / nSlices + 1);
+                const uint32_t slice = task % nSlices;
+                const uint32_t nBegin = (nBlocks * slice / nSlices) * L1_TILE_N;
+                const uint32_t nEnd = Min((nBlocks * (slice + 1) / nSlices) * L1_TILE_N,
+                                          params.problemShape.n());
+                RunExpert(params, blockMmad, groupIdx, nBegin, nEnd);
+            }
+        } else if (params.tileId < params.problemCount) {
+            RunExpert(params, blockMmad, params.tileId, 0, params.problemShape.n());
+        }
+        AscendC::PipeBarrier<PIPE_ALL>();
+    }
+
+    CATLASS_DEVICE
+    void RunExpert(Params const& params, BlockMmad &blockMmad, uint32_t groupIdx,
+                   uint32_t nBegin, uint32_t nEnd)
+    {
         AscendC::GlobalTensor<ElementA> gmA;
         gmA.SetGlobalBuffer((__gm__ ElementA*)params.ptrA);
 
@@ -192,7 +219,7 @@ public:
         auto tensorB = tla::MakeTensor(gmB[gmGroupOffsetB], params.layoutB, Arch::PositionGM{});
         auto tensorC = tla::MakeTensor(gmC, params.layoutC, Arch::PositionGM{});
 
-        GemmCoord inGroupProblemShape{currentM, params.problemShape.n(), params.problemShape.k()};
+        GemmCoord inGroupProblemShape{currentM, nEnd - nBegin, params.problemShape.k()};
         auto tileM = GetTileM(currentM);
 
         auto layoutMxScaleA = tla::MakeMxScaleLayout<ElementMxScaleA, layout::RowMajor, false>(
@@ -213,17 +240,18 @@ public:
         for (uint32_t loopIdx = 0; loopIdx < coreLoops; ++loopIdx) {
             GemmCoord blockCoord = matmulBlockScheduler.GetBlockCoord(loopIdx);
             GemmCoord actualBlockShape = matmulBlockScheduler.GetActualBlockShape(blockCoord);
+            const uint32_t nOffset = nBegin + blockCoord.n() * L1_TILE_N;
 
             auto tensorBlockA = GetTile(
                 tensorA, tla::MakeCoord(totalM + blockCoord.m() * tileM, blockCoord.k() * L1_TILE_K),
                 tla::MakeShape(actualBlockShape.m(), actualBlockShape.k()));
 
             auto tensorBlockB = GetTile(
-                tensorB, tla::MakeCoord(blockCoord.k() * L1_TILE_K, blockCoord.n() * L1_TILE_N),
+                tensorB, tla::MakeCoord(blockCoord.k() * L1_TILE_K, nOffset),
                 tla::MakeShape(actualBlockShape.k(), actualBlockShape.n()));
 
             auto tensorBlockC = GetTile(
-                tensorC, tla::MakeCoord(totalM + blockCoord.m() * tileM, blockCoord.n() * L1_TILE_N),
+                tensorC, tla::MakeCoord(totalM + blockCoord.m() * tileM, nOffset),
                 tla::MakeShape(actualBlockShape.m(), actualBlockShape.n()));
 
             auto tensorBlockMxScaleA = GetTile(
@@ -233,15 +261,13 @@ public:
 
             auto tensorBlockMxScaleB = GetTile(
                 tensorMxScaleB,
-                tla::MakeCoord(blockCoord.k() * L1_TILE_K / MX_SCALE_GROUP_NUM, blockCoord.n() * L1_TILE_N),
+                tla::MakeCoord(blockCoord.k() * L1_TILE_K / MX_SCALE_GROUP_NUM, nOffset),
                 tla::MakeShape(CeilDiv<MX_SCALE_GROUP_NUM>(actualBlockShape.k()), actualBlockShape.n()));
 
             blockMmad(
                 tensorBlockA, tensorBlockB, tensorBlockC, actualBlockShape, 
                 tensorBlockMxScaleA, tensorBlockMxScaleB);
         }
-
-        AscendC::PipeBarrier<PIPE_ALL>();
     }
 
     template <>

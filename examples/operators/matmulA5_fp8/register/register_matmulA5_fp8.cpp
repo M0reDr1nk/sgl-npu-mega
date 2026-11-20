@@ -11,6 +11,7 @@ static mk::SchemaBuilder defineMatmulSchema() {
     auto op = schemaBuilder("MatmulA5_fp8").inputs("A", "B", "scaleA", "scaleB").outputs("C");
     op.output("C").like(op.input("A")).shape({dim("A", 0), dim("B", 0) * dim("B", 3)}).dtype(DType::F32);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 

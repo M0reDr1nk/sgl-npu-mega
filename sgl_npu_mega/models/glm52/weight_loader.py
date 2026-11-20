@@ -1,18 +1,17 @@
 """Weight loader for the GLM5.2 model.
 
-Loads the original HuggingFace-format safetensors checkpoint into a
-``weight_dict`` without any transformation, device sharding, or layout
-conversion.
+Loads selected HuggingFace-format safetensors tensors, then prepares the
+model's fused expert weights and device layouts. EP ranks read only their
+contiguous routed expert range.
 
-The returned ``weight_dict`` uses the original HuggingFace parameter names
-(e.g. ``model.embed_tokens.weight``, ``model.layers.{i}.*``,
-``model.norm.weight``, ``lm_head.weight``), so it can be fed directly into
-:class:`python.models.glm_5_2.glm5_2_model.Glm52MegaModel`.
+The returned ``weight_dict`` keeps the model's parameter names, including
+fused routed expert names such as ``model.layers.{i}.mlp.experts.w13_weight``.
 """
 
 import json
 import math
 import os
+import re
 from glob import glob
 from typing import Dict, Optional
 from concurrent.futures import ThreadPoolExecutor
@@ -20,9 +19,9 @@ from concurrent.futures import ThreadPoolExecutor
 import torch
 import torch_npu
 from safetensors import safe_open
-from safetensors.torch import load_file
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+from sgl_npu_mega.models.glm52.parallel import ExpertPartition, ParallelTopology
 
 __all__ = [
     "WeightLoader",
@@ -34,6 +33,9 @@ def _weight_debug(message: str) -> None:
     """Emit verbose loader diagnostics only when explicitly requested."""
     if os.environ.get("GLM52_WEIGHT_DEBUG", "0") == "1":
         print(message, flush=True)
+
+
+_ROUTED_EXPERT_KEY = re.compile(r"^model\.layers\.\d+\.mlp\.experts\.(\d+)\.")
 
 
 class WeightLoader:
@@ -59,6 +61,11 @@ class WeightLoader:
     def _check_dir(self) -> None:
         if not os.path.isdir(self.model_dir):
             raise ValueError(f"Model directory does not exist: {self.model_dir}")
+
+    @staticmethod
+    def _is_local_expert_key(key: str, partition: ExpertPartition) -> bool:
+        match = _ROUTED_EXPERT_KEY.match(key)
+        return match is None or partition.owns(int(match.group(1)))
 
     def _needed_shards_from_index(
         self, weight_map: Dict[str, str]
@@ -143,6 +150,7 @@ class WeightLoader:
         self,
         tp_size: int = 1,
         tp_rank: int = 0,
+        partition: ExpertPartition | None = None,
     ) -> Dict[str, torch.Tensor]:
         """Load needed tensors, pre-sharding MoE data directly from files."""
         index_path = os.path.join(self.model_dir, self.INDEX_FILE)
@@ -156,12 +164,16 @@ class WeightLoader:
         if not weight_map:
             return {}
 
+        if partition is None:
+            partition = ExpertPartition(self.model_args.n_routed_experts, 1, 0)
+
         n_layers = self.model_args.num_hidden_layers
         needed_prefixes = {f"model.layers.{i}." for i in range(n_layers)}
         needed_prefixes.update(("model.embed_tokens", "model.norm", "lm_head", "rot"))
         keys_by_shard: Dict[str, list[str]] = {}
         for key, shard_file in weight_map.items():
-            if any(key.startswith(prefix) for prefix in needed_prefixes):
+            if (any(key.startswith(prefix) for prefix in needed_prefixes)
+                    and self._is_local_expert_key(key, partition)):
                 keys_by_shard.setdefault(shard_file, []).append(key)
 
         weight_dict: Dict[str, torch.Tensor] = {}
@@ -193,8 +205,8 @@ class WeightLoader:
         self._experts_pre_sharded = tp_size > 1
         return weight_dict
 
-    def _load_via_glob(self) -> Dict[str, torch.Tensor]:
-        """Load all ``model-*.safetensors`` (and single-file) shards."""
+    def _load_via_glob(self, partition: ExpertPartition) -> Dict[str, torch.Tensor]:
+        """Read only needed keys from shards without a checkpoint index."""
         shard_files = sorted(
             glob(os.path.join(self.model_dir, "model-*.safetensors"))
         )
@@ -202,12 +214,20 @@ class WeightLoader:
         if os.path.exists(single_file) and single_file not in shard_files:
             shard_files.append(single_file)
 
+        n_layers = self.model_args.num_hidden_layers
+        needed_prefixes = {f"model.layers.{i}." for i in range(n_layers)}
+        needed_prefixes.update(("model.embed_tokens", "model.norm", "lm_head", "rot"))
         weight_dict: Dict[str, torch.Tensor] = {}
         for shard_path in shard_files:
-            weight_dict.update(load_file(shard_path, device="cpu"))
+            with safe_open(shard_path, framework="pt", device="cpu") as reader:
+                for key in reader.keys():
+                    if (any(key.startswith(prefix) for prefix in needed_prefixes)
+                            and self._is_local_expert_key(key, partition)):
+                        weight_dict[key] = reader.get_tensor(key)
         return weight_dict
 
-    def load(self, device: str = "cpu", tp_size: int = 1, tp_rank: int = 0) -> Dict[str, torch.Tensor]:
+    def load(self, device: str = "cpu", tp_size: int = 1, tp_rank: int = 0,
+             ep_size: int = 1, ep_rank: int = 0) -> Dict[str, torch.Tensor]:
         """Load GLM5.2 weights and return them as a ``weight_dict``.
 
         Only loads shards containing the configured ``num_hidden_layers``,
@@ -219,11 +239,17 @@ class WeightLoader:
         (un-split) expert tensors for all layers simultaneously.
         """
         self._check_dir()
+        ParallelTopology.from_coords(
+            ep_size=ep_size, ep_rank=ep_rank, tp_size=tp_size, tp_rank=tp_rank
+        )
+        partition = ExpertPartition(self.model_args.n_routed_experts, ep_size, ep_rank)
 
-        weight_dict = self._load_via_index(tp_size=tp_size, tp_rank=tp_rank)
+        weight_dict = self._load_via_index(
+            tp_size=tp_size, tp_rank=tp_rank, partition=partition
+        )
         if not weight_dict:
             self._experts_pre_sharded = False
-            weight_dict = self._load_via_glob()
+            weight_dict = self._load_via_glob(partition)
 
         if not weight_dict:
             raise RuntimeError(
@@ -233,7 +259,7 @@ class WeightLoader:
 
         n_layers = self.model_args.num_hidden_layers
         n_dense_layers = self.model_args.first_k_dense_replace
-        n_routed_experts = self.model_args.n_routed_experts
+        local_experts = partition.local_count
 
         needed_prefixes = {f"model.layers.{i}." for i in range(n_layers)}
         needed_prefixes.add("model.embed_tokens")
@@ -269,54 +295,56 @@ class WeightLoader:
             w2_weight_out  = prefix + "w2_weight"
             w2_scale_out   = prefix + "w2_weight_scale"
 
-            gw0 = weight_dict[prefix + "0.gate_proj.weight"]
-            uw0 = weight_dict[prefix + "0.up_proj.weight"]
-            w2_0 = weight_dict[prefix + "0.down_proj.weight"]
+            first = partition.start
+            gw0 = weight_dict[prefix + f"{first}.gate_proj.weight"]
+            uw0 = weight_dict[prefix + f"{first}.up_proj.weight"]
+            w2_0 = weight_dict[prefix + f"{first}.down_proj.weight"]
             has_sep_scales = (
-                prefix + "0.gate_proj.weight_scale" in weight_dict
-                and prefix + "0.up_proj.weight_scale" in weight_dict
+                prefix + f"{first}.gate_proj.weight_scale" in weight_dict
+                and prefix + f"{first}.up_proj.weight_scale" in weight_dict
             )
-            gs0 = weight_dict[prefix + "0.gate_proj.weight_scale"] if has_sep_scales else None
-            us0 = weight_dict[prefix + "0.up_proj.weight_scale"]
-            w2s0 = weight_dict[prefix + "0.down_proj.weight_scale"]
+            gs0 = weight_dict[prefix + f"{first}.gate_proj.weight_scale"] if has_sep_scales else None
+            us0 = weight_dict[prefix + f"{first}.up_proj.weight_scale"]
+            w2s0 = weight_dict[prefix + f"{first}.down_proj.weight_scale"]
 
             fused_w13_weight = torch.empty(
-                n_routed_experts, gw0.shape[0] + uw0.shape[0], gw0.shape[1],
+                local_experts, gw0.shape[0] + uw0.shape[0], gw0.shape[1],
                 dtype=gw0.dtype,
             )
             fused_w13_weight_scale = torch.empty(
-                n_routed_experts,
+                local_experts,
                 (gs0.shape[0] if has_sep_scales else 0) + us0.shape[0],
                 us0.shape[1] if us0.dim() > 1 else 1,
                 dtype=us0.dtype,
             )
             fused_w2_weight = torch.empty(
-                n_routed_experts, *w2_0.shape, dtype=w2_0.dtype,
+                local_experts, *w2_0.shape, dtype=w2_0.dtype,
             )
             fused_w2_weight_scale = torch.empty(
-                n_routed_experts, *w2s0.shape, dtype=w2s0.dtype,
+                local_experts, *w2s0.shape, dtype=w2s0.dtype,
             )
 
             def _fill_expert(e):
+                local_id = partition.local_id(e)
                 gw = weight_dict[prefix + f"{e}.gate_proj.weight"]
                 uw = weight_dict[prefix + f"{e}.up_proj.weight"]
-                fused_w13_weight[e, :gw.shape[0]] = gw
-                fused_w13_weight[e, gw.shape[0]:] = uw
+                fused_w13_weight[local_id, :gw.shape[0]] = gw
+                fused_w13_weight[local_id, gw.shape[0]:] = uw
 
                 if has_sep_scales:
                     gs = weight_dict[prefix + f"{e}.gate_proj.weight_scale"]
                     us = weight_dict[prefix + f"{e}.up_proj.weight_scale"]
-                    fused_w13_weight_scale[e, :gs.shape[0]] = gs
-                    fused_w13_weight_scale[e, gs.shape[0]:] = us
+                    fused_w13_weight_scale[local_id, :gs.shape[0]] = gs
+                    fused_w13_weight_scale[local_id, gs.shape[0]:] = us
                 else:
                     us = weight_dict[prefix + f"{e}.up_proj.weight_scale"]
-                    fused_w13_weight_scale[e] = us
+                    fused_w13_weight_scale[local_id] = us
 
-                fused_w2_weight[e] = weight_dict[prefix + f"{e}.down_proj.weight"]
-                fused_w2_weight_scale[e] = weight_dict[prefix + f"{e}.down_proj.weight_scale"]
+                fused_w2_weight[local_id] = weight_dict[prefix + f"{e}.down_proj.weight"]
+                fused_w2_weight_scale[local_id] = weight_dict[prefix + f"{e}.down_proj.weight_scale"]
 
             with ThreadPoolExecutor(max_workers=16) as pool:
-                list(pool.map(_fill_expert, range(n_routed_experts)))
+                list(pool.map(_fill_expert, range(partition.start, partition.stop)))
             
             shared_up_weight_key = shared_prefix + f"up_proj.weight"
             shared_up_weight_scale_key = shared_prefix + f"up_proj.weight_scale"
@@ -424,14 +452,14 @@ class WeightLoader:
             routed_n = self.model_args.moe_intermediate_size // tp_size
             expected_packed_shapes = {
                 "routed gate/up": (
-                    n_routed_experts,
+                    local_experts,
                     self.model_args.hidden_size // b0 // 2,
                     routed_n * 2 // a0,
                     a0,
                     b0,
                 ),
                 "routed down": (
-                    n_routed_experts,
+                    local_experts,
                     routed_n // b0 // 2,
                     self.model_args.hidden_size // a0,
                     a0,
@@ -491,7 +519,7 @@ class WeightLoader:
             final_weight_dict[shared_down_weight_scale_key] = shared_down_weight_scale.to(device)
 
             # Remove the now-fused per-expert keys to avoid stale duplicates.
-            for expert_idx in range(n_routed_experts):
+            for expert_idx in range(partition.start, partition.stop):
                 for suffix in (
                     "gate_proj.weight", "gate_proj.weight_scale",
                     "up_proj.weight", "up_proj.weight_scale",
@@ -520,6 +548,8 @@ def load_glm5_2_weights(
     device: str = "cpu",
     tp_size: int = 1,
     tp_rank: int = 0,
+    ep_size: int = 1,
+    ep_rank: int = 0,
 ) -> Dict[str, torch.Tensor]:
     """Convenience wrapper to load GLM5.2 weights into a ``weight_dict``.
 
@@ -530,19 +560,24 @@ def load_glm5_2_weights(
         device: Target device (``"cpu"`` by default).
         tp_size: Tensor parallelism degree (1 = no TP).
         tp_rank: Rank within the TP group.
+        ep_size: Expert parallelism degree (1 = all routed experts local).
+        ep_rank: Rank within the EP group.
 
     Returns:
-        Dictionary mapping original parameter names to tensors.
-        Dense MLP quantized weights are converted to NZ format via
-        ``npu_format_cast``, matching what vLLM provides downstream.
+        Dictionary mapping model parameter names to tensors, including
+        fused local routed experts. Quantized weights are converted to the
+        runtime NZ layout via ``npu_format_cast``.
     """
     _weight_debug(f"[load_glm5_2_weights]{tp_size=}")
     if model_args is None:
         model_args = ModelArgsGLM5()
-    weight_dict = WeightLoader(model_args, model_dir).load(device=device, tp_size=tp_size, tp_rank=tp_rank)
+    weight_dict = WeightLoader(model_args, model_dir).load(
+        device=device, tp_size=tp_size, tp_rank=tp_rank,
+        ep_size=ep_size, ep_rank=ep_rank,
+    )
 
-    n_dense = model_args.first_k_dense_replace
     n_layers = model_args.num_hidden_layers
+    n_dense = min(model_args.first_k_dense_replace, n_layers)
 
     # ── TP splitting (before format_cast) ────────────────────────────────
     def safe_clone(t):

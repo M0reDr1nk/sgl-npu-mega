@@ -28,7 +28,7 @@ _kernel_bundle = KernelBundle(
 )
 
 
-def _impl_matmul_f32_bf16(A: Tensor, B: Tensor) -> Tensor:
+def _impl_matmul_f32_bf16(A: Tensor, B: Tensor, total_tiles: int = -1) -> Tensor:
     """Capture-aware A5 MoE-router matmul: BF16 A x BF16 B -> FP32.
 
     Layout follows ``matmul_colmajor`` / ``tiled_matmul_columnmajorA5``:
@@ -40,6 +40,12 @@ def _impl_matmul_f32_bf16(A: Tensor, B: Tensor) -> Tensor:
     - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
       and returns placeholder outputs.
     - In eager mode: raises (no C++ host launcher for this kernel ABI).
+
+    Args:
+        total_tiles: Total tile count hint forwarded to the C++ TilingFunc via
+            ``attrs["tile_count"]``.  When ``>= 1`` the C++ side uses this value
+            instead of computing the tile count internally; ``-1`` (default)
+            means "let C++ decide" (backward compatible).
     """
     if A.ndim != 2 or B.ndim != 2:
         raise ValueError(
@@ -56,11 +62,13 @@ def _impl_matmul_f32_bf16(A: Tensor, B: Tensor) -> Tensor:
     if ctx is not None:
         out = torch.empty((A.shape[0], B.shape[0]), dtype=torch.float32, device=A.device)
 
+        attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             op_name="matmulA5_f32_bf16",
             inputs=[A, B],
             outputs=[out],
             kernel_bundle=_kernel_bundle,
+            attrs=attrs,
         )
         return ctx.record(opnode)
 

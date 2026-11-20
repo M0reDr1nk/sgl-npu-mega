@@ -2,6 +2,13 @@
 
 Under DAG capture records an ``OpNode`` with the pre-compiled kernel bundle.
 In eager mode calls the C++ host wrapper directly via pybind11.
+
+``tile_num`` (default -1 = auto) controls the tile count of the op:
+- ``tile_num >= 1``: explicit number of tiles (clamped to the number of
+  update rows ``K`` and to 65535, the 16-bit tileCnt limit);
+- auto: ``max(1, K / 8)`` tiles, i.e. one tile per 8 update rows on the
+  ``m`` (update-row) axis. The per-tile row range is derived from ``tId``
+  inside the kernel.
 """
 
 from typing import List, Tuple
@@ -31,7 +38,7 @@ _kernel_bundle = KernelBundle(
 
 
 def _impl_scatter_update(
-        Data: Tensor, Indices: Tensor, Updates: Tensor
+        Data: Tensor, Indices: Tensor, Updates: Tensor, tile_num: int = -1
 ) -> Tensor:
     """Capture-aware AscendC scatter_update.
 
@@ -49,6 +56,7 @@ def _impl_scatter_update(
             inputs=[Data, Indices, Updates],
             outputs=[y],
             kernel_bundle=_kernel_bundle,
+            attrs={"tile_num": int(tile_num)},
         )
         return ctx.record(opnode)
 

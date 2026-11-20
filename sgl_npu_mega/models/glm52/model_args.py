@@ -27,6 +27,7 @@ class ModelArgsGLM5():
     index_topk_freq: int = 4
     index_skip_topk_offset: int = 3
     indexer_rope_interleave: bool = True
+    indexer_native_c8: bool = False
     initializer_range: float = 0.02
     intermediate_size: int = 12288
     kv_lora_rank: int = 512
@@ -62,6 +63,7 @@ class ModelArgsGLM5():
     v_head_dim: int = 256
     vocab_size: int = 154880
     quantized: bool = True
+    routed_expert_quantization: Literal["auto", "w4a8_mxfp", "w8a8_mxfp8"] = "auto"
 
 
 @dataclass
@@ -103,6 +105,7 @@ class ForwardBatchInfo:
     moe_shared_output_overrides: Optional[Dict[int, torch.Tensor]] = None
     moe_shared_gate_up_output_overrides: Optional[Dict[int, torch.Tensor]] = None
     moe_shared_swiglu_output_overrides: Optional[Dict[int, torch.Tensor]] = None
+    short_context_indices: torch.Tensor | None = None
 
 @dataclass
 class DistConfig:

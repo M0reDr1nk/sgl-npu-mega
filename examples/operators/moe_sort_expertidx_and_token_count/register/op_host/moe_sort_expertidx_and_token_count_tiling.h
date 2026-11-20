@@ -29,6 +29,31 @@ const static int64_t ONE_CORE_SORT_BUFFER = 6;
 const static int64_t MX_QUANT_BLOCK_SIZE = 32LL;
 const static int64_t MXFPX_SCALE_BLOCK_SIZE = 64LL;
 
+// Number of launched tiles of the SINGLE-core schedule. A tile is one
+// execution of an output partition, not one per output: the register-side
+// tilingFunc emits one `TileSize` per output for each `activeCoreNum`, so the
+// builder's canonical tile count (launch_planner: first output partition size)
+// equals `activeCoreNum` in `register_moe_sort_expertidx_and_token_count.cpp`.
+// With `activeCoreNum = 1` the kernel therefore observes `tileNum == 1`, which
+// is what the A5 histogram fast path gates on. This constant and that
+// `activeCoreNum` must stay equal - a mismatch silently disables the fast path
+// (the op keeps producing correct results through the legacy scalar path, so
+// only a performance regression shows up).
+const static int64_t MOE_SORT_HISTOGRAM_TILE_COUNT = 1;
+// Upper bound on the expert count for the vector walk
+// (MK_MOE_SORT_VEC_CUMSUM): the vectorised upper_bound sweeps 64 bins per
+// register chunk, so 256 experts = 4 chunks. The kernel-side constant in
+// op_kernel/moe_sort_vec_walk.h aliases this one.
+const static int64_t MOE_SORT_VEC_WALK_MAX_EXPERTS = 256;
+// Lower bound on n*k for the vector walk, overridable at tiling time with
+// MK_MOE_SORT_VEC_MIN_NK. DEFAULT 1 = no lower bound, i.e. the vector walk runs
+// for every nk the fast path accepts (the configuration measured on device).
+const static int64_t MOE_SORT_VEC_WALK_MIN_NK_DEFAULT = 1;
+// Upper bound on n*k for the MoeSortHistogram single-pass path: beyond this the
+// sort/scratch buffers no longer fit UB in one Sort pass and the kernel falls
+// back to the legacy path.
+const static int64_t MOE_SORT_HISTOGRAM_MAX_NK = 4096;
+
 #pragma pack(1)
 struct SortOutComputeTilingData {
     int64_t oneLoopMaxElements = 0;
@@ -105,6 +130,14 @@ struct MoeSortExpertIdxAndTokenCountTilingData {
     SortOutComputeTilingData sortOutComputeParamsOp;
     MoeExpertTokensCountTilingData expertTokensCountParamsOp;
     int64_t tilingkey = 0;
+    int64_t enableMoeSortHistogram = 0;
+    // Vector walk inside the histogram fast path. Packed phase selection:
+    //   bit 0: master switch (1 = vec walk on)
+    //   bit 1: V1 only (upper_bound)
+    //   bit 2: V2 only (compaction)
+    //   bit 3: V3 only (int64 write)
+    // bit 0 set with no phase bits = all phases vectorised.
+    int64_t enableMoeSortVecCumsum = 0;
 };
 #pragma pack()
 
@@ -143,7 +176,8 @@ class MoeSortExpertIdxAndTokenCountTilingBase {
  public:
   explicit MoeSortExpertIdxAndTokenCountTilingBase() {}
   ~MoeSortExpertIdxAndTokenCountTilingBase() = default;
-  TilingStatus DoTiling(MoeSortExpertIdxAndTokenCountTilingData *TilingData, const char* OpName, size_t active_rows,
+  TilingStatus DoTiling(MoeSortExpertIdxAndTokenCountTilingData *TilingData, const char* OpName,
+                                                int64_t numExperts, size_t active_rows,
                                                 std::vector<MoeSortExpertIdxAndTokenCountTensorShape> InputShape, std::vector<MoeSortExpertIdxAndTokenCountTensorShape> OutputShape);
   uint64_t GetUserWorkspace();
 
@@ -190,9 +224,9 @@ class MoeSortExpertIdxAndTokenCountTilingBase {
   int64_t mrgSortListMaxElement = 1024;
   int64_t totalLength = 0;
   int64_t activateNum = 0;
-  int64_t expertEnd = 256;
+  int64_t expertEnd = 0;
   int64_t expertStart = 0;
-  int64_t expertNum = 256;
+  int64_t expertNum = 0;
   int64_t expertTokensNumType = 1;
   int64_t expertTokensNumFlag = 1;
   int64_t dropPadMode = 0;

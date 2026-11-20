@@ -1,6 +1,18 @@
 #ifndef MEGAKERNEL_MATMUL_IMPL_H
 #define MEGAKERNEL_MATMUL_IMPL_H
 
+// Hang / 507015 L0A-ECC bisect for matmul_rope AIC (rebuild ops with
+// -DMK_DEBUG_MATMUL_ROPE_L0A=<N>, or cmake env MK_DEBUG_MATMUL_ROPE_L0A=N).
+// Levels (cumulative):
+//   1: pipe_barrier(PIPE_ALL) immediately before Mmad (after L0A/L0B Wait)
+//   2: also PIPE_ALL after LoadDataL1ToL0(A) before SetFlag MTE1_M
+//   3: also CubeBufferInit entry PIPE_ALL (layout false is always-on now)
+// Always-on under any level>0: soft size spin if Align(m)*Align(k)*sizeof(T)
+// would exceed L0A/L0B ping — PC then lands on the spin, not MMAD.
+#ifndef MK_DEBUG_MATMUL_ROPE_L0A
+#define MK_DEBUG_MATMUL_ROPE_L0A 0
+#endif
+
 namespace matmulRope {
 constexpr uint8_t UNIT_FLAG_DISABLE = 0;  // 0: disable: 不配置unitFlag
 constexpr uint8_t UNIT_FLAG_CHECK = 0b10; // 2: enable: 将mmadParams.unitFlag设置为 0b10
@@ -72,6 +84,88 @@ __aicore__ inline void CopyNZGmToL1(LocalTensor<T> &l1Tensor, const GlobalTensor
     DataCopy(l1Tensor, gmSrcTensor, param);
 }
 
+// L1A NZ footprint after ND2NZ (nValue=bs, dstNzC0Stride=Align(bs)): each
+// K-C0 column is Align(bs) contiguous 32B blocks; only the first `bs` are
+// written. LoadData l1H/mExtension use Align(bs) so every L0A fractal row the
+// CUBE can fetch is written; Mmad m must ALSO be Align(bs) — the pre-2026-11
+// scheme shrank it to the effective bs (244d615a6) and every tile with
+// bs % 16 != 0 silently corrupted even its valid rows (demo 2026-11-10:
+// dual+fine, tBs 1/2/5 all-garbage matmul half, tBs 128 correct). With the
+// L1 pads zeroed below, an aligned Mmad computes zeros into C rows
+// [bs, Align(bs)) — defined, never read by fixpipe (mSize = bs).
+//
+// Scheme (L1 pad zeroing + aligned L0A transfer + aligned-m Mmad):
+//   1) ZeroL1APing: before ND2NZ, chunk-clear the full NZ tile
+//      (mAligned * kC0 32B blocks, blockNum<=255 — oversized one-shot no-ops).
+//   2) CopyNDGmToL1: write real rows only.
+//   3) ZeroL1ANzPadRows: re-clear pad rows per K-C0 column after ND2NZ.
+// Do NOT use repeatTimes+dstGap or default PIPE_ALL before Mmad (018cb3ab /
+// MK_DEBUG_MATMUL_ROPE_L0A=1 stalled SGLang), and do NOT shrink LoadData's
+// mExtension to the effective bs (option 2 regression: L0A fractal pad rows
+// left never-written — the CUBE fetch is fractal-granular).
+constexpr uint16_t L1A_INIT_CONST_MAX_BLOCKS = 255;
+
+// Pre-ND2NZ: zero the contiguous NZ tile [0, mAligned * kC0) in 32B blocks.
+template <typename T>
+__aicore__ inline void ZeroL1APing(LocalTensor<T> &aL1, uint32_t mInput, uint32_t k)
+{
+    const uint32_t mAligned = Align(mInput, BLOCK_CUBE_SIZE);
+    if (mAligned <= mInput) {
+        return;
+    }
+    const uint32_t kC0 = CeilDivT(k, GetC0Num<T>());
+    // Cap to L1A ping size in 32B blocks (never one-shot the whole ping).
+    uint32_t blocks = mAligned * kC0;
+    const uint32_t maxBlocks = static_cast<uint32_t>(L1_A_SIZE >> 5);
+    if (blocks > maxBlocks) {
+        blocks = maxBlocks;
+    }
+    LocalTensor<half> aL1Half = aL1.template ReinterpretCast<half>();
+    uint32_t offsetBlocks = 0;
+    while (blocks > 0) {
+        const uint16_t chunk = blocks > L1A_INIT_CONST_MAX_BLOCKS
+            ? L1A_INIT_CONST_MAX_BLOCKS
+            : static_cast<uint16_t>(blocks);
+        InitConstValueParams<half> initParams;
+        initParams.repeatTimes = 1;
+        initParams.blockNum = chunk;
+        initParams.dstGap = 0;
+        initParams.initValue = 0;
+        // half elements: 32B block = 16 halves.
+        InitConstValue(aL1Half[offsetBlocks * 16U], initParams);
+        offsetBlocks += chunk;
+        blocks -= chunk;
+    }
+    PipeBarrier<PIPE_MTE2>();
+}
+
+// Post-ND2NZ: clear only pad rows in each K-C0 column (blockNum=padM<=15).
+template <typename T>
+__aicore__ inline void ZeroL1ANzPadRows(LocalTensor<T> &aL1, uint32_t mInput, uint32_t k)
+{
+    const uint32_t mAligned = Align(mInput, BLOCK_CUBE_SIZE);
+    if (mAligned <= mInput) {
+        return;
+    }
+    // Serialize after ND2NZ DataCopy on MTE2 before touching the same L1.
+    PipeBarrier<PIPE_MTE2>();
+    const uint16_t padM = static_cast<uint16_t>(mAligned - mInput);
+    const uint32_t kC0 = CeilDivT(k, GetC0Num<T>());
+    LocalTensor<half> aL1Half = aL1.template ReinterpretCast<half>();
+    for (uint32_t c0 = 0; c0 < kC0; ++c0) {
+        // Column c0 pad starts at block (c0 * mAligned + mInput).
+        const uint32_t halfOff = (c0 * mAligned + mInput) * 16U;
+        InitConstValueParams<half> initParams;
+        initParams.repeatTimes = 1;
+        initParams.blockNum = padM;
+        initParams.dstGap = 0;
+        initParams.initValue = 0;
+        InitConstValue(aL1Half[halfOff], initParams);
+    }
+    // Drain pad writes before SetFlag<MTE2_MTE1> → Wait → LoadData L1→L0A.
+    PipeBarrier<PIPE_MTE2>();
+}
+
 template <typename T, bool preload = false>
 __aicore__ inline void LoadL1A(const GlobalTensor<T> &tensorAGm, const uint32_t mInput, const uint32_t k,
     const uint32_t tokenInStride, MMBufParams &bufParam)
@@ -86,7 +180,16 @@ __aicore__ inline void LoadL1A(const GlobalTensor<T> &tensorAGm, const uint32_t 
 
     WaitFlag<HardEvent::MTE1_MTE2>(A_EVENT0 + (bufIter & 1u));
     LocalTensor<T> aL1 = aL1Tensor[(bufIter & 1u) * aL1Offset];
+    if (Align(mInput, BLOCK_CUBE_SIZE) > mInput) {
+        // Pre-zero full NZ tile so Align(m) pad is defined even if post-clear
+        // misses a column; ND2NZ then overwrites the real bs rows.
+        ZeroL1APing(aL1, mInput, k);
+    }
+    // Still copy only mInput GM rows (no GM OOB).
     CopyNDGmToL1(aL1, tensorAGm, mInput, k, tokenInStride);
+    if (Align(mInput, BLOCK_CUBE_SIZE) > mInput) {
+        ZeroL1ANzPadRows(aL1, mInput, k);
+    }
     SetFlag<HardEvent::MTE2_MTE1>(A_EVENT0 + (bufIter & 1u));
 }
 
@@ -133,10 +236,11 @@ __aicore__ inline void LoadL1AB(const GlobalTensor<T> &tensorAGm, const GlobalTe
 {
     if (kL1 == 0) {
         if constexpr (!hasL1ALoaded) {
-            // A is sourced from the cast workSpace, laid out as [bs tokens, k]
-            // with per-token row stride wsTokenStride (m*matmulK, heads of this
-            // tile packed contiguously, no rope).  Row count is bs (tokens),
-            // NOT para.m (which is the head count of this tile).
+            // A is sourced from the cast workSpace, laid out as the schema's
+            // [B*S, numHead*matmulK] 2-D matrix: per-token row stride is
+            // wsTokenStride (= numHead*matmulK), and this tile's heads occupy
+            // the contiguous column segment starting at tensorAGm. Row count
+            // is bs (tokens), NOT para.m (the head count of this tile).
             LoadL1A(tensorAGm[kL1 * para.kL1StepSize], para.bs, para.kL1StepSize, para.wsTokenStride, bufParam);
         }
         if constexpr (bLoadFormat == DataFormat::NZ) {
@@ -188,12 +292,20 @@ __aicore__ inline void LoadDataL1ToL0(const LocalTensor<T> &l0Tensor, const Loca
         loadData2DV2.ifTranspose = true;
         LoadData<T>(l0Tensor, l1Tensor, loadData2DV2);
     } else { // A
+        // L1 NZ column height is Align(m) (dstNzC0Stride from ND2NZ); the L0A
+        // destination height MUST be the aligned fractal height (catlass:
+        // mExtension is a 16-multiple). Writing only the effective bs rows
+        // (option 2) leaves L0A fractal rows [bs, Align) never written, and
+        // the CUBE fetch is fractal-granular — that IS the L0A multi-bit ECC.
+        // L1 pad rows are already zeroed (ZeroL1APing/ZeroL1ANzPadRows), so
+        // the extra rows carry defined zeros; Mmad m stays the effective bs.
+        const uint32_t mAligned = Align(mSize, BLOCK_CUBE_SIZE);
         LoadData3DParamsV2<T> loadDataAParams;
         loadDataAParams.l1W = 1;
-        loadDataAParams.l1H = mSize;
+        loadDataAParams.l1H = mAligned;
         loadDataAParams.channelSize = kSize;
         loadDataAParams.kExtension = kSize;
-        loadDataAParams.mExtension = mSize;
+        loadDataAParams.mExtension = mAligned;
         loadDataAParams.kStartPt = 0;
         loadDataAParams.mStartPt = 0;
         loadDataAParams.strideW = 1;
@@ -208,7 +320,7 @@ __aicore__ inline void LoadDataL1ToL0(const LocalTensor<T> &l0Tensor, const Loca
         loadDataAParams.filterSizeW = 0;
         loadDataAParams.filterSizeH = 0;
         loadDataAParams.fMatrixCtrl = false;
-        uint16_t dstStride = CeilDivT(mSize, BLOCK_CUBE_SIZE);
+        uint16_t dstStride = CeilDivT(mAligned, BLOCK_CUBE_SIZE);
         SetLoadDataRepeatWithStride({0, 1, 0, dstStride}); // >= 9.0.0 release 新 API
         LoadDataWithStride<T>(l0Tensor, l1Tensor, loadDataAParams);
     }
@@ -221,23 +333,46 @@ __aicore__ inline void MatmulL0(MMBufParams &bufParam, const LocalTensor<T> &aL1
     const uint32_t kL1StepSize, const uint32_t kL1Size = 0,
     const LocalTensor<T> &aScaleL1 = {}, const LocalTensor<T> &bscaleL1 = {})
 {
+#if MK_DEBUG_MATMUL_ROPE_L0A
+    // Soft capacity check: Align(m,16)*Align(k,16)*sizeof(T) must fit L0A ping;
+    // B uses Align(k)*Align(n). Spin so fault PC lands here instead of MMAD.
+    {
+        // MmadParams.m/k/n are uint16_t; Align is a single-T template.
+        const uint32_t mAligned = Align(static_cast<uint32_t>(mmadParams.m), BLOCK_CUBE_SIZE);
+        const uint32_t kAligned = Align(static_cast<uint32_t>(mmadParams.k), BLOCK_CUBE_SIZE);
+        const uint32_t nAligned = Align(static_cast<uint32_t>(mmadParams.n), BLOCK_CUBE_SIZE);
+        const uint64_t aBytes =
+            static_cast<uint64_t>(mAligned) * static_cast<uint64_t>(kAligned) * sizeof(T);
+        const uint64_t bBytes =
+            static_cast<uint64_t>(kAligned) * static_cast<uint64_t>(nAligned) * sizeof(T);
+        if (aBytes > L0A_PP_SIZE || bBytes > L0B_PP_SIZE) {
+            while (true) {
+                pipe_barrier(PIPE_ALL);
+            }
+        }
+    }
+#endif
     WaitFlag<HardEvent::M_MTE1>(L0A_EVENT0 + (bufParam.aL0BufIter & 1u));
     LocalTensor<T> aL0 = aL0Tensor[(bufParam.aL0BufIter & 1u) * (L0A_PP_SIZE / sizeof(T))];
     LoadDataL1ToL0<T>(aL0, aL1, mmadParams.m, mmadParams.k);
-    SetFlag<HardEvent::MTE1_M>(L0A_EVENT0 + (bufParam.aL0BufIter & 1u));
-    WaitFlag<HardEvent::MTE1_M>(L0A_EVENT0 + (bufParam.aL0BufIter & 1u));
-    WaitFlag<HardEvent::M_MTE1>(L0B_EVENT0 + (bufParam.bL0BufIter & 1u));
-
+#if MK_DEBUG_MATMUL_ROPE_L0A >= 2
+    // Drain MTE1 write into L0A harder than HardEvent Wait alone.
+    pipe_barrier(PIPE_ALL);
+#endif
     LocalTensor<T> bL0 = bL0Tensor[(bufParam.bL0BufIter & 1u) * (L0B_PP_SIZE / sizeof(T))];
     LoadDataL1ToL0<T, true>(bL0, bL1, mmadParams.k, mmadParams.n, kL1StepSize);
 
-    SetFlag<HardEvent::MTE1_M>(L0B_EVENT0 + (bufParam.bL0BufIter & 1u));
-    WaitFlag<HardEvent::MTE1_M>(L0B_EVENT0 + (bufParam.bL0BufIter & 1u));
+    SetFlag<HardEvent::MTE1_M>(L0A_EVENT0 + (bufParam.aL0BufIter & 1u));
+    WaitFlag<HardEvent::MTE1_M>(L0A_EVENT0 + (bufParam.aL0BufIter & 1u));
+#if MK_DEBUG_MATMUL_ROPE_L0A >= 1
+    // Opt-in only: unconditional PIPE_ALL before every Mmad stalled SGLang
+    // (018cb3ab). Use export MK_DEBUG_MATMUL_ROPE_L0A=1 to bisect sync vs pad.
+    pipe_barrier(PIPE_ALL);
+#endif
     Mmad(cL0Tensor, aL0, bL0, mmadParams);
     PipeBarrier<PIPE_M>();
-    SetFlag<HardEvent::M_MTE1>(L0B_EVENT0 + (bufParam.bL0BufIter & 1u));
-    bufParam.bL0BufIter++;
     SetFlag<HardEvent::M_MTE1>(L0A_EVENT0 + (bufParam.aL0BufIter & 1u));
+    bufParam.bL0BufIter++;
     bufParam.aL0BufIter++;
 }
 
@@ -266,9 +401,10 @@ __aicore__ inline void MatmulL1(const LocalTensor<O_L0C> &cL0, const LocalTensor
     const MMParams &para, uint32_t kL1, uint32_t kL1Loops, MmadParams &mmadParams,
     int64_t &aOffset)
 {
-    uint32_t mSize = Align(para.bs, BLOCK_CUBE_SIZE);
+    // L1 NZ step uses Align(bs); mmadParams.m is effective bs (set by caller).
+    const uint32_t mAligned = Align(para.bs, BLOCK_CUBE_SIZE);
     uint32_t bOffset = 0;
-    uint32_t aOffsetUnit = mSize * para.baseK;
+    uint32_t aOffsetUnit = mAligned * para.baseK;
     uint32_t bOffsetUnit = GetC0Num<T>() * para.baseK;
 
     for (int64_t kL0Loops = 0; kL0Loops < para.stepK; kL0Loops++) {
@@ -333,7 +469,12 @@ MatmulSplitK(const GlobalTensor<O> &tensorCGm, const GlobalTensor<T> &tensorAGm,
 
     // 全局L1管理
     uint32_t kOffesetUnit = para.kL1StepSize * GetC0Num<T>();
-    uint32_t mSize = Align(para.bs, BLOCK_CUBE_SIZE);
+    // mAligned: L1 NZ / Fixpipe srcStride / MMAD m. Mmad m MUST stay
+    // 16-aligned (m = effective bs corrupted even valid rows on every
+    // bs % 16 != 0 tile — see the header comment above); the zeroed L1 pads
+    // make the extra C rows defined zeros that fixpipe (mSize = bs) skips.
+    const uint32_t mAligned = Align(para.bs, BLOCK_CUBE_SIZE);
+    const uint32_t mCompute = mAligned;
     uint32_t kL1Loops = CeilDivT(para.k, para.kL1StepSize);
 
     mmLocalTensors<T, O_L0C> localTensors;
@@ -349,7 +490,7 @@ MatmulSplitK(const GlobalTensor<O> &tensorCGm, const GlobalTensor<T> &tensorAGm,
     WaitFlag<HardEvent::FIX_M>(L0C_EVENT0 + (bufParam.cL0BufIter & 1u));
     LocalTensor<O_L0C> cL0 = localTensors.cL0Tensor[(bufParam.cL0BufIter & 1u) * (L0C_PP_SIZE / sizeof(O_L0C))];
 
-    MmadParams mmadParams = MmadParams(mSize, nL1Size, para.baseK, UNIT_FLAG_DISABLE, false, true);
+    MmadParams mmadParams = MmadParams(mCompute, nL1Size, para.baseK, UNIT_FLAG_DISABLE, false, true);
 
     int64_t aOffset = 0;
 
@@ -377,7 +518,8 @@ MatmulSplitK(const GlobalTensor<O> &tensorCGm, const GlobalTensor<T> &tensorAGm,
             bufParam.aL1BufIter++;
         }
     }
-    GetTensorC<T, O, O_L0C, enUnitFlag>(tensorCGm[nL1Offset], cL0, para.bs, nL1Size, mSize, para.tokenOutStride, bufParam);
+    GetTensorC<T, O, O_L0C, enUnitFlag>(tensorCGm[nL1Offset], cL0, para.bs, nL1Size, mAligned,
+        para.tokenOutStride, bufParam);
     SetFlag<HardEvent::FIX_M>(L0C_EVENT0 + (bufParam.cL0BufIter & 1u));
     bufParam.cL0BufIter++;
 }
@@ -395,15 +537,20 @@ __aicore__ inline void MatmulFullLoad(const GlobalTensor<O> &tensorCGm, const Gl
     const GlobalTensor<T> &tensorBGm, const MMParams &para, MMBufParams &bufParam)
 {
     using O_L0C = typename std::conditional<std::is_same<T, int8_t>::value, int32_t, float>::type;
-    uint32_t mSize = Align(para.bs, BLOCK_CUBE_SIZE);
+    const uint32_t mAligned = Align(para.bs, BLOCK_CUBE_SIZE);
+    // Mmad m must be 16-aligned like everywhere else in this file; the L1 pad
+    // rows are zeroed so the extra C rows carry defined zeros and fixpipe
+    // (mSize = bs) never publishes them.
+    const uint32_t mCompute = mAligned;
     constexpr uint32_t aL1Offset = L1_A_SIZE / sizeof(T);
     constexpr uint32_t bL1Offset = L1_B_SIZE / sizeof(T);
 
     mmLocalTensors<T, O_L0C> localTensors;
     localTensors.Init(bufParam);
 
-    // A comes from the cast workSpace ([bs tokens, k], per-token stride
-    // wsTokenStride = m*matmulK), not from the original float X layout.
+    // A comes from the cast workSpace (schema layout [B*S, numHead*matmulK],
+    // per-token stride wsTokenStride = numHead*matmulK), not from the original
+    // float X layout.
     LoadL1A(tensorAGm, para.bs, para.k, para.wsTokenStride, bufParam);
     WaitFlag<HardEvent::MTE2_MTE1>(A_EVENT0 + (bufParam.aL1BufIter & 1u));
     LocalTensor<T> aL1 = localTensors.aL1Tensor[(bufParam.aL1BufIter & 1u) * aL1Offset];
@@ -418,7 +565,7 @@ __aicore__ inline void MatmulFullLoad(const GlobalTensor<O> &tensorCGm, const Gl
     uint32_t nSplitSizeAct = nSplitSize;
     uint32_t nloops = CeilDivT(para.n, nSplitSize);
 
-    MmadParams mmadParams = MmadParams(mSize, nSplitSizeAct, para.k, UNIT_FLAG_DISABLE, false, true);
+    MmadParams mmadParams = MmadParams(mCompute, nSplitSizeAct, para.k, UNIT_FLAG_DISABLE, false, true);
 
     for (uint32_t n = 0; n < nloops; n++) {
         if (n == nloops - 1) {
@@ -433,8 +580,8 @@ __aicore__ inline void MatmulFullLoad(const GlobalTensor<O> &tensorCGm, const Gl
         LocalTensor<O_L0C> cL0 = localTensors.cL0Tensor[(bufParam.cL0BufIter & 1u) * (L0C_PP_SIZE / sizeof(O_L0C))];
         MatmulL0<T, O_L0C>(bufParam, aL1, bL1[para.k * nSplitSize * n], localTensors.aL0Tensor,
             localTensors.bL0Tensor, cL0, mmadParams, para.k);
-        GetTensorC<T, O, O_L0C, enUnitFlag>(tensorCGm[n * nSplitSize], cL0, para.bs, nSplitSizeAct, mSize, para.tokenOutStride,
-            bufParam);
+        GetTensorC<T, O, O_L0C, enUnitFlag>(tensorCGm[n * nSplitSize], cL0, para.bs, nSplitSizeAct, mAligned,
+            para.tokenOutStride, bufParam);
         SetFlag<HardEvent::FIX_M>(L0C_EVENT0 + (bufParam.cL0BufIter & 1u));
         bufParam.cL0BufIter++;
     }

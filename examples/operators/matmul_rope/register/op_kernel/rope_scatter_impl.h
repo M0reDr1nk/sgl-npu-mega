@@ -174,20 +174,33 @@ __aicore__ inline void RotaryPosEmbPerTensor(LocalTensor<O> &outputLocal, const 
         static_cast<uint32_t>(rectangle.col * sizeof(T)),
         static_cast<uint32_t>((rectangle.stride - rectangle.col) * sizeof(T)), 0, 0};
     DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
-    DataCopyPad(kFp32Local, inputGm, copyParams, padParams);
-    SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
-    WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+    if constexpr (IsSameType<T, bfloat16_t>::value && IsSameType<C, float>::value) {
+        // Fine path: X is already BF16 (q_b out_dtype=1). Copy into a BF16
+        // scratch then upcast — the FP32→BF16 boundary below is then a no-op.
+        LocalTensor<bfloat16_t> tmpBf16 =
+            shareTmpUb.ReinterpretCast<C>()[baseOffset + cnt * 4]
+                .template ReinterpretCast<bfloat16_t>();
+        DataCopyPad(tmpBf16, inputGm, copyParams, padParams);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        Cast(kFp32Local, tmpBf16, RoundMode::CAST_NONE, cnt);
+        AscendC::PipeBarrier<PIPE_V>();
+    } else {
+        DataCopyPad(kFp32Local, inputGm, copyParams, padParams);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
 
-    // Native q_b npu_quant_matmul materializes BF16 before RoPE.  Preserve
-    // Mega's FP32 graph ABI while matching that boundary in the fused
-    // consumer.  Scratch region 4 is unused by the rotary implementation.
-    LocalTensor<bfloat16_t> kBf16Boundary =
-        shareTmpUb.ReinterpretCast<C>()[baseOffset + cnt * 4]
-            .template ReinterpretCast<bfloat16_t>();
-    Cast(kBf16Boundary, kFp32Local, RoundMode::CAST_RINT, cnt);
-    AscendC::PipeBarrier<PIPE_V>();
-    Cast(kFp32Local, kBf16Boundary, RoundMode::CAST_NONE, cnt);
-    AscendC::PipeBarrier<PIPE_V>();
+        // Native q_b npu_quant_matmul materializes BF16 before RoPE.  Preserve
+        // Mega's FP32 graph ABI while matching that boundary in the fused
+        // consumer.  Scratch region 4 is unused by the rotary implementation.
+        LocalTensor<bfloat16_t> kBf16Boundary =
+            shareTmpUb.ReinterpretCast<C>()[baseOffset + cnt * 4]
+                .template ReinterpretCast<bfloat16_t>();
+        Cast(kBf16Boundary, kFp32Local, RoundMode::CAST_RINT, cnt);
+        AscendC::PipeBarrier<PIPE_V>();
+        Cast(kFp32Local, kBf16Boundary, RoundMode::CAST_NONE, cnt);
+        AscendC::PipeBarrier<PIPE_V>();
+    }
 
     LocalTensor<C> ropeShareUB = shareTmpUb.ReinterpretCast<C>()[baseOffset + cnt];
     // RotaryPosEmb内部需要 2*cnt

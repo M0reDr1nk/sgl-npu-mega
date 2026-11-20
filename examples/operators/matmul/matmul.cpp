@@ -86,7 +86,7 @@ int main() {
         bufferManager.bindOpHandles();
         MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
             compileOpts.mega_kernel_home + "/libprint_callback.so", 
-            plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0, true));
+            plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true));
         // printf("result = %s\n", result.c_str());
         MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
     }
@@ -115,7 +115,7 @@ int main() {
         bufferManager.bindOpHandles();
         MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
             compileOpts.mega_kernel_home + "/libprint_callback.so",
-            plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0, true));
+            plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true));
 
         MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
     }

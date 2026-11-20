@@ -17,6 +17,7 @@ mk::SchemaBuilder defineRmsNormDynamicMxfp8Schema() {
     op.output("Y").like(op.input("X")).shape({dim("X", 0), dim("X", 1)}).dtype(DType::FP8_E4M3);
     op.output("YScale").like(op.input("X")).shape({dim("X", 0), (dim("X", 1) + MXFP8_BLOCK_SIZE - 1) / MXFP8_BLOCK_SIZE}).dtype(DType::FP8_E8M0);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 

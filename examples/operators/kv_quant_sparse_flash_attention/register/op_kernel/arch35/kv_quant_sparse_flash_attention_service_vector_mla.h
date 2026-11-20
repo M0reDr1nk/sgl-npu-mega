@@ -511,17 +511,42 @@ __aicore__ inline void QSFAVectorService<TEMPLATE_ARGS>::ProcessSparseKv(
         int64_t dealRow = 0;
         // 1、copy kv in, gm ->ub
         LocalTensor<KV_T> kvInUb = stage0InQue.AllocTensor<KV_T>();
-        while (dealRow < Min(16, qsfaSparseCalSize) && s2<sparseS2End) { // 拷贝满16行或者遇到-1
-            GetRealCmpS2Idx(token0Idx, token1Idx, s2, runInfo, constInfo);
-            s2 += 2; // 每次搬运2行
-            if (token0Idx== -1 && token1Idx == -1) {
-                meetEnd = true;
-                break;
+        if (constInfo.megakernelContiguousIndices && runInfo.s2StartIdx == 0 &&
+            runInfo.actualS2Size < constInfo.sparseBlockCount) {
+            // Causal indices are [0, visible), so a logical run stays
+            // consecutive until a paged-cache block boundary.
+            const int64_t first = runInfo.s2LoopCount * constInfo.s2BaseSize + s2;
+            dealRow = Min(16, sparseS2End - s2);
+            const uint32_t rowBytes = constInfo.dSizeVInput * sizeof(KV_T);
+            const uint32_t alignedBytes = CeilAlign(rowBytes, BUFFER_SIZE_BYTE_32B);
+            DataCopyPadExtParams<KV_T> pad;
+            pad.isPad = true;
+            pad.leftPadding = 0;
+            pad.rightPadding = (alignedBytes - rowBytes) / sizeof(KV_T);
+            pad.paddingValue = 0;
+            for (int64_t copied = 0; copied < dealRow;) {
+                const int64_t token = first + copied;
+                const int64_t rows = Min(dealRow - copied, blockSize - token % blockSize);
+                DataCopyExtParams copy{
+                    static_cast<uint16_t>(rows), rowBytes, 0, 0, 0};
+                DataCopyPad(kvInUb[copied * (alignedBytes / sizeof(KV_T))],
+                    keyGm[GetkeyOffset(token, runInfo, constInfo)], copy, pad);
+                copied += rows;
             }
-            dealRow += CopyInKvSparse(kvInUb, dealRow, token0Idx, token1Idx, runInfo, constInfo);
-            if (token1Idx == -1) {
-                meetEnd = true;
-                break;
+            s2 += dealRow;
+        } else {
+            while (dealRow < Min(16, qsfaSparseCalSize) && s2 < sparseS2End) {
+                GetRealCmpS2Idx(token0Idx, token1Idx, s2, runInfo, constInfo);
+                s2 += 2;
+                if (token0Idx == -1 && token1Idx == -1) {
+                    meetEnd = true;
+                    break;
+                }
+                dealRow += CopyInKvSparse(kvInUb, dealRow, token0Idx, token1Idx, runInfo, constInfo);
+                if (token1Idx == -1) {
+                    meetEnd = true;
+                    break;
+                }
             }
         }
         if (dealRow  == 0) {

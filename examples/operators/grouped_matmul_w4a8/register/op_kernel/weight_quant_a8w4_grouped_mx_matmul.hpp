@@ -65,7 +65,10 @@ public:
         uint32_t problemCount;
         uint32_t tileId; // tile 代替核心分配任务
         uint32_t tileN;// 总共多少 tile
+        uint32_t expertTileCount;
+        bool splitN;
         GM_ADDR ptrGroupList;
+        GM_ADDR ptrActiveExperts;
         GM_ADDR ptrA;
         LayoutA layoutA;
         GM_ADDR ptrB;
@@ -86,15 +89,16 @@ public:
         CATLASS_HOST_DEVICE
         Params(
             GemmCoord const& problemShape_, uint32_t problemCount_, 
-            uint32_t tileId_, uint32_t tileN_, //add tile info
-            GM_ADDR ptrGroupList_, GM_ADDR ptrA_,
+            uint32_t tileId_, uint32_t tileN_, uint32_t expertTileCount_, bool splitN_,
+            GM_ADDR ptrGroupList_, GM_ADDR ptrActiveExperts_, GM_ADDR ptrA_,
             LayoutA layoutA_, GM_ADDR ptrB_, LayoutPrologueB layoutPrologueB_, GM_ADDR ptrMxScaleA_,
             LayoutMxScaleA layoutMxScaleA_, GM_ADDR ptrMxScaleB_, LayoutMxScaleB layoutMxScaleB_, GM_ADDR ptrC_,
             LayoutC layoutC_, GM_ADDR ptrBias_ = nullptr)
             : problemShape(problemShape_),
               problemCount(problemCount_),
-              tileId(tileId_), tileN(tileN_), //add tile info
+              tileId(tileId_), tileN(tileN_), expertTileCount(expertTileCount_), splitN(splitN_),
               ptrGroupList(ptrGroupList_),
+              ptrActiveExperts(ptrActiveExperts_),
               ptrA(ptrA_),
               layoutA(layoutA_),
               ptrB(ptrB_),
@@ -114,7 +118,10 @@ public:
         uint32_t problemCount;
         uint32_t tileId;
         uint32_t tileN;
+        uint32_t expertTileCount{1};
+        bool splitN{false};
         uint8_t* ptrGroupList;
+        uint8_t* ptrActiveExperts;
         uint8_t* ptrA;
         LayoutA layoutA;
         uint8_t* ptrB;
@@ -142,8 +149,8 @@ public:
 
     static Params ToUnderlyingArguments(const Arguments& args, uint8_t* workspace)
     {
-        Params params{args.problemShape,   args.problemCount, args.tileId,      args.tileN,
-                      args.ptrGroupList,   args.ptrA,
+        Params params{args.problemShape,   args.problemCount, args.tileId,      args.tileN, args.expertTileCount, args.splitN,
+                      args.ptrGroupList,   args.ptrActiveExperts, args.ptrA,
                       args.layoutA,        args.ptrB,         args.layoutPrologueB, args.ptrMxScaleA,
                       args.layoutMxScaleA, args.ptrMxScaleB,  args.layoutMxScaleB,  args.ptrC,
                       args.layoutC,        args.ptrBias};
@@ -179,88 +186,70 @@ public:
     template <int32_t CORE_TYPE = g_coreType>
     CATLASS_DEVICE void operator()(Params const& params);
 
-    /// Executes one Matmul — expert-parallel: each tile processes one expert
-    template <>
-    CATLASS_DEVICE void operator()<AscendC::AIC>(Params const& params)
+    template <class TensorC>
+    CATLASS_DEVICE uint32_t RunAicBlocks(
+        Params const& params, BlockMmad& blockMmad, TensorC const& tensorC,
+        AscendC::GlobalTensor<ElementGroupList>& groupList, uint32_t groupIdx,
+        uint32_t nSlice, uint32_t nSlices)
     {
-        BlockMmad blockMmad(resource);
-
-        uint32_t groupIdx = params.tileId;
-        if (groupIdx >= params.problemCount) return;
+        if (groupIdx >= params.problemCount) return 0;
+        const uint32_t currentCumsum = groupList.GetValue(groupIdx);
+        const uint32_t prevCumsum = (groupIdx == 0) ? 0 : groupList.GetValue(groupIdx - 1);
+        const uint32_t currentM = currentCumsum - prevCumsum;
+        if (currentM == 0) return 0;
 
         AscendC::GlobalTensor<ElementA> gmA;
         gmA.SetGlobalBuffer((__gm__ ElementA*)params.ptrA);
-
-        AscendC::GlobalTensor<ElementC> gmC;
-        gmC.SetGlobalBuffer((__gm__ ElementC*)params.ptrC);
-
-        AscendC::GlobalTensor<ElementGroupList> groupList;
-        groupList.SetGlobalBuffer((__gm__ ElementGroupList*)params.ptrGroupList);
-
-        uint32_t currentCumsum = groupList.GetValue(groupIdx);
-        uint32_t prevCumsum = (groupIdx == 0) ? 0 : groupList.GetValue(groupIdx - 1);
-        uint32_t currentM = currentCumsum - prevCumsum;
-        if (currentM == 0) return;
-
-        int64_t totalM = static_cast<int64_t>(prevCumsum);
-
         if (CeilDiv(params.problemShape.n(), L1_TILE_N) == 1) {
             gmA.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
         }
 
-        using GlobalTensorBiasType = std::conditional_t<std::is_void_v<ElementBias>, uint8_t, ElementBias>;
-        AscendC::GlobalTensor<GlobalTensorBiasType> gmBias;
-        auto layoutBias = tla::MakeLayout(params.problemShape.n());
-
-        int64_t mxScaleAlignedK =
+        const int64_t totalM = static_cast<int64_t>(prevCumsum);
+        const int64_t mxScaleAlignedK =
             static_cast<int64_t>(CeilDiv<MX_BASEK_FACTOR>(params.problemShape.k()) * MX_SCALE_COPY_GROUP_NUM);
-        int64_t gmGroupOffsetMxScaleA = static_cast<int64_t>(prevCumsum) * mxScaleAlignedK;
-        int64_t gmGroupOffsetMxScaleB = static_cast<int64_t>(groupIdx) * mxScaleAlignedK * params.problemShape.n();
+        const int64_t gmGroupOffsetMxScaleA = static_cast<int64_t>(prevCumsum) * mxScaleAlignedK;
+        const int64_t gmGroupOffsetMxScaleB =
+            static_cast<int64_t>(groupIdx) * mxScaleAlignedK * params.problemShape.n();
 
         auto tensorA = tla::MakeTensor(gmA, params.layoutA, Arch::PositionGM{});
-        auto tensorC = tla::MakeTensor(gmC, params.layoutC, Arch::PositionGM{});
-        auto tensorBias = tla::MakeTensor(gmBias, layoutBias, Arch::PositionGM{});
-
         GemmCoord inGroupProblemShape{currentM, params.problemShape.n(), params.problemShape.k()};
-        auto tileM = GetTileM(currentM);
-
+        const auto tileM = GetTileM(currentM);
         auto layoutMxScaleA = tla::MakeMxScaleLayout<ElementMxScaleA, layout::RowMajor, false>(
             inGroupProblemShape.m(), CeilDiv<MX_SCALE_GROUP_NUM>(inGroupProblemShape.k()));
-
-        BlockScheduler matmulBlockScheduler(inGroupProblemShape, MakeCoord(tileM, L1_TILE_N));
-        uint32_t coreLoops = matmulBlockScheduler.GetCoreLoops();
+        BlockScheduler scheduler(inGroupProblemShape, MakeCoord(tileM, L1_TILE_N));
+        const uint32_t blockCount = scheduler.GetCoreLoops();
 
         AscendC::GlobalTensor<ElementMxScaleB> gmMxScaleB;
         gmMxScaleB.SetGlobalBuffer((__gm__ ElementMxScaleB*)params.ptrMxScaleB + gmGroupOffsetMxScaleB);
-
         AscendC::GlobalTensor<ElementMxScaleA> gmMxScaleA;
         gmMxScaleA.SetGlobalBuffer((__gm__ ElementMxScaleA*)params.ptrMxScaleA + gmGroupOffsetMxScaleA);
-
         auto tensorMxScaleA = tla::MakeTensor(gmMxScaleA, layoutMxScaleA, Arch::PositionGM{});
         auto tensorMxScaleB = tla::MakeTensor(gmMxScaleB, params.layoutMxScaleB, Arch::PositionGM{});
 
-        for (uint32_t loopIdx = 0; loopIdx < coreLoops; ++loopIdx) {
-            GemmCoord blockCoord = matmulBlockScheduler.GetBlockCoord(loopIdx);
-            GemmCoord actualBlockShape = matmulBlockScheduler.GetActualBlockShape(blockCoord);
+        using GlobalTensorBiasType = std::conditional_t<std::is_void_v<ElementBias>, uint8_t, ElementBias>;
+        AscendC::GlobalTensor<GlobalTensorBiasType> gmBias;
+        auto tensorBias = tla::MakeTensor(gmBias, tla::MakeLayout(params.problemShape.n()), Arch::PositionGM{});
 
+        for (uint32_t loopIdx = 0; loopIdx < blockCount; ++loopIdx) {
+            GemmCoord blockCoord = scheduler.GetBlockCoord(loopIdx);
+            // Each N tile has exactly one owner. K accumulation within the
+            // tile is unchanged, so this schedule preserves BF16 results.
+            if (blockCoord.n() % nSlices != nSlice) continue;
+            GemmCoord actualBlockShape = scheduler.GetActualBlockShape(blockCoord);
             auto tensorBlockA = GetTile(
                 tensorA, tla::MakeCoord(totalM + blockCoord.m() * tileM, blockCoord.k() * L1_TILE_K),
                 tla::MakeShape(actualBlockShape.m(), actualBlockShape.k()));
-
             auto tensorBlockC = GetTile(
                 tensorC, tla::MakeCoord(totalM + blockCoord.m() * tileM, blockCoord.n() * L1_TILE_N),
                 tla::MakeShape(actualBlockShape.m(), actualBlockShape.n()));
-
             auto tensorBlockMxScaleA = GetTile(
                 tensorMxScaleA,
                 tla::MakeCoord(blockCoord.m() * tileM, blockCoord.k() * L1_TILE_K / MX_SCALE_GROUP_NUM),
                 tla::MakeShape(actualBlockShape.m(), CeilDiv<MX_SCALE_GROUP_NUM>(actualBlockShape.k())));
-
             auto tensorBlockMxScaleB = GetTile(
                 tensorMxScaleB,
                 tla::MakeCoord(blockCoord.k() * L1_TILE_K / MX_SCALE_GROUP_NUM, blockCoord.n() * L1_TILE_N),
                 tla::MakeShape(CeilDiv<MX_SCALE_GROUP_NUM>(actualBlockShape.k()), actualBlockShape.n()));
-
             if constexpr (std::is_void_v<ElementBias>) {
                 blockMmad(tensorBlockA, tensorBlockC, actualBlockShape, tensorBlockMxScaleA, tensorBlockMxScaleB);
             } else {
@@ -271,11 +260,80 @@ public:
                     tensorBlockBias);
             }
         }
+        return blockCount;
+    }
+
+    CATLASS_DEVICE uint32_t RunAivBlocks(
+        Params const& params, BlockPrologue& blockPrologue,
+        typename BlockPrologue::Params const& prologueParams,
+        AscendC::GlobalTensor<ElementGroupList>& groupList, uint32_t groupIdx,
+        uint32_t nSlice, uint32_t nSlices)
+    {
+        if (groupIdx >= params.problemCount) return 0;
+        const uint32_t currentCumsum = groupList.GetValue(groupIdx);
+        const uint32_t prevCumsum = (groupIdx == 0) ? 0 : groupList.GetValue(groupIdx - 1);
+        const uint32_t currentM = currentCumsum - prevCumsum;
+        if (currentM == 0) return 0;
+
+        const int64_t gmGroupOffsetB = static_cast<int64_t>(groupIdx) *
+            static_cast<int64_t>(CeilDiv<2>(params.problemShape.k())) * params.problemShape.n();
+        AscendC::GlobalTensor<ElementPrologueB> gmB;
+        gmB.SetGlobalBuffer((__gm__ ElementPrologueB*)params.ptrB + gmGroupOffsetB);
+        auto tensorGmB = tla::MakeTensor(gmB, params.layoutPrologueB, Arch::PositionGM{});
+
+        GemmCoord inGroupProblemShape{currentM, params.problemShape.n(), params.problemShape.k()};
+        const auto tileM = GetTileM(currentM);
+        BlockScheduler scheduler(inGroupProblemShape, MakeCoord(tileM, L1_TILE_N));
+        const uint32_t blockCount = scheduler.GetCoreLoops();
+        gmB.SetL2CacheHint(CeilDiv(currentM, tileM) == 1
+            ? AscendC::CacheMode::CACHE_MODE_DISABLE
+            : AscendC::CacheMode::CACHE_MODE_NORMAL);
+
+        for (uint32_t loopIdx = 0; loopIdx < blockCount; ++loopIdx) {
+            GemmCoord blockCoord = scheduler.GetBlockCoord(loopIdx);
+            if (blockCoord.n() % nSlices != nSlice) continue;
+            GemmCoord actualBlockShape = scheduler.GetActualBlockShape(blockCoord);
+            auto blockTensorB = GetTile(
+                tensorGmB, tla::MakeCoord(blockCoord.k() * L1_TILE_K, blockCoord.n() * L1_TILE_N),
+                tla::MakeShape(actualBlockShape.k(), actualBlockShape.n()));
+            blockPrologue(blockTensorB, actualBlockShape, prologueParams);
+        }
+        return blockCount;
+    }
+
+    /// Each lane processes a strided list of active experts. Keep the mapping
+    /// lane-local so gate-up, SwiGLU, and down can retain their pipeline.
+    template <>
+    CATLASS_DEVICE void operator()<AscendC::AIC>(Params const& params)
+    {
+        BlockMmad blockMmad(resource);
+        AscendC::GlobalTensor<ElementC> gmC;
+        gmC.SetGlobalBuffer((__gm__ ElementC*)params.ptrC);
+        auto tensorC = tla::MakeTensor(gmC, params.layoutC, Arch::PositionGM{});
+        AscendC::GlobalTensor<ElementGroupList> groupList;
+        groupList.SetGlobalBuffer((__gm__ ElementGroupList*)params.ptrGroupList);
+        AscendC::GlobalTensor<int32_t> activeExperts;
+        activeExperts.SetGlobalBuffer((__gm__ int32_t*)params.ptrActiveExperts);
+
+        const uint32_t laneCount = params.tileN;
+        if (laneCount == 0) return;
+        const uint32_t activeCount = Min(
+            static_cast<uint32_t>(activeExperts.GetValue(0)), params.problemCount);
+        if (activeCount == 0) return;
+        // When active experts are few, divide each expert's independent N
+        // tiles among otherwise idle lanes. AIC and AIV use the same mapping.
+        const uint32_t nSlices = params.splitN
+            ? Min(CeilDiv(laneCount, activeCount), CeilDiv(params.problemShape.n(), L1_TILE_N))
+            : 1;
+        for (uint32_t task = params.tileId; task < activeCount * nSlices; task += laneCount) {
+            const uint32_t groupIdx = static_cast<uint32_t>(activeExperts.GetValue(task / nSlices + 1));
+            RunAicBlocks(params, blockMmad, tensorC, groupList, groupIdx,
+                         task % nSlices, nSlices);
+        }
 
         if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
             blockMmad.template SynchronizeBlock<decltype(tensorC)>();
         }
-
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
@@ -284,48 +342,25 @@ public:
     {
         using PrologueParams = typename BlockPrologue::Params;
         PrologueParams prologueParams{L1TileShape{}, params.layoutPrologueB, false, resource};
-
         BlockPrologue blockPrologue(prologueParams);
-
-        uint32_t groupIdx = params.tileId;
-        if (groupIdx >= params.problemCount) return;
-
         AscendC::GlobalTensor<ElementGroupList> groupList;
         groupList.SetGlobalBuffer((__gm__ ElementGroupList*)params.ptrGroupList);
+        AscendC::GlobalTensor<int32_t> activeExperts;
+        activeExperts.SetGlobalBuffer((__gm__ int32_t*)params.ptrActiveExperts);
 
-        uint32_t currentCumsum = groupList.GetValue(groupIdx);
-        uint32_t prevCumsum = (groupIdx == 0) ? 0 : groupList.GetValue(groupIdx - 1);
-        uint32_t currentM = currentCumsum - prevCumsum;
-        if (currentM == 0) return;
-
-        int64_t gmGroupOffsetB = static_cast<int64_t>(groupIdx) *
-            static_cast<int64_t>(CeilDiv<2>(params.problemShape.k())) * params.problemShape.n();
-
-        AscendC::GlobalTensor<ElementPrologueB> gmB;
-        gmB.SetGlobalBuffer((__gm__ ElementPrologueB*)params.ptrB + gmGroupOffsetB);
-        auto tensorGmB = tla::MakeTensor(gmB, params.layoutPrologueB, Arch::PositionGM{});
-
-        GemmCoord inGroupProblemShape{currentM, params.problemShape.n(), params.problemShape.k()};
-        auto tileM = GetTileM(currentM);
-        BlockScheduler matmulBlockScheduler(inGroupProblemShape, MakeCoord(tileM, L1_TILE_N));
-
-        if (CeilDiv(currentM, tileM) == 1) {
-            gmB.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
-        } else {
-            gmB.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_NORMAL);
+        const uint32_t laneCount = params.tileN;
+        if (laneCount == 0) return;
+        const uint32_t activeCount = Min(
+            static_cast<uint32_t>(activeExperts.GetValue(0)), params.problemCount);
+        if (activeCount == 0) return;
+        const uint32_t nSlices = params.splitN
+            ? Min(CeilDiv(laneCount, activeCount), CeilDiv(params.problemShape.n(), L1_TILE_N))
+            : 1;
+        for (uint32_t task = params.tileId; task < activeCount * nSlices; task += laneCount) {
+            const uint32_t groupIdx = static_cast<uint32_t>(activeExperts.GetValue(task / nSlices + 1));
+            RunAivBlocks(params, blockPrologue, prologueParams, groupList, groupIdx,
+                         task % nSlices, nSlices);
         }
-
-        uint32_t coreLoops = matmulBlockScheduler.GetCoreLoops();
-
-        for (uint32_t loopIdx = 0; loopIdx < coreLoops; ++loopIdx) {
-            GemmCoord blockCoord = matmulBlockScheduler.GetBlockCoord(loopIdx);
-            GemmCoord actualBlockShape = matmulBlockScheduler.GetActualBlockShape(blockCoord);
-            auto blockTensorB = GetTile(
-                tensorGmB, tla::MakeCoord(blockCoord.k() * L1_TILE_K, blockCoord.n() * L1_TILE_N),
-                tla::MakeShape(actualBlockShape.k(), actualBlockShape.n()));
-            blockPrologue(blockTensorB, actualBlockShape, prologueParams);
-        }
-
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 

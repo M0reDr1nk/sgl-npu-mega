@@ -8,13 +8,18 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "swiglu_forward.h"
 using namespace AscendC;
 
-extern "C" __attribute__((noinline)) __aicore__ void swiglu_forward_impl(__gm__ uint8_t* ios, __gm__ uint8_t* args,
-                                                                         uint16_t tileI, uint16_t tileCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void swiglu_forward_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileI = sysArgs->blockIdx;
+    const uint16_t tileCnt = sysArgs->blockDim;
+
     __gm__ uint64_t* ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t* args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t* inData = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -37,15 +42,18 @@ extern "C" __attribute__((noinline)) __aicore__ void swiglu_forward_impl(__gm__ 
     if (tiling.dataType == TileOps::TENSOR_DTYPE_FLOAT16) {
         SwigluForward<half, half> op;
         op.Init(input_gm, output_gm, groupList_gm, tiling);
+        mk::OperatorWait(sysArgs);
         op.Process(tileI, tileCnt);
     } else if (tiling.dataType == TileOps::TENSOR_DTYPE_FLOAT) {
         SwigluForward<float, float> op;
         op.Init(input_gm, output_gm, groupList_gm, tiling);
+        mk::OperatorWait(sysArgs);
         op.Process(tileI, tileCnt);
     } else if (tiling.dataType == TileOps::TENSOR_DTYPE_BF16) {
         // #if defined(__CCE_KT_TEST__) || (__CCE_AICORE__ == 220)
         SwigluForward<bfloat16_t, bfloat16_t> op;
         op.Init(input_gm, output_gm, groupList_gm, tiling);
+        mk::OperatorWait(sysArgs);
         op.Process(tileI, tileCnt);
         // #endif
     }
@@ -53,5 +61,6 @@ extern "C" __attribute__((noinline)) __aicore__ void swiglu_forward_impl(__gm__ 
 
 extern "C" __global__ __aicore__ void swiglu_forward()
 {
-    swiglu_forward_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    swiglu_forward_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

@@ -43,4 +43,8 @@ Start one configuration at a time. Use `off_target` and `target` for decode with
 - In the optional colocated fused mode, A=3 selects row 2 from an eight-row extend. The next six queries have one row each. Admission checks the entire future write range against the request's current allocation. The next draft consumes the published chain once.
 - Both the indexer and MLA pool must expose 128 token slots per page. The graph's block table has 128 page columns. Per-layer MLA/index-K/scale buffers share storage with SGLang. Grammar, logprobs, non-greedy input, incompatible layouts and translated slots decline admission. PD decode additionally checks a real completed host transfer and uses decode-local slots. Validate the transfer on hardware before enabling this route in production.
 
-Model, layer and Ascend operator sources are derived from MegaKernel commit `f1e7b0febf916ca22129a0124a176d1e36c604fc`. The separately installed BlockRT runtime supplies graph execution.
+Model, layer and Ascend operator sources are derived from MegaKernel commit `c9cf3646627723045887c15323cfe72403a7c6d9`. The separately installed BlockRT runtime supplies graph execution.
+
+## MTP execution owner
+
+The NextN binding implements local eligibility and the default decode/extend executor. SGLang's EAGLE runtime owns the TP vote, PD readiness, verify handoff, selected hidden and the single-consumer chain. The executor receives the current physical slots and selected row, prepares one packed handoff, then invokes the GLM runner once. A replacement graph runner can install phase-specific executors at startup. The provider's `blockrt_owns_graphs` gate currently admits only disabled SGLang graph backends. Keep this gate until the alternative backend can elect buckets before writes and drive its own capture and replay.

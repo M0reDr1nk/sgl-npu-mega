@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "moe_init_routing_fullload.h"
 #include "moe_sort_one_core.h"
 #include "moe_src_to_dst_op.h"
@@ -10,9 +11,13 @@ using namespace TileOps;
 
 #define DTYPE_X half
 
-extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tileIdx, uint16_t tileNum)
-{
+extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileIdx = sysArgs->blockIdx;
+    const uint16_t tileNum = sysArgs->blockDim;
+
     // ios layout (schema: inputs x,rowIdx,expertIdx,workspace; outputs expandedX,expandedRowIdx,expandedExpertIdx):
     //   io[0]=x, io[1]=rowIdx, io[2]=expertIdx, io[3]=workspace,
     //   io[4]=expandedX, io[5]=expandedRowIdx, io[6]=expandedExpertIdx

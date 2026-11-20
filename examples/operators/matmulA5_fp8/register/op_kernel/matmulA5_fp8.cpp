@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -15,9 +16,13 @@
 using namespace Catlass;
 using namespace tla;
 
-extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_fp8_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt
-){
+extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_fp8_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *deviceA = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -85,6 +90,7 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_fp8_impl(
                 deviceC, layoutC, strideC};
 
         MatmulKernel matmulOp;
+        mk::OperatorWait(sysArgs);
         matmulOp(params);
     } else {
         using BlockScheduler = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 1>;
@@ -101,11 +107,15 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_fp8_impl(
                 deviceC, layoutC, strideC};
 
         MatmulKernel matmulOp;
+        mk::OperatorWait(sysArgs);
         matmulOp(params);
     }
 }
 
 extern "C" __global__ __aicore__ void tiled_matmulA5_fp8(){
     __gm__ uint8_t* null_ptr = nullptr;
-    tiled_matmulA5_fp8_impl(null_ptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        tiled_matmulA5_fp8_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
+    }
 }

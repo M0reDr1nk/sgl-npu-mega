@@ -3,15 +3,19 @@
  * Equal Kernel 入口 - aclnnGeScalar (== 分支)
  */
 
+#include "operator_args.h"
 #include "equal.h"
 
 using namespace AscendC;
 using namespace mk::operators;
 
-extern "C" __attribute__((noinline)) __aicore__ void equal_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args,
-    uint16_t tId, uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void equal_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     __gm__ uint64_t* ios_ptr = (__gm__ uint64_t*)((__gm__ char*)ios);
     GM_ADDR x = (GM_ADDR)(ios_ptr[0]);   // input  x(INT32, [N])
     GM_ADDR y = (GM_ADDR)(ios_ptr[1]);   // output y(U8/BOOL, [N])
@@ -20,10 +24,12 @@ extern "C" __attribute__((noinline)) __aicore__ void equal_impl(
 
     KernelEqual op;
     op.Init(x, y, tiling, tId, tCnt);
+    mk::OperatorWait(sysArgs);
     op.Process();
 }
 
 extern "C" __global__ __aicore__ void equal()
 {
-    equal_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    equal_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

@@ -46,6 +46,7 @@ mk::SchemaBuilder defineArgMaxV2Schema() {
     op.outputTile("token_ids")
         .tileDims("m")
         .reads("logits", { axismap::dim("m"), axismap::all() });
+    op.inlineSync();
 
     return op;
 }

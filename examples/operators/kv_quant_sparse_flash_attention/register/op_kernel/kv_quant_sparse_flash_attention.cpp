@@ -1,3 +1,4 @@
+#include "operator_args.h"
 #include "kernel_operator.h"
 #include "lib/matmul_intf.h"
 
@@ -47,12 +48,13 @@ __aicore__ inline void RunTyped(
 
 } // namespace
 
-extern "C" __attribute__((noinline)) __aicore__ void kv_quant_sparse_flash_attention_impl(
-    __gm__ uint8_t *ios,
-    __gm__ uint8_t *args,
-    uint16_t tId,
-    uint16_t tCnt)
-{
+extern "C" __attribute__((noinline)) __aicore__ void kv_quant_sparse_flash_attention_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tId = sysArgs->blockIdx;
+    const uint16_t tCnt = sysArgs->blockDim;
+
     Mega::KvQuantSparseFlashAttentionMkParams params = ParseIos(ios);
     __gm__ Mega::KvQuantSparseFlashAttentionTilingDataMla *tiling =
         (__gm__ Mega::KvQuantSparseFlashAttentionTilingDataMla *)args;
@@ -65,18 +67,24 @@ extern "C" __attribute__((noinline)) __aicore__ void kv_quant_sparse_flash_atten
 
     if (tiling->queryDtype == Mega::QSFA_DTYPE_BFLOAT16) {
         if (tiling->keyDtype == Mega::QSFA_DTYPE_FLOAT8_E4M3FN) {
+            mk::OperatorWait(sysArgs);
             RunTyped<bfloat16_t, fp8_e4m3fn_t, bfloat16_t>(tile, tiling);
         } else if (tiling->keyDtype == Mega::QSFA_DTYPE_HIFLOAT8) {
+            mk::OperatorWait(sysArgs);
             RunTyped<bfloat16_t, hifloat8_t, bfloat16_t>(tile, tiling);
         } else {
+            mk::OperatorWait(sysArgs);
             RunTyped<bfloat16_t, int8_t, bfloat16_t>(tile, tiling);
         }
     } else {
         if (tiling->keyDtype == Mega::QSFA_DTYPE_FLOAT8_E4M3FN) {
+            mk::OperatorWait(sysArgs);
             RunTyped<half, fp8_e4m3fn_t, half>(tile, tiling);
         } else if (tiling->keyDtype == Mega::QSFA_DTYPE_HIFLOAT8) {
+            mk::OperatorWait(sysArgs);
             RunTyped<half, hifloat8_t, half>(tile, tiling);
         } else {
+            mk::OperatorWait(sysArgs);
             RunTyped<half, int8_t, half>(tile, tiling);
         }
     }
@@ -85,5 +93,8 @@ extern "C" __attribute__((noinline)) __aicore__ void kv_quant_sparse_flash_atten
 extern "C" __global__ __aicore__ void kv_quant_sparse_flash_attention()
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    kv_quant_sparse_flash_attention_impl(nullptr, nullptr, 0, 0);
+    {
+        const mk::OperatorCall invocation(nullptr, 0, 0);
+        kv_quant_sparse_flash_attention_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
+    }
 }

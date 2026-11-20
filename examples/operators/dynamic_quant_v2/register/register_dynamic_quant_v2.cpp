@@ -135,6 +135,7 @@ mk::SchemaBuilder defineDynamicQuantV2Schema() {
     op.outputTile("offset")
         .tileDims("m")
         .reads("x", {axismap::dim("m"), axismap::all()});
+    op.inlineSync();
     return op;
 }
 

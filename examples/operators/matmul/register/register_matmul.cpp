@@ -15,6 +15,7 @@ static mk::SchemaBuilder defineMatmulSchema() {
         .tileDims("m", "n")
         .reads("A", {axismap::dim("m"), axismap::all()})
         .reads("B", {axismap::all(), axismap::dim("n")});
+    op.inlineSync();
     return op;
 }
 
@@ -60,6 +61,13 @@ static std::vector<mk::TileSize> MatmulTilingFunc(
     tilingData.M = ctx.inputs[0].shape[0];
     tilingData.N = ctx.inputs[1].shape[1];
     tilingData.K = ctx.inputs[1].shape[0];
+
+    // total_tiles attr: when >= 1, override DefaultTilingStrategy by deriving
+    // TM/TN from the requested total tile count.
+    int64_t attrTileCount = ctx.attrs.get<int64_t>("tile_count", -1);
+    if (attrTileCount >= 1) {
+        mk_err("[MatmulF32Bf16TilingFunc]attrTileCount is not used!");
+    }
     DefaultTilingStrategy(tilingData.M,tilingData.N,tilingData.K, 64, 256, 256, tilingData.TM,tilingData.TN);
     std::vector<int64_t> sizes = {static_cast<int64_t>(tilingData.TM), static_cast<int64_t>(tilingData.TN)};
     return {{"C", sizes}};

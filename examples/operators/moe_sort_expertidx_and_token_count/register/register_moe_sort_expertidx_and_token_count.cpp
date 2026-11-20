@@ -2,19 +2,35 @@
 #include "op_host/moe_sort_expertidx_and_token_count_tiling.h"
 #include "blade.h"
 
+#include <stdexcept>
+
 namespace mk::operators {
 
 mk::SchemaBuilder defineMoeSortExpertIdxAndTokenCountSchema() {
     using namespace mk;
-    int64_t expertNum = 256;
+    const auto totalRows = dim("expertIdx", 0) * dim("expertIdx", 1);
+    const auto alignedRows =
+        ((totalRows + cst(7)) / cst(8)) * cst(8);
+    const auto alignedExperts =
+        ((attr("num_experts") + cst(7)) / cst(8)) * cst(8);
     auto op = schemaBuilder("moe_sort_expertidx_and_token_count")
         .inputs("expertIdx")
-        .outputs("sortExpertAndTokenCount", "expandedRowIdx", "expertTokensCountOrCumsum", "activeExperts");
-    op.output("sortExpertAndTokenCount").shape({dim("expertIdx", 0) * dim("expertIdx", 1) *2 + expertNum*2}).dtype(DType::I32).poolHint(MemoryPool::Recyclable);
+        .outputs("sortExpertAndTokenCount", "expandedRowIdx", "localExpertCumsum", "activeExperts");
+    op.output("sortExpertAndTokenCount")
+        .shape({alignedRows * cst(2) + alignedExperts + cst(1)})
+        .dtype(DType::I32)
+        .poolHint(MemoryPool::Recyclable);
     op.output("expandedRowIdx").shape({dim("expertIdx", 0) * dim("expertIdx", 1)}).dtype(DType::I32).poolHint(MemoryPool::Recyclable);
-    op.output("expertTokensCountOrCumsum").shape({cst(256)}).dtype(DType::I64).poolHint(MemoryPool::Recyclable);
-    op.output("activeExperts").shape({cst(257)}).dtype(DType::I32).poolHint(MemoryPool::Recyclable);
+    op.output("localExpertCumsum")
+        .shape({attr("num_experts")})
+        .dtype(DType::I64)
+        .poolHint(MemoryPool::Recyclable);
+    op.output("activeExperts")
+        .shape({attr("num_experts") + cst(1)})
+        .dtype(DType::I32)
+        .poolHint(MemoryPool::Recyclable);
     op.coarse();
+    op.inlineSync();
     return op;
 }
 
@@ -69,11 +85,20 @@ static inline void CopyTilingFromTileOps(
     dst.expertTokensCountParamsOp.lastCoreLastLoopElements = src.expertTokensCountParamsOp.lastCoreLastLoopElements;
 
     dst.tilingkey = src.tilingkey;
+    dst.enableMoeSortHistogram = src.enableMoeSortHistogram;
+    dst.enableMoeSortVecCumsum = src.enableMoeSortVecCumsum;
 }
 
 std::vector<mk::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
     const OpTilingContext &ctx,
     MoeSortExpertIdxAndTokenCountOpArgs &tilingData) {
+
+    constexpr int64_t kMaxExperts = 4096;
+    if (ctx.inputs.size() != 1 || ctx.inputs[0].shape.size() != 2 ||
+        ctx.inputs[0].dtype != DType::I32) {
+        throw std::runtime_error(
+            "moe_sort_expertidx_and_token_count expects expertIdx[N,K] I32");
+    }
 
     // Build input shapes for DoTiling (only first 3 inputs: x, expertIdx, expertIdx)
     std::vector<::TileOps::MoeSortExpertIdxAndTokenCountTensorShape> inputShapes;
@@ -88,11 +113,19 @@ std::vector<mk::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
     int64_t n = ctx.inputs[0].shape[0];  // expertIdx rows
     int64_t k = ctx.inputs[0].shape[1];  // expertIdx cols (= topK)
     int64_t totalLength = n * k;
-    int64_t expertNum = 256;
+    int64_t expertNum = ctx.attrs.get<int64_t>("num_experts", 0);
+    if (n <= 0 || k <= 0 || expertNum <= 0 || expertNum > kMaxExperts) {
+        throw std::runtime_error(
+            "invalid token, top-k, or num_experts for moe sort");
+    }
 
     std::vector<::TileOps::MoeSortExpertIdxAndTokenCountTensorShape> outputShapes;
     ::TileOps::MoeSortExpertIdxAndTokenCountTensorShape workspaceShape;
-    workspaceShape.DimInfo = {totalLength*2+expertNum*2};
+    const int64_t alignedRows = ((totalLength + 7) / 8) * 8;
+    const int64_t alignedExperts = ((expertNum + 7) / 8) * 8;
+    const int64_t workspaceElements =
+        alignedRows * 2 + alignedExperts + 1;
+    workspaceShape.DimInfo = {workspaceElements};
     outputShapes.push_back(workspaceShape);
     ::TileOps::MoeSortExpertIdxAndTokenCountTensorShape expandedRowIdxShape;
     expandedRowIdxShape.DimInfo = {totalLength};
@@ -105,8 +138,11 @@ std::vector<mk::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
     int64_t activeRows = ctx.inputs[0].shape[0];
     ::TileOps::MoeSortExpertIdxAndTokenCountTilingData fullTiling;
     ::TileOps::MoeSortExpertIdxAndTokenCountTilingBase tilingBase;
-    tilingBase.DoTiling(&fullTiling, "moe_sort_expertidx_and_token_count",
-                        static_cast<size_t>(activeRows), inputShapes, outputShapes);
+    if (tilingBase.DoTiling(&fullTiling, "moe_sort_expertidx_and_token_count",
+            expertNum, static_cast<size_t>(activeRows), inputShapes,
+            outputShapes) != ::TileOps::TilingStatus::TILING_SUCCESS) {
+        throw std::runtime_error("moe sort tiling failed");
+    }
 
     CopyTilingFromTileOps(fullTiling, tilingData);
 
@@ -118,14 +154,17 @@ std::vector<mk::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
         
     // if (activeCoreNum <= 0) activeCoreNum = 1;
     int64_t perCoreM = (totalLength + activeCoreNum - 1) / activeCoreNum;
-    int64_t expertTokensCountOrCumsumLength = ((tilingData.expertEnd - tilingData.expertStart) + activeCoreNum - 1) / activeCoreNum;
-    int64_t workspaceLength = ((totalLength*2+expertNum*2) + activeCoreNum - 1) / activeCoreNum;
+    int64_t localExpertCumsumLength =
+        ((tilingData.expertEnd - tilingData.expertStart) + activeCoreNum - 1) /
+        activeCoreNum;
+    int64_t workspaceLength =
+        (workspaceElements + activeCoreNum - 1) / activeCoreNum;
 
     std::vector<mk::TileSize> tiles;
     for (int64_t i = 0; i < activeCoreNum; i++) {
         tiles.push_back(mk::TileSize{"sortExpertAndTokenCount", std::vector<int64_t>{workspaceLength}});
         tiles.push_back(mk::TileSize{"expandedRowIdx", std::vector<int64_t>{perCoreM}});
-        tiles.push_back(mk::TileSize{"expertTokensCountOrCumsum", std::vector<int64_t>{expertTokensCountOrCumsumLength}});
+        tiles.push_back(mk::TileSize{"localExpertCumsum", std::vector<int64_t>{localExpertCumsumLength}});
         tiles.push_back(mk::TileSize{"activeExperts", std::vector<int64_t>{expertNum + 1}});
     }
     return tiles;

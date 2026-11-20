@@ -9,6 +9,7 @@ namespace mk::operators {
 struct MatmulQuantOpArgs {
     uint64_t M, N, K; // the shape of io tensor
     uint64_t TM, TN;  // the shape of o tile
+    uint64_t baseN;   // internal Cube N block
 };
 } // namespace mk::operators
 

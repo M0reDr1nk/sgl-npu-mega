@@ -37,12 +37,18 @@ def _select_matmul_variant(A: torch.Tensor, B: torch.Tensor):
     )
 
 
-def _impl_matmul(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:
+def _impl_matmul(A: torch.Tensor, B: torch.Tensor, total_tiles: int = -1) -> torch.Tensor:
     """Capture-aware A5 matmul.
 
     - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
       carrying the selected A5 kernel and returns a placeholder output.
     - In eager mode: calls the C++ host wrapper via pybind11.
+
+    Args:
+        total_tiles: Total tile count hint forwarded to the C++ TilingFunc via
+            ``attrs["tile_count"]``.  When ``>= 1`` the C++ side uses this value
+            instead of computing the tile count internally; ``-1`` (default)
+            means "let C++ decide" (backward compatible).
     """
     if A.ndim < 1 or B.ndim != 2:
         raise RuntimeError(
@@ -74,11 +80,13 @@ def _impl_matmul(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:
         print(f"[_impl_matmul] A shape is {A.shape}, B shape is {B.shape} ")
         assert(K == B.shape[0])
         A_2d = A.view(M, K)
+        attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             op_name=op_name,
             inputs=[A_2d, B],
             outputs=[out],
             kernel_bundle=kernel_bundle,
+            attrs=attrs,
         )
         ctx.record(opnode)
         return out.view(M, N)

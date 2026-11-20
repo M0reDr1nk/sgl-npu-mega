@@ -39,6 +39,7 @@ mk::SchemaBuilder defineLayerNormV4Schema() {
         .tileDims("m", "n")
         .reads("x", {axismap::dim("m"), axismap::all()});
 
+    op.inlineSync();
     return op;
 }
 

@@ -1,8 +1,11 @@
 #include "register_moe_finalize_routing_v2.h"
 #include "op_host/moe_finalize_routing_v2_tiling.h"
 #include "blade.h"
+#include "tiling/hardware_cores.h"
+#include "tiling/row_tile.h"
 #include <acl/acl.h>
 #include <stdexcept>
+#include <string>
 
 namespace mk::operators {
 
@@ -19,20 +22,6 @@ static inline ::TileOps::DataType ConvertDType(DType dtype) {
         default:
             return ::TileOps::DataType::BF16;
     }
-}
-
-static inline int64_t GetHardwareAiCoreNum() {
-    constexpr int64_t FALLBACK_CORE_NUM = 20;
-    int32_t deviceId = 0;
-    int64_t coreNum = 0;
-    if (aclrtGetDevice(&deviceId) != ACL_SUCCESS) {
-        return FALLBACK_CORE_NUM;
-    }
-    if (aclrtGetDeviceInfo(static_cast<uint32_t>(deviceId), ACL_DEV_ATTR_AICORE_CORE_NUM, &coreNum) != ACL_SUCCESS ||
-        coreNum <= 0) {
-        return FALLBACK_CORE_NUM;
-    }
-    return coreNum;
 }
 
 } // namespace TileOpsHelper
@@ -69,6 +58,7 @@ mk::SchemaBuilder defineMoeFinalizeRoutingV2Schema() {
         .reads("expert_idx", {axismap::all(), axismap::all()})
         .reads("userWS", {axismap::all()});
     op.skipPreDispatch();
+    op.inlineSync();
     return op;
 }
 
@@ -145,7 +135,12 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
     inputShapes.outShape = {outputShape.begin(), outputShape.end()};
 
     ::TileOps::DataType dataType = TileOpsHelper::ConvertDType(ctx.inputs[0].dtype);
-    int64_t tileNums = TileOpsHelper::GetHardwareAiCoreNum();
+    // Lane count through the shared interface (tiling/row_tile.h): the graph may
+    // pin "lane_count", otherwise the device AIV width (A5: 32 AIC x 2 = 64) and
+    // finally the platform default.  Every row-tiled Vector op resolves it the
+    // same way, so this op cuts the token axis exactly like its neighbours.
+    const int64_t tileNums = static_cast<int64_t>(
+        ::mk::rowTileLanes(ctx.attrs.get<int64_t>("lane_count", 0), ::mk::hardwareAivLanes()));
     int64_t ubSize = 16 * 1024;
 
     ::TileOps::MoeFinalizeRoutingV2TilingData fullTiling;
@@ -190,22 +185,47 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
         throw std::runtime_error("round_routed_before_skip requires BF16 no-bias CutH (tiling key 20033)");
     }
 
-    int64_t hiddenDim = ctx.outputs[0].shape.size() > 1 ? ctx.outputs[0].shape[1] : 1;
-    int64_t coreNum = fullTiling.usedCoreNum;
+    const int64_t hiddenDim = ctx.outputs[0].shape.size() > 1 ? ctx.outputs[0].shape[1] : 1;
+    const int64_t tokenNum = ctx.outputs[0].shape.empty() ? 1 : ctx.outputs[0].shape[0];
+    const int64_t coreNum = fullTiling.usedCoreNum;
     if (fullTiling.nHParallelMode != 0) {
         // Multiple cores write disjoint H slices of the same physical token
-        // rows.  A regular {1, H} partition would create only N tasks and
-        // defeat N x H parallelism when N is small, so repeat the full output
+        // rows.  A per-token regular tile would create only N tasks (N < lanes
+        // on this path) and defeat N x H parallelism, so repeat the full output
         // tile once per scheduled core.  Dependencies remain conservative:
         // downstream consumers wait for every repeated producer tile.
-        int64_t tokenNum = ctx.outputs[0].shape.size() > 0 ? ctx.outputs[0].shape[0] : 1;
+        // repeat == coreNum <= tileNums, so the tile count stays within the
+        // device lane count.
         return {mk::repeatedTile("y", {tokenNum, hiddenDim}, coreNum)};
     }
-    std::vector<mk::TileSize> tiles;
-    for (int64_t i = 0; i < coreNum; i++) {
-        tiles.push_back(mk::TileSize{"y", std::vector<int64_t>{1, hiddenDim}});
+
+    // One tile per working core.  The tiling gives each core
+    // `normalCoreHandleNum` token rows and the last one `tailCoreHandleNum`
+    // (normalCoreLoopNum/tailCoreLoopNum follow it); a regular partition of the
+    // same row block clamps its final tile to exactly that remainder, so tile i
+    // now writes precisely the rows it is declared to write.
+    //
+    // Before this, every core was declared as a single row while the kernel
+    // walked `normalCoreHandleNum` rows.  That registered ceil(M / 1) tiles for a
+    // device with only `tileNums` lanes -- e.g. 128 tiles on 64 A5 lane for
+    // BS16/MTP8 -- so half of them dispatched only to return immediately, and
+    // worse, a consumer's dependency edge for an odd row pointed at one of those
+    // no-op tiles instead of at the core that actually wrote the row (exactly the
+    // producer-tile-i / consumer-tile-i mismatch row_tile.h exists to prevent).
+    // Tile count is now ceil(M / normalCoreHandleNum) == usedCoreNum <= tileNums.
+    if (coreNum <= 0 || fullTiling.normalCoreHandleNum <= 0) {
+        return {mk::TileSize{"y", std::vector<int64_t>{tokenNum, hiddenDim}}};
     }
-    return tiles;
+    const int64_t blockRows = static_cast<int64_t>(::mk::rowTileRows(
+        static_cast<uint64_t>(tokenNum), static_cast<uint32_t>(tileNums)));
+    if (blockRows != fullTiling.normalCoreHandleNum) {
+        throw std::runtime_error(
+            "moe_finalize_routing_v2: tiling row split (" +
+            std::to_string(fullTiling.normalCoreHandleNum) +
+            ") disagrees with the shared row partition (" + std::to_string(blockRows) +
+            ") for M=" + std::to_string(tokenNum) + ", lanes=" + std::to_string(tileNums));
+    }
+    return {mk::TileSize{"y", std::vector<int64_t>{fullTiling.normalCoreHandleNum, hiddenDim}}};
 }
 
 } // namespace mk::operators

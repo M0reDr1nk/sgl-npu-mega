@@ -12,6 +12,7 @@
  * \file moe_compute_expert_tokens.cpp
  * \brief
  */
+#include "operator_args.h"
 #include "moe_compute_expert_tokens_int32_l.h"
 #include "moe_compute_expert_tokens_int32_ss.h"
 #include "moe_compute_expert_tokens_int32_m.h"
@@ -62,9 +63,13 @@ MoeComputeExpertTokensTilingData &tilingdata)
     tilingdata.tilingKey = p_tilingdata->tilingKey;
 }
 
-extern "C" __attribute__((noinline)) __aicore__ void moe_compute_expert_tokens_impl(
-    __gm__ uint8_t *ios,
-    __gm__ uint8_t* args, uint16_t tileIdx, uint16_t tileNum) {
+extern "C" __attribute__((noinline)) __aicore__ void moe_compute_expert_tokens_impl_v2(__gm__ const uint64_t *packedArgs,
+    const mk::NativeSystemArgs *sysArgs) {
+    auto *ios = (__gm__ uint8_t *)packedArgs;
+    auto *args = mk::OperatorTiling(sysArgs);
+    const uint16_t tileIdx = sysArgs->blockIdx;
+    const uint16_t tileNum = sysArgs->blockDim;
+
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t *)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     __gm__ uint8_t *A = (__gm__ uint8_t*)(ios_ptr[0]);
@@ -95,5 +100,6 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_compute_expert_tokens_i
 }
 
 extern "C" __global__ __aicore__ void moe_compute_expert_tokens(){
-    moe_compute_expert_tokens_impl(nullptr, nullptr, 0, 0);
+    const mk::OperatorCall invocation(nullptr, 0, 0);
+    moe_compute_expert_tokens_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

@@ -41,6 +41,7 @@ def _impl_kv_quant_sparse_flash_attention(
     scale_value: float = 1.0,
     sparse_mode: int = 3,
     rope_head_dim: int = 64,
+    contiguous_indices: bool = False,
 ) -> Tensor:
     """Capture-aware AscendC kv_quant_sparse_flash_attention.
 
@@ -75,9 +76,12 @@ def _impl_kv_quant_sparse_flash_attention(
                 "layout_kv": "PA_BSND",
                 "sparse_mode": sparse_mode,
                 "scale_value": scale_value,
+                "contiguous_indices": int(contiguous_indices),
             },
         )
         ctx.record(opnode)
         return output
+    if contiguous_indices:
+        raise NotImplementedError("Contiguous SFA indices require DAG capture.")
     return blockrt_ops.kv_quant_sparse_flash_attention(query, key, value, sparse_indices, 
                 block_table, actual_seq_lengths_query, actual_seq_lengths_kv, scale_value, sparse_mode, rope_head_dim)

@@ -48,7 +48,7 @@ int RunCase(int32_t deviceId, int64_t D, int64_t inner, const std::vector<int64_
 
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
-        plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+        plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     aclrtSynchronizeStream(stm);
 
     // 2 个输出: outputs[0]=y(INT32 上加 1 后的结果/BF16 纯拷贝),
@@ -124,7 +124,7 @@ int RunCase3d(int32_t deviceId, int64_t D, int64_t H, int64_t W,
 
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
-        plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), 0);
+        plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     aclrtSynchronizeStream(stm);
 
     std::vector<T> hostY(M * inner);
