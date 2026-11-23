@@ -138,39 +138,109 @@ flowchart TB
 
 ## 插件怎么接到 SGLang
 
-[pyproject.toml](../pyproject.toml) 把 `sglang.srt.plugins` 组里的 `npu_megakernel` 指到 `sgl_npu_mega.plugin:register`。`register()` 只发布两条路径：
+接入分三次，发生在三个不同的时间。前一次只留下一张对照表，后一次才真正调用 megakernel。三次都不是插件自己定时去调用，而是 SGLang 跑到对应步骤时进来。
 
-| 架构 | 对象 |
+### 第一次：进程启动，只登记路径
+
+SGLang 在主进程和每个 worker 启动时调用 `load_plugins()`。它读取已安装包的 entry point。本仓 `pyproject.toml` 把组 `sglang.srt.plugins` 里的名字 `npu_megakernel` 指到 `sgl_npu_mega.plugin:register`，所以 `load_plugins()` 会调用 `register()`。
+
+这时还没有模型，也没有 NPU 上下文。`register()` 不加载权重，不编译 kernel。它只把两个字符串放进 SGLang 的表 `_registry`：
+
+| 以后看到的模型类名 | 表里记下的路径 |
 | --- | --- |
 | `GlmMoeDsaForCausalLM` | `sgl_npu_mega.integration.glm52:TARGET` |
 | `GlmMoeDsaForCausalLMNextN` | `sgl_npu_mega.integration.glm52:NEXTN` |
 
-README 写明：这些路径只在插件启用、且权重处理和 KV 分配完成之后才解析。解析前有一次 TP 范围的 preflight。
+路径的意思是：到了要用的时候，再去这个模块里取这个对象。`TARGET` 和 `NEXTN` 都是 `MegakernelSpec`，里面带着一个 `prepare` 函数。登记完成之后，SGLang 继续做自己的启动，megakernel 还没有挂到任何 forward 上。
 
-README 的执行契约和代码的对应关系：
+```python
+# sgl_npu_mega/plugin.py
+# 由 load_plugins() 调用。只写表，不碰设备和模型。
+def register():
+    register_spec(architecture="GlmMoeDsaForCausalLM",
+                  path="sgl_npu_mega.integration.glm52:TARGET")
+    register_spec(architecture="GlmMoeDsaForCausalLMNextN",
+                  path="sgl_npu_mega.integration.glm52:NEXTN")
+```
 
-- `integration` 检查模型、布局、slot 和采样，再绑定宿主已经加载的权重与 KV。分配器、请求生命周期、dispatch stream、采样、verify 和 bonus token 留在 SGLang。
-- `models/glm52` 和 `layers` 用 `operators` 实现 GLM 与 NextN。图的 capture、cache、replay 走 BlockRT。算子注册链进 `blockrt_ops.so`，和 runtime 用同一份 registry。
-- NextN 绑定做本地资格判断和默认 decode/extend 执行。SGLang 的 EAGLE runtime 拥有 TP 投票、PD readiness、verify 交接、选中的 hidden，以及单消费者链。执行器拿到当前物理 slot 和选中行，准备一次 packed handoff，再调用一次 GLM runner。
-- `models/glm52/adapter.py` 要求 NextN 使用 MK 的单层 IndexShare，并且 suffix 的 step 0 必须有本地 indexer。
+### 第二次：attention backend 建好之后，决定装不装
+
+调用点在 `sglang/srt/model_executor/model_runner.py` 的 `init_attention_backends`。SGLang 已经加载了权重、分配了 KV pool，并且建好了 attention backend，还没开始捕获 decode graph。只有设备是 NPU，并且命令行有 `--enable-npu-megakernel` 或环境变量 `SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN` 为真，才会调用 `install_megakernels(self)`。插件代码里没有别的地方调用这个函数。
+
+`install_megakernels` 用当前 runner 上的模型类名查第一次留下的表。target worker 上的类名是 `GlmMoeDsaForCausalLM`，对上 `TARGET`。draft worker 上的类名是 `GlmMoeDsaForCausalLMNextN`，对上 `NEXTN`。类名对上了，但 spec 的角色和这个 runner 是不是 draft worker 不一致，就当作没找到，不调用 `prepare`。
+
+找到之后才调用 `spec.prepare`。这是门控，不是执行。`prepare` 看 graph backend 是不是都 disabled、page 是不是 128、量化是不是 modelslim、embedding 是不是已经复制到每个 rank。有一项不符合，它 `return None`。`None` 的意思是这一项条件不满足，请继续用 SGLang 原来的 GLM，不要抛异常。只有 `prepare` 自己抛了异常，才表示这次准备坏了。
+
+八个 rank 做完各自的 `prepare` 之后，用 `all_gather_object` 交换结果：
+
+- 任何一个 rank 的 `prepare` 抛过异常：`install_megakernels` 抛 `RuntimeError`，这一次启动失败。
+- 任何一个 rank 得到 `None`：函数打日志并返回 `None`。`ascend_binding` 是 `None`，后面的请求走原来的 `model.forward`。
+- 八个 rank 都得到 Binding，而且角色、模式、步数一致：调用 `binding.build(model)`，把 Binding 放进 `runner.ascend_binding`。
+
+`build` 只绑定本 rank 已经加载好的权重和 KV，不替换 `Model.forward`。安装到此结束。
+
+```python
+# ModelRunner.init_attention_backends 里，仅 NPU 且开关打开时：
+self.ascend_binding = install_megakernels(self)
+
+# install_megakernels 内部：
+spec = find_spec(type(runner.model).__name__)   # 查第一次登记的路径
+binding = spec.prepare(resources, cfg)           # None：不安装；抛异常：启动失败
+if binding is not None:
+    binding.build(runner.model)                  # 绑定已有权重和 KV
+return binding                                   # 存进 runner.ascend_binding
+```
+
+### 第三次：每次前向，才决定这一步用不用 megakernel
+
+Binding 装好之后也不会自动跑。SGLang 每次前向自己来读 `ascend_binding`。
+
+Target worker 的读取点是 `EagerRunner.execute`。它先取 `model_runner.ascend_binding`。下面三个条件都成立才调用 `binding.run_target(forward_batch)`：对象不是 `None`，角色是 `target`，并且 `target_supported` 对这个 batch 返回真。`target_supported` 看的是这一步的 batch，例如是不是 greedy、有没有 grammar。有一个不成立，就调用原来的 `model.forward`。Binding 还留在 runner 上，下一个 batch 可以再用。`run_target` 里面抛出的异常不会回到 `install_megakernels`，安装早已经结束了；异常沿着这次 `execute` 回到 SGLang 的调度，按一次前向失败处理。
+
+Draft worker 的读取点是 `init_eagle_draft_runtime`。它看的是 draft runner 上的同一个字段。角色是 `nextn` 时，SGLang 用 `NpuEagleDraftRuntime` 包住这个 Binding，之后的 draft extend 和 decode loop 调 Binding 上的方法。角色不是 `nextn`，或者字段是 `None`，就继续用 SGLang 原来的 EAGLE runtime。
+
+```python
+# EagerRunner.execute，每个 target batch 都会走到这里：
+binding = getattr(self.model_runner, "ascend_binding", None)
+if binding is not None and binding.role == "target" and binding.target_supported(...):
+    return binding.run_target(forward_batch)   # 这一步走 megakernel
+return model.forward(...)                      # 这一步仍走 SGLang
+
+# init_eagle_draft_runtime，draft worker 上选一次 runtime：
+binding = getattr(draft_worker.draft_runner, "ascend_binding", None)
+if binding is not None and binding.role == "nextn":
+    return NpuEagleDraftRuntime(draft_worker, binding)
+return 原来的 EAGLE runtime
+```
 
 ```mermaid
 sequenceDiagram
-  participant SG as SGLang
+  participant Boot as load_plugins
   participant Reg as plugin.register
-  participant Bind as integration.glm52.Binding
-  participant W as integration.weights
-  participant H as packed handoff
-  participant Run as models.glm52
-  SG->>Reg: enable npu_megakernel
-  Reg-->>SG: TARGET and NEXTN paths
-  Note over SG: weights and KV allocation
-  SG->>Bind: resolve spec
-  Bind->>W: bind rank-local weights
-  Bind->>H: bind packed MLA and indexer storage
-  Bind->>Run: one GLM runner call
-  Run-->>SG: logits and hidden copies
+  participant Runner as ModelRunner.init_attention_backends
+  participant Inst as install_megakernels
+  participant Prep as glm52.prepare
+  participant Exec as EagerRunner.execute
+  Boot->>Reg: 进程启动
+  Reg-->>Boot: 只写入两条 architecture 到 path
+  Note over Runner: 权重、KV、attention backend 已就绪
+  Runner->>Inst: 仅 NPU 且开关打开
+  Inst->>Prep: 按类名找到 TARGET 或 NEXTN
+  alt prepare 返回 None
+    Prep-->>Inst: 门控没过
+    Inst-->>Runner: ascend_binding 为空
+    Exec->>Exec: model.forward
+  else prepare 返回 Binding
+    Prep-->>Inst: Binding
+    Inst-->>Runner: build 后写入 ascend_binding
+    Exec->>Exec: target_supported 为真才 run_target
+  else prepare 抛异常
+    Prep-->>Inst: 异常
+    Inst-->>Runner: 八个 rank 汇总后 RuntimeError，启动失败
+  end
 ```
+
+装上之后的分工仍是 README 里的执行契约。SGLang 保留分配器、请求生命周期、dispatch stream、采样、verify 和 bonus token。`binding.build` 只绑定已经加载的权重和 KV。`run_target` 以及 NextN 的 extend / decode 进入 `models/glm52` 和 `layers`，再调用 `operators`。图的 capture、cache、replay 走 BlockRT。NextN 只做本地资格判断和一次 GLM runner；TP 投票、PD readiness 和选中的 hidden 仍由 SGLang 的 EAGLE runtime 交给它。
 
 ## 启动模式
 
@@ -438,40 +508,64 @@ vector 的范围人为定死：
 
 ### 分类处理示例
 
-同一条链上的四层职责不同。内层返回错误码，资源边界负责清理并继续返回错误码，语言边界负责抛异常。
+下面四类是同一条失败从设备调用走到 sglang 的四个位置。每一类都写清谁调用它、失败时它自己做什么、它的调用方接下来拿到什么。
 
-**1. megakernel 内层：返回数字，不抛。** 和 `get_register_base_addr_dav3510` 一样，ACL / HAL 的返回值原样往上传，同时用 `mk_err` 留下位置。
+**1. megakernel 内层：只返回错误码，不抛异常。**
+
+这一层直接调用 ACL 或 HAL，例如 `get_register_base_addr_dav3510` 里的 `halResMap`。调用方是上一层的 host 函数，比如准备 static runtime 的 `prepare_static`。HAL 失败时给一个 `int`，不是 C++ 异常。
+
+这一层要做两件事，然后把同一个数字交回去。第一件是 `mk_err`，把文件、行号和返回码写进 megakernel 自己的日志。第二件是 `mk_fail`，把「这次为什么失败」追加进当前线程的 vector，再 `return` 这个错误码。成功则 `return 0`，不写 vector。
+
+它不释放别的层申请的资源，也不抛异常。调用方只根据返回值判断要不要继续。如果这里只 `return ret` 而没有 `mk_fail`，外层最后仍能抛出这个数字，但异常文本里没有这一层的原因。
 
 ```cpp
-int map_core(uint32_t core, int raw)
+// 调用方是 prepare_static。失败时返回 HAL 的错误码，并往线程 vector 追加一帧。
+int map_core(uint32_t core)
 {
-    if (raw != 0) {
-        mk_err("halResMap failed: core=%u ret=%d\n", core, raw);
-        return raw;
+    const int ret = hal_map(core);
+    if (ret != 0) {
+        return mk_fail(ret, __FILE__, __LINE__,
+            "hal_map failed: core=" + std::to_string(core));
     }
     return 0;
 }
 ```
 
-**2. megakernel 资源边界：判断数字或接住内部异常，清理后仍返回数字。** `prepareStaticState` 今天会 `catch (int ret)` 再 `return ret`。内部如果还需要 `throw`，只允许抛 `std::exception`，由这一层转回错误码，不要把裸 `int` 继续抛出这一层。
+**2. megakernel 资源边界：清理之后仍然返回错误码。**
+
+这一层是 `prepareStaticState`，调用方是 `prepareStaticRevision`。它下面的 `StaticStateBuilder` 会申请设备内存；中途失败时，这些申请不能留着。
+
+今天的写法是内层用 `throw` 裸 `int` 把错误码扔出来，`prepareStaticState` 用 `catch (int ret)` 接住，调用 `releaseStaticState`，然后 `return ret`。`std::exception` 也在这里接住，记一条 `mk_err`，再返回一个 ACL 错误码。无论哪种，这一层结束时调用方拿到的仍是 `int`，异常不会继续往 pybind 飞。
+
+接到非 0 之后，这一层同样要 `mk_fail` 一次再返回。这样 vector 里除了内层的根因，还有「是准备 static state 这条分支失败的」。清理本身又失败时，不要把根因那一帧盖掉，只再追加清理这一帧。
 
 ```cpp
+// 调用方是 prepareStaticRevision。这里负责释放半成品，然后把错误码继续向上 return。
 int prepare_static(StaticRuntimeState &state)
 {
     try {
         build(state);
         return 0;
+    } catch (int ret) {
+        release(state);
+        return mk_fail(ret, __FILE__, __LINE__, "prepare_static released partial state");
     } catch (const std::exception &error) {
         release(state);
-        mk_err("Static prepare: %s\n", error.what());
-        return ACL_ERROR_INVALID_PARAM;
+        return mk_fail(ACL_ERROR_INVALID_PARAM, __FILE__, __LINE__, error.what());
     }
 }
 ```
 
-**3. pybind 边界：判断返回码后抛异常。** 这是 megakernel 进入 Python 的唯一抛点。抛出前把 `mk_frames()` 里从内到外的帧拼进消息，然后清空。sglang 的日志和上层 `except` 看到的是返回码加上这条传播路径。
+**3. pybind 边界：这里才把错误码变成 Python 异常。**
+
+这一层是 `blade/builder/python/native_bind.cpp` 里的 `launch`。Python 的 `binding.run_target` 通过 pybind 进到这里。它是 C++ 里唯一应该 `throw` 给 Python 的地方。
+
+它不在每次进入时清空 vector。`thread_local` vector 第一次使用时就是空的。它调用第 2 类的 `prepare_static`。返回 0 就正常结束，Python 继续跑这次 forward。返回非 0 时，先把 vector 里已经积好的帧抄进一个 `std::string`，用这份字符串构造 `std::runtime_error`，然后 `clear`，再 `throw` 这个异常对象。顺序不能反：先清空再构造的话，异常里就没有路径了。
+
+pybind11 把 `std::runtime_error` 转成 Python 的 `RuntimeError`。`what()` 里是返回码，以及从内到外的每一帧。这个异常从 `launch` 回到 `run_target`，再回到 SGLang 的前向调用。成功路径不碰 vector。
 
 ```cpp
+// 由 Python binding.run_target 经 pybind 调用。非 0 时异常离开 C++。
 void launch(StaticRuntimeState &state)
 {
     const int ret = prepare_static(state);
@@ -488,28 +582,44 @@ void launch(StaticRuntimeState &state)
 }
 ```
 
-**4. sgl-npu-mega / sglang：Python 不再把执行失败收成错误码。** 插件日志用 sglang 已经配置的根 logger。预检是 sglang 侧的汇总边界，先记完整栈，再把栈放进抛回 sglang 的 `RuntimeError`。forward 不捕获。
+**4. 预检和 forward：谁调用、门控怎样生效、异常怎样回到 sglang。**
+
+插件包自己不会调用 `install_megakernels`。调用点在 SGLang 的 `ModelRunner.init_attention_backends`。条件是当前设备是 NPU，并且打开了 `--enable-npu-megakernel` 或环境变量 `SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN`。时机是 attention backend 已经建好、KV pool 已经存在，decode graph 还没开始捕获。
 
 ```python
-import logging
-import traceback
-
-logger = logging.getLogger(__name__)
-
-def install_megakernels(runner):
-    error = None
-    try:
-        binding = spec.prepare(resources, cfg)
-    except Exception:
-        logger.exception("NPU megakernel prepare failed")
-        error = traceback.format_exc()
-    # TP all_gather 之后，任一 rank 的 error 非空：
-    if error:
-        raise RuntimeError(f"NPU megakernel preflight failed:\n{error}")
-
-def forward(binding, batch):
-    # 不捕获。pybind 抛出的 RuntimeError 直接回到 sglang。
-    return binding.run_target(batch)
+# sglang/python/sglang/srt/model_executor/model_runner.py
+if self.device == "npu" and (enable_npu_megakernel or SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN):
+    self.ascend_binding = install_megakernels(self)
 ```
 
-profile 写入不使用第 4 类。它失败时只记日志，不抛，和 `glm5_2.py` 里现有的 best-effort 说明一致。
+`install_megakernels` 做三件事，然后返回。它不替换 `Model.forward`。
+
+1. 用当前模型类名查 `plugin.register` 早先登记的路径。`GlmMoeDsaForCausalLM` 对上 `TARGET`，`GlmMoeDsaForCausalLMNextN` 对上 `NEXTN`。角色和这个 runner 是不是 draft worker 不一致，就当作没找到。
+2. 调用 `spec.prepare`。这就是门控。`prepare` 逐项检查 graph backend、page、量化、embedding 是否复制等。任何一项不满足就 `return None`，不抛异常。抛异常只留给真正坏掉的情况，例如代码错误。
+3. 八个 rank 用 `all_gather_object` 交换结果。有人抛过异常，这里再抛 `RuntimeError`，SGLang 启动失败。有人返回 `None`，函数打一条日志并返回 `None`，服务器继续用原来的模型 forward。大家都成功，才 `binding.build(model)`，把这个 `Binding` 放进 `runner.ascend_binding`。
+
+所以「门控没过」和「预检报错」不是一回事。没过是安静地不安装，请求仍走 SGLang 自己的 GLM forward。报错是某个 rank 的 `prepare` 抛了异常，八个 rank 一起失败退出。
+
+安装成功之后，生效点也在 SGLang，不在插件的 import 里。
+
+- Target：`EagerRunner.execute` 每次前向先看 `model_runner.ascend_binding`。它不是 `None`、角色是 `target`、并且 `target_supported` 对这个 batch 返回真，才调用 `binding.run_target`。否则落到原来的 `model.forward`。一个 batch 太大、不是 greedy、或者带 grammar，就会走原来的 forward，已经安装的 Binding 仍然留在 runner 上，下个 batch 还可以再用。
+- NextN：`init_eagle_draft_runtime` 在 draft runner 上读同一个 `ascend_binding`。角色是 `nextn` 时，用 `NpuEagleDraftRuntime` 包住它，后面的 draft extend / decode 调 Binding 上的对应方法。角色不是 `nextn`，就继续用 SGLang 原来的 EAGLE runtime。
+
+forward 期间 Binding 里的 `RuntimeError` 不再被 `install_megakernels` 接住，因为安装已经结束。它沿着 `run_target` 回到 `EagerRunner.execute` 的调用方，由 SGLang 按一次前向失败来记日志和处理。预检阶段的异常则是上面第 3 步收成字符串之后，由 `install_megakernels` 自己抛给启动流程。
+
+```python
+# 预检：prepare 返回 None 表示这一项门控没过，不安装。
+# prepare 抛异常才是失败，八个 rank 汇总后让启动失败。
+binding = spec.prepare(resources, cfg)  # None 或 Binding
+if binding is not None:
+    binding.build(model)
+runner.ascend_binding = binding
+
+# 之后每次 target 前向。没装上，或这个 batch 不支持，就走原来的模型。
+binding = getattr(model_runner, "ascend_binding", None)
+if binding is not None and binding.role == "target" and binding.target_supported(...):
+    return binding.run_target(forward_batch)
+return model.forward(...)
+```
+
+profile 写入不使用上面的失败路径。它失败时只记日志，不抛，和 `glm5_2.py` 里现有的 best-effort 说明一致。
