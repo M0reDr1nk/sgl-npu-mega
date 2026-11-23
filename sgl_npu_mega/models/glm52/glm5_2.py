@@ -564,8 +564,13 @@ class Glm52MegaKernel:
             self._last_graph = graph
             return graph
 
+        from sgl_npu_mega.models.glm52.prewarm import bind_captured_update
+
         return capture_units(
             record, build, outputs=lambda: (self.outs, self.last_hidden_states),
+            update=bind_captured_update(
+                forward_batch_info, input_ids, positions,
+            ),
         )
 
     def _on_graph_evicted(self, key_hash: int) -> None:
@@ -668,6 +673,23 @@ class Glm52MegaKernel:
         from blockrt.runtime.registry import _get_capture_context
 
         self._last_forward_batch_info = forward_batch_info
+        from sgl_npu_mega.models.glm52.execute_only import execute_only_active
+
+        if execute_only_active():
+            hidden_states = self.model.model(
+                forward_batch_info,
+                input_ids,
+                positions,
+                intermediate_tensors,
+                inputs_embeds,
+            )
+            self.last_hidden_states = hidden_states
+            self.outs = (
+                self.model.lm_head(hidden_states)
+                if self.compute_lm_head
+                else hidden_states
+            )
+            return self.outs
         if _get_capture_context() is not None:
             self._record_target(
                 _get_capture_context(), forward_batch_info, input_ids,

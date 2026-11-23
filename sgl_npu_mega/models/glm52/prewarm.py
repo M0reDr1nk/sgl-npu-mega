@@ -57,6 +57,7 @@ __all__ = [
     "PrewarmReport",
     "Glm52GraphPrewarmer",
     "parse_batch_size_spec",
+    "bind_captured_update",
 ]
 
 
@@ -302,6 +303,59 @@ class PrewarmReport:
 # ──────────────────────────────────────────────────────────────────────────
 # Prewarmer
 # ──────────────────────────────────────────────────────────────────────────
+
+def bind_captured_update(bound_info, bound_ids, bound_positions):
+    """Copy a later step into the tensors this graph was captured on.
+
+    ``capture_units`` defaults to a no-op update. Replay then keeps reading
+    the capture-time buffers (often zeros). This binds those buffers: dynamic
+    fields are copied, persistent pools are only checked for a stable address.
+    """
+    persistent_addrs: Dict[str, Any] = {}
+    persistent_refs: List[Any] = []
+    dynamic: Dict[str, torch.Tensor] = {}
+    names = []
+    if dataclasses.is_dataclass(bound_info):
+        names.extend(f.name for f in dataclasses.fields(bound_info))
+    for name in dir(bound_info):
+        if not name.startswith("_"):
+            names.append(name)
+    for name in dict.fromkeys(names):
+        if name in _IGNORED_FIELDS or name in _OVERRIDE_FIELDS:
+            continue
+        if not hasattr(bound_info, name):
+            continue
+        value = getattr(bound_info, name)
+        if isinstance(value, (list, tuple)) or (
+            isinstance(value, torch.Tensor)
+            and (value.dim() == 0 or name in _PERSISTENT_FIELDS)
+        ):
+            persistent_addrs[name] = _ptr_snapshot(value)
+            persistent_refs.append(value)
+        elif isinstance(value, torch.Tensor):
+            dynamic[name] = value
+
+    def update(forward_batch_info, input_ids, positions):
+        for name, expected in persistent_addrs.items():
+            actual = _ptr_snapshot(getattr(forward_batch_info, name, None))
+            if actual != expected:
+                raise RuntimeError(
+                    f"persistent tensor '{name}' address changed "
+                    f"(bound={expected}, current={actual}). The graph is "
+                    "hard-bound to the addresses from capture."
+                )
+        _copy_into(bound_ids, input_ids, "input_ids")
+        _copy_into(bound_positions, positions, "positions")
+        for name, dst in dynamic.items():
+            src = getattr(forward_batch_info, name, None)
+            if src is None:
+                continue
+            _copy_into(dst, src, name)
+        return True
+
+    update.persistent_refs = persistent_refs
+    return update
+
 
 def _make_prewarm_update(staging, persistent_addrs, persistent_refs):
     """Bind this step's inputs into the buffers the graph was captured on."""

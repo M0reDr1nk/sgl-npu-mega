@@ -30,6 +30,9 @@ class CaptureBackendTests(unittest.TestCase):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
         backend.units = {}
+        backend._graphs = {}
+        backend._outputs = {}
+        backend._tp_group = Mock()
         backend._device_module = Mock()
         binding = backend.binding = Mock(role="nextn", steps=7)
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
@@ -71,10 +74,51 @@ class CaptureBackendTests(unittest.TestCase):
             backend.cleanup()
         self.assertFalse(backend.has_draft_graph())
 
+    def test_bind_captured_update_copies_into_capture_buffers(self):
+        from types import SimpleNamespace as NS
+
+        from sgl_npu_mega.models.glm52.prewarm import bind_captured_update
+
+        pool = torch.zeros(2, 4)
+        bound = NS(
+            kv_seq_len=torch.zeros(1, dtype=torch.int32),
+            block_tables=torch.zeros(1, 4, dtype=torch.int32),
+            k_cache=[pool],
+        )
+        ids = torch.zeros(2, dtype=torch.int64)
+        positions = torch.zeros(2, dtype=torch.int64)
+        update = bind_captured_update(bound, ids, positions)
+        update(
+            NS(
+                kv_seq_len=torch.tensor([3], dtype=torch.int32),
+                block_tables=torch.tensor([[1, 2, 3, 4]], dtype=torch.int32),
+                k_cache=[pool],
+            ),
+            torch.tensor([7, 8]),
+            torch.tensor([9, 10]),
+        )
+        self.assertEqual(ids.tolist(), [7, 8])
+        self.assertEqual(positions.tolist(), [9, 10])
+        self.assertEqual(bound.kv_seq_len.tolist(), [3])
+        self.assertEqual(bound.block_tables.tolist(), [[1, 2, 3, 4]])
+        with self.assertRaises(RuntimeError):
+            update(
+                NS(
+                    kv_seq_len=bound.kv_seq_len,
+                    block_tables=bound.block_tables,
+                    k_cache=[torch.zeros(2, 4)],
+                ),
+                ids,
+                positions,
+            )
+
     def test_capture_never_replays_and_replay_never_builds(self):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._device_module = Mock()
+        backend._tp_group = Mock()
         backend.units = {}
+        backend._graphs = {}
+        backend._outputs = {}
         binding = backend.binding = Mock(role="target", steps=7)
         mode = NS(is_target_verify=lambda: True, is_decode=lambda: False)
         batch = NS(
@@ -94,12 +138,13 @@ class CaptureBackendTests(unittest.TestCase):
         )
         unit = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
         binding.runtime.capture_target_graph.return_value = [unit]
+        forward = Mock()
         with (
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
             patch.object(graph, "get_forward_context"),
             patch.object(graph, "forward_context", return_value=nullcontext()),
         ):
-            backend.capture_one(object(), Mock(), batch)
+            backend.capture_one(object(), forward, batch)
             native.assert_called_once()
             unit.replay.assert_not_called()
             binding.target_supported.return_value = False

@@ -666,6 +666,34 @@ class Glm52MTPGraphRunner(nn.Module):
         warm_run: bool = True,
         capture_only: bool = False,
     ) -> Glm52MTPDraftOutput | GraphUnit:
+        from sgl_npu_mega.models.glm52.execute_only import execute_only_active
+
+        if execute_only_active():
+            position_zero = torch.tensor(
+                0, dtype=positions.dtype, device=positions.device
+            )
+            draft_token_ids_tensor = torch.zeros(
+                (
+                    num_spec_steps
+                    + int(getattr(self.proposer, "include_seed_in_output", False)),
+                    token_indices_to_sample.numel(),
+                ),
+                dtype=torch.int,
+                device=input_ids.device,
+            )
+            return self.proposer(
+                first_batch_info=first_batch_info,
+                input_ids=input_ids,
+                positions=positions,
+                target_hidden_states=target_hidden_states,
+                token_indices_to_sample=token_indices_to_sample,
+                num_spec_steps=num_spec_steps,
+                next_batch_infos=next_batch_infos,
+                draft_token_ids_tensor=draft_token_ids_tensor,
+                later_sample_indices=None,
+                position_zero=position_zero,
+                return_step_logits=return_step_logits,
+            )
         key = Glm52MTPGraphCacheKey(
             batch_size=token_indices_to_sample.numel(),
             first_num_tokens=input_ids.numel(),
