@@ -521,9 +521,10 @@ class Glm52MegaKernel:
             )
         finally:
             _reset_layer_id(_lm_token)
+        cap.retain_output(self.outs)
         self.last_hidden_states = hidden_states
 
-    def __capture(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
+    def capture_target_graph(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
         from blockrt.runtime.graph_unit import capture_units
 
         self._prepare_runtime_weights()
@@ -584,7 +585,7 @@ class Glm52MegaKernel:
         """Capture one shape and insert ``list[GraphUnit]`` into the transitional cache."""
         from blockrt.runtime.graph_unit import GraphUnit, noop_update
 
-        captured = self.__capture(forward_batch_info, input_ids, positions,
+        captured = self.capture_target_graph(forward_batch_info, input_ids, positions,
                                   intermediate_tensors, inputs_embeds)
         if isinstance(captured, list):
             units = captured
@@ -664,7 +665,7 @@ class Glm52MegaKernel:
                   flush=True)
 
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
-        from blockrt.ops.registry import _get_capture_context
+        from blockrt.runtime.registry import _get_capture_context
 
         self._last_forward_batch_info = forward_batch_info
         if _get_capture_context() is not None:

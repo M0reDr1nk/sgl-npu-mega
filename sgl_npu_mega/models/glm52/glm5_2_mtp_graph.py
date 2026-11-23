@@ -664,7 +664,8 @@ class Glm52MTPGraphRunner(nn.Module):
         next_batch_infos: Sequence[ForwardBatchInfo] | None = None,
         return_step_logits: bool = False,
         warm_run: bool = True,
-    ) -> Glm52MTPDraftOutput:
+        capture_only: bool = False,
+    ) -> Glm52MTPDraftOutput | GraphUnit:
         key = Glm52MTPGraphCacheKey(
             batch_size=token_indices_to_sample.numel(),
             first_num_tokens=input_ids.numel(),
@@ -693,7 +694,7 @@ class Glm52MTPGraphRunner(nn.Module):
         # a hit the caller's fresh per-step tensors are copied into those fixed
         # buffers before replay.  Without this the DAG would keep reading stale
         # data at the originally bound addresses.
-        units = self.graph_cache.get_graph(key)
+        units = None if capture_only else self.graph_cache.get_graph(key)
         self._last_call_was_miss = units is None
         if units is None:
             # This buffer is fed to the embedding gather as token ids during
@@ -715,7 +716,7 @@ class Glm52MTPGraphRunner(nn.Module):
             # Prewarm builds (warm_run=False) are replayed later with real
             # requests, so they must keep copying into staging; direct binding is
             # only safe for graphs built from a real serving call.
-            bind_direct = bool(warm_run) and key_hash not in self._full_staging_keys
+            bind_direct = not capture_only and bool(warm_run) and key_hash not in self._full_staging_keys
             staging = _MTPGraphStaging(
                 first_batch_info=first_batch_info,
                 input_ids=input_ids,
@@ -802,6 +803,8 @@ class Glm52MTPGraphRunner(nn.Module):
             unit.staging = staging
             # Keep the capture-time buffers alive for as long as the unit is cached.
             unit.bound_inputs = (draft_token_ids_tensor, later_sample_indices)
+            if capture_only:
+                return unit
             self.graph_cache.insert_graph(key, [unit])
             torch.npu.synchronize()
             print("[forward]cached graph", flush=True)

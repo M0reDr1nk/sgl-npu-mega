@@ -89,7 +89,7 @@ class TestGlm52Handoff(unittest.TestCase):
                     )
                     self.assertEqual(address, addresses.setdefault(rows, address))
 
-    def test_extend_and_suffix_physical_metadata(self):
+    def test_suffix_physical_metadata(self):
         from sgl_npu_mega.integration import packed as nextn
 
         req_pool, pool, model = self.fixture()
@@ -98,9 +98,7 @@ class TestGlm52Handoff(unittest.TestCase):
         with (
             patch.object(packed, "get_token_to_kv_pool", return_value=pool),
             patch.object(packed, "get_req_to_token_pool", return_value=req_pool),
-            patch.object(nextn, "get_req_to_token_pool", return_value=req_pool),
         ):
-            addresses = None
             for start in (123, 127, 128):
                 pos = torch.arange(start, start + 8)
                 hidden = torch.arange(32).reshape(8, 4).bfloat16()
@@ -109,7 +107,7 @@ class TestGlm52Handoff(unittest.TestCase):
                     req_pool_indices=torch.tensor([0]),
                     positions=pos,
                     input_ids=pos + 7,
-                    forward_mode=nextn.ForwardMode.DRAFT_EXTEND_V2,
+                    forward_mode=nextn.ForwardMode.DECODE,
                     out_cache_loc=table[0, pos],
                     spec_info=SimpleNamespace(hidden_states=hidden),
                 )
@@ -130,20 +128,6 @@ class TestGlm52Handoff(unittest.TestCase):
                         pool.get_index_k_buffer(0).data_ptr(),
                     )
 
-                for accepted in range(1, 9):
-                    first, select, later = bridge.fused(
-                        batch, torch.tensor([accepted - 1]), 7
-                    )
-                    self.assertEqual(select.item(), accepted - 1)
-                    check(first[1], pos)
-                    for step, info in enumerate(later):
-                        check(info, torch.tensor([start + accepted + step]))
-                    current = [
-                        info.kv_seq_len.data_ptr() for info in (first[1], *later)
-                    ]
-                    self.assertEqual(len(set(current)), 7)
-                    self.assertEqual(current, addresses or current)
-                    addresses = current
                 first, later = bridge.suffix(
                     batch,
                     batch.input_ids[:1],

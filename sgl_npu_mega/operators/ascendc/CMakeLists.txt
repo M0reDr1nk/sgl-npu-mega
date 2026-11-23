@@ -204,9 +204,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
-                ${MK_SOURCE_DIR}/blade/runtime/include/operator_args.h
-                ${MK_SOURCE_DIR}/blade/runtime/include/native_block_context.h
-                ${MK_SOURCE_DIR}/blade/runtime/include/mk_sync.h
+                ${MK_SOURCE_DIR}/blade/runtime/src/inc/device/operator_args.h
+                ${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_block_context.h
+                ${MK_SOURCE_DIR}/blade/runtime/src/inc/device/mk_sync.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
@@ -253,6 +253,9 @@ function(mk_add_example EXAMPLE_NAME)
 
     set(${EXAMPLE_NAME}_INCLUDE_DIR
         -I${MK_SOURCE_DIR}/blade/builder/include
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
         -I${MK_SOURCE_DIR}/blade/runtime/include
         -I${MK_SOURCE_DIR}/blade/callbacks
         -I${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/register
@@ -461,7 +464,10 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
         OUTPUT ${REGISTER_OBJ}
         COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
             -I${MK_SOURCE_DIR}/blade/builder/include
-            -I${MK_SOURCE_DIR}/blade/runtime/include
+            -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
+        -I${MK_SOURCE_DIR}/blade/runtime/include
             -I${MK_SOURCE_DIR}/blade/callbacks
             -I${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/register
             -I${ASCEND_TOOLKIT_HOME}
@@ -490,7 +496,10 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
         OUTPUT ${EXAMPLE_OBJ}
         COMMAND ${CCEC} -O2 -g -xcce -std=c++17 -c
             -I${MK_SOURCE_DIR}/blade/builder/include
-            -I${MK_SOURCE_DIR}/blade/runtime/include
+            -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
+        -I${MK_SOURCE_DIR}/blade/runtime/include
             -I${MK_SOURCE_DIR}/blade/callbacks
             -I${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/register
             -I${ASCEND_TOOLKIT_HOME}
@@ -604,7 +613,10 @@ set(MK_CCE_COMMON_INCLUDES
     -I${SHMEM_INSTALL_DIR}/memfabric_hybrid/include/smem/device
     -I${SHMEM_INSTALL_DIR}/shmem/src/device
     -I${MK_SOURCE_DIR}/blade/builder/include
-    -I${MK_SOURCE_DIR}/blade/runtime/include
+    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
+        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
+        -I${MK_SOURCE_DIR}/blade/runtime/include
     -I${MK_SOURCE_DIR}/blade/callbacks
 )
 
@@ -948,9 +960,9 @@ if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQU
         INSTALL_RPATH "$ORIGIN"
         INSTALL_RPATH_USE_LINK_PATH TRUE)
     file(MAKE_DIRECTORY ${MK_OUTPUT_DIR}/include)
-    configure_file(${MK_SOURCE_DIR}/blade/runtime/include/native_block_context.h
+    configure_file(${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_block_context.h
         ${MK_OUTPUT_DIR}/include/native_block_context.h COPYONLY)
-    configure_file(${MK_SOURCE_DIR}/blade/runtime/include/native_sync.h
+    configure_file(${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_sync.h
         ${MK_OUTPUT_DIR}/include/native_sync.h COPYONLY)
     target_compile_options(native_torch_rt PRIVATE ${LIBMEGA_EXTRA_FLAGS})
     target_include_directories(native_torch_rt PRIVATE

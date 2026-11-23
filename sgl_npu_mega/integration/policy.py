@@ -4,30 +4,15 @@ from functools import lru_cache
 
 @lru_cache(None)
 def draft_mode():
-    explicit = os.getenv("SGLANG_ASCEND_DRAFT_MODE")
-    legacy = os.getenv("MK_FUSED_DRAFT")
-    alias = None
-    if legacy is not None:
-        if legacy.lower() in ("0", "false", "no", "n"):
-            alias = "decode_loop"
-        elif legacy.lower() in ("1", "true", "yes", "y"):
-            alias = "fused_extend"
-        else:
-            raise ValueError("Invalid MK_FUSED_DRAFT")
-    if explicit is not None and alias is not None and explicit != alias:
-        raise ValueError("Conflicting SGLANG_ASCEND_DRAFT_MODE and MK_FUSED_DRAFT")
-    mode = explicit or alias or "decode_loop"
-    if mode not in ("native", "decode_loop", "fused_extend"):
-        raise ValueError(f"Unknown Ascend draft mode: {mode}")
-    return mode
-
-
-def blockrt_owns_graphs(args):
-    return (
-        args.cuda_graph_config.decode.backend
-        == args.cuda_graph_config.prefill.backend
-        == "disabled"
-    )
+    for name in ("MK_FUSED_DRAFT", "SGLANG_ASCEND_DRAFT_MODE"):
+        if name in os.environ:
+            raise ValueError(
+                f"{name} is retired; use SGLANG_NPU_FUSE_DRAFT_DECODE=0 or 1"
+            )
+    value = os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "0")
+    if value not in ("0", "1"):
+        raise ValueError("SGLANG_NPU_FUSE_DRAFT_DECODE must be 0 or 1")
+    return "decode_loop" if value == "1" else "native"
 
 
 def linear_config(args):

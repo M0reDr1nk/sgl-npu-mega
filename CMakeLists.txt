@@ -96,5 +96,8 @@ find_package(pybind11 CONFIG REQUIRED)
 set(Torch_DIR "${TORCH_DIR}/share/cmake/Torch" CACHE PATH "" FORCE)
 find_package(Torch CONFIG REQUIRED)
 
+include_directories(${MK_SOURCE_DIR}/blade/runtime/src/inc/common
+                    ${MK_SOURCE_DIR}/blade/runtime/src/inc/device
+                    ${MK_SOURCE_DIR}/blade/runtime/src/inc/host)
 add_subdirectory(${MK_SOURCE_DIR}/blade ${CMAKE_BINARY_DIR}/blade)
-add_subdirectory(sgl_npu_mega/operators/ascendc)
+add_subdirectory(sgl_npu_mega/operators/ascendc examples/operators)

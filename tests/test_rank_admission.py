@@ -7,7 +7,7 @@ from unittest.mock import patch
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
-from sglang.srt.kernel_plugins.npu.admission import all_admit, candidate_present
+from sglang.srt.kernel_plugins.npu.admission import all_admit
 
 
 def vote(rank, path):
@@ -19,14 +19,8 @@ def vote(rank, path):
         with patch("sglang.srt.runtime_context.get_parallel", return_value=parallel):
             assert all_admit(True)
             assert not all_admit(rank == 0)
-            with unittest.TestCase().assertRaises(RuntimeError):
-                all_admit(True, outstanding_chain=(rank == 0))
-            assert candidate_present(True)
             with torch.device("meta"):
-                assert candidate_present(True)
                 assert all_admit(True)
-            with unittest.TestCase().assertRaises(RuntimeError):
-                candidate_present(rank == 0)
     finally:
         dist.destroy_process_group()
 

@@ -18,6 +18,9 @@ class NextN(Glm52MTPMegaKernel):
     sglang_postprocessed_layout = True
     suffix_proposer = SuffixProposer
 
+    def capture_suffix_graph(self, **inputs):
+        return self._mtp_graph_runner.forward(capture_only=True, warm_run=False, **inputs)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         mtp = self.model.mtp_model

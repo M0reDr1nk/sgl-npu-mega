@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${MODEL:?Set MODEL to the GLM-5.2 ModelSlim checkpoint}"
-mode=${1:-decode_loop}
+mode=${1:-native}
 if (( $# )); then shift; fi
-unset MK_FUSED_DRAFT SGLANG_ASCEND_DRAFT_MODE
+export SGLANG_NPU_FUSE_DRAFT_DECODE=0
 export SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN=0
 export SGLANG_ENABLE_EMBED_REPLICATION=1 SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0
 plugin=()
@@ -11,10 +11,10 @@ spec=()
 case "$mode" in
   off|off_target) ;;
   target) plugin+=(--enable-npu-megakernel) ;;
-  native|decode_loop|fused_extend)
+  native|decode_loop)
     plugin+=(--enable-npu-megakernel)
-    export SGLANG_ASCEND_DRAFT_MODE="$mode" ;;
-  *) echo "Expected off, off_target, target, native, decode_loop or fused_extend" >&2; exit 2 ;;
+    if [[ "$mode" == decode_loop ]]; then export SGLANG_NPU_FUSE_DRAFT_DECODE=1; fi ;;
+  *) echo "Expected off, off_target, target, native or decode_loop" >&2; exit 2 ;;
 esac
 if [[ "$mode" != target && "$mode" != off_target ]]; then
   n=${STEPS:-7}
@@ -30,5 +30,5 @@ exec "${PYTHON:-python3}" -m sglang.launch_server --model-path "$MODEL" --trust-
   --device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim \
   --kv-cache-dtype fp8_e4m3 --page-size 128 --context-length 16384 --max-running-requests 1 \
   --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static "${MEM:-0.67}" \
-  --cuda-graph-config '{"decode":{"backend":"disabled"},"prefill":{"backend":"disabled"}}' \
+  --cuda-graph-config '{"decode":{"backend":"full","bs":[1]}}' \
   --host "${HOST:-127.0.0.1}" --port "${PORT:-18333}" ${plugin[@]+"${plugin[@]}"} ${spec[@]+"${spec[@]}"} "$@"

@@ -95,7 +95,8 @@ class TestDecode(unittest.TestCase):
         graph_output = torch.empty((7, 1), dtype=torch.int32)
         entries = []
 
-        def suffix(**kw):
+        def execute(io):
+            kw = vars(io) | {"num_forward_steps": len(io.per_step_out_cache_loc)}
             entries.append(kw["num_forward_steps"])
             self.assertEqual(
                 kw["per_step_out_cache_loc"].flatten().tolist(), list(range(256, 262))
@@ -110,13 +111,17 @@ class TestDecode(unittest.TestCase):
                 next_batch_infos=infos[1:],
                 draft_token_ids_tensor=graph_output,
                 later_sample_indices=torch.tensor([0]),
-            )
+            ).token_ids
 
         bridge = SimpleNamespace(
             model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
         )
         binding = Binding("nextn", "decode_loop", 7, bridge)
-        binding.suffix = suffix
+        worker.cuda_graph_runner = SimpleNamespace(
+            backend=SimpleNamespace(
+                has_draft_graph=lambda: True, execute_draft_graph=execute
+            )
+        )
         runtime = eagle.NpuEagleDraftRuntime(worker, binding)
         with (
             patch.object(torch.ops, "mk_ascendc", ops),
