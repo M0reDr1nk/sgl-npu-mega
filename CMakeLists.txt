@@ -1,0 +1,100 @@
+cmake_minimum_required(VERSION 3.15)
+project(sgl-npu-mega LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Operators compile against the vendored megakernel tree.
+set(MK_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/megakernel")
+if(NOT EXISTS "${MK_SOURCE_DIR}/blade/CMakeLists.txt")
+    message(FATAL_ERROR
+        "megakernel is required to compile operators but was not found at:\n"
+        "  ${MK_SOURCE_DIR}\n"
+        "Initialize it with:\n"
+        "  git submodule update --init --recursive 3rdparty/megakernel")
+endif()
+
+if(NOT DEFINED ASCEND_TOOLKIT_HOME)
+    if(DEFINED ENV{ASCEND_TOOLKIT_HOME})
+        set(ASCEND_TOOLKIT_HOME "$ENV{ASCEND_TOOLKIT_HOME}" CACHE PATH "Ascend toolkit path")
+    endif()
+endif()
+if(NOT ASCEND_TOOLKIT_HOME)
+    message(FATAL_ERROR "ASCEND_TOOLKIT_HOME is not set. Please export ASCEND_TOOLKIT_HOME or pass -DASCEND_TOOLKIT_HOME=...")
+endif()
+message(STATUS "ASCEND_TOOLKIT_HOME = ${ASCEND_TOOLKIT_HOME}")
+message(STATUS "MK_SOURCE_DIR = ${MK_SOURCE_DIR}")
+
+set(MK_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/output")
+file(MAKE_DIRECTORY ${MK_OUTPUT_DIR})
+# catlass stays in this repo. megakernel no longer vendors it.
+set(3RDPARTY_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty")
+set(MK_OPERATOR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sgl_npu_mega/operators/ascendc")
+
+set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
+set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
+
+include(${MK_SOURCE_DIR}/cmake/aicpu_toolchain.cmake)
+include(${MK_SOURCE_DIR}/cmake/cann_runtime_headers.cmake)
+
+set(LIBMEGA_EXTRA_FLAGS "")
+if ($ENV{ENABLE_PLATFORM_A3} MATCHES "ON")
+    message(STATUS "ENABLE_PLATFORM_A3 is ON")
+    set(LIBMEGA_EXTRA_FLAGS ${LIBMEGA_EXTRA_FLAGS} -DENABLE_PLATFORM_A3)
+endif()
+if ($ENV{ENABLE_PLATFORM_A5} MATCHES "ON")
+    message(STATUS "ENABLE_PLATFORM_A5 is ON")
+    set(LIBMEGA_EXTRA_FLAGS ${LIBMEGA_EXTRA_FLAGS} -DENABLE_PLATFORM_A5)
+endif()
+if ($ENV{ENABLE_PRE_DISPATCH} MATCHES "ON")
+    message(STATUS "ENABLE_PRE_DISPATCH is ON")
+    set(LIBMEGA_EXTRA_FLAGS ${LIBMEGA_EXTRA_FLAGS} -DENABLE_PRE_DISPATCH)
+endif()
+if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+    message(STATUS "DEBUG_ENABLE is ON")
+    set(LIBMEGA_EXTRA_FLAGS ${LIBMEGA_EXTRA_FLAGS} -DDEBUG_ENABLE)
+endif()
+if (CMAKE_BUILD_TYPE STREQUAL "Dump")
+    message(STATUS "DEBUG_DUMP is ON")
+    set(LIBMEGA_EXTRA_FLAGS ${LIBMEGA_EXTRA_FLAGS} -DENABLE_TENSOR_DUMP)
+endif()
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
+
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} -c "
+import importlib.util, pybind11
+p = lambda n: (s := importlib.util.find_spec(n)) and s.submodule_search_locations and s.submodule_search_locations[0] or ''
+print(pybind11.get_include())
+print(pybind11.get_cmake_dir())
+print(p('torch'))
+print(p('torch_npu'))
+"
+    OUTPUT_VARIABLE _PY_OUT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _PY_RES
+)
+if(NOT _PY_RES EQUAL 0)
+    message(FATAL_ERROR "Python script failed. pybind11, torch, and torch_npu must be importable.")
+endif()
+
+string(REGEX REPLACE "\n" ";" _PY_LINES "${_PY_OUT}")
+list(GET _PY_LINES 0 PYBIND11_INCLUDE_DIR)
+list(GET _PY_LINES 1 PYBIND11_CMAKE_DIR)
+list(GET _PY_LINES 2 TORCH_DIR)
+list(GET _PY_LINES 3 TORCH_NPU_DIR)
+
+set(PYBIND11_INCLUDE_DIR "${PYBIND11_INCLUDE_DIR}" CACHE PATH "" FORCE)
+set(pybind11_DIR "${PYBIND11_CMAKE_DIR}" CACHE PATH "" FORCE)
+set(TORCH_DIR "${TORCH_DIR}" CACHE PATH "" FORCE)
+set(TORCH_NPU_DIR "${TORCH_NPU_DIR}" CACHE PATH "" FORCE)
+set(TORCH_LIB_DIR "${TORCH_DIR}/lib" CACHE PATH "" FORCE)
+set(TORCH_NPU_LIB_DIR "${TORCH_NPU_DIR}/lib" CACHE PATH "" FORCE)
+
+find_package(pybind11 CONFIG REQUIRED)
+set(Torch_DIR "${TORCH_DIR}/share/cmake/Torch" CACHE PATH "" FORCE)
+find_package(Torch CONFIG REQUIRED)
+
+add_subdirectory(${MK_SOURCE_DIR}/blade ${CMAKE_BINARY_DIR}/blade)
+add_subdirectory(sgl_npu_mega/operators/ascendc)

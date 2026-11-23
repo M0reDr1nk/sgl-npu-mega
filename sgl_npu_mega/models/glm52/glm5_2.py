@@ -6,7 +6,6 @@ import torch.nn as nn
 import torch_npu
 from blockrt.constants import MEGA_KERNEL_DIR
 import torch.distributed as dist
-from blockrt.runtime.tracer import DAGCapture
 from blockrt.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.glm5_2_model import Embedding, Glm52MegaModel
@@ -347,17 +346,15 @@ class Glm52MegaKernel:
         self.last_hidden_states = None
         self.device_id = torch.npu.current_device()
         self.model_cache = ModelCache()
-        # ModelCache owns all target graphs.  Keep the graph-bound logits and
-        # final hidden tensor together under the same cache key so decode and
-        # TARGET_VERIFY never need a second hidden-state graph/cache.
-        self._graph_outputs = {}
+        # Transitional FIFO. Each entry is list[GraphUnit]; outputs live on
+        # the unit and leave with it. Deleted when the SGLang backend owns graphs.
         self.q_lora_rank = int(model_args.q_lora_rank)
         self._last_graph = None
         self._runtime_weights_prepared = False
         self._last_forward_batch_info = None
         # ── Prewarm support (see sgl_npu_mega.models.glm52.prewarm) ──────────
         # Attached Glm52GraphPrewarmer, or None. When set, every cache HIT in
-        # forward() goes through prewarmer.sync_inputs(): the prewarmed graph
+        # forward() calls GraphUnit.update on a hit: the prewarmed graph
         # is bound to the prewarmer's staging buffers, so the caller's fresh
         # per-step tensors must be copied into them before replay.
         self._prewarmer = None
@@ -368,9 +365,6 @@ class Glm52MegaKernel:
         # MK_PREWARM_BATCH_SIZES env var, see _maybe_lazy_prewarm). Set after
         # the first forward miss; clear_graph_cache() re-arms it.
         self._lazy_prewarm_done = False
-        # Keep _graph_outputs / prewarm entries in sync with ModelCache
-        # eviction (both dicts are otherwise insert-only and would retain
-        # output buffers of evicted graphs forever).
         self.model_cache.set_evict_callback(self._on_graph_evicted)
         if weight_dict is not None:
             self._configure_mlp_quantization_plan(
@@ -509,113 +503,102 @@ class Glm52MegaKernel:
                 file=sys.stderr, flush=True,
             )
 
+    def _record_target(self, cap, forward_batch_info, input_ids, positions,
+                       intermediate_tensors, inputs_embeds):
+        hidden_states = self.model.model(
+            forward_batch_info,
+            input_ids,
+            positions,
+            intermediate_tensors,
+            inputs_embeds,
+        )
+        cap.retain_output(hidden_states)
+        _lm_token = _set_layer_id("lm_head")
+        try:
+            self.outs = (
+                self.model.lm_head(hidden_states)
+                if self.compute_lm_head else hidden_states
+            )
+        finally:
+            _reset_layer_id(_lm_token)
+        self.last_hidden_states = hidden_states
+
     def __capture(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
-        # Finalize derived attention weights and bind every MoE layer to one
-        # shared routing workspace before capture.  Without this call each
-        # MoeFinalizeRouting lazily allocates its own 128 MiB workspace while
-        # tracing, which adds roughly 9.75 GiB for a 78-layer model.
+        from blockrt.runtime.graph_unit import capture_units
+
         self._prepare_runtime_weights()
-        with DAGCapture() as cap:
-            hidden_states = self.model.model(
-                forward_batch_info,
-                input_ids,
-                positions,
-                intermediate_tensors,
-                inputs_embeds,
+
+        def record(cap):
+            self._record_target(
+                cap, forward_batch_info, input_ids, positions,
+                intermediate_tensors, inputs_embeds,
             )
-            # TARGET_VERIFY feeds this tensor into SGLang's eager MTP path.
-            # It is also consumed by lm_head below, so mark it as a public graph
-            # output before that consumption would release its eager storage.
-            cap.retain_output(hidden_states)
-            _lm_token = _set_layer_id("lm_head")
-            try:
-                self.outs = (
-                    self.model.lm_head(hidden_states)
-                    if self.compute_lm_head else hidden_states
+
+        def build(cap):
+            has_routed_tiles = any(
+                node.op_name.startswith("tiled_grouped_matmul") for node in cap._nodes
+            )
+            num_experts = (
+                getattr(self.model.model_args, "n_routed_experts", 0)
+                if has_routed_tiles and self.topology.ep_size == 1 else 0
+            )
+            callback_options = moe_callback_options(num_experts)
+            graph = cap.build(device_id=self.device_id,
+                              enable_static_fusion=self.enable_static_fusion,
+                              **callback_options)
+            if self.topology.world_rank == 0:
+                fused_names = graph.op_names
+                dump_nodes = fused_names if fused_names else cap._nodes
+                print("\n===== TARGET DAG NODES (post-fusion) =====", flush=True)
+                for op_id, item in enumerate(dump_nodes):
+                    op_name = item if isinstance(item, str) else item.op_name
+                    print(f"opId={op_id:<4} op={op_name:<40}", flush=True)
+                print("===== END TARGET DAG NODES =====\n", flush=True)
+                self._dump_dag_nodes_to_file(
+                    dump_nodes, model_label="TARGET",
+                    filename="dag_nodes_target.txt",
+                    tp_rank=self.model.tp_rank,
+                    graph_id=graph.graph_id,
                 )
-            finally:
-                _reset_layer_id(_lm_token)
-            # Retain the final-normalized target hidden tensor produced by this
-            # same graph.  SGLang consumes it only for TARGET_VERIFY/MTP.
-            self.last_hidden_states = hidden_states
-        has_routed_tiles = any(
-            node.op_name.startswith("tiled_grouped_matmul") for node in cap._nodes
+            self._last_graph = graph
+            return graph
+
+        return capture_units(
+            record, build, outputs=lambda: (self.outs, self.last_hidden_states),
         )
-        # EP consumes dispatch output; dense graphs have no expert tiles to skip.
-        num_experts = (
-            getattr(self.model.model_args, "n_routed_experts", 0)
-            if has_routed_tiles and self.topology.ep_size == 1 else 0
-        )
-        callback_options = moe_callback_options(num_experts)
-        graph = cap.build(device_id=self.device_id,
-                          enable_static_fusion=self.enable_static_fusion,
-                          **callback_options)
-        if self.topology.world_rank == 0:
-            # Use post-fusion op names from C++ Session (authoritative — matches
-            # the opIds in profile events).  Fall back to pre-fusion cap._nodes
-            # if the C++ binding is unavailable (older build).
-            fused_names = graph.op_names
-            dump_nodes = fused_names if fused_names else cap._nodes
-            print("\n===== TARGET DAG NODES (post-fusion) =====", flush=True)
-            for op_id, item in enumerate(dump_nodes):
-                op_name = item if isinstance(item, str) else item.op_name
-                print(f"opId={op_id:<4} op={op_name:<40}", flush=True)
-            print("===== END TARGET DAG NODES =====\n", flush=True)
-            self._dump_dag_nodes_to_file(
-                dump_nodes, model_label="TARGET",
-                filename="dag_nodes_target.txt",
-                tp_rank=self.model.tp_rank,
-                graph_id=graph.graph_id,
-            )
-        self._last_graph = graph
-        return graph
 
     def _on_graph_evicted(self, key_hash: int) -> None:
-        """ModelCache eviction callback — drop per-key side state.
-        ``_graph_outputs`` retains the graph-bound logits/hidden tensors; if
-        it is not cleaned on eviction those buffers stay alive forever. The
-        prewarmer likewise releases its staging buffers and unpins the key.
-        """
-        self._graph_outputs.pop(key_hash, None)
+        """Drop leftover hit-log state. The GraphUnit itself owns outputs."""
         self._hit_logged_keys.discard(key_hash)
-        if self._prewarmer is not None:
-            self._prewarmer.discard_entry(key_hash)
 
     def attach_prewarmer(self, prewarmer) -> None:
         """Attach a ``Glm52GraphPrewarmer`` (see prewarm.py).
         Once attached, forward() cache hits consult the prewarmer: managed
         keys get their staging buffers refreshed from the caller's tensors
-        (sync_inputs) before replay; unmanaged keys behave exactly as before.
+        (unit.update) before replay; on-demand graphs keep a no-op update.
         """
         self._prewarmer = prewarmer
 
     def build_graph_for(self, forward_batch_info: ForwardBatchInfo, input_ids,
                         positions, intermediate_tensors=None, inputs_embeds=None):
-        """Capture + compile + cache the graph for one batch shape.
+        """Capture one shape and insert ``list[GraphUnit]`` into the transitional cache."""
+        from blockrt.runtime.graph_unit import GraphUnit, noop_update
 
-        Shared by forward()'s miss path and the prewarmer so that prewarmed
-        graphs and on-demand graphs are produced by *exactly* the same code
-        path (bit-identical build semantics). Returns ``(graph, key)``.
-
-        Side effects (identical to the old inline miss path):
-        * inserts the graph into ``model_cache`` under the computed key;
-        * records ``(logits, hidden_states)`` in ``_graph_outputs`` — the
-          retained output buffers every replay of this graph writes into;
-        * leaves ``self.outs`` / ``self.last_hidden_states`` pointing at this
-          graph's outputs (set inside ``__capture``);
-        * synchronizes the device (matches the historical miss-path
-          behavior).
-        """
-        graph = self.__capture(forward_batch_info, input_ids, positions,
-                               intermediate_tensors, inputs_embeds)
+        captured = self.__capture(forward_batch_info, input_ids, positions,
+                                  intermediate_tensors, inputs_embeds)
+        if isinstance(captured, list):
+            units = captured
+        else:
+            units = [GraphUnit(
+                replay=captured._run_with_static_tuning,
+                outputs=(self.outs, self.last_hidden_states),
+                update=noop_update,
+                runtime=captured,
+            )]
         key = compute_graph_cache_key(forward_batch_info, input_ids)
-        self.model_cache.insert_graph(key, graph)
-        self._graph_outputs[key.hash()] = (
-            self.outs,
-            self.last_hidden_states,
-        )
+        self.model_cache.insert_graph(key, units)
         torch.npu.synchronize()
-        return graph, key
+        return units, key
 
     def _maybe_lazy_prewarm(self, forward_batch_info, input_ids) -> None:
         """Lazy prewarm: after the first real forward builds its graph,
@@ -671,7 +654,7 @@ class Glm52MegaKernel:
                   f"(N0={n0}, trigger key hash={trigger_key.hash()}, "
                   f"tokens_per_request={prewarmer.tokens_per_request}), "
                   f"building {sizes} ...", flush=True)
-            # 先 attach：随后建成的每个 shape 立即进入托管（hit 时 sync_inputs）。
+            # 先 attach：随后建成的每个 shape 把刷新逻辑放在 GraphUnit.update 上。
             self.attach_prewarmer(prewarmer)
             report = prewarmer.prewarm(
                 sizes, warm_run=False, min_free_mb=min_free_mb)
@@ -681,54 +664,43 @@ class Glm52MegaKernel:
                   flush=True)
 
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
+        from blockrt.ops.registry import _get_capture_context
+
         self._last_forward_batch_info = forward_batch_info
+        if _get_capture_context() is not None:
+            self._record_target(
+                _get_capture_context(), forward_batch_info, input_ids,
+                positions, intermediate_tensors, inputs_embeds,
+            )
+            return self.outs
         graph_cache_key = compute_graph_cache_key(forward_batch_info, input_ids)
         key_hash = getattr(graph_cache_key, "hash", None)
         graph_output_key = (
             int(key_hash()) if callable(key_hash) else hash(graph_cache_key)
         )
-        graph = self.model_cache.get_graph(graph_cache_key)
-        if graph is None:
-            # ── MISS: full capture + compile for this batch shape ──
+        units = self.model_cache.get_graph(graph_cache_key)
+        if units is None:
             print("[forward]rebuild graph", flush = True)
-            graph, _ = self.build_graph_for(
+            units, _ = self.build_graph_for(
                 forward_batch_info, input_ids, positions,
                 intermediate_tensors, inputs_embeds,
             )
             print("[forward]cached graph", flush=True)
-            # Lazy-prewarm hook: when MK_PREWARM_BATCH_SIZES is set, use this
-            # real request as the template to batch-build the remaining
-            # shapes (one-shot; zero-cost short-circuit when unset).
             self._maybe_lazy_prewarm(forward_batch_info, input_ids)
-        else:
-            # ── HIT: replay the cached graph ──
-            # If this key is prewarm-managed, the graph is bound to the
-            # prewarmer's staging buffers (NOT the caller's tensors): verify
-            # persistent addresses (KV pools etc.) and copy this step's
-            # dynamic inputs into staging before replay. For on-demand-built
-            # graphs sync_inputs returns False immediately — the caller's
-            # tensors are already the bound ones, preserving the historical
-            # zero-copy in-place-update contract.
-            if self._prewarmer is not None:
-                self._prewarmer.sync_inputs(
-                    graph_output_key, forward_batch_info, input_ids, positions,
-                )
-            if graph_output_key not in self._hit_logged_keys:
-                self._hit_logged_keys.add(graph_output_key)
-                print("[forward]use existing graph", flush=True)
-        # dump_layer_outputs() must inspect the graph that executed for this
-        # invocation.  __capture() alone cannot maintain this invariant when
-        # ModelCache returns an older graph for a different shape/cache key.
-        self._last_graph = graph
-        outputs = self._graph_outputs.get(graph_output_key)
+        elif graph_output_key not in self._hit_logged_keys:
+            self._hit_logged_keys.add(graph_output_key)
+            print("[forward]use existing graph", flush=True)
+        unit = units[0]
+        unit.update(forward_batch_info, input_ids, positions)
+        self._last_graph = unit.runtime
+        outputs = unit.outputs
         if outputs is None:
             raise RuntimeError(
                 "MegaKernel graph cache has no matching logits/hidden outputs: "
                 f"key={graph_output_key}."
             )
         self.outs, self.last_hidden_states = outputs
-        # run内部直接获取并使用当前stream
-        graph._run_with_static_tuning()
+        unit.replay()
         return self.outs
 
     def dump_layer_outputs(self, dump_dir: str, *, dump_mode=None, layers=None, name_regex=None) -> None:
@@ -1542,10 +1514,7 @@ class Glm52MegaKernel:
 
     def clear_graph_cache(self) -> None:
         self.model_cache.clear()
-        self._graph_outputs.clear()
         self._hit_logged_keys.clear()
-        if self._prewarmer is not None:
-            self._prewarmer.clear_entries()
         self._lazy_prewarm_done = False
         self.outs = None
         self.last_hidden_states = None

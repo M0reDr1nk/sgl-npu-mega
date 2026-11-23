@@ -7,9 +7,10 @@
 
 Importing this package triggers registration for both namespaces.
 
-Triton op files live in :mod:`sgl_npu_mega.operators.triton`.
-AscendC op files (plus the C++ ``blockrt_ops.so`` loading) live in
-:mod:`sgl_npu_mega.operators.ascendc`.
+Triton kernels live in :mod:`sgl_npu_mega.operators.triton`.
+Python wrappers that load ``blockrt_ops.so`` and register
+``torch.ops.mk_ascendc.*`` live in :mod:`sgl_npu_mega.operators.python`.
+AscendC kernel sources and ``CMakeLists.txt`` live in ``operators/ascendc``.
 """
 from . import triton  #  register torch.ops.mk_triton.*
-from . import ascendc  #  register torch.ops.mk_ascendc.*
+from . import python  #  register torch.ops.mk_ascendc.*

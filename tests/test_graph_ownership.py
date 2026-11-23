@@ -20,8 +20,8 @@ class GraphOwnership(unittest.TestCase):
         ]
         cache.pin(a.hash())
         for key in (a, b, c):
-            cache.insert_graph(key, key.seq_len)
-        self.assertEqual(cache.get_graph(a), 1)
+            cache.insert_graph(key, [key.seq_len])
+        self.assertEqual(cache.get_graph(a), [1])
         self.assertIsNone(cache.get_graph(b))
         self.assertEqual(evicted, [b.hash()])
         cache.clear()
@@ -70,3 +70,21 @@ class GraphOwnership(unittest.TestCase):
         direct = _MTPGraphStaging(*args, 1, [], bind_direct=True)
         with self.assertRaises(_StagingAddressChanged):
             direct.sync_inputs(info, x.clone(), x, x, x, [])
+
+    def test_prewarm_update_copies_inputs_and_rejects_pool_move(self):
+        from sgl_npu_mega.models.glm52.prewarm import _make_prewarm_update
+
+        bound_ids = torch.zeros(1, dtype=torch.int32)
+        bound_positions = torch.zeros(1, dtype=torch.int64)
+        pool = torch.zeros(2)
+        update = _make_prewarm_update(
+            {"input_ids": bound_ids, "positions": bound_positions},
+            {"k_cache": pool.data_ptr()},
+            [pool],
+        )
+        info = NS(k_cache=pool)
+        update(info, torch.tensor([9], dtype=torch.int32), bound_positions)
+        self.assertEqual(bound_ids.item(), 9)
+        info.k_cache = torch.zeros(2)
+        with self.assertRaises(RuntimeError):
+            update(info, bound_ids, bound_positions)

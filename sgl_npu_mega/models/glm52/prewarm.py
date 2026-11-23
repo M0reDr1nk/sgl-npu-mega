@@ -27,7 +27,7 @@ in the ``data_ptr()`` of every External tensor at capture time, and a hit
 replays against those addresses while ignoring the caller's fresh tensors.
 A prewarmed graph was captured against synthesized tensors, so the
 prewarmer owns them ("staging buffers") and copies the caller's per-step
-inputs into them on every hit (``sync_inputs``; skipped when data_ptr
+inputs into them on every hit (``GraphUnit.update``; skipped when data_ptr
 already matches). Persistent tensors (KV pools, rope tables, indexer
 buffers) are never copied — they are referenced from the template and their
 addresses are verified on every hit; a swapped pool raises instead of
@@ -303,6 +303,36 @@ class PrewarmReport:
 # Prewarmer
 # ──────────────────────────────────────────────────────────────────────────
 
+def _make_prewarm_update(staging, persistent_addrs, persistent_refs):
+    """Bind this step's inputs into the buffers the graph was captured on."""
+
+    def update(forward_batch_info, input_ids, positions):
+        for name, expected in persistent_addrs.items():
+            actual = _ptr_snapshot(getattr(forward_batch_info, name, None))
+            if actual != expected:
+                raise RuntimeError(
+                    f"[prewarm] persistent tensor '{name}' address changed "
+                    f"(bound={expected}, current={actual}). The cached graph "
+                    f"is hard-bound to the addresses captured at prewarm time; "
+                    f"call clear_graph_cache() and re-prewarm with the new "
+                    f"pools."
+                )
+        _copy_into(staging["input_ids"], input_ids, "input_ids")
+        _copy_into(staging["positions"], positions, "positions")
+        for name, dst in staging.items():
+            if name in ("input_ids", "positions"):
+                continue
+            src = getattr(forward_batch_info, name, None)
+            if src is None:
+                continue
+            _copy_into(dst, src, name)
+        return True
+
+    update.staging = staging
+    update.persistent_refs = persistent_refs
+    return update
+
+
 class Glm52GraphPrewarmer:
     """Pre-build and manage per-shape graphs for ``Glm52MegaKernel``.
 
@@ -356,9 +386,6 @@ class Glm52GraphPrewarmer:
             1, self._template_num_tokens // self._template_bs)
         # Warn-once set for unknown-field classification.
         self._warned_fields: set = set()
-        # key_hash -> PrewarmEntry. Keyed by hash (not num_tokens) because
-        # that is all forward() has at hit time.
-        self._entries: Dict[int, PrewarmEntry] = {}
 
     @property
     def tokens_per_request(self) -> int:
@@ -562,8 +589,7 @@ class Glm52GraphPrewarmer:
             to by the staging slot_mapping (zeros => slot 0). Must stay OFF
             for serving.
         pin : bool
-            Pin prewarmed keys in the ModelCache so later unrelated shapes
-            can never FIFO-evict them.
+            Ignored. Prewarmed graphs use the same FIFO as on-demand graphs.
         min_free_mb : int
             Memory guard (0 = off): before each shape, query device free
             memory (torch.npu.mem_get_info, which includes C++ aclrtMalloc
@@ -581,7 +607,7 @@ class Glm52GraphPrewarmer:
         # Grow capacity BEFORE inserting so the prewarm loop itself never
         # triggers eviction (+4 leaves room for MTP/misc shapes).
         unique_sizes = sorted({int(b) for b in batch_sizes if int(b) > 0})
-        cache.set_capacity(max(cache.capacity, len(self._entries) + len(unique_sizes) + 4))
+        cache.set_capacity(max(cache.capacity, len(unique_sizes) + 4))
 
         mem_before = torch.npu.memory_allocated()
         built_graphs: List[Tuple[int, Any]] = []
@@ -625,32 +651,19 @@ class Glm52GraphPrewarmer:
                 # construction.
                 key = compute_graph_cache_key(fbi, input_ids)
                 if key in cache:
-                    # A graph for this shape already exists (earlier prewarm
-                    # or on-demand build). We cannot retrofit staging onto a
-                    # graph bound to unknown addresses, so leave it
-                    # unmanaged.
-                    if warm_run and key.hash() in self._entries:
-                        built_graphs.append((n, cache.get_graph(key)))
+                    cached = cache.get_graph(key)
+                    if warm_run and cached:
+                        built_graphs.append((n, cached[0].runtime))
                     report.skipped.append(n)
                     print(f"[PREWARM] bs={n} skipped (already cached, "
                           f"key hash={key.hash()})", flush=True)
                     continue
 
-                # The exact code path a real first-forward takes — this is
-                # what makes prewarmed results bit-identical to on-demand
-                # ones.
-                graph, key = self._model.build_graph_for(fbi, input_ids, positions)
+                units, key = self._model.build_graph_for(fbi, input_ids, positions)
                 key_hash = key.hash()
-
-                self._entries[key_hash] = PrewarmEntry(
-                    key=key,
-                    num_tokens=n,
-                    staging=staging,
-                    persistent_addrs=p_addrs,
-                    persistent_refs=p_refs,
-                )
-                if pin:
-                    cache.pin(key_hash)
+                unit = units[0]
+                unit.update = _make_prewarm_update(staging, p_addrs, p_refs)
+                graph = unit.runtime
 
                 elapsed = time.perf_counter() - t0
                 report.built.append(n)
@@ -683,74 +696,6 @@ class Glm52GraphPrewarmer:
         report.mem_delta_bytes = torch.npu.memory_allocated() - mem_before
         print(f"[PREWARM] {report.summary()}", flush=True)
         return report
-
-    # ── hit-path support (called from Glm52MegaKernel.forward) ─────────────
-
-    def sync_inputs(
-        self,
-        key_hash: int,
-        forward_batch_info: Any,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-    ) -> bool:
-        """Refresh a prewarmed graph's bound buffers with this step's inputs.
-
-        Returns False when ``key_hash`` is not prewarm-managed (on-demand
-        graph — the caller's tensors are already the bound ones). Raises
-        RuntimeError on persistent-address drift or request-tensor shape
-        mismatch (see :func:`_copy_into`).
-        """
-        entry = self._entries.get(key_hash)
-        if entry is None:
-            return False
-
-        # ① Verify persistent bindings FIRST: the graph hard-reads these
-        #    addresses; a swapped pool would silently produce wrong results.
-        for name, expected in entry.persistent_addrs.items():
-            actual = _ptr_snapshot(getattr(forward_batch_info, name, None))
-            if actual != expected:
-                raise RuntimeError(
-                    f"[prewarm] persistent tensor '{name}' address changed "
-                    f"(bound={expected}, current={actual}). The cached graph "
-                    f"is hard-bound to the addresses captured at prewarm time; "
-                    f"call clear_graph_cache() and re-prewarm with the new "
-                    f"pools."
-                )
-
-        # ② Copy request-level inputs into staging (skipped when the caller
-        #    already writes in place). Current-stream D2D => ordered before
-        #    graph.run() on the same stream.
-        _copy_into(entry.staging["input_ids"], input_ids, "input_ids")
-        _copy_into(entry.staging["positions"], positions, "positions")
-        for name, dst in entry.staging.items():
-            if name in ("input_ids", "positions"):
-                continue
-            src = getattr(forward_batch_info, name, None)
-            if src is None:
-                # Optional field the caller left unset: staging keeps the
-                # previous step's content (matches the capture-time state
-                # where the field was present-but-dummy).
-                continue
-            _copy_into(dst, src, name)
-        return True
-
-    # ── lifecycle ──────────────────────────────────────────────────────────
-
-    def discard_entry(self, key_hash: int) -> None:
-        """Drop one entry (invoked by the ModelCache eviction callback)."""
-        entry = self._entries.pop(key_hash, None)
-        if entry is not None:
-            self._model.model_cache.unpin(key_hash)
-
-    def clear_entries(self) -> None:
-        """Drop all entries and unpin their keys (staging buffers freed)."""
-        for key_hash in list(self._entries):
-            self.discard_entry(key_hash)
-
-    @property
-    def entries(self) -> Dict[int, PrewarmEntry]:
-        return self._entries
-
 
 def _dist_barrier() -> None:
     """Best-effort torch.distributed barrier (no-op when uninitialized)."""

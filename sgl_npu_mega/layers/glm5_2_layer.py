@@ -20,7 +20,7 @@ from sgl_npu_mega.models.glm52.parallel import ExpertPartition
 from sgl_npu_mega.layers.glm5_2_attention import Glm52Attention
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.layers.linear import Linear, GateLinear
-from sgl_npu_mega.operators.ascendc.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
+from sgl_npu_mega.operators.python.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
 from sgl_npu_mega.layers.quant_linear import W4A8Linear, W4A8GroupedLinear, MXFP8Linear
 from sgl_npu_mega.layers.moe import *
 from sgl_npu_mega.layers.communicator import AllReduce
