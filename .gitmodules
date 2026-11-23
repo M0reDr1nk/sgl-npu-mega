@@ -8,4 +8,4 @@
 [submodule "3rdparty/megakernel"]
 	path = 3rdparty/megakernel
 	url = https://gitcode.com/xupengpeng1/megakernel.git
-	branch = for-sgl-npu-mega
+	branch = codex/npu-graph-runtime
