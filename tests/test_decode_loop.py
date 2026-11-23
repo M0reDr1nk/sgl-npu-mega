@@ -43,7 +43,7 @@ class TestDecode(unittest.TestCase):
             topk_index=torch.tensor([[17]]),
             hidden_states=torch.ones(1, 1, dtype=torch.bfloat16),
         )
-        request = SimpleNamespace()
+        request = SimpleNamespace(retraction_count=0)
         batch = SimpleNamespace(
             reqs=[request],
             sampling_info=SimpleNamespace(is_all_greedy=True),
@@ -132,9 +132,12 @@ class TestDecode(unittest.TestCase):
             binding.pd_decode = True
             self.assertIsNone(runtime.propose_chain(batch, forward))
             self.assertEqual(entries, [6])
-            request.npu_draft_kv_ready = True
+            request.npu_draft_kv_generation = request.retraction_count
             remote_seed = runtime.propose_chain(batch, forward)
             self.assertEqual(remote_seed.tolist(), [list(range(17, 24))])
+            request.retraction_count += 1
+            self.assertIsNone(runtime.propose_chain(batch, forward))
+            request.npu_draft_kv_generation = request.retraction_count
             batch.sampling_info.is_all_greedy = False
             self.assertIsNone(runtime.propose_chain(batch, forward))
             self.assertEqual(entries, [6, 6])

@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.kernel_plugins.npu.admission import all_admit, candidate_present
@@ -21,6 +22,9 @@ def vote(rank, path):
             with unittest.TestCase().assertRaises(RuntimeError):
                 all_admit(True, outstanding_chain=(rank == 0))
             assert candidate_present(True)
+            with torch.device("meta"):
+                assert candidate_present(True)
+                assert all_admit(True)
             with unittest.TestCase().assertRaises(RuntimeError):
                 candidate_present(rank == 0)
     finally:
