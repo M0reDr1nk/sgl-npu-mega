@@ -22,24 +22,46 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         super().__init__(runner)
         self.binding = binding
         self.units = {}
+        self._sessions = {}
 
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
     ):
-        # Parent warmup and its NPU-graph recording must not build a Session.
-        # The MK session, if this shape is covered, is captured once afterwards.
+        batch = capture_inputs
+        # The NPU graph stays for this shape_key. Replay of the same key can
+        # fail the session check (greedy, embeds, proxy, scheduler batch) even
+        # when capture passed it. One forward still runs only one of the two.
+        if not self._admits_session(batch):
+            super().capture_one(
+                shape_key, forward_fn, capture_inputs, post_warmup_hook
+            )
+            return
         super().capture_one(
             shape_key,
             self._execute_without_session(forward_fn),
             capture_inputs,
             post_warmup_hook,
         )
-        batch = capture_inputs
-        if not self._mk_capture_batch(batch):
-            return
+        self._capture_session(shape_key, batch, forward_fn)
+
+    def _admits_session(self, batch, *, record=False, proxy=None):
+        if batch is None:
+            return False
+        if self.binding.role == "target":
+            return bool(
+                self.binding.target_supported(
+                    batch,
+                    getattr(batch, "input_embeds", None),
+                    proxy,
+                    record=record,
+                )
+            )
+        from sgl_npu_mega.integration.draft import forward_ready
+
+        return forward_ready(batch)
+
+    def _capture_session(self, shape_key, batch, forward_fn):
         role = self._capture_role(batch)
-        if role in self.units:
-            return
         batch = copy(batch)
         batch.req_pool_indices = torch.zeros_like(batch.req_pool_indices)
         batch.positions = torch.arange(
@@ -53,13 +75,22 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 if verify
                 else self.binding.bridge.build
             )
-            info, ids, positions = build(
-                batch, torch.zeros_like(batch.input_ids), batch.positions
-            )
-            info.block_tables.zero_()
-            (unit,) = self.binding.runtime.capture_target_graph(
-                info, ids, positions, None
-            )
+            def build_target():
+                saved = getattr(self.binding.runtime, "_capture_inputs", None)
+                if saved is None:
+                    info, ids, positions = build(
+                        batch, torch.zeros_like(batch.input_ids), batch.positions
+                    )
+                    info.block_tables.zero_()
+                else:
+                    info, ids, positions = saved
+                return self.binding.runtime.capture_target_graph(
+                    info, ids, positions, None
+                )[0]
+
+            unit = self._capture_target_session(forward_fn, build_target)
+            if unit is None:
+                return
         else:
             seed = batch.spec_info
             steps = self.binding.steps - 1
@@ -77,14 +108,50 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 inputs = self._draft_inputs(io)
             for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
                 info.block_tables.zero_()
-            unit = self.binding.runtime.capture_suffix_graph(
-                num_spec_steps=steps, **inputs
-            )
+            def build_draft():
+                runner = self.binding.runtime
+                pending = getattr(
+                    getattr(runner, "_mtp_graph_runner", None),
+                    "_pending_draft",
+                    None,
+                )
+                if pending is not None and hasattr(runner, "build_open_draft_capture"):
+                    return runner.build_open_draft_capture()
+                return runner.capture_suffix_graph(num_spec_steps=steps, **inputs)
+
+            unit = self._capture_draft_session(forward_fn, build_draft)
+            if unit is None:
+                return
         self._device_module.synchronize()
         self.units[role] = unit
-        self._graphs[shape_key] = unit
-        self._outputs[shape_key] = unit.outputs
+        self._sessions[shape_key] = unit
         self.binding.hit("capture_" + role)
+
+    def _capture_draft_session(self, forward_fn, build_draft):
+        """Walk the draft run_once, then build that capture."""
+        try:
+            from blockrt.runtime.registry import MegaCapture
+            from megakernel.ops.tensor_copy import LowerCopies
+        except ImportError:
+            return build_draft()
+        with MegaCapture("DAGGraph") as capture, LowerCopies():
+            forward_fn()
+            if capture.rejected or len(capture.segments()) > 1:
+                return None
+            return build_draft()
+
+    def _capture_target_session(self, forward_fn, build_target):
+        """Walk run_once, then build that capture. A split walk keeps no Session."""
+        try:
+            from blockrt.runtime.registry import MegaCapture
+            from megakernel.ops.tensor_copy import LowerCopies
+        except ImportError:
+            return build_target()
+        with MegaCapture("DAGGraph") as capture, LowerCopies():
+            forward_fn()
+            if capture.rejected or len(capture.segments()) > 1:
+                return None
+            return build_target()
 
     def _capture_role(self, batch):
         if self.binding.role == "target":
@@ -92,24 +159,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 return "target_verify"
             return "target_decode"
         return "draft_decode"
-
-    def _mk_capture_batch(self, batch):
-        if batch is None or batch.batch_size != 1:
-            return False
-        if self.binding.role == "target":
-            verify = batch.forward_mode.is_target_verify()
-            if not (verify or batch.forward_mode.is_decode()):
-                return False
-            width = self.binding.steps + 1 if verify else 1
-            return batch.positions.numel() == width
-        if batch.positions.numel() != 1:
-            return False
-        seed = getattr(batch, "spec_info", None)
-        return (
-            seed is not None
-            and seed.hidden_states is not None
-            and seed.hidden_states.shape[0] == 1
-        )
 
     def _execute_without_session(self, forward_fn):
         from sgl_npu_mega.models.glm52.execute_only import execute_only
@@ -121,29 +170,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return run
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
-        unit = self._graphs.get(shape_key)
-        if unit is None or unit is self.units.get("draft_decode") or not hasattr(
-            unit, "update"
-        ):
-            return super().replay(shape_key, static_forward_batch, **kwargs)
-        if "target_decode" not in self.units and "target_verify" not in self.units:
-            return super().replay(shape_key, static_forward_batch, **kwargs)
-        if unit not in self.units.values():
-            return super().replay(shape_key, static_forward_batch, **kwargs)
-        return self._replay_target(static_forward_batch, unit)
-
-    def try_target_graph(self, batch, proxy):
-        if not (
-            batch.forward_mode.is_target_verify() or batch.forward_mode.is_decode()
-        ):
-            return None
-        verify = batch.forward_mode.is_target_verify()
-        role = "target_verify" if verify else "target_decode"
-        if not self.binding.target_supported(
-            batch, batch.input_embeds, proxy, covered=role in self.units
-        ):
-            return None
-        return self._replay_target(batch, self.units[role])
+        # Draft sessions are selected in execute_draft_graph. replay is the
+        # per-step NPU graph, or the target Session for this shape_key.
+        if self.binding.role == "target":
+            unit = self._sessions.get(shape_key)
+            if unit is not None and self._admits_session(
+                static_forward_batch,
+                record=True,
+                proxy=kwargs.get("pp_proxy_tensors"),
+            ):
+                return self._replay_target(static_forward_batch, unit)
+        return super().replay(shape_key, static_forward_batch, **kwargs)
 
     def _replay_target(self, batch, unit):
         verify = batch.forward_mode.is_target_verify()
@@ -184,16 +221,24 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def has_draft_graph(self):
         return "draft_decode" in self.units
 
-    def execute_draft_graph(self, io):
+    def execute_draft_graph(self, io, shape_key=None):
+        unit = None if shape_key is None else self._sessions.get(shape_key)
+        if unit is None:
+            return None
         inputs = self._draft_inputs(io)
-        unit = self.units["draft_decode"]
         unit.update(**inputs)
         unit.replay()
         self.binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
 
     def cleanup(self):
-        if self.units:
+        for unit in self._sessions.values():
+            runtime = getattr(unit, "runtime", None)
+            close = getattr(runtime, "close", None)
+            if close is not None:
+                close()
+        if self.units or self._sessions:
             self._device_module.synchronize()
             self.units.clear()
+            self._sessions.clear()
         super().cleanup()

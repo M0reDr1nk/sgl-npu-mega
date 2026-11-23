@@ -21,6 +21,9 @@ class NextN(Glm52MTPMegaKernel):
     def capture_suffix_graph(self, **inputs):
         return self._mtp_graph_runner.forward(capture_only=True, warm_run=False, **inputs)
 
+    def build_open_draft_capture(self):
+        return self._mtp_graph_runner.build_open_draft_capture()
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         mtp = self.model.mtp_model

@@ -505,6 +505,7 @@ class Glm52MegaKernel:
 
     def _record_target(self, cap, forward_batch_info, input_ids, positions,
                        intermediate_tensors, inputs_embeds):
+        self._capture_inputs = (forward_batch_info, input_ids, positions)
         hidden_states = self.model.model(
             forward_batch_info,
             input_ids,
@@ -530,6 +531,9 @@ class Glm52MegaKernel:
         self._prepare_runtime_weights()
 
         def record(cap):
+            # The run_once walk may already have filled this capture.
+            if cap._nodes or getattr(cap, "_segments", None):
+                return
             self._record_target(
                 cap, forward_batch_info, input_ids, positions,
                 intermediate_tensors, inputs_embeds,

@@ -95,7 +95,7 @@ class TestDecode(unittest.TestCase):
         graph_output = torch.empty((7, 1), dtype=torch.int32)
         entries = []
 
-        def execute(io):
+        def execute(io, shape_key=None):
             kw = vars(io) | {"num_forward_steps": len(io.per_step_out_cache_loc)}
             entries.append(kw["num_forward_steps"])
             self.assertEqual(

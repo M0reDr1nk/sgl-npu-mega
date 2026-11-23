@@ -30,6 +30,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
         backend.units = {}
+        backend._sessions = {}
         backend._graphs = {}
         backend._outputs = {}
         backend._tp_group = Mock()
@@ -49,15 +50,18 @@ class CaptureBackendTests(unittest.TestCase):
             return (None, infos[0], ids, positions, hidden), tuple(infos[1:])
 
         binding.bridge.suffix.side_effect = suffix
-        unit = Mock(outputs=NS(token_ids=torch.arange(7).reshape(1, 7)))
-        binding.runtime.capture_suffix_graph.return_value = unit
+        first_key, second_key = object(), object()
+        first = Mock(outputs=NS(token_ids=torch.tensor([[1]])))
+        second = Mock(outputs=NS(token_ids=torch.arange(7).reshape(1, 7)))
+        binding.runtime.capture_suffix_graph.side_effect = [first, second]
         with (
-            patch.object(graph.NPUCudaGraphBackend, "capture_one"),
+            patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
             patch.object(graph, "forward_context", return_value=nullcontext()),
         ):
-            backend.capture_one(object(), Mock(), batch)
-            backend.capture_one(object(), Mock(), batch)
-        unit.replay.assert_not_called()
+            backend.capture_one(first_key, Mock(), batch)
+            backend.capture_one(second_key, Mock(), batch)
+        self.assertEqual(native.call_count, 2)
+        second.replay.assert_not_called()
         self.assertTrue(backend.has_draft_graph())
         io = graph.DraftLoopIO(
             batch,
@@ -66,10 +70,18 @@ class CaptureBackendTests(unittest.TestCase):
             seed.hidden_states,
             batch.out_cache_loc[:6, None],
         )
-        self.assertIs(backend.execute_draft_graph(io), unit.outputs.token_ids)
-        binding.runtime.capture_suffix_graph.assert_called_once()
-        self.assertEqual(unit.update.call_args.kwargs["input_ids"].item(), 19)
-        unit.replay.assert_called_once()
+        self.assertIsNone(backend.execute_draft_graph(io))
+        self.assertIs(
+            backend.execute_draft_graph(io, first_key), first.outputs.token_ids
+        )
+        self.assertIs(
+            backend.execute_draft_graph(io, second_key), second.outputs.token_ids
+        )
+        binding.runtime.capture_suffix_graph.assert_called()
+        self.assertEqual(binding.runtime.capture_suffix_graph.call_count, 2)
+        self.assertEqual(second.update.call_args.kwargs["input_ids"].item(), 19)
+        first.replay.assert_called_once()
+        second.replay.assert_called_once()
         with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True):
             backend.cleanup()
         self.assertFalse(backend.has_draft_graph())
@@ -117,6 +129,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._device_module = Mock()
         backend._tp_group = Mock()
         backend.units = {}
+        backend._sessions = {}
         backend._graphs = {}
         backend._outputs = {}
         binding = backend.binding = Mock(role="target", steps=7)
@@ -139,28 +152,38 @@ class CaptureBackendTests(unittest.TestCase):
         unit = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
         binding.runtime.capture_target_graph.return_value = [unit]
         forward = Mock()
+        shape_key = object()
+
+        def keep_npu_graph(key, *args, **kwargs):
+            backend._graphs[key] = Mock(name="npu")
+
         with (
-            patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
+            patch.object(
+                graph.NPUCudaGraphBackend, "capture_one", side_effect=keep_npu_graph
+            ) as native,
             patch.object(graph, "get_forward_context"),
             patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch.object(graph.NPUCudaGraphBackend, "replay", return_value="npu") as npu,
         ):
-            backend.capture_one(object(), forward, batch)
+            backend.capture_one(shape_key, forward, batch)
             native.assert_called_once()
+            self.assertIn(shape_key, backend._graphs)
             unit.replay.assert_not_called()
             binding.target_supported.return_value = False
-            self.assertIsNone(backend.try_target_graph(batch, None))
+            self.assertEqual(backend.replay(shape_key, batch), "npu")
             unit.replay.assert_not_called()
             binding.target_supported.return_value = True
-            first = backend.try_target_graph(batch, None)
-            second = backend.try_target_graph(batch, None)
+            first = backend.replay(shape_key, batch)
+            second = backend.replay(shape_key, batch)
             unit.outputs[0].zero_()
             self.assertEqual(first.next_token_logits.sum().item(), 16)
             self.assertNotEqual(
                 first.hidden_states.data_ptr(), second.hidden_states.data_ptr()
             )
+            self.assertEqual(npu.call_count, 1)
             unit.replay.side_effect = RuntimeError("replay failed")
             with self.assertRaisesRegex(RuntimeError, "replay failed"):
-                backend.try_target_graph(batch, None)
+                backend.replay(shape_key, batch)
             binding.runtime.capture_target_graph.assert_called_once()
 
 

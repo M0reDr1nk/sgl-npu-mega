@@ -593,44 +593,7 @@ class Glm52MTPGraphRunner(nn.Module):
         # only fires for that path (the single-step phase path keeps its old
         # no-prewarm behaviour).
         self._in_sequence_call = False
-    def _capture(
-        self,
-        first_batch_info: ForwardBatchInfo,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        target_hidden_states: torch.Tensor,
-        token_indices_to_sample: torch.Tensor,
-        num_spec_steps: int,
-        next_batch_infos: Sequence[ForwardBatchInfo] | None,
-        draft_token_ids_tensor: torch.Tensor,
-        later_sample_indices: torch.Tensor | None,
-        return_step_logits: bool,
-    ) -> tuple[Any, Glm52MTPDraftOutput]:
-        position_zero = torch.tensor(0,dtype=positions.dtype,device=positions.device)
-        with DAGCapture() as capture:
-            output = self.proposer(
-                first_batch_info=first_batch_info,
-                input_ids=input_ids,
-                positions=positions,
-                target_hidden_states=target_hidden_states,
-                token_indices_to_sample=token_indices_to_sample,
-                num_spec_steps=num_spec_steps,
-                next_batch_infos=next_batch_infos,
-                draft_token_ids_tensor = draft_token_ids_tensor,
-                later_sample_indices = later_sample_indices,
-                position_zero = position_zero,
-                return_step_logits=return_step_logits,
-                )
-            # These tensors cross the MegaKernel/SGLang ABI.  They are graph
-            # outputs even when no later captured op consumes them, and their
-            # eager storage must stay alive for SGLang's tree construction.
-            capture.retain_output(output.token_ids)
-            capture.retain_output(output.final_hidden_states)
-            if not getattr(self.proposer, "positions_are_metadata", False):
-                capture.retain_output(output.final_positions)
-            # Fused extend keeps metadata alive through the cached output;
-            # graph-external raw positions must NOT enter retainedOutputIndices.
-
+    def _build_recorded(self, capture):
         graph = capture.build(
             device_id=self.device_id,
             **moe_callback_options(self.num_experts, self.skip_steps),
@@ -650,7 +613,88 @@ class Glm52MTPGraphRunner(nn.Module):
                 tp_rank=self.proposer.mtp_model.tp_rank,
                 graph_id=graph.graph_id,
             )
-        return graph, output
+        return graph
+
+    def build_open_draft_capture(self):
+        """Build the Session recorded by the surrounding run_once walk."""
+        from blockrt.runtime.registry import _get_capture_context
+
+        pending = getattr(self, "_pending_draft", None)
+        capture = _get_capture_context()
+        if pending is None or capture is None:
+            raise RuntimeError("Draft run_once did not record an open capture")
+        staging, output, draft_token_ids_tensor, later_sample_indices = pending
+        graph = self._build_recorded(capture)
+
+        def _update(**kwargs):
+            return staging.sync_inputs(**kwargs)
+
+        unit = GraphUnit(
+            replay=graph.run,
+            outputs=output,
+            update=_update,
+            runtime=graph,
+        )
+        unit.staging = staging
+        unit.bound_inputs = (draft_token_ids_tensor, later_sample_indices)
+        self._pending_draft = None
+        return unit
+
+    def _capture(
+        self,
+        first_batch_info: ForwardBatchInfo,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        target_hidden_states: torch.Tensor,
+        token_indices_to_sample: torch.Tensor,
+        num_spec_steps: int,
+        next_batch_infos: Sequence[ForwardBatchInfo] | None,
+        draft_token_ids_tensor: torch.Tensor,
+        later_sample_indices: torch.Tensor | None,
+        return_step_logits: bool,
+        build: bool = True,
+    ) -> tuple[Any, Glm52MTPDraftOutput]:
+        from blockrt.runtime.registry import _get_capture_context
+
+        position_zero = torch.tensor(0, dtype=positions.dtype, device=positions.device)
+        active = _get_capture_context()
+
+        def fill(capture):
+            output = self.proposer(
+                first_batch_info=first_batch_info,
+                input_ids=input_ids,
+                positions=positions,
+                target_hidden_states=target_hidden_states,
+                token_indices_to_sample=token_indices_to_sample,
+                num_spec_steps=num_spec_steps,
+                next_batch_infos=next_batch_infos,
+                draft_token_ids_tensor=draft_token_ids_tensor,
+                later_sample_indices=later_sample_indices,
+                position_zero=position_zero,
+                return_step_logits=return_step_logits,
+            )
+            # These tensors cross the MegaKernel/SGLang ABI.  They are graph
+            # outputs even when no later captured op consumes them, and their
+            # eager storage must stay alive for SGLang's tree construction.
+            capture.retain_output(output.token_ids)
+            capture.retain_output(output.final_hidden_states)
+            if not getattr(self.proposer, "positions_are_metadata", False):
+                capture.retain_output(output.final_positions)
+            # Fused extend keeps metadata alive through the cached output;
+            # graph-external raw positions must NOT enter retainedOutputIndices.
+            return output
+
+        # An outer MegaCapture is the draft run_once walk. Record into it and
+        # let that walk build one Session after the rest of the forward.
+        if active is not None and not build:
+            return None, fill(active)
+        if active is None:
+            with DAGCapture() as capture:
+                output = fill(capture)
+        else:
+            output = fill(active)
+            capture = active
+        return self._build_recorded(capture), output
 
     def forward(
         self,
@@ -807,6 +851,11 @@ class Glm52MTPGraphRunner(nn.Module):
                         f"MTP capture: kv_seq_len {_kv} exceeds capacity "
                         f"{int(_cap_fbi.num_blocks) * 128}"
                     )
+            from blockrt.runtime.registry import _get_capture_context
+
+            defer_build = (
+                not capture_only and _get_capture_context() is not None
+            )
             graph, output = self._capture(
                 staging.first_info(),
                 staging.input_ids,
@@ -818,7 +867,16 @@ class Glm52MTPGraphRunner(nn.Module):
                 draft_token_ids_tensor,
                 later_sample_indices,
                 return_step_logits,
+                build=not defer_build,
             )
+            if graph is None:
+                self._pending_draft = (
+                    staging,
+                    output,
+                    draft_token_ids_tensor,
+                    later_sample_indices,
+                )
+                return output
             def _update(**kwargs):
                 return staging.sync_inputs(**kwargs)
 
