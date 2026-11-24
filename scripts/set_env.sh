@@ -2,7 +2,7 @@
 # Plugin environment for the current shell.
 # Usage: source scripts/set_env.sh
 #
-# Exports CANN, SHMEM, MEGA_KERNEL_HOME, and the SGLang checkout on PYTHONPATH.
+# Exports CANN, SHMEM, MEGA_KERNEL_HOME, and the source trees on PYTHONPATH.
 # Running this file does not leave those variables in the caller.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
@@ -45,17 +45,28 @@ case ":${LD_LIBRARY_PATH:-}:" in
     *) export LD_LIBRARY_PATH="${MEGA_KERNEL_HOME}/lib:${MEGA_KERNEL_HOME}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
 esac
 
+# Source checkout first. The installed wheel is optional; launch imports blockrt
+# from the megakernel submodule and sgl_npu_mega from this tree.
+_prepend_pythonpath() {
+    local dir="$1"
+    [[ -d "$dir" ]] || return 0
+    case ":${PYTHONPATH:-}:" in
+        *":${dir}:"*) ;;
+        *) export PYTHONPATH="${dir}${PYTHONPATH:+:${PYTHONPATH}}" ;;
+    esac
+}
+_prepend_pythonpath "${_plugin_root}/3rdparty/megakernel/python"
+_prepend_pythonpath "${_plugin_root}"
+
 if [[ -z "${SG:-}" && -d "${_plugin_root}/../sglang/python" ]]; then
     SG=$(cd "${_plugin_root}/../sglang" && pwd)
     export SG
 fi
 if [[ -n "${SG:-}" && -d "${SG}/python" ]]; then
-    case ":${PYTHONPATH:-}:" in
-        *":${SG}/python:"*) ;;
-        *) export PYTHONPATH="${SG}/python${PYTHONPATH:+:${PYTHONPATH}}" ;;
-    esac
+    _prepend_pythonpath "${SG}/python"
 else
     echo "SG is unset and ../sglang/python was not found; PYTHONPATH unchanged" >&2
 fi
+unset -f _prepend_pythonpath
 
 unset _plugin_root
