@@ -70,11 +70,12 @@ class Binding:
 
         return MegaGraphBackend(runner, self)
 
-    def target_supported(self, batch, embeds, proxy, *, record=True):
+    def target_supported(self, batch, embeds, proxy, *, record=True, capture=False):
         """Batch predicate shared by capture and replay.
 
         ``record`` only controls the hit counter. Capture passes False so a
-        capture-time check is not counted as a replay.
+        capture-time check is not counted as a replay. The capture batch has
+        no ``sampling_info``, so greedy is checked only at replay.
         """
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
@@ -82,7 +83,7 @@ class Binding:
         supported = all_admit(
             embeds is None
             and proxy is None
-            and greedy(batch)
+            and (True if capture else greedy(batch))
             and batch.batch_size == 1
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == batch.input_ids.numel()

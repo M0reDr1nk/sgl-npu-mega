@@ -34,7 +34,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # The NPU graph stays for this shape_key. Replay of the same key can
         # fail the session check (greedy, embeds, proxy, scheduler batch) even
         # when capture passed it. One forward still runs only one of the two.
-        if not self._admits_session(batch):
+        if not self._admits_session(batch, capture=True):
             super().capture_one(
                 shape_key, forward_fn, capture_inputs, post_warmup_hook
             )
@@ -47,7 +47,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         )
         self._capture_session(shape_key, batch, forward_fn)
 
-    def _admits_session(self, batch, *, record=False, proxy=None):
+    def _admits_session(self, batch, *, record=False, proxy=None, capture=False):
         if batch is None:
             return False
         if self.binding.role == "target":
@@ -57,6 +57,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     getattr(batch, "input_embeds", None),
                     proxy,
                     record=record,
+                    capture=capture,
                 )
             )
         from sgl_npu_mega.integration.draft import forward_ready
@@ -224,7 +225,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             io.previous_hidden_states,
             io.per_step_out_cache_loc,
         )
-        _, info, ids, positions, hidden = first
+        _, info, ids, positions, hidden, *_rest = first
         if not hasattr(self, "_selected_row"):
             self._selected_row = torch.zeros(1, dtype=torch.int64, device=ids.device)
         return dict(

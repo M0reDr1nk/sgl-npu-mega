@@ -47,7 +47,15 @@ class CaptureBackendTests(unittest.TestCase):
         infos = [NS(block_tables=torch.zeros(1, 128)) for _ in range(6)]
 
         def suffix(batch, ids, positions, hidden, slots):
-            return (None, infos[0], ids, positions, hidden), tuple(infos[1:])
+            return (
+                None,
+                infos[0],
+                ids,
+                positions,
+                hidden,
+                None,
+                ids.numel(),
+            ), tuple(infos[1:])
 
         binding.bridge.suffix.side_effect = suffix
         first_key, second_key = object(), object()
