@@ -150,7 +150,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if unit is None:
             return
         runtimes = getattr(unit, "segment_runtimes", None)
-        if not runtimes:
+        if not isinstance(runtimes, (list, tuple)):
             runtimes = [getattr(unit, "runtime", None)]
         seen = set()
         for runtime in runtimes:
