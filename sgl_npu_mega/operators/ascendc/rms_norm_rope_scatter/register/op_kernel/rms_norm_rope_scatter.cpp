@@ -1,13 +1,13 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "rms_norm_rope_scatter.h"
 #include "../op_host/rms_norm_rope_scatter_tiling.h"
 
 using namespace rmsNormRope;
 
 extern "C" __attribute__((noinline)) __aicore__ void rms_norm_rope_scatter_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -60,7 +60,7 @@ extern "C" __attribute__((noinline)) __aicore__ void rms_norm_rope_scatter_impl_
         TPipe pipe;
         RmsNormPerTileQuantScatter rmsNormPerTileQuantScatter(&pipe);
         rmsNormPerTileQuantScatter.Init(tilePtrOutKvCache, tilePtrX, Gamma, tilePtrOutKvCache, tilePtrCacheIndex, rmsNormHeadSize);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         rmsNormPerTileQuantScatter.Process(rmsNormScatterParam, perTileQuantParam);
     } else {
         // rope_scatter
@@ -78,12 +78,12 @@ extern "C" __attribute__((noinline)) __aicore__ void rms_norm_rope_scatter_impl_
         TPipe pipe;
         RopeScatter ropeScatter(&pipe);
         ropeScatter.Init(tilePtrOutKrCache, tilePtrX, tilePtrSin, tilePtrCos, tilePtrOutKrCache, tilePtrCacheIndex, numRows, ropeHeadSize);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         ropeScatter.Process(ropeScatterParam);
     }
 }
 
 extern "C" __global__ __aicore__ void rms_norm_rope_scatter() {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     rms_norm_rope_scatter_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

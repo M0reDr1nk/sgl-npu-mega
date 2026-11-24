@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -31,9 +31,9 @@ using BlockScheduler = typename Gemm::Block::GemmIdentityBlockSwizzle<3, 1>;
     UNIT_FLAG) \
 extern "C" __attribute__((noinline)) __aicore__ \
 void tiled_grouped_matmul_##NAME##_impl_v2(__gm__ const uint64_t *packedArgs, \
-    const mk::NativeSystemArgs *sysArgs) { \
+    const pk_runtime::NativeSystemArgs *sysArgs) { \
     auto *ios = (__gm__ uint8_t *)packedArgs; \
-    auto *args = mk::OperatorTiling(sysArgs); \
+    auto *args = pk_runtime::OperatorTiling(sysArgs); \
     const uint16_t tId = sysArgs->blockIdx; \
     const uint16_t tCnt = sysArgs->blockDim; \
  \
@@ -65,7 +65,7 @@ void tiled_grouped_matmul_##NAME##_impl_v2(__gm__ const uint64_t *packedArgs, \
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME() { \
     { \
-        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0); \
         tiled_grouped_matmul_##NAME##_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
     } \
 }
@@ -91,9 +91,9 @@ DEFINE_TILED_GROUPEDMATMUL(down, 64, 256, 256, 32, false)
 #define DEFINE_TILED_GROUPEDMATMUL_MK(NAME) \
 extern "C" __attribute__((noinline)) __aicore__ \
 void tiled_grouped_matmul_##NAME##_mk_impl_v2(__gm__ const uint64_t *packedArgs, \
-    const mk::NativeSystemArgs *sysArgs) { \
+    const pk_runtime::NativeSystemArgs *sysArgs) { \
     auto *ios = (__gm__ uint8_t *)packedArgs; \
-    auto *args = mk::OperatorTiling(sysArgs); \
+    auto *args = pk_runtime::OperatorTiling(sysArgs); \
     const uint16_t tId = sysArgs->blockIdx; \
     const uint16_t tCnt = sysArgs->blockDim; \
  \
@@ -110,7 +110,7 @@ void tiled_grouped_matmul_##NAME##_mk_impl_v2(__gm__ const uint64_t *packedArgs,
     if (end > totalTiles) end = totalTiles; \
     for (unsigned int tid = start; tid < end; tid++) { \
         { \
-            const mk::OperatorCall invocation(args, (uint16_t)tid, (uint16_t)totalTiles); \
+            const pk_runtime::OperatorCall invocation(args, (uint16_t)tid, (uint16_t)totalTiles); \
             tiled_grouped_matmul_##NAME##_impl_v2((__gm__ const uint64_t *)ios, &invocation.system); \
         } \
     } \
@@ -118,7 +118,7 @@ void tiled_grouped_matmul_##NAME##_mk_impl_v2(__gm__ const uint64_t *packedArgs,
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME##_mk() { \
     { \
-        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0); \
         tiled_grouped_matmul_##NAME##_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
     } \
 }
@@ -138,9 +138,9 @@ DEFINE_TILED_GROUPEDMATMUL_MK(down)
     UNIT_FLAG) \
 extern "C" __attribute__((noinline)) __aicore__ \
 void tiled_grouped_matmul_##NAME##_nsplit_impl_v2(__gm__ const uint64_t *packedArgs, \
-    const mk::NativeSystemArgs *sysArgs) { \
+    const pk_runtime::NativeSystemArgs *sysArgs) { \
     auto *ios = (__gm__ uint8_t *)packedArgs; \
-    auto *args = mk::OperatorTiling(sysArgs); \
+    auto *args = pk_runtime::OperatorTiling(sysArgs); \
     const uint16_t tId = sysArgs->blockIdx; \
     const uint16_t tCnt = sysArgs->blockDim; \
  \
@@ -175,7 +175,7 @@ void tiled_grouped_matmul_##NAME##_nsplit_impl_v2(__gm__ const uint64_t *packedA
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME##_nsplit() { \
     { \
-        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0); \
         tiled_grouped_matmul_##NAME##_nsplit_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
     } \
 }
@@ -183,9 +183,9 @@ void tiled_grouped_matmul_##NAME##_nsplit() { \
 #define DEFINE_TILED_GROUPEDMATMUL_N_SPLIT_MK(NAME) \
 extern "C" __attribute__((noinline)) __aicore__ \
 void tiled_grouped_matmul_##NAME##_nsplit_mk_impl_v2(__gm__ const uint64_t *packedArgs, \
-    const mk::NativeSystemArgs *sysArgs) { \
+    const pk_runtime::NativeSystemArgs *sysArgs) { \
     auto *ios = (__gm__ uint8_t *)packedArgs; \
-    auto *args = mk::OperatorTiling(sysArgs); \
+    auto *args = pk_runtime::OperatorTiling(sysArgs); \
     const uint16_t tId = sysArgs->blockIdx; \
     const uint16_t tCnt = sysArgs->blockDim; \
  \
@@ -199,7 +199,7 @@ void tiled_grouped_matmul_##NAME##_nsplit_mk_impl_v2(__gm__ const uint64_t *pack
     if (end > tileNNum) end = tileNNum; \
     for (unsigned int tid = start; tid < end; ++tid) { \
         { \
-            const mk::OperatorCall invocation(args, (uint16_t)tid, (uint16_t)tileNNum); \
+            const pk_runtime::OperatorCall invocation(args, (uint16_t)tid, (uint16_t)tileNNum); \
             tiled_grouped_matmul_##NAME##_nsplit_impl_v2((__gm__ const uint64_t *)ios, &invocation.system); \
         } \
     } \
@@ -207,7 +207,7 @@ void tiled_grouped_matmul_##NAME##_nsplit_mk_impl_v2(__gm__ const uint64_t *pack
 extern "C" __global__ __aicore__ \
 void tiled_grouped_matmul_##NAME##_nsplit_mk() { \
     { \
-        const mk::OperatorCall invocation(nullptr, 0, 0); \
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0); \
         tiled_grouped_matmul_##NAME##_nsplit_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system); \
     } \
 }

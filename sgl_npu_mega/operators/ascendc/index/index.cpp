@@ -7,7 +7,7 @@
  */
 
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "register_index.h"
 
 #include <iostream>

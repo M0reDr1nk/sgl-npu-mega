@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "moe_v3_gather_mxfp8_quant.h"
 #include "moe_v3_token_scatter.h"
 #include "moe_common.h"
@@ -9,9 +9,9 @@ using namespace TileOps;
 #define DTYPE_X half
 
 extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_v3_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileIdx = sysArgs->blockIdx;
     const uint16_t tileNum = sysArgs->blockDim;
 
@@ -42,7 +42,7 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_v3_impl_v2
 
     // Native GLM-5.2 quantizes the routed BF16 rows with
     // npu_dynamic_mx_quant(scaleAlg=0), whose OCP path does not clamp amax.
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     MoeGatherOutMxfp8Quant<bfloat16_t, fp8_e4m3fn_t, false> gatherMxfp8QuantOp;
     gatherMxfp8QuantOp.Init(x, sortExpertAndTokenCount, expandedX, expandedScale, tilingDataConstPtr, &pipe, tileIdx, tileNum);
 #ifdef ENABLE_PLATFORM_A5

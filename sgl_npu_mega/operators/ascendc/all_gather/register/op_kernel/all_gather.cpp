@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "kernel_operator.h"
 #ifdef __clang__
 #pragma clang diagnostic push
@@ -14,9 +14,9 @@
 #ifdef ENABLE_PLATFORM_A3
 
 extern "C" __attribute__((noinline)) __aicore__ void all_gather_kernel_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     const uint16_t tileCnt = sysArgs->blockDim;
 
@@ -33,15 +33,15 @@ extern "C" __attribute__((noinline)) __aicore__ void all_gather_kernel_impl_v2(_
     uint32_t numTokens = tiling_ptr->numTokens;
 
     if (tileI >= rankSize) {
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         return;
     }
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     all_gather_shmem(inData, outData, shmemBuf, len, rank, rankSize, tileI, numTokens);
 }
 
 extern "C" __global__ __aicore__ void all_gather_kernel(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     all_gather_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 
@@ -49,9 +49,9 @@ extern "C" __global__ __aicore__ void all_gather_kernel(){
 
 // ios: [x, allgather_ranks, y, shmem_buf, sync]
 extern "C" __attribute__((noinline)) __aicore__ void all_gather_kernel_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     const uint16_t tileCnt = sysArgs->blockDim;
 
@@ -69,25 +69,25 @@ extern "C" __attribute__((noinline)) __aicore__ void all_gather_kernel_impl_v2(_
     (void)tileCnt;
 
     if (tileI >= rankSize) {
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         return;
     }
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     all_gather_shmem(
         inData, outData, shmemBuf, syncShmem, len, rank, rankSize, tileI, numTokens);
 }
 
 extern "C" __global__ __aicore__ void all_gather_kernel(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     all_gather_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 
 // ios: [x, allgather_ranks, stage, sync]
 extern "C" __attribute__((noinline)) __aicore__ void all_gather_publish_kernel_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     const uint16_t tileCnt = sysArgs->blockDim;
 
@@ -103,20 +103,20 @@ extern "C" __attribute__((noinline)) __aicore__ void all_gather_publish_kernel_i
     (void)tileCnt;
 
     if (tileI >= rankSize) {
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         return;
     }
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     all_gather_publish_stage(
         inData, stageShmem, syncShmem, len, rank, rankSize, tileI);
 }
 
 // ios: [stage, sync, allgather_ranks, y]
 extern "C" __attribute__((noinline)) __aicore__ void all_gather_consume_kernel_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     const uint16_t tileCnt = sysArgs->blockDim;
 
@@ -133,21 +133,21 @@ extern "C" __attribute__((noinline)) __aicore__ void all_gather_consume_kernel_i
     (void)tileCnt;
 
     if (tileI >= rankSize) {
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         return;
     }
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     all_gather_consume_stage(
         outData, stageShmem, syncShmem, len, rank, rankSize, tileI, numTokens);
 }
 
 extern "C" __global__ __aicore__ void all_gather_publish_kernel(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     all_gather_publish_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 
 extern "C" __global__ __aicore__ void all_gather_consume_kernel(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     all_gather_consume_kernel_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 

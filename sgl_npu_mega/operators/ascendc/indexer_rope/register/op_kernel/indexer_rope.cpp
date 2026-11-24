@@ -1,12 +1,12 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "indexer_rope.h"
 
 using namespace AscendC;
 
 extern "C" __attribute__((noinline)) __aicore__ void indexer_rope_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileId = sysArgs->blockIdx;
     const uint16_t tileCount = sysArgs->blockDim;
 
@@ -28,6 +28,6 @@ extern "C" __attribute__((noinline)) __aicore__ void indexer_rope_impl_v2(__gm__
 
 extern "C" __global__ __aicore__ void indexer_rope()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     indexer_rope_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

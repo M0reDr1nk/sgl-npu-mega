@@ -3,16 +3,16 @@
  * ConcatD Kernel - 沿列方向拼接两个张量
  */
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "concat_D.h"
 
 using namespace AscendC;
 
 extern "C" __attribute__((noinline)) __aicore__ 
 void concat_D_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -25,12 +25,12 @@ void concat_D_impl_v2(__gm__ const uint64_t *packedArgs,
 
     KernelConcatD<bfloat16_t> op;
     op.Init(x1, x2, y, tilingData, tId, tCnt);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     op.Process();
 }
 
 extern "C" __global__ __aicore__ void concat_D()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     concat_D_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

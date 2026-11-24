@@ -3,16 +3,16 @@
  * ArgMaxV2 Kernel - 支持 FP16/FP32/BF16
  */
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "arg_max_v2.h"
 
 using namespace AscendC;
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_arg_max_v2_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -31,23 +31,23 @@ void tiled_arg_max_v2_impl_v2(__gm__ const uint64_t *packedArgs,
     if (tilingData.inputDtype == ARG_MAX_V2_DTYPE_FP16) {
         KernelArgMaxV2<half> op;
         op.Init((__gm__ const half*)logits, (__gm__ int32_t*)tokenIds, tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (tilingData.inputDtype == ARG_MAX_V2_DTYPE_BF16) {
         KernelArgMaxV2<bfloat16_t> op;
         op.Init((__gm__ const bfloat16_t*)logits, (__gm__ int32_t*)tokenIds, tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else {
         KernelArgMaxV2<float> op;
         op.Init((__gm__ const float*)logits, (__gm__ int32_t*)tokenIds, tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     }
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void tiled_arg_max_v2()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_arg_max_v2_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

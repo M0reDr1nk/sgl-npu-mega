@@ -6,7 +6,7 @@
  */
 
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "register_zeros_like.h"
 
 #include <iostream>

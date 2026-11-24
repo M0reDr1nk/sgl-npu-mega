@@ -288,7 +288,7 @@ README 把算子分成三处，和 `operators/__init__.py` 一致：
 - `MK_OUTPUT_DIR` = 本仓 `output/`。
 - `operators/ascendc/CMakeLists.txt` 仍把 kernel 对象安装到 `${MK_OUTPUT_DIR}/examples/operators/<op>/`。这是现有 runtime 查找 `.o` 的路径，源码已经不在 `examples/operators`。
 
-`.gitmodules` 里 megakernel 跟踪分支 `for-sgl-npu-mega`。该分支的 runtime 不再带 `examples/`，callback 在 `blade/callbacks`。本仓算子 CMake 的 include 使用这个路径。
+`.gitmodules` 里 megakernel 跟踪分支 `oss-sgl-npu-mega`。该分支以 `megakernel_oss` 为底，callback 在 `blade/callbacks`，算子样例目录已从 runtime 仓去掉。本仓算子 CMake 的 include 使用 `blade/callbacks` 和 `blade/runtime/include`。
 
 ```mermaid
 flowchart LR

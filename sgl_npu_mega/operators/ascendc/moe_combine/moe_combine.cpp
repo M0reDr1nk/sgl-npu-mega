@@ -1,5 +1,5 @@
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "register_moe_combine.h"
 
 #include "host/data_plane/shmem_host_cc.h"

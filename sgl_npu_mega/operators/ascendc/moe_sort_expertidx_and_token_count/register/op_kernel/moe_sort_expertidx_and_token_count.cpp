@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "moe_sort_one_core.h"
 #include "moe_expert_tokens_count.h"
 #include "moe_common.h"
@@ -12,9 +12,9 @@ using namespace TileOps;
 #define DTYPE_X half
 
 extern "C" __attribute__((noinline)) __aicore__ void moe_sort_expertidx_and_token_count_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileIdx = sysArgs->blockIdx;
     const uint16_t tileNum = sysArgs->blockDim;
 
@@ -82,7 +82,7 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_sort_expertidx_and_toke
             MoeSortHistogram sortOp;
             sortOp.Init(expertIdx, expandedRowIdx, expandedExpertTokensCount, activeExperts,
                         sortExpertAndTokenCount, tilingDataConstPtr, &pipe);
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             // Keep the public workspace count region deterministic on reuse.
             GlobalTensor<int32_t> countScratch;
             countScratch.SetGlobalBuffer(
@@ -93,7 +93,7 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_sort_expertidx_and_toke
             sortOp.Process();
         } else {
             // Idle tiles still owe their inline dependency sync (cond accounting).
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
         }
         return;
     }
@@ -102,7 +102,7 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_sort_expertidx_and_toke
     TPipe pipe;
     MoeSortOneCore sortOp;
     sortOp.Init(expertIdx, expandedRowIdx, sortExpertAndTokenCount, tilingDataConstPtr, &pipe, tileIdx, tileNum);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     sortOp.Process(tileIdx, tileNum);
     AscendC::PipeBarrier<PIPE_ALL>();
 

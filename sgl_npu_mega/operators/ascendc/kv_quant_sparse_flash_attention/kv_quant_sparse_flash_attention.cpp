@@ -6,7 +6,7 @@
 
 #ifndef MK_SFA_HOST_ONLY
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "tiling/hardware_cores.h"
 #include "register/register_kv_quant_sparse_flash_attention.h"
 #include "print_callback/print_callback.h"

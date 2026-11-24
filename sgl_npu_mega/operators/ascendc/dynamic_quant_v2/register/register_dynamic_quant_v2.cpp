@@ -1,7 +1,7 @@
 #include "register_dynamic_quant_v2.h"
 #include "dynamic_quant_v2_tiling_data.h"
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "../../common/fp8_conversion.h"
 
 #include <vector>

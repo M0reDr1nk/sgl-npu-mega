@@ -1,6 +1,6 @@
 #ifdef ENABLE_PLATFORM_A3
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 
 #include "register_all_reduce.h"
 
@@ -212,7 +212,7 @@ int main(int argc, char* argv[]) {
 #else
 
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "register_all_reduce.h"
 
 #include <cmath>

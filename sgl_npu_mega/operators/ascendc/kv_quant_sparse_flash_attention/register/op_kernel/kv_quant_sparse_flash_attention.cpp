@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "kernel_operator.h"
 #include "lib/matmul_intf.h"
 
@@ -49,9 +49,9 @@ __aicore__ inline void RunTyped(
 } // namespace
 
 extern "C" __attribute__((noinline)) __aicore__ void kv_quant_sparse_flash_attention_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -67,24 +67,24 @@ extern "C" __attribute__((noinline)) __aicore__ void kv_quant_sparse_flash_atten
 
     if (tiling->queryDtype == Mega::QSFA_DTYPE_BFLOAT16) {
         if (tiling->keyDtype == Mega::QSFA_DTYPE_FLOAT8_E4M3FN) {
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             RunTyped<bfloat16_t, fp8_e4m3fn_t, bfloat16_t>(tile, tiling);
         } else if (tiling->keyDtype == Mega::QSFA_DTYPE_HIFLOAT8) {
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             RunTyped<bfloat16_t, hifloat8_t, bfloat16_t>(tile, tiling);
         } else {
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             RunTyped<bfloat16_t, int8_t, bfloat16_t>(tile, tiling);
         }
     } else {
         if (tiling->keyDtype == Mega::QSFA_DTYPE_FLOAT8_E4M3FN) {
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             RunTyped<half, fp8_e4m3fn_t, half>(tile, tiling);
         } else if (tiling->keyDtype == Mega::QSFA_DTYPE_HIFLOAT8) {
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             RunTyped<half, hifloat8_t, half>(tile, tiling);
         } else {
-            mk::OperatorWait(sysArgs);
+            pk_runtime::OperatorWait(sysArgs);
             RunTyped<half, int8_t, half>(tile, tiling);
         }
     }
@@ -94,7 +94,7 @@ extern "C" __global__ __aicore__ void kv_quant_sparse_flash_attention()
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         kv_quant_sparse_flash_attention_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
     }
 }

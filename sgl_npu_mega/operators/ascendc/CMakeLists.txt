@@ -204,9 +204,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
-                ${MK_SOURCE_DIR}/blade/runtime/src/inc/device/operator_args.h
-                ${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_block_context.h
-                ${MK_SOURCE_DIR}/blade/runtime/src/inc/device/mk_sync.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/native_system_args.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/operator_sync.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
@@ -942,7 +942,7 @@ if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQU
     # Keep SDK headers separate from MK's graph/*.h. This helper initializes
     # the CANN compiler only; graph capture/inference belongs to MK and Torch.
     add_library(native_torch_compiler OBJECT EXCLUDE_FROM_ALL
-        ${MK_SOURCE_DIR}/blade/builder/python/native_compiler.cpp)
+        ${MK_SOURCE_DIR}/blade/builder/python/pybind/native_compiler.cpp)
     set_target_properties(native_torch_compiler PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(native_torch_compiler PRIVATE pybind11::module)
     target_compile_options(native_torch_compiler PRIVATE ${LIBMEGA_EXTRA_FLAGS})
@@ -950,8 +950,8 @@ if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQU
         ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include)
     pybind11_add_module(native_torch_rt MODULE
         ${MK_SOURCE_DIR}/blade/builder/python/native_bind.cpp
-        ${MK_SOURCE_DIR}/blade/builder/python/native_capture.cpp
-        ${MK_SOURCE_DIR}/blade/builder/python/native_collective.cpp
+        ${MK_SOURCE_DIR}/blade/builder/python/pybind/native_capture.cpp
+        ${MK_SOURCE_DIR}/blade/builder/python/pybind/native_collective.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register/register_add_rms_norm.cpp
         $<TARGET_OBJECTS:native_torch_compiler>)
     set_target_properties(native_torch_rt PROPERTIES
@@ -960,8 +960,8 @@ if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQU
         INSTALL_RPATH "$ORIGIN"
         INSTALL_RPATH_USE_LINK_PATH TRUE)
     file(MAKE_DIRECTORY ${MK_OUTPUT_DIR}/include)
-    configure_file(${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_block_context.h
-        ${MK_OUTPUT_DIR}/include/native_block_context.h COPYONLY)
+    configure_file(${MK_SOURCE_DIR}/blade/runtime/include/native_system_args.h
+        ${MK_OUTPUT_DIR}/include/native_system_args.h COPYONLY)
     configure_file(${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_sync.h
         ${MK_OUTPUT_DIR}/include/native_sync.h COPYONLY)
     target_compile_options(native_torch_rt PRIVATE ${LIBMEGA_EXTRA_FLAGS})

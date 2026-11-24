@@ -1,12 +1,12 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "matmul_mxfp8.h"
 
 using namespace matmulQuant;
 
 extern "C" __attribute__((noinline)) __aicore__ void matmul_mxfp8_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -66,11 +66,11 @@ extern "C" __attribute__((noinline)) __aicore__ void matmul_mxfp8_impl_v2(__gm__
     TPipe pipe;
     MatmulQuant<FP8E4M3, float, FP8E8M0> matmulMxfp8Kernel(&pipe);
     matmulMxfp8Kernel.Init(tilePtrC, tilePtrA, tilePtrB, tileDequantScaleA, tileDequantScaleB);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     matmulMxfp8Kernel.Process(mmParam);
 }
 
 extern "C" __global__ __aicore__ void matmul_mxfp8() {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     matmul_mxfp8_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
