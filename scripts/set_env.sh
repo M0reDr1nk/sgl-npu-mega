@@ -39,6 +39,9 @@ fi
 export SHMEM_HOME_PATH="${_shmem_root}"
 unset _shmem_given _shmem_root
 
+# blockrt reads this once at import. Unset stays static for serving.
+export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
+
 export MEGA_KERNEL_HOME="${_plugin_root}/output"
 case ":${LD_LIBRARY_PATH:-}:" in
     *":${MEGA_KERNEL_HOME}/lib:"*) ;;

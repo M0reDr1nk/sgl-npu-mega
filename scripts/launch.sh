@@ -3,6 +3,7 @@ set -euo pipefail
 : "${MODEL:?Set MODEL to the GLM-5.2 ModelSlim checkpoint}"
 mode=${1:-native}
 if (( $# )); then shift; fi
+export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 export SGLANG_NPU_FUSE_DRAFT_DECODE=0
 export SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN=0
 export SGLANG_ENABLE_EMBED_REPLICATION=1 SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0
