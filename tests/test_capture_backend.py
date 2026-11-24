@@ -186,6 +186,16 @@ class CaptureBackendTests(unittest.TestCase):
             unit.replay.side_effect = RuntimeError("replay failed")
             with self.assertRaisesRegex(RuntimeError, "replay failed"):
                 backend.replay(shape_key, batch)
+            unit.replay.side_effect = None
+            unit.update.side_effect = RuntimeError("address changed")
+            with self.assertLogs(
+                "sgl_npu_mega.integration.graph_backend", level="WARNING"
+            ) as logs:
+                self.assertEqual(backend.replay(shape_key, batch), "npu")
+            self.assertIn("native graph", logs.output[0])
+            with patch.dict(os.environ, {"SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE": "1"}):
+                with self.assertRaisesRegex(RuntimeError, "address changed"):
+                    backend.replay(shape_key, batch)
             binding.runtime.capture_target_graph.assert_called_once()
 
     def test_linear_config_names_every_failed_gate(self):

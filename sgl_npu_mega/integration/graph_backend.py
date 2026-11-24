@@ -1,6 +1,7 @@
 """Native fallback graphs and BlockRT sessions share one NPU runner lifetime."""
 
 import logging
+import os
 from copy import copy
 
 import torch
@@ -16,6 +17,11 @@ from sglang.srt.model_executor.forward_context import (
 )
 
 logger = logging.getLogger(__name__)
+_NATIVE_FALLBACK = object()
+
+
+def _strict_update():
+    return os.getenv("SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE", "0") == "1"
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
@@ -85,16 +91,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 else self.binding.bridge.build
             )
             def build_target():
-                saved = getattr(self.binding.runtime, "_capture_inputs", None)
-                if saved is None:
-                    step = build(
-                        batch, torch.zeros_like(batch.input_ids), batch.positions
-                    )
-                    info, ids, positions = step.info, step.ids, step.positions
-                    info.block_tables.zero_()
-                else:
-                    info, ids, positions = saved
-                return self.binding.runtime.capture_target_graph(
+                runtime = self.binding.runtime
+                # Each shape builds its own step. A previous capture's
+                # _capture_inputs must not become this shape's metadata.
+                if hasattr(runtime, "_capture_inputs"):
+                    runtime._capture_inputs = None
+                step = build(
+                    batch, torch.zeros_like(batch.input_ids), batch.positions
+                )
+                info, ids, positions = step.info, step.ids, step.positions
+                info.block_tables.zero_()
+                return runtime.capture_target_graph(
                     info, ids, positions, None
                 )[0]
 
@@ -142,10 +149,32 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     @staticmethod
     def _close_unit(unit):
-        runtime = getattr(unit, "runtime", None)
-        close = getattr(runtime, "close", None)
-        if close is not None:
-            close()
+        if unit is None:
+            return
+        runtimes = getattr(unit, "segment_runtimes", None)
+        if not runtimes:
+            runtimes = [getattr(unit, "runtime", None)]
+        seen = set()
+        for runtime in runtimes:
+            if runtime is None or id(runtime) in seen:
+                continue
+            seen.add(id(runtime))
+            close = getattr(runtime, "close", None)
+            if close is not None:
+                close()
+
+    def _session_or_none(self, capture, unit, role):
+        """Keep the unit only after the model record stays one segment."""
+        if unit is not None and not capture.rejected and len(capture.segments()) <= 1:
+            return unit
+        self._close_unit(unit)
+        logger.warning(
+            "Ascend MK %s capture kept the native graph: rejected=%s segments=%s",
+            role,
+            capture.rejected,
+            len(capture.segments()),
+        )
+        return None
 
     def _capture_draft_session(self, forward_fn, build_draft):
         """Walk the draft run_once, then build that capture.
@@ -159,16 +188,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             from megakernel.ops.tensor_copy import LowerCopies
         except ImportError:
             return build_draft()
+        # The host forward is not the MK step. Record only the model build,
+        # then drop the Session if that record split or was rejected.
+        forward_fn()
         with MegaCapture("DAGGraph") as capture, LowerCopies():
-            forward_fn()
-            if capture.rejected or len(capture.segments()) > 1:
-                logger.warning(
-                    "Ascend MK draft capture kept the native graph: rejected=%s segments=%s",
-                    capture.rejected,
-                    len(capture.segments()),
-                )
-                return None
-            return build_draft()
+            return self._session_or_none(capture, build_draft(), "draft")
 
     def _capture_target_session(self, forward_fn, build_target):
         """Walk run_once, then build that capture. A split walk keeps no Session.
@@ -181,16 +205,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             from megakernel.ops.tensor_copy import LowerCopies
         except ImportError:
             return build_target()
+        # The host forward is not the MK step. Record only the model build,
+        # then drop the Session if that record split or was rejected.
+        forward_fn()
         with MegaCapture("DAGGraph") as capture, LowerCopies():
-            forward_fn()
-            if capture.rejected or len(capture.segments()) > 1:
-                logger.warning(
-                    "Ascend MK target capture kept the native graph: rejected=%s segments=%s",
-                    capture.rejected,
-                    len(capture.segments()),
-                )
-                return None
-            return build_target()
+            return self._session_or_none(capture, build_target(), "target")
 
     def _capture_role(self, batch):
         if self.binding.role == "target":
@@ -218,17 +237,34 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 record=True,
                 proxy=kwargs.get("pp_proxy_tensors"),
             ):
-                return self._replay_target(static_forward_batch, unit)
+                result = self._replay_target(shape_key, static_forward_batch, unit)
+                if result is not _NATIVE_FALLBACK:
+                    return result
         return super().replay(shape_key, static_forward_batch, **kwargs)
 
-    def _replay_target(self, batch, unit):
+    def _bind_update(self, unit, shape_key, args, kwargs):
+        try:
+            unit.update(*args, **kwargs)
+        except RuntimeError as exc:
+            if _strict_update():
+                raise
+            logger.warning(
+                "Ascend MK update failed for %s (%s); replaying the native graph",
+                shape_key,
+                exc,
+            )
+            return False
+        return True
+
+    def _replay_target(self, shape_key, batch, unit):
         verify = batch.forward_mode.is_target_verify()
         bridge = self.binding.bridge
         with forward_context(get_forward_context(), forward_batch=batch):
             prepare = bridge.build_target_verify if verify else bridge.build
             step = prepare(batch, batch.input_ids, batch.positions)
             info, ids, positions = step.info, step.ids, step.positions
-            unit.update(info, ids, positions)
+            if not self._bind_update(unit, shape_key, (info, ids, positions), {}):
+                return _NATIVE_FALLBACK
             unit.replay()
             logits, hidden = unit.outputs
             role = "target_verify" if verify else "target_decode"
@@ -282,7 +318,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     )
             return None
         inputs = self._draft_inputs(io)
-        unit.update(**inputs)
+        if not self._bind_update(unit, shape_key, (), inputs):
+            return None
         unit.replay()
         self.binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
