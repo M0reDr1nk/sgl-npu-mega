@@ -118,7 +118,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 torch.zeros_like(seed.hidden_states),
                 batch.out_cache_loc[:steps].reshape(steps, 1),
             )
-            attention = self._decode_runner.draft_attn_backend.attn_backends[0]
+            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
+            attention_backends = getattr(attention_backend, "attn_backends", None)
+            if not attention_backends:
+                return
+            attention = attention_backends[0]
             with forward_context(
                 ForwardContext(attn_backend=attention), forward_batch=batch
             ):
@@ -126,15 +130,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
                 info.block_tables.zero_()
             def build_draft():
-                runner = self.binding.runtime
-                pending = getattr(
-                    getattr(runner, "_mtp_graph_runner", None),
-                    "_pending_draft",
-                    None,
+                return self.binding.runtime.capture_suffix_graph(
+                    num_spec_steps=steps, **inputs
                 )
-                if pending is not None and hasattr(runner, "build_open_draft_capture"):
-                    return runner.build_open_draft_capture()
-                return runner.capture_suffix_graph(num_spec_steps=steps, **inputs)
 
             unit = self._capture_draft_session(forward_fn, build_draft)
             if unit is None:

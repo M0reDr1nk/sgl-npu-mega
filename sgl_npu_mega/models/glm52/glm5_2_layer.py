@@ -17,7 +17,7 @@ from torch import Tensor
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.models.glm52.parallel import ExpertPartition
-from sgl_npu_mega.layers.glm5_2_attention import Glm52Attention
+from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.layers.linear import Linear, GateLinear
 from sgl_npu_mega.operators.python.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
@@ -137,7 +137,6 @@ class Glm52DenseMLP(nn.Module):
         )
         out = self.down_proj(down_input)
         local_out = out
-        print(f"[Glm52DenseMLP]{out.shape=}", flush=True)
         if self.tp_size > 1:
             out = self.all_reduce(out)
         self._alignment_tensors = {
@@ -181,7 +180,6 @@ class Glm52DenseMLP(nn.Module):
         # Row parallel: partial [M, hidden_size], then allreduce
         out = self.down_proj(h_fp8, h_scale)
         local_out = out
-        print(f"[Glm52DenseMLP]{out.shape=}", flush=True)
         if self.tp_size > 1:
             out = self.all_reduce(out)
         self._alignment_tensors = {

@@ -77,8 +77,6 @@ def _impl_matmul(A: torch.Tensor, B: torch.Tensor, total_tiles: int = -1) -> tor
         # out = torch.empty((M, N), dtype=out_dtype, device=A.device)
         # out = torch.empty((M, B.shape[0]), dtype=A.dtype, device=A.device)
         out = torch.empty((M, B.shape[1]), dtype=A.dtype, device=A.device)
-        print(f"[_impl_matmul] A shape is {A.shape}, B shape is {B.shape} ")
-        assert(K == B.shape[0])
         A_2d = A.view(M, K)
         attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(

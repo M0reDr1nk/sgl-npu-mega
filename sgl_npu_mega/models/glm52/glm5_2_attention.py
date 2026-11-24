@@ -446,6 +446,11 @@ class Glm52Attention(nn.Module):
 
         self.w_kc = w_kc.contiguous()
         self.w_vc = w_vc.transpose(1, 2).contiguous()
+        source = kv_b_weight.untyped_storage()
+        kept = {
+            self.w_kc.untyped_storage().data_ptr(),
+            self.w_vc.untyped_storage().data_ptr(),
+        }
         self.kv_b_proj.weight = nn.Parameter(
             torch.empty(
                 0,
@@ -454,6 +459,8 @@ class Glm52Attention(nn.Module):
             ),
             requires_grad=False,
         )
+        if source.data_ptr() not in kept and source.nbytes():
+            source.resize_(0)
 
     def dsa_layer_skips_topk(self, layer_id: int, num_hidden_layers : int) -> bool:
         if layer_id >= num_hidden_layers:

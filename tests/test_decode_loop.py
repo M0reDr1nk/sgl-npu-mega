@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
-from sgl_npu_mega.integration.glm52 import Binding
+from sgl_npu_mega.integration.binding import Binding
 from sglang.srt.kernel_plugins.npu import eagle
 
 
@@ -25,7 +25,7 @@ class TestDecode(unittest.TestCase):
                 sys.modules,
                 {
                     "torch_npu": SimpleNamespace(),
-                    "sgl_npu_mega.layers.glm5_2_layer": SimpleNamespace(
+                    "sgl_npu_mega.models.glm52.glm5_2_layer": SimpleNamespace(
                         Glm52DecoderLayer=ModelStub
                     ),
                 },
@@ -51,6 +51,7 @@ class TestDecode(unittest.TestCase):
             seq_lens_cpu=[125],
         )
         forward = SimpleNamespace(
+            batch_size=1,
             spec_info=seed,
             positions=torch.tensor([125]),
             out_cache_loc=torch.arange(7) + 256,

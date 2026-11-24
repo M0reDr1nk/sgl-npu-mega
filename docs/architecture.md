@@ -93,7 +93,7 @@ sgl-npu-mega/
 | `sgl_npu_mega/plugin.py` | SGLang general-plugin 入口。`register()` 不初始化设备，只登记 spec 路径 |
 | `integration/glm52.py` | `TARGET` / `NEXTN` 两个 `MegakernelSpec`，以及 `Binding` |
 | `integration/draft.py` | TP 投票前的本地模型和布局检查 |
-| `integration/weights.py` | 量化与权重后处理之后，绑定本 rank 的模型 |
+| `models/glm52/build.py` | 量化与权重后处理之后，绑定本 rank 的模型 |
 | `integration/glm52_packed_handoff.py` | 把 SGLang 持有的 packed MLA/indexer 存储绑到 BlockRT 的 GLM-5.2 ABI |
 | `integration/packed.py` | `NextNHandoff`，在 packed handoff 上按 phase 组一次调用 |
 | `integration/policy.py` | draft 模式、`blockrt_owns_graphs`、线性配置 |
@@ -101,8 +101,8 @@ sgl-npu-mega/
 | `models/glm52/adapter.py` | Serving ABI 2。capture 和 replay 留在 GLM runtime 内 |
 | `models/glm52/glm5_2_model.py` | GLM-5.2 transformer，对应 vLLM 的 DeepseekV2 模型外壳 |
 | `models/glm52/glm5_2_mtp.py` | 多步 MTP proposal。`token_ids` 形状是 `[batch, num_spec_steps]` |
-| `layers/glm5_2_layer.py` | decoder layer：MLA、dense MLP、MoE。直接 import `operators.python.grouped_matmul_mxfp8` |
-| `layers/glm5_2_attention.py` | 使用 `torch.ops.mk_triton` |
+| `models/glm52/glm5_2_layer.py` | decoder layer：MLA、dense MLP、MoE。直接 import `operators.python.grouped_matmul_mxfp8` |
+| `models/glm52/glm5_2_attention.py` | 使用 `torch.ops.mk_triton` |
 | `operators/__init__.py` | 导入即注册 `torch.ops.mk_triton.*` 和 `torch.ops.mk_ascendc.*` |
 | `operators/python/` | 加载 `blockrt_ops.so`，包一层 eager 调用和 DAG capture |
 | `operators/triton/` | Triton kernel |
@@ -120,7 +120,7 @@ flowchart TB
   adapter[models/glm52/adapter.py]
   model[models/glm52/glm5_2_model.py]
   mtp[models/glm52/glm5_2_mtp.py]
-  layer[layers/glm5_2_layer.py]
+  layer[models/glm52/glm5_2_layer.py]
   py[operators/python]
   tri[operators/triton]
   asc[operators/ascendc]
@@ -150,8 +150,8 @@ SGLang 在主进程和每个 worker 启动时调用 `load_plugins()`。它读取
 
 | 以后看到的模型类名 | 表里记下的路径 |
 | --- | --- |
-| `GlmMoeDsaForCausalLM` | `sgl_npu_mega.integration.glm52:TARGET` |
-| `GlmMoeDsaForCausalLMNextN` | `sgl_npu_mega.integration.glm52:NEXTN` |
+| `GlmMoeDsaForCausalLM` | `sgl_npu_mega.models.glm52.spec:TARGET` |
+| `GlmMoeDsaForCausalLMNextN` | `sgl_npu_mega.models.glm52.spec:NEXTN` |
 
 路径的意思是：到了要用的时候，再去这个模块里取这个对象。`TARGET` 和 `NEXTN` 都是 `MegakernelSpec`，里面带着一个 `prepare` 函数。登记完成之后，SGLang 继续做自己的启动，megakernel 还没有挂到任何 forward 上。
 
@@ -160,9 +160,9 @@ SGLang 在主进程和每个 worker 启动时调用 `load_plugins()`。它读取
 # 由 load_plugins() 调用。只写表，不碰设备和模型。
 def register():
     register_spec(architecture="GlmMoeDsaForCausalLM",
-                  path="sgl_npu_mega.integration.glm52:TARGET")
+                  path="sgl_npu_mega.models.glm52.spec:TARGET")
     register_spec(architecture="GlmMoeDsaForCausalLMNextN",
-                  path="sgl_npu_mega.integration.glm52:NEXTN")
+                  path="sgl_npu_mega.models.glm52.spec:NEXTN")
 ```
 
 ### 第二次：attention backend 建好之后，决定装不装
@@ -344,7 +344,7 @@ sglang 在 `sglang.srt.utils.log_utils.configure_logger` 里对根 logger 做 `l
 | 位置 | 现在怎么做 | 到不到 sglang |
 | --- | --- | --- |
 | `sglang.srt.kernel_plugins.npu.binding.install_megakernels` | `find_spec` / `prepare` 的异常收成 `类型: 消息`，TP 上 `all_gather_object` 后，任一 rank 失败就 `raise RuntimeError` | 异常能回到 sglang。原始 traceback 被丢掉 |
-| `sgl_npu_mega.integration.glm52` 的 `Binding.hit` | `logger = logging.getLogger(__name__)`，打 `Ascend MK dispatch=...` | 能进根 logger，只要 import 时没有改根配置 |
+| `sgl_npu_mega.integration.binding` 的 `Binding.hit` | `logger = logging.getLogger(__name__)`，打 `Ascend MK dispatch=...` | 能进根 logger，只要 import 时没有改根配置 |
 | `megakernel/python/blockrt/__init__.py` 的 `init_logging` | import 时 `logging.basicConfig(level=DEBUG)` | 若发生在 `configure_logger` 之前，会先占住根 logger；sglang 随后用 `force=True` 覆盖。发生在之后则 `basicConfig` 看到已有 handler，不再改格式 |
 | megakernel / `sgl_npu_mega` 的 Python `logging.getLogger(__name__)` | 无独立 handler | 会冒泡到 sglang 根 logger |
 | C++ `throw std::runtime_error` / `std::invalid_argument` | pybind11 转成 Python 异常 | 调用方不吞掉就能回到 sglang |

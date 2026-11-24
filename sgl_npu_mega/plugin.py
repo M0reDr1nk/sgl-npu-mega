@@ -10,7 +10,7 @@ def register():
         ("GlmMoeDsaForCausalLMNextN", "NEXTN"),
     ):
         register_spec(
-            architecture=architecture, path=f"sgl_npu_mega.integration.glm52:{role}"
+            architecture=architecture, path=f"sgl_npu_mega.models.glm52.spec:{role}"
         )
     HookRegistry.register(
         "sglang.srt.model_executor.runner_backend.utils.resolve_decode_backend",

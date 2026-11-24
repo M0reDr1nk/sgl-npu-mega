@@ -1,11 +1,11 @@
+"""Host binding. A model supplies its own accept, shape check, and runtime builder."""
+
 import logging
 import os
 
-from sglang.kernels.plugin_kernels.npu.spec import Decline, MegakernelSpec
+from sglang.kernels.plugin_kernels.npu.spec import Decline
 
 from sglang.srt.kernel_plugins.npu.admission import all_admit
-
-from sgl_npu_mega.models.glm52.handoff import accept, target_shape_ok
 
 from .policy import draft_mode, greedy, linear_config_failures, window_fits
 
@@ -13,10 +13,22 @@ logger = logging.getLogger(__name__)
 
 
 class Binding:
-    def __init__(self, role, mode, steps, bridge, pd_decode=False):
+    def __init__(
+        self,
+        role,
+        mode,
+        steps,
+        bridge,
+        pd_decode=False,
+        *,
+        shape_ok=None,
+        build_runtime=None,
+    ):
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
         self.pd_decode = pd_decode
+        self.shape_ok = shape_ok
+        self._build_runtime = build_runtime
         self.hits = set()
         self.audit = os.getenv("SGLANG_ASCEND_AUDIT_DIR")
         self.counters = {}
@@ -40,9 +52,9 @@ class Binding:
             )
 
     def build(self, model):
-        from .weights import build_runtime
-
-        self.runtime = build_runtime(model, draft=self.role == "nextn")
+        if self._build_runtime is None:
+            raise RuntimeError("NPU megakernel binding has no runtime builder")
+        self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         if self.audit:
             from sgl_npu_mega.integration.audit import write_binding
 
@@ -89,7 +101,7 @@ class Binding:
             and batch.batch_size == 1
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == batch.input_ids.numel()
-            and target_shape_ok(batch, self.steps)
+            and self.shape_ok(batch, self.steps)
             and window_fits(batch, batch.input_ids.numel())
         )
         if record:
@@ -102,7 +114,8 @@ class Binding:
         return supported
 
 
-def prepare(runner, cfg, role):
+def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
+    """Run the shared install gates, then let this model accept the weights."""
     from sglang.srt.environ import envs
 
     def decline(reason, *, expected=False):
@@ -141,16 +154,6 @@ def prepare(runner, cfg, role):
         cfg.speculative_num_steps,
         bridge,
         pd_decode=cfg.disaggregation_mode == "decode",
+        shape_ok=shape_ok,
+        build_runtime=build_runtime,
     )
-
-
-def prepare_target(runner, cfg):
-    return prepare(runner, cfg, "target")
-
-
-def prepare_nextn(runner, cfg):
-    return prepare(runner, cfg, "nextn")
-
-
-TARGET = MegakernelSpec("target", prepare_target)
-NEXTN = MegakernelSpec("nextn", prepare_nextn)

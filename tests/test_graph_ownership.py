@@ -33,7 +33,7 @@ class GraphOwnership(unittest.TestCase):
                 sys.modules,
                 {
                     "torch_npu": NS(),
-                    "sgl_npu_mega.layers.glm5_2_layer": NS(
+                    "sgl_npu_mega.models.glm52.glm5_2_layer": NS(
                         Glm52DecoderLayer=torch.nn.Module
                     ),
                 },

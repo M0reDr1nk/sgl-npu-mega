@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import torch
 
-from sgl_npu_mega.integration.weights import _rank_local_weights
+from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
 
 class TestWeights(unittest.TestCase):

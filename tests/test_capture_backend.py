@@ -222,7 +222,7 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertFalse(linear_config(cfg))
 
     def test_prepare_records_why_it_declined(self):
-        from sgl_npu_mega.integration.glm52 import prepare_target
+        from sgl_npu_mega.models.glm52.spec import prepare_target
 
         self.addCleanup(draft_mode.cache_clear)
         runner = NS(physical_slots=False)
@@ -231,7 +231,7 @@ class CaptureBackendTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             draft_mode.cache_clear()
             with self.assertLogs(
-                "sgl_npu_mega.integration.glm52", level="WARNING"
+                "sgl_npu_mega.integration.binding", level="WARNING"
             ) as logs:
                 declined = prepare_target(runner, cfg)
         self.assertFalse(declined.expected)
@@ -241,7 +241,7 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertFalse(hasattr(prepare_target, "decline_reason"))
 
     def test_missing_graph_config_uses_the_host_full_default(self):
-        from sgl_npu_mega.integration.glm52 import prepare_target
+        from sgl_npu_mega.models.glm52.spec import prepare_target
 
         self.addCleanup(draft_mode.cache_clear)
         runner = NS(physical_slots=False)
@@ -255,7 +255,7 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertIn("request ids are virtual", declined.reason)
 
     def test_native_draft_decline_is_expected(self):
-        from sgl_npu_mega.integration.glm52 import prepare_nextn
+        from sgl_npu_mega.models.glm52.spec import prepare_nextn
 
         self.addCleanup(draft_mode.cache_clear)
         runner = NS(physical_slots=True)
@@ -263,7 +263,7 @@ class CaptureBackendTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             draft_mode.cache_clear()
             with self.assertLogs(
-                "sgl_npu_mega.integration.glm52", level="INFO"
+                "sgl_npu_mega.integration.binding", level="INFO"
             ) as logs:
                 declined = prepare_nextn(runner, cfg)
         self.assertTrue(declined.expected)
