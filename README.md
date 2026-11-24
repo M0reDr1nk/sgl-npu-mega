@@ -13,16 +13,13 @@ alongside blockrt. Use the runtime submodule, not a monolithic MegaKernel checko
 
 ```bash
 export SG=/path/to/sglang PLUGIN=/path/to/sgl-npu-mega
-export PYTHONPATH="$SG/python:${PYTHONPATH:-}"
-git -C "$PLUGIN" submodule update --init --recursive
-bash "$PLUGIN/build.sh"
-export MEGA_KERNEL_HOME="$PLUGIN/output"
-export LD_LIBRARY_PATH="$MEGA_KERNEL_HOME/lib:$MEGA_KERNEL_HOME:${LD_LIBRARY_PATH:-}"
+source "$PLUGIN/scripts/set_env.sh"
+bash "$PLUGIN/scripts/build.sh"
 export MODEL=/path/to/GLM-5.2-ModelSlim
-bash "$PLUGIN/launch.sh" off
+bash "$PLUGIN/scripts/launch.sh" off
 # Stop the preceding service before each comparison:
-bash "$PLUGIN/launch.sh" native
-bash "$PLUGIN/launch.sh" decode_loop
+bash "$PLUGIN/scripts/launch.sh" native
+bash "$PLUGIN/scripts/launch.sh" decode_loop
 ```
 
 Deploy the generated AI CPU manager using the site's CANN procedure before serving.

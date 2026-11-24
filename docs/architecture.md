@@ -2,7 +2,7 @@
 
 > 本文记录 `3474321` 重构时的目录和旧接口，仅作迁移对照。当前执行契约、构建命令、总开关和 decode 融合开关以 [README](../README.md) 为准。原三模式及禁用宿主图的说明不是当前部署配置。
 
-本文只整理仓库里已经写下来的约定和对应源码，不另起一套目标架构。执行契约以 [README.md](../README.md) 为准，入口和模式以 [launch.sh](../launch.sh)、[pyproject.toml](../pyproject.toml) 为准，模块职责以各文件开头的说明为准。
+本文只整理仓库里已经写下来的约定和对应源码，不另起一套目标架构。执行契约以 [README.md](../README.md) 为准，入口和模式以 [launch.sh](../scripts/launch.sh)、[pyproject.toml](../pyproject.toml) 为准，模块职责以各文件开头的说明为准。
 
 ## 目录
 
@@ -14,8 +14,11 @@ sgl-npu-mega/
 ├── .gitmodules
 ├── CMakeLists.txt
 ├── README.md
-├── launch.sh
 ├── pyproject.toml
+├── scripts/
+│   ├── build.sh
+│   ├── launch.sh
+│   └── set_env.sh
 ├── benchmark/
 │   └── README.md
 ├── docs/
@@ -247,7 +250,7 @@ sequenceDiagram
 
 ## 启动模式
 
-[launch.sh](../launch.sh) 接受 `off`、`off_target`、`target`、`native`、`decode_loop`、`fused_extend`。除 `target` 和 `off_target` 外都会带 NextN speculative 参数，默认 `STEPS=7`。插件模式要求已设置 `MEGA_KERNEL_HOME`。脚本把 decode 的 graph backend 设为 `full`，并打开 embed replication。
+[launch.sh](../scripts/launch.sh) 接受 `off`、`off_target`、`target`、`native`、`decode_loop`、`fused_extend`。除 `target` 和 `off_target` 外都会带 NextN speculative 参数，默认 `STEPS=7`。插件模式要求已设置 `MEGA_KERNEL_HOME`。脚本把 decode 的 graph backend 设为 `full`，并打开 embed replication。
 
 README 对后三种插件模式的定义：
 

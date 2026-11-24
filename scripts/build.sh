@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091
+source "$root/scripts/set_env.sh"
 python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
-: "${ASCEND_TOOLKIT_HOME:?source the CANN environment first}"
-: "${SHMEM_HOME_PATH:?source the SHMEM environment first}"
+: "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
+: "${SHMEM_HOME_PATH:?source scripts/set_env.sh first}"
 export BLOCKRT_EXTERNAL_RUNTIME=1
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
 export MEGA_KERNEL_HOME="$root/output"
-export LD_LIBRARY_PATH="$MEGA_KERNEL_HOME/lib:$MEGA_KERNEL_HOME:${LD_LIBRARY_PATH:-}"
+git -C "$root" submodule update --init --recursive
 for module in megakernel catlass catlass_a5; do
     revision=$(git -C "$root" rev-parse "HEAD:3rdparty/$module")
     if [[ $(git -C "$root/3rdparty/$module" rev-parse HEAD) != "$revision" ]]; then
-        echo "Submodule $module not at $revision; run git submodule update --init --recursive" >&2
+        echo "Submodule $module not at $revision after submodule update" >&2
         exit 1
     fi
 done
