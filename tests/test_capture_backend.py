@@ -47,15 +47,9 @@ class CaptureBackendTests(unittest.TestCase):
         infos = [NS(block_tables=torch.zeros(1, 128)) for _ in range(6)]
 
         def suffix(batch, ids, positions, hidden, slots):
-            return (
-                None,
-                infos[0],
-                ids,
-                positions,
-                hidden,
-                None,
-                ids.numel(),
-            ), tuple(infos[1:])
+            return NS(info=infos[0], ids=ids, positions=positions, hidden=hidden), tuple(
+                infos[1:]
+            )
 
         binding.bridge.suffix.side_effect = suffix
         first_key, second_key = object(), object()
@@ -152,10 +146,10 @@ class CaptureBackendTests(unittest.TestCase):
             input_embeds=None,
         )
         info = NS(block_tables=torch.ones(1, 128))
-        binding.bridge.build_target_verify.return_value = (
-            info,
-            batch.input_ids,
-            batch.positions,
+        binding.bridge.build_target_verify.return_value = NS(
+            info=info,
+            ids=batch.input_ids,
+            positions=batch.positions,
         )
         unit = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
         binding.runtime.capture_target_graph.return_value = [unit]

@@ -87,9 +87,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             def build_target():
                 saved = getattr(self.binding.runtime, "_capture_inputs", None)
                 if saved is None:
-                    info, ids, positions = build(
+                    step = build(
                         batch, torch.zeros_like(batch.input_ids), batch.positions
                     )
+                    info, ids, positions = step.info, step.ids, step.positions
                     info.block_tables.zero_()
                 else:
                     info, ids, positions = saved
@@ -147,7 +148,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             close()
 
     def _capture_draft_session(self, forward_fn, build_draft):
-        """Walk the draft run_once, then build that capture."""
+        """Walk the draft run_once, then build that capture.
+
+        The control flow matches ``_capture_target_session``. The two
+        functions stay separate so the warning names this role and the
+        build callback stays next to its caller.
+        """
         try:
             from blockrt.runtime.registry import MegaCapture
             from megakernel.ops.tensor_copy import LowerCopies
@@ -165,7 +171,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return build_draft()
 
     def _capture_target_session(self, forward_fn, build_target):
-        """Walk run_once, then build that capture. A split walk keeps no Session."""
+        """Walk run_once, then build that capture. A split walk keeps no Session.
+
+        Same control flow as ``_capture_draft_session``, with this role's
+        warning and build callback.
+        """
         try:
             from blockrt.runtime.registry import MegaCapture
             from megakernel.ops.tensor_copy import LowerCopies
@@ -216,7 +226,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         bridge = self.binding.bridge
         with forward_context(get_forward_context(), forward_batch=batch):
             prepare = bridge.build_target_verify if verify else bridge.build
-            info, ids, positions = prepare(batch, batch.input_ids, batch.positions)
+            step = prepare(batch, batch.input_ids, batch.positions)
+            info, ids, positions = step.info, step.ids, step.positions
             unit.update(info, ids, positions)
             unit.replay()
             logits, hidden = unit.outputs
@@ -235,7 +246,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             io.previous_hidden_states,
             io.per_step_out_cache_loc,
         )
-        _, info, ids, positions, hidden, *_rest = first
+        info, ids, positions, hidden = (
+            first.info,
+            first.ids,
+            first.positions,
+            first.hidden,
+        )
         if not hasattr(self, "_selected_row"):
             self._selected_row = torch.zeros(1, dtype=torch.int64, device=ids.device)
         return dict(

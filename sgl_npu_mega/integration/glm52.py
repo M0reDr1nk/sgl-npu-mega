@@ -5,6 +5,8 @@ from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 
 from sglang.srt.kernel_plugins.npu.admission import all_admit
 
+from sgl_npu_mega.models.glm52.handoff import accept, target_shape_ok
+
 from .policy import draft_mode, greedy, linear_config_failures, window_fits
 
 logger = logging.getLogger(__name__)
@@ -87,17 +89,7 @@ class Binding:
             and batch.batch_size == 1
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == batch.input_ids.numel()
-            and (
-                (
-                    mode.is_decode()
-                    and batch.spec_info is None
-                    and batch.input_ids.numel() == 1
-                )
-                or (
-                    mode.is_target_verify()
-                    and batch.input_ids.numel() == self.steps + 1
-                )
-            )
+            and target_shape_ok(batch, self.steps)
             and window_fits(batch, batch.input_ids.numel())
         )
         if record:
@@ -141,67 +133,11 @@ def prepare(runner, cfg, role, report=None):
             "draft mode is native; set SGLANG_NPU_FUSE_DRAFT_DECODE=1 to fuse it",
             level=logging.INFO,
         )
-    from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMLATokenToKVPool
-
-    from .glm52_packed_handoff import Glm52PackedDecodeHandoff
-    from .packed import NextNHandoff
-
-    model, pool = runner.model, runner.token_to_kv_pool
-    reasons = []
-    model_type = getattr(model.config, "model_type", None)
-    if model_type != "glm_moe_dsa":
-        reasons.append(f"model_type={model_type!r}, expected 'glm_moe_dsa'")
-    quant_name = None if model.quant_config is None else model.quant_config.get_name()
-    if quant_name != "modelslim":
-        reasons.append(f"quant={quant_name!r}, expected 'modelslim'")
-    if reasons:
-        return decline("; ".join(reasons))
-    reasons = []
-    if not isinstance(pool, NPUMLATokenToKVPool):
-        reasons.append(f"kv pool is {type(pool).__name__}, expected NPUMLATokenToKVPool")
-    else:
-        if pool.page_size != 128:
-            reasons.append(f"page_size={pool.page_size}, expected 128")
-        if pool.post_capture_active:
-            reasons.append("kv pool post_capture_active")
-    if reasons:
-        return decline("; ".join(reasons))
-    dims = {
-        "hidden_size": 6144,
-        "kv_lora_rank": 512,
-        "q_lora_rank": 2048,
-        "qk_rope_head_dim": 64,
-        "index_head_dim": 128,
-        "vocab_size": 154880,
-    }
-    mismatched = [
-        f"{name}={getattr(model.config, name, None)!r}, expected {size}"
-        for name, size in dims.items()
-        if getattr(model.config, name, None) != size
-    ]
-    if mismatched:
-        return decline("; ".join(mismatched))
-    # The model binds the host table and indexes it with global token IDs.
-    if model.model.embed_tokens.weight.shape != (
-        model.config.vocab_size,
-        model.config.hidden_size,
-    ):
-        return decline(
-            "input embeddings are not replicated; set SGLANG_ENABLE_EMBED_REPLICATION=1"
-        )
-    draft = role == "nextn"
-    if draft and getattr(model.config, "num_nextn_predict_layers", 0) != 1:
-        return decline(
-            "num_nextn_predict_layers="
-            f"{getattr(model.config, 'num_nextn_predict_layers', 0)}, expected 1"
-        )
-    bridge = NextNHandoff(model) if draft else Glm52PackedDecodeHandoff(model)
-    try:
-        bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
-        bridge._indexer_rope_cache(bridge._get_first_attention())
-        bridge._get_shared_cache(pool)
-    except (AttributeError, RuntimeError) as exc:
-        return decline(f"pool check failed: {exc}")
+    model_reasons, bridge = accept(
+        runner.model, runner.token_to_kv_pool, draft=role == "nextn"
+    )
+    if model_reasons:
+        return decline("; ".join(model_reasons))
 
     return Binding(
         role,

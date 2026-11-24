@@ -1,14 +1,94 @@
-"""Bind SGLang-owned packed MLA/indexer storage to BlockRT's GLM-5.2 ABI."""
+"""GLM-5.2 packed KV layout and the step inputs this model builds from it."""
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 import torch
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_executor.forward_context import (
     get_req_to_token_pool,
     get_token_to_kv_pool,
 )
+
+
+@dataclass
+class StepInputs:
+    info: object
+    ids: torch.Tensor
+    positions: torch.Tensor
+    hidden: torch.Tensor | None = None
+
+
+def target_shape_ok(batch, steps: int) -> bool:
+    """Widths this model replays: one decode token, or verify of ``steps + 1``."""
+    mode = batch.forward_mode
+    numel = batch.input_ids.numel()
+    if mode.is_decode():
+        return batch.spec_info is None and numel == 1
+    if mode.is_target_verify():
+        return numel == steps + 1
+    return False
+
+
+def accept(model, pool, *, draft: bool):
+    """Whether this weight and KV pool are the GLM-5.2 layout we run.
+
+    Returns ``(reasons, handoff)``. ``reasons`` empty means ``handoff`` is ready.
+    """
+    from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMLATokenToKVPool
+
+    reasons = []
+    model_type = getattr(model.config, "model_type", None)
+    if model_type != "glm_moe_dsa":
+        reasons.append(f"model_type={model_type!r}, expected 'glm_moe_dsa'")
+    quant_name = None if model.quant_config is None else model.quant_config.get_name()
+    if quant_name != "modelslim":
+        reasons.append(f"quant={quant_name!r}, expected 'modelslim'")
+    if reasons:
+        return reasons, None
+    if not isinstance(pool, NPUMLATokenToKVPool):
+        return [f"kv pool is {type(pool).__name__}, expected NPUMLATokenToKVPool"], None
+    if pool.page_size != 128:
+        reasons.append(f"page_size={pool.page_size}, expected 128")
+    if pool.post_capture_active:
+        reasons.append("kv pool post_capture_active")
+    dims = {
+        "hidden_size": 6144,
+        "kv_lora_rank": 512,
+        "q_lora_rank": 2048,
+        "qk_rope_head_dim": 64,
+        "index_head_dim": 128,
+        "vocab_size": 154880,
+    }
+    reasons.extend(
+        f"{name}={getattr(model.config, name, None)!r}, expected {size}"
+        for name, size in dims.items()
+        if getattr(model.config, name, None) != size
+    )
+    if reasons:
+        return reasons, None
+    if model.model.embed_tokens.weight.shape != (
+        model.config.vocab_size,
+        model.config.hidden_size,
+    ):
+        return [
+            "input embeddings are not replicated; set SGLANG_ENABLE_EMBED_REPLICATION=1"
+        ], None
+    if draft and getattr(model.config, "num_nextn_predict_layers", 0) != 1:
+        return [
+            "num_nextn_predict_layers="
+            f"{getattr(model.config, 'num_nextn_predict_layers', 0)}, expected 1"
+        ], None
+    bridge = NextNHandoff(model) if draft else Glm52PackedDecodeHandoff(model)
+    try:
+        bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
+        bridge._indexer_rope_cache(bridge._get_first_attention())
+        bridge._get_shared_cache(pool)
+    except (AttributeError, RuntimeError) as exc:
+        return [f"pool check failed: {exc}"], None
+    return [], bridge
 
 
 @dataclass
@@ -358,11 +438,11 @@ class Glm52PackedDecodeHandoff:
 
     def build(self, forward_batch, input_ids, positions):
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
-        return info, buffers.input_ids, buffers.positions
+        return StepInputs(info, buffers.input_ids, buffers.positions)
 
     def build_target_verify(self, forward_batch, input_ids, positions):
         info, buffers = self._prepare(forward_batch, input_ids, positions, "verify")
-        return info, buffers.input_ids, buffers.positions
+        return StepInputs(info, buffers.input_ids, buffers.positions)
 
 
 class Glm52PackedMTPHandoff(Glm52PackedDecodeHandoff):
@@ -383,7 +463,7 @@ class Glm52PackedMTPHandoff(Glm52PackedDecodeHandoff):
         buffer_phase,
         buffer_model_inputs=True,
     ):
-        phase = self.phase_name(batch)
+        self.phase_name(batch)
         info, buffers = self._prepare(
             batch, ids, positions, buffer_phase, mtp=True, copy_ids=buffer_model_inputs
         )
@@ -394,12 +474,46 @@ class Glm52PackedMTPHandoff(Glm52PackedDecodeHandoff):
                 buffers.previous_hidden_states = torch.empty_like(hidden)
             buffers.previous_hidden_states.copy_(hidden)
             hidden = buffers.previous_hidden_states
-        return (
-            phase,
-            info,
-            buffers.input_ids,
-            buffers.positions,
+        return StepInputs(info, buffers.input_ids, buffers.positions, hidden)
+
+
+class NextNHandoff(Glm52PackedMTPHandoff):
+    def _one(self, batch, ids, positions, hidden, slots, key, first):
+        row = copy.copy(batch)
+        row.forward_mode = ForwardMode.DECODE
+        row.seq_lens = row.positions = positions
+        row.input_ids, row.out_cache_loc = ids, slots
+        return self.build(
+            row,
+            ids,
+            positions,
             hidden,
             None,
-            ids.numel(),
+            buffer_phase=key,
+            buffer_model_inputs=first,
         )
+
+    def suffix(self, batch, ids, positions, hidden, slots):
+        if (
+            ids.shape != (1,)
+            or positions.shape != (1,)
+            or hidden.shape != (1, self.model.config.hidden_size)
+        ):
+            raise ValueError(
+                "Invalid suffix seed; expected D-local [1] token/position and [1,H] hidden"
+            )
+        if slots.ndim != 2 or slots.shape[1] != 1 or len(slots) < 1:
+            raise ValueError("Expected one D-local physical slot per forward")
+        rows = [
+            self._one(
+                batch,
+                ids,
+                positions + step,
+                hidden,
+                slot,
+                f"suffix_{len(slots)}_{step}",
+                step == 0,
+            )
+            for step, slot in enumerate(slots)
+        ]
+        return rows[0], tuple(row.info for row in rows[1:])

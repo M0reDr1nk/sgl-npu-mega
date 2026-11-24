@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
-from sgl_npu_mega.integration import glm52_packed_handoff as packed
 from sgl_npu_mega.integration import policy as plugin
+from sgl_npu_mega.models.glm52 import handoff as packed
 
 
 class TestGlm52Handoff(unittest.TestCase):
@@ -64,7 +64,8 @@ class TestGlm52Handoff(unittest.TestCase):
                         out_cache_loc=table[0, positions],
                     )
                     build = bridge.build if rows == 1 else bridge.build_target_verify
-                    info, ids, pos = build(batch, positions, positions)
+                    step = build(batch, positions, positions)
+                    info, ids, pos = step.info, step.ids, step.positions
                     self.assertEqual(info.kv_seq_len.tolist(), [start + rows])
                     self.assertEqual(info.q_seq_len.tolist(), [rows])
                     self.assertEqual(
@@ -90,7 +91,7 @@ class TestGlm52Handoff(unittest.TestCase):
                     self.assertEqual(address, addresses.setdefault(rows, address))
 
     def test_suffix_physical_metadata(self):
-        from sgl_npu_mega.integration import packed as nextn
+        from sgl_npu_mega.models.glm52 import handoff as nextn
 
         req_pool, pool, model = self.fixture()
         table = req_pool.req_to_token
@@ -135,7 +136,7 @@ class TestGlm52Handoff(unittest.TestCase):
                     hidden[:1],
                     batch.out_cache_loc[:6, None],
                 )
-                for step, info in enumerate((first[1], *later)):
+                for step, info in enumerate((first.info, *later)):
                     check(info, pos[step : step + 1])
 
     def test_sampling_admission(self):
