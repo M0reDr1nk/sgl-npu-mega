@@ -233,10 +233,12 @@ class CaptureBackendTests(unittest.TestCase):
             with self.assertLogs(
                 "sgl_npu_mega.integration.glm52", level="WARNING"
             ) as logs:
-                self.assertIsNone(prepare_target(runner, cfg))
-        self.assertIn("decode.backend='disabled'", prepare_target.decline_reason)
-        self.assertIn("request ids are virtual", prepare_target.decline_reason)
+                declined = prepare_target(runner, cfg)
+        self.assertFalse(declined.expected)
+        self.assertIn("decode.backend='disabled'", declined.reason)
+        self.assertIn("request ids are virtual", declined.reason)
         self.assertIn("decode.backend='disabled'", logs.output[0])
+        self.assertFalse(hasattr(prepare_target, "decline_reason"))
 
     def test_missing_graph_config_uses_the_host_full_default(self):
         from sgl_npu_mega.integration.glm52 import prepare_target
@@ -247,9 +249,26 @@ class CaptureBackendTests(unittest.TestCase):
         cfg.cuda_graph_config = None
         with patch.dict(os.environ, {}, clear=True):
             draft_mode.cache_clear()
-            self.assertIsNone(prepare_target(runner, cfg))
-        self.assertNotIn("decode.backend", prepare_target.decline_reason)
-        self.assertIn("request ids are virtual", prepare_target.decline_reason)
+            declined = prepare_target(runner, cfg)
+        self.assertFalse(declined.expected)
+        self.assertNotIn("decode.backend", declined.reason)
+        self.assertIn("request ids are virtual", declined.reason)
+
+    def test_native_draft_decline_is_expected(self):
+        from sgl_npu_mega.integration.glm52 import prepare_nextn
+
+        self.addCleanup(draft_mode.cache_clear)
+        runner = NS(physical_slots=True)
+        cfg = _accepted_cfg()
+        with patch.dict(os.environ, {}, clear=True):
+            draft_mode.cache_clear()
+            with self.assertLogs(
+                "sgl_npu_mega.integration.glm52", level="INFO"
+            ) as logs:
+                declined = prepare_nextn(runner, cfg)
+        self.assertTrue(declined.expected)
+        self.assertIn("draft mode is native", declined.reason)
+        self.assertEqual(logs.records[0].levelname, "INFO")
 
     def test_missing_draft_shape_warns_once(self):
         backend = object.__new__(graph.MegaGraphBackend)

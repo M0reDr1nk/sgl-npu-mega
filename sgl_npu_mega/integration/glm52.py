@@ -1,7 +1,7 @@
 import logging
 import os
 
-from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
+from sglang.kernels.plugin_kernels.npu.spec import Decline, MegakernelSpec
 
 from sglang.srt.kernel_plugins.npu.admission import all_admit
 
@@ -102,17 +102,13 @@ class Binding:
         return supported
 
 
-def prepare(runner, cfg, role, report=None):
+def prepare(runner, cfg, role):
     from sglang.srt.environ import envs
 
-    if report is not None:
-        report.decline_reason = None
-
-    def decline(reason, *, level=logging.WARNING):
-        if report is not None:
-            report.decline_reason = f"{role}: {reason}"
+    def decline(reason, *, expected=False):
+        level = logging.INFO if expected else logging.WARNING
         logger.log(level, "Ascend MK declined %s: %s", role, reason)
-        return None
+        return Decline(f"{role}: {reason}", expected=expected)
 
     mode = draft_mode()
     reasons = []
@@ -131,7 +127,7 @@ def prepare(runner, cfg, role, report=None):
     if role == "nextn" and mode == "native":
         return decline(
             "draft mode is native; set SGLANG_NPU_FUSE_DRAFT_DECODE=1 to fuse it",
-            level=logging.INFO,
+            expected=True,
         )
     model_reasons, bridge = accept(
         runner.model, runner.token_to_kv_pool, draft=role == "nextn"
@@ -149,11 +145,11 @@ def prepare(runner, cfg, role, report=None):
 
 
 def prepare_target(runner, cfg):
-    return prepare(runner, cfg, "target", prepare_target)
+    return prepare(runner, cfg, "target")
 
 
 def prepare_nextn(runner, cfg):
-    return prepare(runner, cfg, "nextn", prepare_nextn)
+    return prepare(runner, cfg, "nextn")
 
 
 TARGET = MegakernelSpec("target", prepare_target)
