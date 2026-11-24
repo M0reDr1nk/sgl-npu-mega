@@ -132,9 +132,19 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             if unit is None:
                 return
         self._device_module.synchronize()
+        previous = self._sessions.get(shape_key)
+        if previous is not None and previous is not unit:
+            self._close_unit(previous)
         self.units[role] = unit
         self._sessions[shape_key] = unit
         self.binding.hit("capture_" + role)
+
+    @staticmethod
+    def _close_unit(unit):
+        runtime = getattr(unit, "runtime", None)
+        close = getattr(runtime, "close", None)
+        if close is not None:
+            close()
 
     def _capture_draft_session(self, forward_fn, build_draft):
         """Walk the draft run_once, then build that capture."""
@@ -263,10 +273,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def cleanup(self):
         for unit in self._sessions.values():
-            runtime = getattr(unit, "runtime", None)
-            close = getattr(runtime, "close", None)
-            if close is not None:
-                close()
+            self._close_unit(unit)
         if self.units or self._sessions:
             self._device_module.synchronize()
             self.units.clear()

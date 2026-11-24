@@ -234,6 +234,19 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertIn("request ids are virtual", prepare_target.decline_reason)
         self.assertIn("decode.backend='disabled'", logs.output[0])
 
+    def test_missing_graph_config_uses_the_host_full_default(self):
+        from sgl_npu_mega.integration.glm52 import prepare_target
+
+        self.addCleanup(draft_mode.cache_clear)
+        runner = NS(physical_slots=False)
+        cfg = _accepted_cfg()
+        cfg.cuda_graph_config = None
+        with patch.dict(os.environ, {}, clear=True):
+            draft_mode.cache_clear()
+            self.assertIsNone(prepare_target(runner, cfg))
+        self.assertNotIn("decode.backend", prepare_target.decline_reason)
+        self.assertIn("request ids are virtual", prepare_target.decline_reason)
+
     def test_missing_draft_shape_warns_once(self):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._sessions = {}

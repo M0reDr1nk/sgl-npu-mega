@@ -124,7 +124,9 @@ def prepare(runner, cfg, role, report=None):
 
     mode = draft_mode()
     reasons = []
-    backend = cfg.cuda_graph_config.decode.backend
+    # The host treats a missing graph config as the full backend.
+    graph_config = getattr(cfg, "cuda_graph_config", None)
+    backend = "full" if graph_config is None else graph_config.decode.backend
     if backend != "full":
         reasons.append(f"decode.backend={backend!r}, expected 'full'")
     reasons.extend(linear_config_failures(cfg))
