@@ -15,45 +15,77 @@ def draft_mode():
     return "decode_loop" if value == "1" else "native"
 
 
-def linear_config(args):
-    return (
-        args.device == "npu"
-        and args.max_running_requests == 1
-        and args.page_size == 128
-        and args.kv_cache_dtype == "fp8_e4m3"
-        and args.disaggregation_mode in ("null", "decode")
-        and not args.disable_overlap_schedule
-        and args.attn_dp_size == 1
-        and args.tp_size == 8
-        and args.dwdp_size == 1
-        and args.pp_size == 1
-        and args.dp_size == 1
-        and args.ep_size == 1
-        and args.attn_cp_size == 1
-        and args.moe_dp_size == 1
-        and args.dcp_size == 1
-        and not args.enable_return_hidden_states
-        and not args.enable_return_routed_experts
-        and not args.enable_return_indexer_topk
-        and args.return_hidden_states_mode is None
-        and not args.enable_hisparse
-        and not args.enable_hierarchical_cache
-        and not args.enable_watermark
-        and not args.enable_lora
-        and not args.enable_two_batch_overlap
-        and not args.speculative_adaptive
-        and not args.enable_multi_layer_eagle
-        and not args.speculative_use_rejection_sampling
-        and (
-            args.speculative_algorithm is None
-            or (
-                args.speculative_algorithm in ("NEXTN", "EAGLE")
-                and args.speculative_eagle_topk == 1
-                and (args.speculative_num_steps or 0) > 1
-                and args.speculative_num_draft_tokens == args.speculative_num_steps + 1
-            )
+def linear_config_failures(args):
+    """Every serving gate that rejects this process, in check order."""
+    failures = []
+    if args.device != "npu":
+        failures.append(f"device={args.device!r}, expected 'npu'")
+    if args.max_running_requests != 1:
+        failures.append(
+            f"max_running_requests={args.max_running_requests}, expected 1"
         )
-    )
+    if args.page_size != 128:
+        failures.append(f"page_size={args.page_size}, expected 128")
+    if args.kv_cache_dtype != "fp8_e4m3":
+        failures.append(f"kv_cache_dtype={args.kv_cache_dtype!r}, expected 'fp8_e4m3'")
+    if args.disaggregation_mode not in ("null", "decode"):
+        failures.append(
+            f"disaggregation_mode={args.disaggregation_mode!r}, expected 'null' or 'decode'"
+        )
+    if args.disable_overlap_schedule:
+        failures.append("disable_overlap_schedule is set")
+    for name in (
+        "attn_dp_size",
+        "dwdp_size",
+        "pp_size",
+        "dp_size",
+        "ep_size",
+        "attn_cp_size",
+        "moe_dp_size",
+        "dcp_size",
+    ):
+        value = getattr(args, name)
+        if value != 1:
+            failures.append(f"{name}={value}, expected 1")
+    if args.tp_size != 8:
+        failures.append(f"tp_size={args.tp_size}, expected 8")
+    for name in (
+        "enable_return_hidden_states",
+        "enable_return_routed_experts",
+        "enable_return_indexer_topk",
+        "enable_hisparse",
+        "enable_hierarchical_cache",
+        "enable_watermark",
+        "enable_lora",
+        "enable_two_batch_overlap",
+        "speculative_adaptive",
+        "enable_multi_layer_eagle",
+        "speculative_use_rejection_sampling",
+    ):
+        if getattr(args, name):
+            failures.append(f"{name} is enabled")
+    if args.return_hidden_states_mode is not None:
+        failures.append(
+            f"return_hidden_states_mode={args.return_hidden_states_mode!r}"
+        )
+    algorithm = args.speculative_algorithm
+    if algorithm is not None and not (
+        algorithm in ("NEXTN", "EAGLE")
+        and args.speculative_eagle_topk == 1
+        and (args.speculative_num_steps or 0) > 1
+        and args.speculative_num_draft_tokens == args.speculative_num_steps + 1
+    ):
+        failures.append(
+            "speculative "
+            f"algorithm={algorithm!r} topk={args.speculative_eagle_topk} "
+            f"steps={args.speculative_num_steps} "
+            f"draft_tokens={args.speculative_num_draft_tokens}"
+        )
+    return failures
+
+
+def linear_config(args):
+    return not linear_config_failures(args)
 
 
 def greedy(batch):

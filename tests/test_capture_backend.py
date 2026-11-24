@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import torch
 
 from sgl_npu_mega.integration import graph_backend as graph
-from sgl_npu_mega.integration.policy import draft_mode
+from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 
 
 class CaptureBackendTests(unittest.TestCase):
@@ -185,6 +185,93 @@ class CaptureBackendTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "replay failed"):
                 backend.replay(shape_key, batch)
             binding.runtime.capture_target_graph.assert_called_once()
+
+    def test_linear_config_names_every_failed_gate(self):
+        cfg = _accepted_cfg()
+        self.assertEqual(linear_config_failures(cfg), [])
+        self.assertTrue(linear_config(cfg))
+        cfg.device = "cuda"
+        cfg.max_running_requests = 4
+        cfg.tp_size = 2
+        cfg.enable_lora = True
+        cfg.speculative_algorithm = "EAGLE"
+        cfg.speculative_eagle_topk = 2
+        cfg.speculative_num_steps = 1
+        cfg.speculative_num_draft_tokens = 1
+        text = "; ".join(linear_config_failures(cfg))
+        for piece in (
+            "device='cuda'",
+            "max_running_requests=4",
+            "tp_size=2",
+            "enable_lora is enabled",
+            "algorithm='EAGLE'",
+        ):
+            self.assertIn(piece, text)
+        self.assertFalse(linear_config(cfg))
+
+    def test_prepare_records_why_it_declined(self):
+        from sgl_npu_mega.integration.glm52 import prepare_target
+
+        self.addCleanup(draft_mode.cache_clear)
+        runner = NS(physical_slots=False)
+        cfg = _accepted_cfg()
+        cfg.cuda_graph_config.decode.backend = "disabled"
+        with patch.dict(os.environ, {}, clear=True):
+            draft_mode.cache_clear()
+            with self.assertLogs(
+                "sgl_npu_mega.integration.glm52", level="WARNING"
+            ) as logs:
+                self.assertIsNone(prepare_target(runner, cfg))
+        self.assertIn("decode.backend='disabled'", prepare_target.decline_reason)
+        self.assertIn("request ids are virtual", prepare_target.decline_reason)
+        self.assertIn("decode.backend='disabled'", logs.output[0])
+
+    def test_missing_draft_shape_warns_once(self):
+        backend = object.__new__(graph.MegaGraphBackend)
+        backend._sessions = {}
+        io = NS()
+        with self.assertLogs(
+            "sgl_npu_mega.integration.graph_backend", level="WARNING"
+        ) as logs:
+            self.assertIsNone(backend.execute_draft_graph(io, "missing"))
+            self.assertIsNone(backend.execute_draft_graph(io, "missing"))
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("missing", logs.output[0])
+        self.assertIsNone(backend.execute_draft_graph(io))
+
+
+def _accepted_cfg():
+    return NS(
+        device="npu",
+        max_running_requests=1,
+        page_size=128,
+        kv_cache_dtype="fp8_e4m3",
+        disaggregation_mode="null",
+        disable_overlap_schedule=False,
+        attn_dp_size=1,
+        tp_size=8,
+        dwdp_size=1,
+        pp_size=1,
+        dp_size=1,
+        ep_size=1,
+        attn_cp_size=1,
+        moe_dp_size=1,
+        dcp_size=1,
+        enable_return_hidden_states=False,
+        enable_return_routed_experts=False,
+        enable_return_indexer_topk=False,
+        return_hidden_states_mode=None,
+        enable_hisparse=False,
+        enable_hierarchical_cache=False,
+        enable_watermark=False,
+        enable_lora=False,
+        enable_two_batch_overlap=False,
+        speculative_adaptive=False,
+        enable_multi_layer_eagle=False,
+        speculative_use_rejection_sampling=False,
+        speculative_algorithm=None,
+        cuda_graph_config=NS(decode=NS(backend="full")),
+    )
 
 
 if __name__ == "__main__":

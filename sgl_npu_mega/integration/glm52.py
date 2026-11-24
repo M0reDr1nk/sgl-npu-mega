@@ -5,7 +5,7 @@ from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 
 from sglang.srt.kernel_plugins.npu.admission import all_admit
 
-from .policy import draft_mode, greedy, linear_config, window_fits
+from .policy import draft_mode, greedy, linear_config_failures, window_fits
 
 logger = logging.getLogger(__name__)
 
@@ -109,37 +109,60 @@ class Binding:
         return supported
 
 
-def prepare(runner, cfg, role):
+def prepare(runner, cfg, role, report=None):
     from sglang.srt.environ import envs
 
+    if report is not None:
+        report.decline_reason = None
+
+    def decline(reason, *, level=logging.WARNING):
+        if report is not None:
+            report.decline_reason = f"{role}: {reason}"
+        logger.log(level, "Ascend MK declined %s: %s", role, reason)
+        return None
+
     mode = draft_mode()
-    if (
-        cfg.cuda_graph_config.decode.backend != "full"
-        or not linear_config(cfg)
-        or not runner.physical_slots
-        or envs.SGLANG_ENABLE_OVERLAP_PLAN_STREAM.get()
-    ):
-        return None
+    reasons = []
+    backend = cfg.cuda_graph_config.decode.backend
+    if backend != "full":
+        reasons.append(f"decode.backend={backend!r}, expected 'full'")
+    reasons.extend(linear_config_failures(cfg))
+    if not runner.physical_slots:
+        reasons.append("request ids are virtual")
+    if envs.SGLANG_ENABLE_OVERLAP_PLAN_STREAM.get():
+        reasons.append("SGLANG_ENABLE_OVERLAP_PLAN_STREAM is enabled")
+    if reasons:
+        return decline("; ".join(reasons))
     if role == "nextn" and mode == "native":
-        return None
+        return decline(
+            "draft mode is native; set SGLANG_NPU_FUSE_DRAFT_DECODE=1 to fuse it",
+            level=logging.INFO,
+        )
     from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMLATokenToKVPool
 
     from .glm52_packed_handoff import Glm52PackedDecodeHandoff
     from .packed import NextNHandoff
 
     model, pool = runner.model, runner.token_to_kv_pool
-    if (
-        getattr(model.config, "model_type", None) != "glm_moe_dsa"
-        or model.quant_config is None
-        or model.quant_config.get_name() != "modelslim"
-    ):
-        return None
-    if (
-        not isinstance(pool, NPUMLATokenToKVPool)
-        or pool.page_size != 128
-        or pool.post_capture_active
-    ):
-        return None
+    reasons = []
+    model_type = getattr(model.config, "model_type", None)
+    if model_type != "glm_moe_dsa":
+        reasons.append(f"model_type={model_type!r}, expected 'glm_moe_dsa'")
+    quant_name = None if model.quant_config is None else model.quant_config.get_name()
+    if quant_name != "modelslim":
+        reasons.append(f"quant={quant_name!r}, expected 'modelslim'")
+    if reasons:
+        return decline("; ".join(reasons))
+    reasons = []
+    if not isinstance(pool, NPUMLATokenToKVPool):
+        reasons.append(f"kv pool is {type(pool).__name__}, expected NPUMLATokenToKVPool")
+    else:
+        if pool.page_size != 128:
+            reasons.append(f"page_size={pool.page_size}, expected 128")
+        if pool.post_capture_active:
+            reasons.append("kv pool post_capture_active")
+    if reasons:
+        return decline("; ".join(reasons))
     dims = {
         "hidden_size": 6144,
         "kv_lora_rank": 512,
@@ -148,28 +171,34 @@ def prepare(runner, cfg, role):
         "index_head_dim": 128,
         "vocab_size": 154880,
     }
-    if any(getattr(model.config, name, None) != size for name, size in dims.items()):
-        return None
+    mismatched = [
+        f"{name}={getattr(model.config, name, None)!r}, expected {size}"
+        for name, size in dims.items()
+        if getattr(model.config, name, None) != size
+    ]
+    if mismatched:
+        return decline("; ".join(mismatched))
     # The model binds the host table and indexes it with global token IDs.
     if model.model.embed_tokens.weight.shape != (
         model.config.vocab_size,
         model.config.hidden_size,
     ):
-        logger.warning(
-            "Ascend MK requires replicated input embeddings (SGLANG_ENABLE_EMBED_REPLICATION=1)"
+        return decline(
+            "input embeddings are not replicated; set SGLANG_ENABLE_EMBED_REPLICATION=1"
         )
-        return None
     draft = role == "nextn"
     if draft and getattr(model.config, "num_nextn_predict_layers", 0) != 1:
-        return None
+        return decline(
+            "num_nextn_predict_layers="
+            f"{getattr(model.config, 'num_nextn_predict_layers', 0)}, expected 1"
+        )
     bridge = NextNHandoff(model) if draft else Glm52PackedDecodeHandoff(model)
     try:
         bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
         bridge._indexer_rope_cache(bridge._get_first_attention())
         bridge._get_shared_cache(pool)
     except (AttributeError, RuntimeError) as exc:
-        logger.warning("Ascend MK declined %s pool: %s", role, exc)
-        return None
+        return decline(f"pool check failed: {exc}")
 
     return Binding(
         role,
@@ -181,11 +210,11 @@ def prepare(runner, cfg, role):
 
 
 def prepare_target(runner, cfg):
-    return prepare(runner, cfg, "target")
+    return prepare(runner, cfg, "target", prepare_target)
 
 
 def prepare_nextn(runner, cfg):
-    return prepare(runner, cfg, "nextn")
+    return prepare(runner, cfg, "nextn", prepare_nextn)
 
 
 TARGET = MegakernelSpec("target", prepare_target)

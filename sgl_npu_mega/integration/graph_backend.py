@@ -1,5 +1,6 @@
 """Native fallback graphs and BlockRT sessions share one NPU runner lifetime."""
 
+import logging
 from copy import copy
 
 import torch
@@ -13,6 +14,8 @@ from sglang.srt.model_executor.forward_context import (
     forward_context,
     get_forward_context,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
@@ -61,6 +64,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return forward_ready(batch)
 
     def _capture_session(self, shape_key, batch, forward_fn):
+        """Record one session for this shape.
+
+        The copied batch gets new request-slot tensors. ``block_tables``
+        zeroed below belongs to the handoff's own staging buffer.
+        """
         role = self._capture_role(batch)
         batch = copy(batch)
         batch.req_pool_indices = torch.zeros_like(batch.req_pool_indices)
@@ -137,6 +145,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         with MegaCapture("DAGGraph") as capture, LowerCopies():
             forward_fn()
             if capture.rejected or len(capture.segments()) > 1:
+                logger.warning(
+                    "Ascend MK draft capture kept the native graph: rejected=%s segments=%s",
+                    capture.rejected,
+                    len(capture.segments()),
+                )
                 return None
             return build_draft()
 
@@ -150,6 +163,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         with MegaCapture("DAGGraph") as capture, LowerCopies():
             forward_fn()
             if capture.rejected or len(capture.segments()) > 1:
+                logger.warning(
+                    "Ascend MK target capture kept the native graph: rejected=%s segments=%s",
+                    capture.rejected,
+                    len(capture.segments()),
+                )
                 return None
             return build_target()
 
@@ -224,6 +242,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def execute_draft_graph(self, io, shape_key=None):
         unit = None if shape_key is None else self._sessions.get(shape_key)
         if unit is None:
+            if shape_key is not None:
+                seen = getattr(self, "_missing_draft_shapes", None)
+                if seen is None:
+                    seen = set()
+                    self._missing_draft_shapes = seen
+                if shape_key not in seen:
+                    seen.add(shape_key)
+                    logger.warning(
+                        "Ascend MK draft session missing for shape %s; replaying the native graph",
+                        shape_key,
+                    )
             return None
         inputs = self._draft_inputs(io)
         unit.update(**inputs)
