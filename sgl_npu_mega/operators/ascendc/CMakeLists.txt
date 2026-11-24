@@ -949,7 +949,7 @@ if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQU
     target_include_directories(native_torch_compiler PRIVATE
         ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include)
     pybind11_add_module(native_torch_rt MODULE
-        ${MK_SOURCE_DIR}/blade/builder/python/native_bind.cpp
+        ${MK_SOURCE_DIR}/blade/builder/python/pybind/native_bind.cpp
         ${MK_SOURCE_DIR}/blade/builder/python/pybind/native_capture.cpp
         ${MK_SOURCE_DIR}/blade/builder/python/pybind/native_collective.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register/register_add_rms_norm.cpp
@@ -967,6 +967,7 @@ if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQU
     target_compile_options(native_torch_rt PRIVATE ${LIBMEGA_EXTRA_FLAGS})
     target_include_directories(native_torch_rt PRIVATE
         ${MK_SOURCE_DIR}/blade/builder/include ${MK_SOURCE_DIR}/blade/runtime/include
+        ${MK_SOURCE_DIR}/blade/runtime/src/inc/host
         ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register
         ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn
         ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn/opdev)
