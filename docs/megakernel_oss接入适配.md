@@ -440,7 +440,7 @@ Python 封装保持第 6.3 节的 import，以及 `allreduce.py`、`all_gather.p
 ### 11.4 与其他文档的关系
 
 - `megakernel_oss/examples/models/glm_5_2/native_sglang.md` 描述的是**旧线**（`--model-execution-backend megakernel-native` + `capture_fixed` + 不建 NPUGraph），与本文的 `--enable-npu-megakernel` + `MegaGraphBackend` 不是同一套。native 源文件按第 3 节先恢复，服务入口仍不切到这条旧线。
-- 设计口径仍以 `megakernel/docs/megakernel-plugin-layered-design.md`、`docs/blockrt_backend_改造与混图.md`、`docs/SGLang接入.md` 为准，这三份随阶段 A 一起合入。
+- 对接文档已从插件原先钉的 `2ee541b69` 拷到本仓 `docs/`：`megakernel-plugin-layered-design.md`、`blockrt_backend_改造与混图.md`、`SGLang接入.md`、`接入实施计划.md`、`审核遗留.md`。这一版包含 `for-sgl-npu-mega` 的原文和其后 12 笔里的修订。新 runtime 分支不再带这五份。
 - 当前 `docs/architecture.md:291` 说子模块跟踪 `for-sgl-npu-mega`，与 `.gitmodules` 实际写的 `codex/npu-graph-runtime` 不一致。阶段 B 改完 `.gitmodules` 后把那一行一起改掉。
 
 ### 11.5 文档状态
