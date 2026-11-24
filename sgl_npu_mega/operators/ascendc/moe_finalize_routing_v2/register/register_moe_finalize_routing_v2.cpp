@@ -1,8 +1,8 @@
 #include "register_moe_finalize_routing_v2.h"
 #include "op_host/moe_finalize_routing_v2_tiling.h"
 #include "blade.h"
-#include "tiling/hardware_cores.h"
-#include "tiling/row_tile.h"
+#include "common/get_core_num.h"
+#include "graph/tile_graph/row_tile.h"
 #include <acl/acl.h>
 #include <stdexcept>
 #include <string>
@@ -135,12 +135,11 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
     inputShapes.outShape = {outputShape.begin(), outputShape.end()};
 
     ::TileOps::DataType dataType = TileOpsHelper::ConvertDType(ctx.inputs[0].dtype);
-    // Lane count through the shared interface (tiling/row_tile.h): the graph may
-    // pin "lane_count", otherwise the device AIV width (A5: 32 AIC x 2 = 64) and
-    // finally the platform default.  Every row-tiled Vector op resolves it the
-    // same way, so this op cuts the token axis exactly like its neighbours.
+    // An explicit launch lane count takes precedence. Otherwise query the
+    // current device's Vector cores (same rule as other row-tiled Vector ops).
+    const auto laneCount = ctx.attrs.get<int64_t>("lane_count", 0);
     const int64_t tileNums = static_cast<int64_t>(
-        ::mk::rowTileLanes(ctx.attrs.get<int64_t>("lane_count", 0), ::mk::hardwareAivLanes()));
+        ::mk::rowTileLanes(laneCount, laneCount > 0 ? 0 : ::mk::get_core_num(::mk::CoreType::AIV)));
     int64_t ubSize = 16 * 1024;
 
     ::TileOps::MoeFinalizeRoutingV2TilingData fullTiling;

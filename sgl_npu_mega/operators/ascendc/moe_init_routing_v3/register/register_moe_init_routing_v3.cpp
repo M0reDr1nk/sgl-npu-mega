@@ -1,8 +1,8 @@
 #include "register_moe_init_routing_v3.h"
 #include "op_host/moe_init_routing_v3_tiling.h"
 #include "blade.h"
-#include "tiling/row_tile.h"
-#include "tiling/hardware_cores.h"
+#include "common/get_core_num.h"
+#include "graph/tile_graph/row_tile.h"
 
 #include <stdexcept>
 
@@ -132,8 +132,9 @@ std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
     // neighbours. `coreNum` inside the tiling data then drives BOTH the tile count
     // emitted below and the kernel-side perCoreRow_, so there is a single source of
     // truth. Never fall back to a literal: `aivNum = 8` was a hang-fix regression.
+    const auto laneCount = ctx.attrs.get<int64_t>("lane_count", 0);
     const uint32_t aivLanes =
-        ::mk::rowTileLanes(ctx.attrs.get<int64_t>("lane_count", 0), ::mk::hardwareAivLanes());
+        ::mk::rowTileLanes(laneCount, laneCount > 0 ? 0 : ::mk::get_core_num(::mk::CoreType::AIV));
     ::TileOps::MoeInitRoutingV3TilingData fullTiling;
     ::TileOps::MoeInitRoutingTilingBase tilingBase;
     if (tilingBase.DoTiling(&fullTiling, "moe_init_routing_v3",

@@ -19,7 +19,7 @@ struct MoeInitRoutingOpArgs;
 #include <cstring>
 #include <string>
 #include "bfloat16.h"
-#include "tiling/hardware_cores.h"
+#include "common/get_core_num.h"
 using bfloat16 = op::bfloat16;
 using namespace std;
 
@@ -274,7 +274,7 @@ int main()
         maxTiles = std::max(maxTiles, plan.ctx.ops[i].totalTiles);
     }
     const uint32_t neededAic = (maxTiles + 1u) / 2u;   // two AIV lanes per AIC lane
-    const uint32_t hwAic = mk::hardwareAicCoreCount();
+    const uint32_t hwAic = mk::get_core_num(mk::CoreType::AICORE);
     uint32_t blockDim = std::max(neededAic, hwAic);
     if (blockDim > 64u) blockDim = 64u;                // static schedule limit
     MK_ASSERT(blockDim * 2u >= maxTiles);              // every tile must have a lane

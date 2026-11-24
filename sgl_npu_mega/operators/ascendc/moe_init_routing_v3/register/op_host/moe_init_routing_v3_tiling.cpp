@@ -132,7 +132,7 @@ TilingStatus MoeInitRoutingTilingBase::DoTiling(MoeInitRoutingV3TilingData* Tili
 TilingStatus MoeInitRoutingTilingBase::GetPlatformInfo(uint32_t aivLanes)
 {
     // The AIV lane count is resolved by the register side (the only place with an
-    // OpTilingContext) through mk::rowTileLanes()/mk::hardwareAivLanes() and handed
+    // OpTilingContext) through mk::rowTileLanes()/mk::get_core_num(AIV) and handed
     // down. It used to be the literal `8`, left behind by 92515154f ("fix 多轮卡死
     // 问题"), which cut the original 56 (= 28 AIC x 2, full width at the time) down
     // to 8 cores while the real defect was a missing FreeTensor. That pinned this
