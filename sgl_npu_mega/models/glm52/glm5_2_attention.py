@@ -218,8 +218,21 @@ class DSAIndexer(nn.Module):
 
         # k_norm: layernorm over index_head_dim
         self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
+        # Triton indexer RoPE is opt-in. The default is AscendC indexer_rope
+        # followed by dynamic_quant_v2, which is the path before c96a7eaee.
+        self.use_triton_indexer_rope = os.getenv("MK_GLM52_TRITON_INDEXER_ROPE", "0") == "1"
         self.fuse_rope_quant = os.getenv("MK_GLM52_FUSED_ROPE_QUANT", "1") == "1"
         self._alignment_tensors: dict[str, torch.Tensor] = {}
+
+    def _quantize_indexer(self, rotated, heads):
+        quant, scale, _ = ops.dynamic_quant_v2(
+            rotated.reshape(-1, self.index_head_dim)
+        )
+        tokens = rotated.shape[0]
+        return (
+            quant.reshape(tokens, heads, self.index_head_dim),
+            scale.reshape(tokens, heads),
+        )
 
     def _rope_quant(self, x, cache, positions):
         if self.native_c8:
@@ -256,17 +269,35 @@ class DSAIndexer(nn.Module):
         wk = self.wk(hidden_state) #14
         idx_k = self.k_norm(wk, self.epsilon)
         idx_k_shape = idx_k.shape
-        if short_indices is None:
-            idx_q, idx_q_scale = self._rope_quant(
-                idx_q.reshape(-1, self.index_n_heads, self.index_head_dim),
+        if self.use_triton_indexer_rope:
+            if short_indices is None:
+                idx_q, idx_q_scale = self._rope_quant(
+                    idx_q.reshape(-1, self.index_n_heads, self.index_head_dim),
+                    index_cos_sin_cache,
+                    index_rope_positions,
+                )
+            idx_k, idx_k_scale = self._rope_quant(
+                idx_k.reshape(-1, 1, self.index_head_dim),
                 index_cos_sin_cache,
                 index_rope_positions,
             )
-        idx_k, idx_k_scale = self._rope_quant(
-            idx_k.reshape(-1, 1, self.index_head_dim),
-            index_cos_sin_cache,
-            index_rope_positions,
-        )
+        else:
+            flat_k = idx_k.reshape(idx_k.shape[0], -1)
+            if short_indices is None:
+                rotated_q, rotated_k = ops.indexer_rope(
+                    index_rope_positions,
+                    idx_q.reshape(idx_q.shape[0], -1),
+                    flat_k,
+                    index_cos_sin_cache,
+                )
+                idx_q, idx_q_scale = self._quantize_indexer(
+                    rotated_q, self.index_n_heads
+                )
+            else:
+                _, rotated_k = ops.indexer_rope(
+                    index_rope_positions, flat_k, flat_k, index_cos_sin_cache,
+                )
+            idx_k, idx_k_scale = self._quantize_indexer(rotated_k, 1)
         idx_k = idx_k.reshape(idx_k_shape)
 
         index_k_buffer = ops.scatter_update(index_k_buffer[self.layer_id], slot_mapping, idx_k)
