@@ -47,7 +47,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return
         super().capture_one(
             shape_key,
-            self._execute_without_session(forward_fn),
+            forward_fn,
             capture_inputs,
             post_warmup_hook,
         )
@@ -215,15 +215,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 return "target_verify"
             return "target_decode"
         return "draft_decode"
-
-    def _execute_without_session(self, forward_fn):
-        from sgl_npu_mega.models.glm52.execute_only import execute_only
-
-        def run():
-            with execute_only():
-                return forward_fn()
-
-        return run
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
         # Draft sessions are selected in execute_draft_graph. replay is the

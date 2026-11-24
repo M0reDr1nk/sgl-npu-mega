@@ -94,6 +94,8 @@ class Binding:
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
             return False
+        if self.shape_ok is None:
+            raise RuntimeError("NPU megakernel binding has no shape check")
         supported = all_admit(
             embeds is None
             and proxy is None

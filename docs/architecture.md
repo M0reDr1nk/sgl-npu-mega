@@ -36,19 +36,15 @@ sgl-npu-mega/
     ├── integration/
     │   ├── __init__.py
     │   ├── audit.py
+    │   ├── binding.py
     │   ├── draft.py
-    │   ├── glm52.py
-    │   ├── glm52_packed_handoff.py
-    │   ├── packed.py
-    │   ├── policy.py
-    │   └── weights.py
+    │   ├── graph_backend.py
+    │   └── policy.py
     ├── layers/
     │   ├── __init__.py
     │   ├── activation.py
     │   ├── communicator.py
     │   ├── elementwise.py
-    │   ├── glm5_2_attention.py
-    │   ├── glm5_2_layer.py
     │   ├── layernorm.py
     │   ├── linear.py
     │   ├── moe.py
@@ -58,7 +54,12 @@ sgl-npu-mega/
     │   └── glm52/
     │       ├── __init__.py
     │       ├── adapter.py
+    │       ├── build.py
+    │       ├── spec.py
+    │       ├── handoff.py
     │       ├── glm5_2.py
+    │       ├── glm5_2_attention.py
+    │       ├── glm5_2_layer.py
     │       ├── glm5_2_model.py
     │       ├── glm5_2_mtp.py
     │       ├── glm5_2_mtp_graph.py
@@ -91,12 +92,12 @@ sgl-npu-mega/
 | 路径 | 代码里写明的职责 |
 | --- | --- |
 | `sgl_npu_mega/plugin.py` | SGLang general-plugin 入口。`register()` 不初始化设备，只登记 spec 路径 |
-| `integration/glm52.py` | `TARGET` / `NEXTN` 两个 `MegakernelSpec`，以及 `Binding` |
+| `integration/binding.py` | 公共 `Binding` 和 `open_role` |
+| `models/glm52/spec.py` | `TARGET` / `NEXTN` 两个 `MegakernelSpec` |
 | `integration/draft.py` | TP 投票前的本地模型和布局检查 |
 | `models/glm52/build.py` | 量化与权重后处理之后，绑定本 rank 的模型 |
-| `integration/glm52_packed_handoff.py` | 把 SGLang 持有的 packed MLA/indexer 存储绑到 BlockRT 的 GLM-5.2 ABI |
-| `integration/packed.py` | `NextNHandoff`，在 packed handoff 上按 phase 组一次调用 |
-| `integration/policy.py` | draft 模式、`blockrt_owns_graphs`、线性配置 |
+| `models/glm52/handoff.py` | 把 SGLang 持有的 packed MLA/indexer 存储填成 `StepInputs` |
+| `integration/policy.py` | draft 模式和部署门控 |
 | `integration/audit.py` | 可选的同步数值诊断，计时时不要开 |
 | `models/glm52/adapter.py` | Serving ABI 2。capture 和 replay 留在 GLM runtime 内 |
 | `models/glm52/glm5_2_model.py` | GLM-5.2 transformer，对应 vLLM 的 DeepseekV2 模型外壳 |
@@ -113,10 +114,10 @@ sgl-npu-mega/
 ```mermaid
 flowchart TB
   plugin[plugin.py]
-  spec["integration/glm52.py TARGET and NEXTN"]
+  spec["models/glm52/spec.py TARGET and NEXTN"]
   draft[integration/draft.py]
-  weights[integration/weights.py]
-  handoff[integration/glm52_packed_handoff.py]
+  weights[models/glm52/build.py]
+  handoff[models/glm52/handoff.py]
   adapter[models/glm52/adapter.py]
   model[models/glm52/glm5_2_model.py]
   mtp[models/glm52/glm5_2_mtp.py]
@@ -246,7 +247,7 @@ sequenceDiagram
 
 ## 启动模式
 
-[launch.sh](../launch.sh) 接受 `off`、`off_target`、`target`、`native`、`decode_loop`、`fused_extend`。除 `target` 和 `off_target` 外都会带 NextN speculative 参数，默认 `STEPS=7`。插件模式要求已设置 `MEGA_KERNEL_HOME`。脚本把 prefill 和 decode 的 graph backend 都设为 `disabled`，并打开 embed replication。
+[launch.sh](../launch.sh) 接受 `off`、`off_target`、`target`、`native`、`decode_loop`、`fused_extend`。除 `target` 和 `off_target` 外都会带 NextN speculative 参数，默认 `STEPS=7`。插件模式要求已设置 `MEGA_KERNEL_HOME`。脚本把 decode 的 graph backend 设为 `full`，并打开 embed replication。
 
 README 对后三种插件模式的定义：
 
@@ -264,9 +265,7 @@ README 对后三种插件模式的定义：
 
 共同的布局约束也来自 README：indexer 和 MLA pool 都是每页 128 个 token slot，图的 block table 有 128 列 page。每层 MLA、index-K、scale 与 SGLang 共享存储。grammar、logprobs、非 greedy 输入、不兼容布局、被翻译过的 slot 会拒绝准入。不支持的 batch 走宿主实现。`SGLANG_ASCEND_AUDIT_DIR` 打开按 rank 的存储和元数据快照。
 
-`policy.blockrt_owns_graphs` 只在 prefill 与 decode 的 backend 都是 `disabled` 时返回真。README 要求保留这道门，直到替代 backend 能在写入前选定 bucket，并自己做 capture 和 replay。`launch.sh` 把这两个 backend 都设成 `disabled`。
-
-`integration/policy.py` 的 `linear_config` 要求没有设置 `disable_overlap_schedule`。`integration/glm52.py` 的 `prepare()` 在 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 为真时直接返回 `None`，不绑定。`launch.sh` 把这个变量设为 `0`，同时没有传 `--disable-overlap-schedule`。
+`integration/policy.py` 的 `linear_config_failures` 要求没有设置 `disable_overlap_schedule`。`open_role()` 在 decode backend 不是 `full`，或 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 为真时返回 `Decline`，不绑定。缺失的 graph 配置与宿主一样视为 `full`。`launch.sh` 把 overlap 变量设为 `0`，decode backend 设为 `full`，同时没有传 `--disable-overlap-schedule`。
 
 ## 算子与构建
 
@@ -329,7 +328,7 @@ flowchart LR
 3. **kernel 对象路径仍是旧目录。** 源码在 `sgl_npu_mega/operators/ascendc/`。`operators/ascendc/CMakeLists.txt` 仍安装到 `output/examples/operators/<op>/<op>.o`。megakernel 的 `kernel_object_path` 也按 `MEGA_KERNEL_HOME/examples/operators/<op>/<op>.o` 查找。
 4. **日志格式和 README 的检查命令不一致。** README 写检查 `dispatch=decode_loop` 和 `dispatch=target_verify`。`Binding.hit` 打出的是 `Ascend MK dispatch=%s`，取值包括 `target_verify`、`target_decode`、`host_verify`、`host_decode`、`decode_loop`、`fused_extend`。
 
-README 里已经写明、代码也照做、只是还没做完的，不算偏离：`blockrt_owns_graphs` 只接受 disabled graph backend；PD decode 要先在硬件上验证 host transfer。
+README 里已经写明、代码也照做、只是还没做完的，不算偏离：PD decode 要先在硬件上验证 host transfer。
 
 ## 日志与异常
 
