@@ -12,5 +12,10 @@ Python wrappers that load ``blockrt_ops.so`` and register
 ``torch.ops.mk_ascendc.*`` live in :mod:`sgl_npu_mega.operators.python`.
 AscendC kernel sources and ``CMakeLists.txt`` live in ``operators/ascendc``.
 """
-from . import triton  #  register torch.ops.mk_triton.*
+import os
+
+# Default serving uses AscendC. Triton ops register torch.ops.mk_triton, and
+# blockrt.ops must not register that namespace a second time.
+if os.getenv("MK_TRITON_SUPPORT_ENABLE", "0") == "1":
+    from . import triton  #  register torch.ops.mk_triton.*
 from . import python  #  register torch.ops.mk_ascendc.*
