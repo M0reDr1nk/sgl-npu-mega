@@ -12,6 +12,38 @@ from .policy import draft_mode, greedy, linear_config_failures, window_fits
 logger = logging.getLogger(__name__)
 
 
+def _weight_storages(model):
+    """Snapshot every host parameter as ``name -> (address, bytes)``."""
+    return {
+        name: (
+            tensor.untyped_storage().data_ptr(),
+            tensor.untyped_storage().nbytes(),
+        )
+        for name, tensor in model.state_dict(keep_vars=True).items()
+    }
+
+
+def _assert_host_weights_intact(model, before):
+    """Fail the install when the runtime moved or released a host weight.
+
+    Weights are handed over zero-copy. The host model keeps serving eager
+    prefill and its own NPU graphs from these addresses even when the
+    MegaKernel capture is later rejected, so a released storage silently
+    turns into recycled device memory and the native path reads garbage.
+    """
+    after = _weight_storages(model)
+    damaged = [
+        f"{name}: {before[name]} -> {state}"
+        for name, state in after.items()
+        if name in before and state != before[name]
+    ]
+    if damaged:
+        raise RuntimeError(
+            "NPU megakernel runtime mutated host weight storage; the native "
+            f"path would read freed memory: {damaged[:8]}"
+        )
+
+
 class Binding:
     def __init__(
         self,
@@ -54,7 +86,9 @@ class Binding:
     def build(self, model):
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
+        before = _weight_storages(model)
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
+        _assert_host_weights_intact(model, before)
         if self.audit:
             from sgl_npu_mega.integration.audit import write_binding
 

@@ -25,7 +25,9 @@ def _strict_update():
 
 
 def _dbg_sync(stage, **fields):
-    if os.getenv("SGLANG_NPU_MK_SYNC_DEBUG", "1") == "0":
+    # Opt-in: every checkpoint is a full device synchronize, so serving must
+    # not pay for it. Set SGLANG_NPU_MK_SYNC_DEBUG=1 to isolate an async fault.
+    if os.getenv("SGLANG_NPU_MK_SYNC_DEBUG", "0") != "1":
         return
     rank = (
         torch.distributed.get_rank()
@@ -65,7 +67,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             capture_inputs,
             post_warmup_hook,
         )
-        self._capture_session(shape_key, batch, forward_fn)
+        self._capture_session(shape_key, batch)
 
     def _admits_session(self, batch, *, record=False, proxy=None, capture=False):
         if batch is None:
@@ -84,7 +86,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
         return forward_ready(batch)
 
-    def _capture_session(self, shape_key, batch, forward_fn):
+    def _capture_session(self, shape_key, batch):
         """Record one session for this shape.
 
         The copied batch gets new request-slot tensors. ``block_tables``
@@ -123,7 +125,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     info, ids, positions, None
                 )[0]
 
-            unit = self._capture_target_session(forward_fn, build_target)
+            unit = self._capture_target_session(build_target)
             if unit is None:
                 return
         else:
@@ -152,7 +154,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     num_spec_steps=steps, **inputs
                 )
 
-            unit = self._capture_draft_session(forward_fn, build_draft)
+            unit = self._capture_draft_session(build_draft)
             if unit is None:
                 return
         self._device_module.synchronize()
@@ -192,8 +194,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         )
         return None
 
-    def _capture_draft_session(self, forward_fn, build_draft):
-        """Walk the draft run_once, then build that capture.
+    def _capture_draft_session(self, build_draft):
+        """Build the draft Session for a shape the native capture just took.
 
         The control flow matches ``_capture_target_session``. The two
         functions stay separate so the warning names this role and the
@@ -207,12 +209,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # then drop the Session if that record split or was rejected.
         # LowerCopies turns aten.copy_ into a Triton node whose kernel is
         # not a BlockRT JITFunction, so the serving capture does not use it.
-        forward_fn()
+        # ``capture_one`` already walked ``forward_fn`` three times (two
+        # warmups and the recorded pass); a fourth eager walk only churns
+        # the allocator and the KV slots between two graph captures.
         with MegaCapture("DAGGraph") as capture:
             return self._session_or_none(capture, build_draft(), "draft")
 
-    def _capture_target_session(self, forward_fn, build_target):
-        """Walk run_once, then build that capture. A split walk keeps no Session.
+    def _capture_target_session(self, build_target):
+        """Build this shape's target Session. A split walk keeps no Session.
 
         Same control flow as ``_capture_draft_session``, with this role's
         warning and build callback.
@@ -225,7 +229,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # then drop the Session if that record split or was rejected.
         # LowerCopies turns aten.copy_ into a Triton node whose kernel is
         # not a BlockRT JITFunction, so the serving capture does not use it.
-        forward_fn()
+        # ``capture_one`` already walked ``forward_fn`` three times (two
+        # warmups and the recorded pass); a fourth eager walk only churns
+        # the allocator and the KV slots between two graph captures.
         with MegaCapture("DAGGraph") as capture:
             return self._session_or_none(capture, build_target(), "target")
 
