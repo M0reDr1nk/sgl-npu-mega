@@ -27,8 +27,20 @@ endif()
 string(REPLACE "\n" ";" _blockrt_lines "${_blockrt_paths}")
 list(GET _blockrt_lines 0 _blockrt_pkg)
 list(GET _blockrt_lines 1 _blockrt_cmake)
-list(APPEND CMAKE_PREFIX_PATH "${_blockrt_cmake}")
-find_package(megakernel REQUIRED)
+# megakernelConfig.cmake sits directly in this directory. On Linux, CMake does
+# not search <prefix>/<Package>Config.cmake when the path is only on
+# CMAKE_PREFIX_PATH, so point megakernel_DIR at the file's directory.
+set(_blockrt_cmake_config "${_blockrt_cmake}/megakernelConfig.cmake")
+if(NOT EXISTS "${_blockrt_cmake_config}")
+    message(FATAL_ERROR
+        "blockrt imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
+        "  ${_blockrt_cmake_config}\n"
+        "Install the blockrt wheel into ${Python3_EXECUTABLE}. A megakernel "
+        "source tree on PYTHONPATH shadows that wheel and has no blade/cmake payload.")
+endif()
+set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
+    "Directory containing megakernelConfig.cmake" FORCE)
+find_package(megakernel REQUIRED CONFIG)
 message(STATUS "blockrt package  = ${_blockrt_pkg}")
 
 # megakernel_FOUND covers a missing payload (the package sets it itself). This
