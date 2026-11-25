@@ -20,11 +20,20 @@ if(NOT 3RDPARTY_SRC_DIR)
         "${CMAKE_CURRENT_LIST_DIR}/../../../3rdparty" ABSOLUTE)
 endif()
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
-    set(ARCH_PREFIX "${ARCH_PREFIX}")
+# Parent project sets ARCH_PREFIX before find_package. A standalone configure
+# of this directory still has to name the CANN arch directory: copying an
+# empty ARCH_PREFIX on aarch64 points -I at <toolkit>/tikcpp, which does not
+# exist (the real tree is <toolkit>/aarch64-linux/tikcpp).
+if(NOT ARCH_PREFIX)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        set(ARCH_PREFIX "aarch64-linux")
+    else()
+        set(ARCH_PREFIX "x86_64-linux")
+    endif()
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     set(CROSS_COMPILE ON)
 else()
-    set(ARCH_PREFIX "x86_64-linux")
     set(CROSS_COMPILE OFF)
 endif()
 

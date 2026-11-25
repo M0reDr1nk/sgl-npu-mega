@@ -49,6 +49,35 @@ case ":${LD_LIBRARY_PATH:-}:" in
     *) export LD_LIBRARY_PATH="${MEGA_KERNEL_HOME}/lib:${MEGA_KERNEL_HOME}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
 esac
 
+# megakernel's set_env.sh prepends its python/ tree. That tree imports as
+# blockrt but has no blade/cmake payload, so it hides the installed wheel
+# from CMake and from ``python -m blockrt.env``. Drop those entries; the two
+# repositories are meant to be used together.
+_drop_shadowing_blockrt() {
+    local cleaned="" entry init cfg
+    local IFS=':'
+    for entry in ${PYTHONPATH:-}; do
+        [[ -n "$entry" ]] || continue
+        init="${entry%/}/blockrt/__init__.py"
+        cfg="${entry%/}/blockrt/blade/cmake/megakernelConfig.cmake"
+        if [[ -f "$init" && ! -f "$cfg" ]]; then
+            echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed blockrt wheel" >&2
+            continue
+        fi
+        cleaned="${cleaned:+${cleaned}:}${entry}"
+    done
+    export PYTHONPATH="${cleaned}"
+}
+_drop_shadowing_blockrt
+unset -f _drop_shadowing_blockrt
+
+if [[ -z "${ARCH_PREFIX:-}" ]]; then
+    case "$(uname -m)" in
+        aarch64|arm64) export ARCH_PREFIX=aarch64-linux ;;
+        x86_64|amd64) export ARCH_PREFIX=x86_64-linux ;;
+    esac
+fi
+
 # Blade runtime comes from the installed blockrt wheel: let it export
 # LD_LIBRARY_PATH for its payload and MK_SOURCE_DIR for the builder.
 if "$(command -v python3 || command -v python)" -c "import blockrt" >/dev/null 2>&1; then

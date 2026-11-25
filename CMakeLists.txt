@@ -12,9 +12,33 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
 # existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# Walk sys.path instead of importing the first ``blockrt``. A megakernel source
+# checkout is often on PYTHONPATH (its set_env.sh puts python/ there) and
+# imports as blockrt, but the blade/cmake payload exists only in the installed
+# wheel. The two trees are meant to be used together, so the payload-bearing
+# install must win.
 execute_process(
-    COMMAND ${Python3_EXECUTABLE} -c
-        "import blockrt, os; print(os.path.dirname(blockrt.__file__)); print(blockrt.paths.blade_cmake_dir())"
+    COMMAND ${Python3_EXECUTABLE} -c [=[
+import os, sys
+
+def _payload(root):
+    cfg = os.path.join(root, "blade", "cmake", "megakernelConfig.cmake")
+    return cfg if os.path.isfile(cfg) else ""
+
+chosen = ""
+for entry in sys.path:
+    if not entry:
+        continue
+    root = os.path.join(entry, "blockrt")
+    if os.path.isfile(os.path.join(root, "__init__.py")) and _payload(root):
+        chosen = root
+        break
+if not chosen:
+    import blockrt
+    chosen = os.path.dirname(os.path.abspath(blockrt.__file__))
+print(chosen)
+print(os.path.join(chosen, "blade", "cmake"))
+]=]
     OUTPUT_VARIABLE _blockrt_paths
     OUTPUT_STRIP_TRAILING_WHITESPACE
     RESULT_VARIABLE _blockrt_query
@@ -40,6 +64,20 @@ if(NOT EXISTS "${_blockrt_cmake_config}")
 endif()
 set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
     "Directory containing megakernelConfig.cmake" FORCE)
+# CANN headers and libraries live under <toolkit>/<arch>-linux. The installed
+# package reads ARCH_PREFIX from the environment when it fills
+# MK_TOOLKIT_INCLUDES, so publish it before find_package.
+if(NOT ARCH_PREFIX)
+    if(DEFINED ENV{ARCH_PREFIX} AND NOT "$ENV{ARCH_PREFIX}" STREQUAL "")
+        set(ARCH_PREFIX "$ENV{ARCH_PREFIX}")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        set(ARCH_PREFIX "aarch64-linux")
+    else()
+        set(ARCH_PREFIX "x86_64-linux")
+    endif()
+endif()
+set(ENV{ARCH_PREFIX} "${ARCH_PREFIX}")
+message(STATUS "ARCH_PREFIX = ${ARCH_PREFIX}")
 find_package(megakernel REQUIRED CONFIG)
 message(STATUS "blockrt package  = ${_blockrt_pkg}")
 
