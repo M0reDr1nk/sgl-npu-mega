@@ -90,17 +90,21 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 if verify
                 else self.binding.bridge.build
             )
+            runtime = self.binding.runtime
+            # Each shape builds its own step. A previous capture's
+            # _capture_inputs must not become this shape's metadata.
+            # Staging copies stay outside MegaCapture. Inside the capture
+            # they become Triton copy nodes and also make record() skip
+            # the model because the node list is already non-empty.
+            if hasattr(runtime, "_capture_inputs"):
+                runtime._capture_inputs = None
+            step = build(
+                batch, torch.zeros_like(batch.input_ids), batch.positions
+            )
+            info, ids, positions = step.info, step.ids, step.positions
+            info.block_tables.zero_()
+
             def build_target():
-                runtime = self.binding.runtime
-                # Each shape builds its own step. A previous capture's
-                # _capture_inputs must not become this shape's metadata.
-                if hasattr(runtime, "_capture_inputs"):
-                    runtime._capture_inputs = None
-                step = build(
-                    batch, torch.zeros_like(batch.input_ids), batch.positions
-                )
-                info, ids, positions = step.info, step.ids, step.positions
-                info.block_tables.zero_()
                 return runtime.capture_target_graph(
                     info, ids, positions, None
                 )[0]
@@ -183,13 +187,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         """
         try:
             from blockrt.runtime.registry import MegaCapture
-            from megakernel.ops.tensor_copy import LowerCopies
         except ImportError:
             return build_draft()
         # The host forward is not the MK step. Record only the model build,
         # then drop the Session if that record split or was rejected.
+        # LowerCopies turns aten.copy_ into a Triton node whose kernel is
+        # not a BlockRT JITFunction, so the serving capture does not use it.
         forward_fn()
-        with MegaCapture("DAGGraph") as capture, LowerCopies():
+        with MegaCapture("DAGGraph") as capture:
             return self._session_or_none(capture, build_draft(), "draft")
 
     def _capture_target_session(self, forward_fn, build_target):
@@ -200,13 +205,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         """
         try:
             from blockrt.runtime.registry import MegaCapture
-            from megakernel.ops.tensor_copy import LowerCopies
         except ImportError:
             return build_target()
         # The host forward is not the MK step. Record only the model build,
         # then drop the Session if that record split or was rejected.
+        # LowerCopies turns aten.copy_ into a Triton node whose kernel is
+        # not a BlockRT JITFunction, so the serving capture does not use it.
         forward_fn()
-        with MegaCapture("DAGGraph") as capture, LowerCopies():
+        with MegaCapture("DAGGraph") as capture:
             return self._session_or_none(capture, build_target(), "target")
 
     def _capture_role(self, batch):
