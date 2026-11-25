@@ -24,8 +24,15 @@ if [[ "$mode" != target && "$mode" != off_target ]]; then
     --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3)
 fi
 if (( ${#plugin[@]} )); then
-  : "${MEGA_KERNEL_HOME:?Set MEGA_KERNEL_HOME to the native build output}"
-  export LD_LIBRARY_PATH="$MEGA_KERNEL_HOME/lib:$MEGA_KERNEL_HOME:${LD_LIBRARY_PATH:-}"
+  eval "$("${PYTHON:-python3}" -c '
+import os, shlex
+from sgl_npu_mega.paths import ensure_operator_home
+ensure_operator_home()
+for key in ("MK_OPERATOR_HOME", "LD_LIBRARY_PATH"):
+    val = os.environ.get(key, "")
+    if val:
+        print(f"export {key}={shlex.quote(val)}")
+')"
 fi
 exec "${PYTHON:-python3}" -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
   --device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim \

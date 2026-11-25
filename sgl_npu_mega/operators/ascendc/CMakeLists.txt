@@ -59,7 +59,10 @@ elseif (AICORE_ARCH STREQUAL "c310")
 )
 endif()
 
-set(ASCENDC_OPS_DIR "${MK_OUTPUT_DIR}/examples/operators" CACHE PATH "AscendC kernel output dir")
+set(ASCENDC_RUNTIME_DIR "${MK_OUTPUT_DIR}/ascendc")
+set(ASCENDC_KERNELS_DIR "${ASCENDC_RUNTIME_DIR}/kernels")
+file(MAKE_DIRECTORY ${ASCENDC_RUNTIME_DIR} ${ASCENDC_KERNELS_DIR})
+set(ASCENDC_OPS_DIR "${ASCENDC_KERNELS_DIR}" CACHE PATH "Installed AscendC kernel .o directory")
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
 set(SHMEM_HOME_PATH "$ENV{SHMEM_HOME_PATH}")
@@ -233,7 +236,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
             VERBATIM
         )
     else()
-        set(KERNEL_OBJ "${ASCENDC_OPS_DIR}/${OP_NAME}/${OP_NAME}.o")
+        set(KERNEL_OBJ "${ASCENDC_KERNELS_DIR}/${OP_NAME}.o")
         if(NOT EXISTS ${KERNEL_OBJ})
             message(FATAL_ERROR "Prebuilt kernel object not found: ${KERNEL_OBJ}\n"
                 "Re-run: cmake -DBUILD_KERNELS=ON")
@@ -250,7 +253,8 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     set(_BLOCKRT_KERNEL_OBJECTS "${_BLOCKRT_KERNEL_OBJECTS}" PARENT_SCOPE)
 
     install(FILES ${KERNEL_OBJ}
-        DESTINATION ${MK_OUTPUT_DIR}/examples/operators/${OP_NAME}
+        DESTINATION ${ASCENDC_KERNELS_DIR}
+        RENAME ${OP_NAME}.o
     )
 endfunction()
 
@@ -928,7 +932,7 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
 
     # Build directly into a relocatable output/lib with local MK libraries first.
     set_target_properties(blockrt_ops PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${MK_OUTPUT_DIR}/lib"
+        LIBRARY_OUTPUT_DIRECTORY "${ASCENDC_RUNTIME_DIR}"
         OUTPUT_NAME "blockrt_ops"
         PREFIX ""
         SUFFIX ".so"
@@ -943,6 +947,13 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
     foreach(dep ${_kernel_deps})
         add_dependencies(blockrt_ops ${dep})
     endforeach()
+endif()
+
+if(BUILD_BLOCKRT AND TARGET blockrt_ops)
+    install(TARGETS blockrt_ops
+        LIBRARY DESTINATION ${ASCENDC_RUNTIME_DIR}
+        RUNTIME DESTINATION ${ASCENDC_RUNTIME_DIR}
+    )
 endif()
 
 # ── Create registration.cpp if it doesn't exist ───────────────────────

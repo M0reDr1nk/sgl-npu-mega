@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch_npu
-from blockrt.constants import MEGA_KERNEL_HOME
+from blockrt.constants import operator_home
 import torch.distributed as dist
 from blockrt.scheduling import moe_callback_options
 
@@ -473,7 +473,7 @@ class Glm52MegaKernel:
             profile_dir = (
                 os.path.join(legacy, "tools", "profile")
                 if legacy
-                else str(MEGA_KERNEL_HOME / "tools" / "profile")
+                else str(operator_home() / "tools" / "profile")
             )
         try:
             os.makedirs(profile_dir, exist_ok=True)

@@ -1,5 +1,9 @@
 """SGLang general-plugin entry point. Registration does not initialize the device."""
 
+from sgl_npu_mega.paths import ensure_operator_home
+
+ensure_operator_home()
+
 
 def register():
     from sglang.kernels.plugin_kernels.npu.spec import register as register_spec

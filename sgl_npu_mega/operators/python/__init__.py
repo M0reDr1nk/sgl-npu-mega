@@ -15,26 +15,11 @@ import os
 
 import torch
 # import torch_npu
+from sgl_npu_mega.paths import blockrt_ops_so, ensure_operator_home
+
+ensure_operator_home()
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
-
-_PROJECT_ROOT = os.path.normpath(os.path.join(_PKG_DIR, "..", "..", ".."))
-_MEGA_HOME = os.environ.get("MEGA_KERNEL_HOME", os.path.join(_PROJECT_ROOT, "output"))
-
-# Locate the .so: prefer the copy placed by setup.py (installed), fall back to
-# the CMake output directory (dev / editable install).
-_candidates = [
-    os.path.join(_PKG_DIR, "blockrt_ops.so"),                                            # installed
-    os.path.join(_MEGA_HOME, "lib", "blockrt_ops.so"),  # dev
-]
-_so_path = None
-for _p in _candidates:
-    if os.path.exists(_p):
-        _so_path = _p
-        break
-if _so_path is None:
-    raise FileNotFoundError(
-        "blockrt_ops.so not found.  Build blockrt-runtime with BLOCKRT_PROVIDER_ROOT and set MEGA_KERNEL_HOME."
-    )
+_so_path = str(blockrt_ops_so())
 # Load the pybind11 module (calls PyInit_blockrt_ops)
 _loader = importlib.machinery.ExtensionFileLoader("blockrt_ops", _so_path)
 _spec = importlib.util.spec_from_loader("blockrt_ops", _loader)
