@@ -12,7 +12,7 @@
  * \file add_rms_norm.cpp
  * \brief
  */
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "add_rms_norm.h"
 #include "add_rms_norm_split_d.h"
 #include "add_rms_norm_merge_n.h"
@@ -43,7 +43,7 @@ inline __aicore__ void InitTilingData(const __gm__ uint8_t* p_tilingdata, AddRms
 
 inline __aicore__ void add_rms_norm_compute(
     GM_ADDR x1, GM_ADDR x2, GM_ADDR gamma, GM_ADDR y, GM_ADDR x, GM_ADDR rstd,
-    __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs)
+    __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     AddRmsNormForwardTilingData tilingData;
     __gm__ AddRmsNormForwardTilingData* ptr2 = (__gm__ AddRmsNormForwardTilingData*)args;
@@ -60,79 +60,79 @@ inline __aicore__ void add_rms_norm_compute(
     if (dtypekey == 10) {
         KernelAddRmsNorm<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 20) {
         KernelAddRmsNorm<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 30) {
         KernelAddRmsNorm<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 11) {
         KernelAddRmsNormSplitD<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 21) {
         KernelAddRmsNormSplitD<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 31) {
         KernelAddRmsNormSplitD<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 12) {
         TPipe pipe;
         KernelAddRmsNormMergeN<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 22) {
         TPipe pipe;
         KernelAddRmsNormMergeN<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 32) {
         TPipe pipe;
         KernelAddRmsNormMergeN<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 13) {
         KernelAddRmsNormSingleN<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 23) {
         KernelAddRmsNormSingleN<float> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 33) {
         KernelAddRmsNormSingleN<bfloat16_t> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else if (dtypekey == 14) {
         TPipe pipe;
         KernelAddRmsNormMultiN<half> op;
         op.Init(x1, x2, gamma, y, rstd, x, &tilingData, &pipe, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     }
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void add_rms_norm_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 

@@ -6,8 +6,8 @@
 
 #ifndef MK_SFA_HOST_ONLY
 #include "blade.h"
-#include "megakernel.h"
-#include "tiling/hardware_cores.h"
+#include "pk_launch.h"
+#include "common/get_core_num.h"
 #include "register/register_kv_quant_sparse_flash_attention.h"
 #include "print_callback/print_callback.h"
 #include <acl/acl.h>
@@ -174,7 +174,7 @@ bool runDevice(const Case &item, const mk_task::HostInputs &host,
         // NaN in both FP16 and BF16: any unwritten output is rejected by the
         // frozen comparison's nonfinite check, even with a 99.5% pass ratio.
         checkAcl(aclrtMemset(buffers.devicePtr(output.id()), bytes, 0xFF, bytes), "output sentinel");
-        const uint32_t cores = hardwareAicCoreCount();
+        const uint32_t cores = mk::get_core_num(mk::CoreType::AICORE);
         checkAcl(aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), cores, 1, stream,
             options.mega_kernel_home + "/libprint_callback.so", plan.serializedCbCtx.data(),
             plan.serializedCbCtx.size()), "aclrtLaunchMega");

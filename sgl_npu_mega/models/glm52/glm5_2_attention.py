@@ -13,7 +13,6 @@ from sgl_npu_mega.layers.communicator import AllReduce
 from sgl_npu_mega.layers.linear import Linear
 
 ops = torch.ops.mk_ascendc
-triton_ops = torch.ops.mk_triton
 
 # ACL_FORMAT_FRACTAL_NZ = 29
 _NZ_FORMAT = 29
@@ -220,7 +219,7 @@ class DSAIndexer(nn.Module):
         self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
         # Triton indexer RoPE is opt-in. The default is AscendC indexer_rope
         # followed by dynamic_quant_v2, which is the path before c96a7eaee.
-        self.use_triton_indexer_rope = os.getenv("MK_GLM52_TRITON_INDEXER_ROPE", "0") == "1"
+        self.use_triton_indexer_rope = os.getenv("MK_TRITON_SUPPORT_ENABLE", "0") == "1"
         self.fuse_rope_quant = os.getenv("MK_GLM52_FUSED_ROPE_QUANT", "1") == "1"
         self._alignment_tensors: dict[str, torch.Tensor] = {}
 
@@ -235,6 +234,7 @@ class DSAIndexer(nn.Module):
         )
 
     def _rope_quant(self, x, cache, positions):
+        triton_ops = torch.ops.mk_triton
         if self.native_c8:
             return triton_ops.rope_dynamic_quant(
                 x, cache, positions, self.qk_rope_head_dim, False, True,

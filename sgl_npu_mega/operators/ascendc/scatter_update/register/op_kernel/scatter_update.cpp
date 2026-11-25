@@ -4,7 +4,7 @@
  * indices 支持 INT32 / INT64 (indicesDtypeSize: 4=I32, 8=I64)
  */
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "scatter_update.h"
 
 using namespace AscendC;
@@ -27,17 +27,17 @@ template <typename T>
 __aicore__ inline void DispatchIndices(
     GM_ADDR data, GM_ADDR indices, GM_ADDR updates, GM_ADDR y,
     const __gm__ ScatterUpdateTilingData* tiling,
-    uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs)
+    uint16_t tId, uint16_t tCnt, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     if (tiling->indicesDtypeSize == 4) {
         KernelScatterUpdate<T, int32_t> op;
         op.Init(data, indices, updates, y, tiling, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else {
         KernelScatterUpdate<T, int64_t> op;
         op.Init(data, indices, updates, y, tiling, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     }
 }
@@ -45,9 +45,9 @@ __aicore__ inline void DispatchIndices(
 } // namespace
 
 extern "C" __attribute__((noinline)) __aicore__ void scatter_update_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -80,6 +80,6 @@ extern "C" __attribute__((noinline)) __aicore__ void scatter_update_impl_v2(__gm
 
 extern "C" __global__ __aicore__ void scatter_update()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     scatter_update_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

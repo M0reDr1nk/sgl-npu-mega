@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -222,7 +222,7 @@ __aicore__ inline void tiled_matmul_impl(
     __gm__ uint8_t* args,
     uint16_t tId,
     uint16_t tCnt,
-    const mk::NativeSystemArgs *sysArgs
+    const pk_runtime::NativeSystemArgs *sysArgs
 ){
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
@@ -287,14 +287,14 @@ __aicore__ inline void tiled_matmul_impl(
     };
 
     MatmulKernel matmulOp;
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     matmulOp(params);
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -304,7 +304,7 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_impl_v2(__gm
 extern "C" __global__ __aicore__ void tiled_matmulA5(){
     __gm__ uint8_t* null_ptr = nullptr;
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         tiled_matmulA5_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
     }
 }
@@ -313,9 +313,9 @@ extern "C" __global__ __aicore__ void tiled_matmulA5(){
 //入口函数
 
 extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_columnmajorA5_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -391,15 +391,15 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmul_columnmajorA5_
 extern "C" __global__ __aicore__ void tiled_matmul_columnmajorA5(){
     __gm__ uint8_t* null_ptr = nullptr;
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         tiled_matmul_columnmajorA5_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
     }
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_f32_bf16_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -473,7 +473,7 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_f32_bf16_imp
 extern "C" __global__ __aicore__ void tiled_matmulA5_f32_bf16(){
     __gm__ uint8_t* null_ptr = nullptr;
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         tiled_matmulA5_f32_bf16_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
     }
 }

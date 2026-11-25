@@ -8,7 +8,7 @@
 //
 // args (tilingData) contains FaiOpArgs: batch, numHeadsTotal, q_seq_len
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -81,9 +81,9 @@ using FAInfer = FAInferKernel<BlockMmadQK, BlockMmadPV, BlockMmadQKTail, BlockMm
 // args = tilingData region (FaiOpArgs: batch, numHeadsTotal, q_seq_len)
 // tileId/tileCnt = tile index/count for multi-AICore parallelism
 extern "C" __attribute__((noinline)) __aicore__ void tiled_fai_mk_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileId = sysArgs->blockIdx;
     const uint16_t tileCnt = sysArgs->blockDim;
 
@@ -147,11 +147,11 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_fai_mk_impl_v2(__gm__
                             oTile, sTile, pTile, oTempTile, oUpdateTile, (__gm__ uint8_t*)faTilingData, batchId};
 
     FAInfer flashAttnInfer;
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     flashAttnInfer(params);
 }
 
 extern "C" __global__ __aicore__ void tiled_fai_mk(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_fai_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

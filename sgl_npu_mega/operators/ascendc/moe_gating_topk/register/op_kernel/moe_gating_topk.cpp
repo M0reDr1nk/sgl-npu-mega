@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "kernel_operator.h"
 #include "../op_host/moe_gating_top_k_tiling.h"
 #include "moe_gating_topk.h"
@@ -22,9 +22,9 @@ using namespace MoeGatingTopK;
 #define TILING_KEY_HASH_INT64_INT32 10004
 
 extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileIdx = sysArgs->blockIdx;
     const uint16_t tileNum = sysArgs->blockDim;
 
@@ -64,12 +64,12 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_gating_topk_impl_v2(__g
 
     MoeGatingTopKRegbase<float> op;
     op.Init(x, bias, nullptr, nullptr, y, expertIdx, out, workspace, &tiling, &tPipe, tileIdx, tileNum);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     op.Process();
     
 }
 
 extern "C" __global__ __aicore__ void moe_gating_topk(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     moe_gating_topk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

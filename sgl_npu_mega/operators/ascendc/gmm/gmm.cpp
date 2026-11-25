@@ -18,7 +18,7 @@
 // 测试脚本按真实 MX 量化: scale 由每个 32-K 块最大值定标, golden 用反量化值直接乘.
 // ============================================================================
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "logger.h"
 
 #include "bfloat16.h"

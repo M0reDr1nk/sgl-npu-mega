@@ -25,7 +25,7 @@
  *   ios 顺序: X, W, antiquantScale, perTokenScale, groupList, Y
  *   args 平铺 GmmOpArgs (见 register_gmm.h)
  */
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "kernel_operator.h"
 #include "lib/matmul_intf.h"
 
@@ -167,9 +167,9 @@ __aicore__ inline TCubeTiling MakeMmTiling(__gm__ uint64_t *args)
 // 污染, 且 tile 间天然并行 (参见 register_gmm.cpp GmmTilingFunc / matmul_mxfp8).
 // 输入指针按 group 偏移推进到 group 起点; mSize 由完整累加 groupList 计算.
 extern "C" __attribute__((noinline)) __aicore__ void tiled_gmm_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -229,7 +229,7 @@ extern "C" __global__ __aicore__ void tiled_gmm()
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     __gm__ uint8_t *null_ptr = nullptr;
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         tiled_gmm_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
     }
 }

@@ -6,16 +6,16 @@
 // halves write disjoint Y columns and run on AIC/AIV of the same MIX tile.
 //
 // ios: [X, W, Sin, Cos, Y]
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "matmul_rope.h"
 #include "../op_host/matmul_rope_tiling.h"
 
 using namespace matmulRope;
 
 extern "C" __attribute__((noinline)) __aicore__ void matmul_rope_fine_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs) {
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -38,7 +38,7 @@ extern "C" __attribute__((noinline)) __aicore__ void matmul_rope_fine_impl_v2(
 
     // Wait upstream before any early return: the sync also reports this tile's
     // completion, so a skipped wait would stall the dependency bookkeeping.
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
 
     if (matmulN != tMatmulN || tBs == 0 || tNumHead == 0) {
         return;
@@ -139,6 +139,6 @@ extern "C" __attribute__((noinline)) __aicore__ void matmul_rope_fine_impl_v2(
 }
 
 extern "C" __global__ __aicore__ void matmul_rope_fine() {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     matmul_rope_fine_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

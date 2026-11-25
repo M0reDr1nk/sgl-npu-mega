@@ -4,7 +4,7 @@
  * Uses AscendC::Reg:: API with TBuf and 3-phase compute.
  */
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "kernel_operator.h"
 #include "../dynamic_mx_quant_tiling_data.h"
 
@@ -567,9 +567,9 @@ __aicore__ inline void DynamicMxQuantOp::ComputeData(
 // Entry points (matching megakernel convention)
 // ========================================================================
 extern "C" __attribute__((noinline)) __aicore__ void tiled_dynamic_mx_quant_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -601,14 +601,14 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_dynamic_mx_quant_impl
 
     DynamicMxQuantOp op;
     op.Init(xGm, yGm, sGm, &td, tId);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     op.Process();
 }
 
 extern "C" __attribute__((noinline, used)) __aicore__ void tiled_dynamic_mx_quant_mk_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -622,13 +622,13 @@ extern "C" __attribute__((noinline, used)) __aicore__ void tiled_dynamic_mx_quan
     for (uint32_t tid = start; tid < end; ++tid) {
         if (first) {
             {
-                const mk::OperatorCall invocation(args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles), mk::OperatorDependencies(sysArgs));
+                const pk_runtime::OperatorCall invocation(args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles), pk_runtime::OperatorDependencies(sysArgs));
                 tiled_dynamic_mx_quant_impl_v2((__gm__ const uint64_t *)ios, &invocation.system);
             }
             first = false;
         } else {
             {
-                const mk::OperatorCall invocation(args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles));
+                const pk_runtime::OperatorCall invocation(args, static_cast<uint16_t>(tid), static_cast<uint16_t>(totalTiles));
                 tiled_dynamic_mx_quant_impl_v2((__gm__ const uint64_t *)ios, &invocation.system);
             }
         }
@@ -636,6 +636,6 @@ extern "C" __attribute__((noinline, used)) __aicore__ void tiled_dynamic_mx_quan
 }
 
 extern "C" __attribute__((used)) __global__ __aicore__ void tiled_dynamic_mx_quant_mk() {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_dynamic_mx_quant_mk_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

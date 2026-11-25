@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include <iostream>
 #include <vector>
 #include <cstdlib>
@@ -145,10 +145,10 @@ __aicore__ inline void tiled_grouped_matmul_w8a8_impl(
 // ============================================================================
 template <typename WeightLayout, bool CompactExperts = false>
 __aicore__ inline void RunGroupedMatmulW8A8(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
     const auto *tiling = (__gm__ const uint64_t *)args;
@@ -169,14 +169,14 @@ __aicore__ inline void RunGroupedMatmulW8A8(
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w8a8_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     RunGroupedMatmulW8A8<layout::nZ>(packedArgs, sysArgs);
 }
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w8a8_nd_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     // SGLang stores each ND expert as [N, K], equivalent to column-major [K, N].
     RunGroupedMatmulW8A8<layout::ColumnMajor, true>(packedArgs, sysArgs);
@@ -185,13 +185,13 @@ void tiled_grouped_matmul_w8a8_nd_impl_v2(
 extern "C" __global__ __aicore__
 void tiled_grouped_matmul_w8a8()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_grouped_matmul_w8a8_impl_v2(nullptr, &invocation.system);
 }
 
 extern "C" __global__ __aicore__
 void tiled_grouped_matmul_w8a8_nd()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_grouped_matmul_w8a8_nd_impl_v2(nullptr, &invocation.system);
 }

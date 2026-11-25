@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "kernel_operator.h"
 #include "../op_host/rain_fusion_attention_tiling.h"
 #include "rain_fusion_attention.h"
@@ -184,9 +184,9 @@ __aicore__ inline void RunRainFusionTnd(
 } // namespace
  
 extern "C" __attribute__((noinline)) __aicore__ void rain_fusion_attention_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -210,6 +210,6 @@ extern "C" __attribute__((noinline)) __aicore__ void rain_fusion_attention_impl_
  
 extern "C" __global__ __aicore__ void rain_fusion_attention()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     rain_fusion_attention_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

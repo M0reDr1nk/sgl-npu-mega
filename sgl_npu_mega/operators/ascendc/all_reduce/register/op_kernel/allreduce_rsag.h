@@ -119,14 +119,14 @@ inline __aicore__ void RsagReduceBlockMainloop(
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_stage_kernel_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     auto io = reinterpret_cast<__gm__ uint64_t *>(ios);
     auto t = reinterpret_cast<__gm__ AllReduceTilingData *>(args);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     if (tileI >= t->rankSize) return;
     uint32_t offset, elements;
     GetOneShotChunkInfo(t->len / t->rowSize, t->rowSize, t->rankSize, tileI, offset, elements);
@@ -139,14 +139,14 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_stage_kernel
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_scatter_kernel_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     auto io = reinterpret_cast<__gm__ uint64_t *>(ios);
     auto t = reinterpret_cast<__gm__ AllReduceTilingData *>(args);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     if (tileI >= t->rankSize) return;
     auto ready = reinterpret_cast<__gm__ int32_t *>(io[1]);
     auto epoch = ready + (t->rankSize + tileI) * ONE_SHOT_FLAG_STRIDE;
@@ -192,14 +192,14 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_scatter_kern
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_publish_kernel_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     auto io = reinterpret_cast<__gm__ uint64_t *>(ios);
     auto t = reinterpret_cast<__gm__ AllReduceTilingData *>(args);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     if (tileI != 0) return;
     auto state = reinterpret_cast<__gm__ int32_t *>(io[1]);
     auto ready = state + (2 * t->rankSize + t->rank) * ONE_SHOT_FLAG_STRIDE;
@@ -216,14 +216,14 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_publish_kern
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_gather_kernel_impl_v2(
-    __gm__ const uint64_t *packedArgs, const mk::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
 {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileI = sysArgs->blockIdx;
     auto io = reinterpret_cast<__gm__ uint64_t *>(ios);
     auto t = reinterpret_cast<__gm__ AllReduceTilingData *>(args);
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     if (tileI >= t->rankSize) return;
     auto state = reinterpret_cast<__gm__ int32_t *>(io[1]);
     auto epoch = state + 3 * t->rankSize * ONE_SHOT_FLAG_STRIDE;
@@ -246,7 +246,7 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_rsag_gather_kerne
 
 #define MK_RSAG_ENTRY(name) \
 extern "C" __global__ __aicore__ void name() { \
-    const mk::OperatorCall invocation(nullptr, 0, 0); \
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0); \
     name##_impl_v2(nullptr, &invocation.system); \
 }
 MK_RSAG_ENTRY(allreduce_rsag_stage_kernel)

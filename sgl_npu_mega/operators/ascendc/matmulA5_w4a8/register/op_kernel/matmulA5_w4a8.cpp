@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "catlass/catlass.hpp"
 #include "catlass/arch/arch.hpp"
 #include "catlass/gemm/block/block_mmad.hpp"
@@ -60,7 +60,7 @@ struct W4A8ConfigN256 {
 
 template <typename L1Config>
 __aicore__ inline void tiled_matmulA5_w4a8_impl(
-    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs
+    __gm__ uint8_t* ios, __gm__ uint8_t* args, uint16_t tId, uint16_t tCnt, const pk_runtime::NativeSystemArgs *sysArgs
 ){
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios;
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
@@ -148,15 +148,15 @@ __aicore__ inline void tiled_matmulA5_w4a8_impl(
             deviceC, layoutC, strideC};
 
     MatmulKernel matmulOp;
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     matmulOp(params);
 }
 
 // 根据 shape 选择配置
 extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_w4a8_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -203,7 +203,7 @@ extern "C" __attribute__((noinline)) __aicore__ void tiled_matmulA5_w4a8_impl_v2
 extern "C" __global__ __aicore__ void tiled_matmulA5_w4a8(){
     __gm__ uint8_t* null_ptr = nullptr;
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         tiled_matmulA5_w4a8_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
     }
 }

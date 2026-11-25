@@ -10,7 +10,7 @@
  */
 
 #include "blade.h"
-#include "megakernel.h"
+#include "pk_launch.h"
 #include "register_equal.h"
 
 #include <iostream>

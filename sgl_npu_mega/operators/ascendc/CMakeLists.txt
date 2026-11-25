@@ -204,9 +204,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
-                ${MK_SOURCE_DIR}/blade/runtime/src/inc/device/operator_args.h
-                ${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_block_context.h
-                ${MK_SOURCE_DIR}/blade/runtime/src/inc/device/mk_sync.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/native_system_args.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/operator_sync.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
@@ -935,50 +935,4 @@ if(BUILD_BLOCKRT AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/registration.cpp")
         "PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {\n"
         "    register_all_pybind(m);\n"
         "}\n")
-endif()
-
-# Native compiler/runtime support is part of the standard platform build.
-if("$ENV{ENABLE_PLATFORM_A3}" STREQUAL "ON" OR "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
-    # Keep SDK headers separate from MK's graph/*.h. This helper initializes
-    # the CANN compiler only; graph capture/inference belongs to MK and Torch.
-    add_library(native_torch_compiler OBJECT EXCLUDE_FROM_ALL
-        ${MK_SOURCE_DIR}/blade/builder/python/native_compiler.cpp)
-    set_target_properties(native_torch_compiler PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_link_libraries(native_torch_compiler PRIVATE pybind11::module)
-    target_compile_options(native_torch_compiler PRIVATE ${LIBMEGA_EXTRA_FLAGS})
-    target_include_directories(native_torch_compiler PRIVATE
-        ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include)
-    pybind11_add_module(native_torch_rt MODULE
-        ${MK_SOURCE_DIR}/blade/builder/python/native_bind.cpp
-        ${MK_SOURCE_DIR}/blade/builder/python/native_capture.cpp
-        ${MK_SOURCE_DIR}/blade/builder/python/native_collective.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register/register_add_rms_norm.cpp
-        $<TARGET_OBJECTS:native_torch_compiler>)
-    set_target_properties(native_torch_rt PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${MK_OUTPUT_DIR}/lib"
-        BUILD_WITH_INSTALL_RPATH TRUE
-        INSTALL_RPATH "$ORIGIN"
-        INSTALL_RPATH_USE_LINK_PATH TRUE)
-    file(MAKE_DIRECTORY ${MK_OUTPUT_DIR}/include)
-    configure_file(${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_block_context.h
-        ${MK_OUTPUT_DIR}/include/native_block_context.h COPYONLY)
-    configure_file(${MK_SOURCE_DIR}/blade/runtime/src/inc/common/native_sync.h
-        ${MK_OUTPUT_DIR}/include/native_sync.h COPYONLY)
-    target_compile_options(native_torch_rt PRIVATE ${LIBMEGA_EXTRA_FLAGS})
-    target_include_directories(native_torch_rt PRIVATE
-        ${MK_SOURCE_DIR}/blade/builder/include ${MK_SOURCE_DIR}/blade/runtime/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/add_rms_norm/register
-        ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn
-        ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn/opdev)
-    mk_target_cann_runtime_headers(native_torch_rt)
-    mk_target_cann_capture_features(native_torch_rt)
-    target_link_directories(native_torch_rt PRIVATE ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64)
-    target_link_libraries(native_torch_rt PRIVATE mk_system_builder
-        ${CMAKE_BINARY_DIR}/blade/runtime/libmega.so ascendcl runtime graph ge_compiler ${CMAKE_DL_LIBS})
-    add_dependencies(native_torch_rt build_libmega build_add_rms_norm_kernel mk_capture)
-    add_custom_command(TARGET native_torch_rt POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${MK_OUTPUT_DIR}/examples/operators/add_rms_norm
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<TARGET_PROPERTY:build_add_rms_norm_kernel,MK_KERNEL_OBJECT>
-            ${MK_OUTPUT_DIR}/examples/operators/add_rms_norm/add_rms_norm.o)
 endif()

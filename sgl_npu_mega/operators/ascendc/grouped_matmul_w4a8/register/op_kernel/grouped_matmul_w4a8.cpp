@@ -1,4 +1,4 @@
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include <iostream>
 #include <vector>
 #include <cstdlib>
@@ -68,7 +68,7 @@ struct W4A8GroupedConfigSmallM {
 template <typename L1Config>
 __aicore__ inline void tiled_grouped_matmul_w4a8_impl(
     __gm__ uint8_t* ios, __gm__ uint8_t* args, 
-    uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs, bool splitN = false) {
+    uint16_t tId, uint16_t tCnt, const pk_runtime::NativeSystemArgs *sysArgs, bool splitN = false) {
     
     __gm__ uint64_t *ios_ptr = (__gm__ uint64_t*)ios; 
     __gm__ uint8_t *deviceA = (__gm__ uint8_t*)(ios_ptr[0]); 
@@ -174,7 +174,7 @@ __aicore__ inline void tiled_grouped_matmul_w4a8_impl(
     // AIC/AIV resources and double-buffer synchronization are initialized and
     // drained only once.
     MatmulKernel gemm_op;
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     gemm_op(params);
 }
 
@@ -183,7 +183,7 @@ __aicore__ inline void tiled_grouped_matmul_w4a8_impl(
 // ============================================================================
 __aicore__ inline
 void DispatchGroupedMatmul(__gm__ uint8_t* ios, __gm__ uint8_t* args,
-                                uint16_t tId, uint16_t tCnt, const mk::NativeSystemArgs *sysArgs,
+                                uint16_t tId, uint16_t tCnt, const pk_runtime::NativeSystemArgs *sysArgs,
                                 bool splitN = false) {
     __gm__ uint64_t *args_ptr = (__gm__ uint64_t*)args;
     uint32_t m = (uint32_t)(args_ptr[0]);
@@ -208,9 +208,9 @@ void DispatchGroupedMatmul(__gm__ uint8_t* ios, __gm__ uint8_t* args,
 // MK calls exported entries through the common two-pointer child ABI.
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w4a8_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -254,9 +254,9 @@ __aicore__ inline SwigluGroupQuantTilingData LoadSwigluTiling(
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w4a8_swiglu_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -304,7 +304,7 @@ extern "C" __global__ __aicore__
 void tiled_grouped_matmul_w4a8() { 
     __gm__ uint8_t* null_ptr = nullptr;
     {
-        const mk::OperatorCall invocation(nullptr, 0, 0);
+        const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
         tiled_grouped_matmul_w4a8_impl_v2((__gm__ const uint64_t *)null_ptr, &invocation.system);
     }
 }
@@ -317,9 +317,9 @@ void tiled_grouped_matmul_w4a8_down() {
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w4a8_down_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -329,19 +329,19 @@ void tiled_grouped_matmul_w4a8_down_impl_v2(__gm__ const uint64_t *packedArgs,
 extern "C" __global__ __aicore__
 void tiled_grouped_matmul_w4a8_swiglu()
 {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_grouped_matmul_w4a8_swiglu_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w4a8_swiglu_ub_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tile = sysArgs->blockIdx;
     const uint16_t tiles = sysArgs->blockDim;
 
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     const uint32_t tileN = reinterpret_cast<__gm__ GroupedMatmulFusedArgs *>(args)->tileN;
     if (tileN == 128) {
         MkGroupedFusion::Kernel<true, 128> op(ios, args, tile, tiles);
@@ -353,19 +353,19 @@ void tiled_grouped_matmul_w4a8_swiglu_ub_impl_v2(__gm__ const uint64_t *packedAr
 }
 
 extern "C" __global__ __aicore__ void tiled_grouped_matmul_w4a8_swiglu_ub() {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_grouped_matmul_w4a8_swiglu_ub_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
 
 extern "C" __attribute__((noinline)) __aicore__
 void tiled_grouped_matmul_w4a8_finalize_ub_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tile = sysArgs->blockIdx;
     const uint16_t tiles = sysArgs->blockDim;
 
-    mk::OperatorWait(sysArgs);
+    pk_runtime::OperatorWait(sysArgs);
     const uint32_t tileN = reinterpret_cast<__gm__ GroupedMatmulFusedArgs *>(args)->tileN;
     if (tileN == 128) {
         MkGroupedFusion::Kernel<false, 128> op(ios, args, tile, tiles);
@@ -380,6 +380,6 @@ void tiled_grouped_matmul_w4a8_finalize_ub_impl_v2(__gm__ const uint64_t *packed
 }
 
 extern "C" __global__ __aicore__ void tiled_grouped_matmul_w4a8_finalize_ub() {
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     tiled_grouped_matmul_w4a8_finalize_ub_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

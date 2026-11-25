@@ -12,7 +12,7 @@
  * \file moe_compute_expert_tokens.cpp
  * \brief
  */
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "moe_compute_expert_tokens_int32_l.h"
 #include "moe_compute_expert_tokens_int32_ss.h"
 #include "moe_compute_expert_tokens_int32_m.h"
@@ -64,9 +64,9 @@ MoeComputeExpertTokensTilingData &tilingdata)
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void moe_compute_expert_tokens_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tileIdx = sysArgs->blockIdx;
     const uint16_t tileNum = sysArgs->blockDim;
 
@@ -100,6 +100,6 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_compute_expert_tokens_i
 }
 
 extern "C" __global__ __aicore__ void moe_compute_expert_tokens(){
-    const mk::OperatorCall invocation(nullptr, 0, 0);
+    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
     moe_compute_expert_tokens_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

@@ -3,7 +3,7 @@
  * Abs Kernel - 支持 INT32/FLOAT32
  */
 
-#include "operator_args.h"
+#include "pk_kernel_args.h"
 #include "abs.h"
 
 using namespace AscendC;
@@ -13,9 +13,9 @@ template class KernelAbs<int32_t>;
 template class KernelAbs<float>;
 
 extern "C" __attribute__((noinline)) __aicore__ void abs_impl_v2(__gm__ const uint64_t *packedArgs,
-    const mk::NativeSystemArgs *sysArgs) {
+    const pk_runtime::NativeSystemArgs *sysArgs) {
     auto *ios = (__gm__ uint8_t *)packedArgs;
-    auto *args = mk::OperatorTiling(sysArgs);
+    auto *args = pk_runtime::OperatorTiling(sysArgs);
     const uint16_t tId = sysArgs->blockIdx;
     const uint16_t tCnt = sysArgs->blockDim;
 
@@ -28,12 +28,12 @@ extern "C" __attribute__((noinline)) __aicore__ void abs_impl_v2(__gm__ const ui
     if (tiling->dtypeKey == 1) {
         KernelAbs<int32_t> op;
         op.Init(x, y, tiling, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     } else {
         KernelAbs<float> op;
         op.Init(x, y, tiling, tId, tCnt);
-        mk::OperatorWait(sysArgs);
+        pk_runtime::OperatorWait(sysArgs);
         op.Process();
     }
 }
@@ -41,6 +41,6 @@ extern "C" __attribute__((noinline)) __aicore__ void abs_impl_v2(__gm__ const ui
 extern "C" __global__ __aicore__ void abs(
     __gm__ uint8_t* ios, __gm__ uint8_t* args)
 {
-    const mk::OperatorCall invocation(args, 0, 0);
+    const pk_runtime::OperatorCall invocation(args, 0, 0);
     abs_impl_v2((__gm__ const uint64_t *)ios, &invocation.system);
 }
