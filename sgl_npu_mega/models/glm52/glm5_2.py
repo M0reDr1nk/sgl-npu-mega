@@ -51,6 +51,17 @@ class Glm52MegaKernel:
     W4A8_MXFP = "w4a8_mxfp"
     W8A8_MXFP8 = "w8a8_mxfp8"
 
+    # Storages the host (SGLang) model still owns. Weights are handed over
+    # zero-copy, so runtime preprocessing must never free or resize them:
+    # the host keeps serving eager prefill and its own NPU graphs from the
+    # same addresses. ``build_runtime`` fills this in; an empty set means
+    # this runtime allocated every weight itself (smoke-test path).
+    _host_owned_storages: frozenset = frozenset()
+
+    def mark_host_owned_storages(self, pointers) -> None:
+        """Record the handed-over storage pointers so preprocessing keeps them."""
+        self._host_owned_storages = frozenset(pointers)
+
     @classmethod
     def _infer_mxfp_weight_scheme(
         cls,
@@ -400,12 +411,10 @@ class Glm52MegaKernel:
 
         finalize_modules = []
         for layer in self.model.model.layers:
-            layer.self_attn.preprocess_weights()
-            # preprocess_weights replaces the original KV-B parameter with
-            # derived runtime tensors. Return its now-unused cached allocation
-            # after each layer so a full 78-layer conversion does not retain
-            # every released block until the end of this loop.
-            torch.npu.empty_cache()
+            # Host-owned storages stay allocated: the SGLang model serves
+            # eager prefill from the same KV-B weight. Only a KV-B tensor
+            # this runtime built itself may be released here.
+            layer.self_attn.preprocess_weights(self._host_owned_storages)
             experts = getattr(getattr(layer, "mlp", None), "experts", None)
             finalize = getattr(experts, "finalize_routing", None)
             if finalize is not None:

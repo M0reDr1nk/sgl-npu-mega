@@ -313,7 +313,7 @@ target 与 draft 分开。每个通过校验的 `shape_key` 各有一张 Session
 
 `build_batch_info`、`mark_complete`、组装 `LogitsProcessorOutput` 不产生节点。它们出现在整段张量节点之前或之后时，replay 在 `Session.run` 的前后按原顺序执行，不另开一张图。若这种主机调用夹在两组张量节点中间，又必须每次 replay 都跑，当前 Session 会在这里断开，否则 replay 无法把它插回原来的位置。GLM5.2 现在的 `build_batch_info` 在模型前，组装输出在模型后，所以仍然是一张 Session。
 
-两条路径按这个算子有没有 `schema_builder` 自动分，不维护一份算子名单。有 schema 的走指定路径：注册 schema 和 tiling，`addOpWithShapeInfer`，发射槽是张量地址，`mode=DAGGraph` 时只记录。没有 schema 的走默认路径：一次 launch 一个 OpNode。`copy_` 已经带 schema，走指定路径。`add`、`mul`、`index` 在补上 schema 之前走默认路径。以后给某个算子补上 schema，它就改走指定路径，组图方式不变。
+两条路径按这个算子有没有 `schema_builder` 自动分，不维护一份算子名单。有 schema 的走指定路径：注册 schema 和 tiling，`addOpWithShapeInfer`，发射槽是张量地址，`mode=DAGGraph` 时只记录。没有 schema 的走默认路径：一次 launch 一个 OpNode。`add`、`mul`、`index` 在补上 schema 之前走默认路径。以后给某个算子补上 schema，它就改走指定路径，组图方式不变。〔R1〕服务捕获不把 `aten.copy_` 记进 Session。handoff 填缓冲在 `MegaCapture` 外完成。
 
 先前写过的两条做法不再采用：
 
@@ -525,7 +525,7 @@ SGLang 侧继续 `capture_decode_cuda_graph=False`），在此基础上扩展混
 
 `capture_one` 走访整个 `run_once`，能记成 OpNode 的调用收进同一张 Session：
 
-1. 有 `schema_builder` 的算子，包括 `mk_*` 和已经带 schema 的 `copy_`，记指定路径的 OpNode。`mode=DAGGraph` 时只记录，不跑 kernel。
+1. 有 `schema_builder` 的算子记指定路径的 OpNode。`mode=DAGGraph` 时只记录，不跑 kernel。〔R1〕服务路径上的 `mk_*` 走这里。`aten.copy_` 不在这次捕获里记成节点。
 2. 没有 schema 的设备算子走默认路径。`mode=Eager` 时真实执行。一次 launch 一个 OpNode，不把多次 launch 合成一个。
 3. view 记成别名，原地写记成写回原存储的节点。这两类不切图。
 4. 上述 OpNode 一起 `build` 成一张 Session，按 `shape_key` 另存。`_graphs[shape_key]` 仍是父类留下的 NPU graph。主机步骤不进这张图。
@@ -713,7 +713,7 @@ U3 不阻塞这套规则。显式 wrapper 用在默认节点的 kernel 或 tilin
 
 显式 wrapper 的名单会继续加。当前阶段只取两边的交集：`megakernel/python/megakernel/ops` 里已经有 native 实现，并且这个算子出现在 GLM5.2 的 `Glm52MegaModel.forward` 外面。验证的是「模型外的算子记成 `OpNode`，和模型内的 Session 融成一张图」。不在这个交集里的算子先走默认 wrapper。
 
-模型外、需要进图的调用主要在 draft 的 `forward_megakernel_mtp`：padding 的 `copy_`，以及 `logits_processor` 里的下标选择、`logit_scale` 的 `mul_`、logits buffer 的 `copy_`（`glm4_moe.py:2390`、`logits_processor.py:676`、`859`）。target 的 `forward_megakernel` 在模型外没有第二段 kernel，`lm_head` 已经在模型里面。dump 里的 `.item()` 不进这张图。
+〔R1〕下面这份「模型外算子进同一张 Session」仍是以后的显式 wrapper 目标，不是当前服务捕获。当前 target / draft 的 handoff 填缓冲在 `MegaCapture` 外完成，replay 用 `unit.update` 重填，不把这些 `copy_` 编进 Session。target 的 `forward_megakernel` 在模型外没有第二段 kernel，`lm_head` 已经在模型里面。dump 里的 `.item()` 不进这张图。原先列为模型外、准备进图的调用是 draft padding 的 `copy_`，以及 `logits_processor` 里的下标选择、`logit_scale` 的 `mul_`、logits buffer 的 `copy_`（`glm4_moe.py:2390`、`logits_processor.py:676`、`859`）。
 
 | 当前显式 wrapper | 已有实现 | 模型外的出现位置 |
 | --- | --- | --- |
@@ -721,7 +721,7 @@ U3 不阻塞这套规则。显式 wrapper 用在默认节点的 kernel 或 tilin
 | `aten.add` / `aten.mul`（含对应的原地形式，`tensor_arithmetic` 已接纳的） | `ops/tensor_arithmetic.py` | `logits_processor` 的 `logit_scale` `mul_` |
 | `aten.index_select`、`aten.embedding`、`aten.index` | `ops/tensor_index.py` | `logits_processor` 按 sample index 取 hidden |
 
-这三项都要进同一张 Session，和模型内的 `mk_*` 一起一次 `Session.run`。路径仍按有没有 schema 分：`copy_` 已经带 schema，走指定路径。`add`、`mul`、`index` 还没有 schema，走默认路径，一次 launch 一个 OpNode。这一步不为它们新写 schema。以后补上 schema，它们改走指定路径。
+〔R1〕这三项现在不进服务 Session。`copy_` 现有的 `copy_kernel` 经 `@native` 包成 `_NativeKernel`，不是 BlockRT 编译器要的 `JITFunction`，签名也不是 `(io_tensors, tile_id, tile_count)`。等有可编译的 mega-kernel 之后，再按有没有 schema 分路径：`copy_` 走指定路径，`add`、`mul`、`index` 在补上 schema 之前走默认路径。
 
 先不做成显式 wrapper 的：
 
@@ -741,7 +741,7 @@ U3 不阻塞这套规则。显式 wrapper 用在默认节点的 kernel 或 tilin
 
 | 调用 | 捕获时 | 进图方式 |
 | --- | --- | --- |
-| 有 `schema_builder` 的算子，包括 `mk_*` 和 `copy_` | `mode=DAGGraph` 时只记录，不跑 kernel | 指定路径的 OpNode，自带 `KernelBundle`。发射槽是张量地址 |
+| 有 `schema_builder` 的算子，服务路径上是 `mk_*`。〔R1〕`aten.copy_` 不在这次捕获里 | `mode=DAGGraph` 时只记录，不跑 kernel | 指定路径的 OpNode，自带 `KernelBundle`。发射槽是张量地址 |
 | 没有 schema 的设备算子 | `mode=Eager`，真实执行。一次 launch 一个 OpNode | 默认路径。图边是真实张量，发射槽是参数包指针和这次的 function。不把多次 launch 合成一个 OpNode |
 | view | 不发射 kernel | 记成输入存储上的别名，不切图 |
 | 原地写 | 有 schema 则只记录；没有 schema 则真实执行并记下这次 launch | 输出写回被写的那块存储，沿用 `retain_output`。不因为不是纯函数而切图 |
@@ -834,7 +834,7 @@ def replay(shape_key, batch):
     return graphs[shape_key].replay()
 ```
 
-`mk_covers` 就是 §4 的宽度判定：`batch_size == 1`，target decode 宽度 1，target verify 宽度 `steps + 1`，draft 为单 token seed。`with MegaCapture(mode=...)` 不在这里把 `nodes` 拆开。它只改变 `mode(call)`。连续的 `DAGGraph` 与 `Eager` 调用都 `append` 到同一个 `nodes`。GLM5.2 上，`build_batch_info` 是节点之前的 host 步骤，组装 `LogitsProcessorOutput` 是节点之后的 host 步骤，模型内的 `mk_*` 和模型外的 `copy_` / `mul` / `index` 在中间这一张 Session 里。这段走访只发生在 `mk_covers` 为真的 shape 上。
+`mk_covers` 就是 §4 的宽度判定：`batch_size == 1`，target decode 宽度 1，target verify 宽度 `steps + 1`，draft 为单 token seed。`with MegaCapture(mode=...)` 不在这里把 `nodes` 拆开。它只改变 `mode(call)`。连续的 `DAGGraph` 与 `Eager` 调用都 `append` 到同一个 `nodes`。GLM5.2 上，`build_batch_info` 和 handoff 填缓冲是节点之前的 host 步骤，组装 `LogitsProcessorOutput` 是节点之后的 host 步骤。〔R1〕中间这一张 Session 记的是模型自己的 `build`，当前不包含模型外的 `copy_` / `mul` / `index`。这段走访只发生在 `mk_covers` 为真的 shape 上。
 
 ---
 
@@ -846,7 +846,7 @@ def replay(shape_key, batch):
 | --- | --- | --- |
 | T1 | 模式开关已落地 | `MegaCapture` 能在 `DAGGraph` / `Eager` 之间切换，嵌套不新开节点列表。`mk_*` 在捕获开着时仍只记录不执行 |
 | T2 | 已接到 `MegaCapture` | `ObserveLaunches` 对一次 host 参数包 launch 记一个 OpNode。已有 OpNode 的调用不再记第二次。设备上需要 `libmk_capture.so` |
-| T3 | `copy_` 走指定路径 | 捕获开着时 `add` / `mul` / `index` 不再记没有 schema 的 `KernelBundle`，落到 T2。`copy_` 仍记 `KernelBundle` |
+| T3 | 〔R1〕服务捕获不记 `copy_` | `add` / `mul` / `index` 仍没有 schema，不在服务捕获里记 `KernelBundle`。`aten.copy_` 也不记。可编译的 copy mega-kernel 做好之前，不把 `copy_` 放进 Session |
 | T4 | 建图时换槽 | `bindCapturedIo` 在 `bindOpHandles` 之后把槽改成参数包和函数，并重写包内地址。static 调用 `prepareCaptured`。需要重新编译 `ascendmk_rt` |
 | T5 | target 与 draft 都记录模型自己的 build | 宿主 `forward_fn` 在 `MegaCapture` 之外。Session 只记录 `build_target` / `build_draft`。记录结束后若 `rejected` 或多段，关掉全部 runtime，不写入 `_sessions` |
 | T6 | 挂载已落地 | 插件 backend 和 AROUND 已接上。SGLang 的 `runner.model.forward` 不是 `Glm52MegaKernel.forward`，服务路径不查 `ModelCache`。`ModelCache` / `execute_only` 留在模型源码里，这条接入走不到 |
@@ -967,7 +967,7 @@ sequenceDiagram
 
 `resolve_decode_backend` 不再内嵌选择，挂载用插件的 AROUND。target 成功路径是 `load_batch` 然后 `backend.replay`。同一个校验决定走 Session 还是这张 key 上的 NPU graph，一次 forward 只跑一种。动态输入用 `GraphUnit.update`，不走 `replay_with_input_update`。draft 的多步 suffix 仍走 `execute_draft_graph`。runner 在 `propose_chain` 之前算出和逐步 NPU graph 相同的 `ShapeKey`，按 `_sessions[shape_key]` 取 Session；没有这个键或校验失败，再落到这一步的 NPU graph。
 
-`MegaCapture` 能切换 `DAGGraph` 和 `Eager`。嵌套只改当前捕获的模式，不新开节点列表。外面已经开着捕获时，`capture_units` 记进这一张，不再另开。宿主 forward 不放进这张 capture。`copy_into` 在捕获开着时把 `copy_` 记成带 `KernelBundle` 的 `OpNode`。`cleanup` 先 `runtime.close()`，多段图还关掉 `segment_runtimes` 里的其余 Session。draft 按传入的 `ShapeKey` 从 `_sessions` 取图。`unit.update` 地址失配的退回见 §11.3。
+`MegaCapture` 能切换 `DAGGraph` 和 `Eager`。嵌套只改当前捕获的模式，不新开节点列表。外面已经开着捕获时，`capture_units` 记进这一张，不再另开。宿主 forward 不放进这张 capture。〔R1〕服务捕获不用 `LowerCopies`。handoff 的 `copy_` 在 `MegaCapture` 外执行，不记成 `OpNode`；replay 由 `unit.update` 重填缓冲。`cleanup` 先 `runtime.close()`，多段图还关掉 `segment_runtimes` 里的其余 Session。draft 按传入的 `ShapeKey` 从 `_sessions` 取图。`unit.update` 地址失配的退回见 §11.3。
 
 ### 12.2 还没做完，设计更合适
 
@@ -1000,3 +1000,13 @@ sequenceDiagram
 - SGLang backend 抽象：`sglang_npu/.../runner_backend/base_cuda_graph_backend.py`（L28）
 - SGLang 整图/原生 backend：`sglang_npu/.../npu_cudagraph_backend.py`（NPUCudaGraphBackend L41）
 - 双路径互斥：`sglang_npu/.../model_runner.py`（L667 megakernel-native / L1003 megakernel）
+
+---
+
+## 修订记录
+
+| 编号 | 日期 | 修改 |
+| --- | --- | --- |
+| R1 | 2026-11-25 | 服务捕获不再用 `LowerCopies` 把 `aten.copy_` 记进 Session。target 的 handoff `build` 和 `block_tables.zero_()` 挪到 `MegaCapture` 外，与 draft 的填缓冲相同；捕获里只记录模型自己的 `build`。原因：`copy_kernel` 是 `@native` 包出来的 `_NativeKernel`，BlockRT 编译器要求 `JITFunction`，并且签名也不是 `(io_tensors, tile_id, tile_count)`。这些拷贝在 replay 时由 `unit.update` 重填。§8.16 里「模型外 `copy_` / `mul` / `index` 进同一张 Session」留到有可编译的 mega-kernel 之后。正文〔R1〕标在 §4、§8.5、§8.16、§9、§9.1、T3、§12.1。 |
+| R2 | 2026-11-25 | 修复推理回放时在 `batch.seq_lens.cpu()` 暴露的异步 NPU 内核异常（`507011`）。原因：`megakernel_oss` 中 `GraphBuilder::addOpWithShapeInfer`（`graph.cpp`）和 `Session::buildOpGraph`（`session.cpp`）将双算子集合通信（`all_reduce_publish` / `all_reduce_rsag_stage` / `all_gather_publish`）声明为输出张量的 `ShmemRecyclable` / `ShmemPersistent` 覆写成了普通 HBM `Recyclable`，导致 AIV kernel 调用 `shmem_ptr` 解析非对称堆地址触发内存异常；同时 `memory_planner.cpp` 将所有 `ShmemRecyclable` alias 到 offset 0 且将 `publish/consume`、`RSAG`、`onehot` 三类协议的 `ShmemPersistent` 混排在同一偏移段。修复：保留 schema 的 `Shmem*` 输出池属性，在固定 128 MiB `ShmemPersistent` 前缀内划分三类协议独立 sync 区间，并为 `all_reduce_publish` / `all_reduce_onehot` 分配位于共享 stage 之后的私有 `ShmemRecyclable` 槽位。 |
+| R3 | 2026-11-25 | 修复 R2 之后仍然复现的 `507011`：原生 NPU Graph（target decode/verify）在 `KvQuantSparseFlashAttention` 上报 AIV `errcode:(341)` UB 越界。定位依据：`[SYNC-DBG]` 最后停在全部 rank 的 `enter=before_native_replay role=target`，且未加载 `libmk_capture.so` 时 `MegaCapture` 已被拒、没有任何 Session 重放过，说明故障发生在**纯原生路径**，只可能来自安装期的副作用。根因：权重是零拷贝交接的（`build.py:_rank_local_weights` 直接取 `model.state_dict(keep_vars=True)`，并用 `embed_tokens.weight.data_ptr()` 相等来断言共享），而 `Glm52MegaKernel._prepare_runtime_weights` 对 78 层调用 `Glm52Attention.preprocess_weights`，其中 `source.resize_(0)` 把**宿主仍在使用的** `kv_b_proj.weight` 存储直接释放，并且每层还跟一次 `torch.npu.empty_cache()` 把块还给驱动；`kept` 白名单里只有 MegaKernel 自己 `.contiguous()` 出来的 `w_kc` / `w_vc`，永远拦不住宿主张量。SGLang 的 `ascend_backend` 以及 `deepseek_v2_attention_mla_npu` 的 prefill/extend 仍走 `layer.kv_b_proj(kv_a)`，于是读到被回收重用的显存 → KV cache 与 indexer 输入变成随机字节 → `npu_quant_lightning_indexer` 产出越界的 `sparse_indices` → `npu_kv_quant_sparse_flash_attention`（`sparse_mode=3`、`sparse_block_size=1`、`tile_size=128`）按这些索引计算 UB 搬运偏移，触发 AIV UB 越界、邻近 AIC 等待超时 trap。修复：`_rank_local_weights` 一并返回宿主自有的 storage 指针集合（在本函数里用 `torch.cat` 重建的 KV-B 不计入），`build_runtime` 通过 `Glm52MegaKernel.mark_host_owned_storages` 下发，`preprocess_weights(host_owned_storages)` 把它并入 `kept` 白名单并记在模块上供 `prepare_attn` 的惰性调用复用；删除逐层的 `torch.npu.empty_cache()`。同时在 `Binding.build` 前后快照宿主全部权重的 `(data_ptr, nbytes)`，一旦运行时搬动或释放宿主存储就在安装期直接报错，避免以后再出现同类静默破坏。附带两处：`MegaGraphBackend._capture_{target,draft}_session` 去掉 `MegaCapture` 之前多余的那次 `forward_fn()`（`capture_one` 已经走过两次 warmup 加一次录制，第四次只会在两次图捕获之间搅动分配器和 KV 槽位）；`_dbg_sync` 改为 `SGLANG_NPU_MK_SYNC_DEBUG=1` 显式开启，默认不再为每次重放付一次全设备同步。 |
