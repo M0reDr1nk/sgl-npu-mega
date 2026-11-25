@@ -42,14 +42,22 @@ unset _shmem_given _shmem_root
 # blockrt reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
+# Operator workspace: where this plugin installs kernel objects and caches.
 export MEGA_KERNEL_HOME="${_plugin_root}/output"
 case ":${LD_LIBRARY_PATH:-}:" in
     *":${MEGA_KERNEL_HOME}/lib:"*) ;;
     *) export LD_LIBRARY_PATH="${MEGA_KERNEL_HOME}/lib:${MEGA_KERNEL_HOME}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
 esac
 
-# Source checkout first. The installed wheel is optional; launch imports blockrt
-# from the megakernel submodule and sgl_npu_mega from this tree.
+# Blade runtime comes from the installed blockrt wheel: let it export
+# LD_LIBRARY_PATH for its payload and MK_SOURCE_DIR for the builder.
+if "$(command -v python3 || command -v python)" -c "import blockrt" >/dev/null 2>&1; then
+    eval "$("$(command -v python3 || command -v python)" -m blockrt.env)"
+else
+    echo "warning: blockrt is not importable; install the runtime wheel" >&2
+fi
+
+# sgl_npu_mega itself is imported from this source tree during development.
 _prepend_pythonpath() {
     local dir="$1"
     [[ -d "$dir" ]] || return 0
@@ -58,7 +66,6 @@ _prepend_pythonpath() {
         *) export PYTHONPATH="${dir}${PYTHONPATH:+:${PYTHONPATH}}" ;;
     esac
 }
-_prepend_pythonpath "${_plugin_root}/3rdparty/megakernel/python"
 _prepend_pythonpath "${_plugin_root}"
 
 if [[ -z "${SG:-}" && -d "${_plugin_root}/../sglang/python" ]]; then

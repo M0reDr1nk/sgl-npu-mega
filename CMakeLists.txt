@@ -5,15 +5,42 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Operators compile against the vendored megakernel tree.
-set(MK_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/megakernel")
-if(NOT EXISTS "${MK_SOURCE_DIR}/blade/CMakeLists.txt")
+# Operators compile against the blockrt wheel, which ships the Blade headers,
+# libraries and CANN payload. No megakernel source checkout is needed.
+#
+# Locate the installed payload through the package itself rather than an
+# environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
+# existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} -c
+        "import blockrt, os; print(os.path.dirname(blockrt.__file__)); print(blockrt.paths.blade_cmake_dir())"
+    OUTPUT_VARIABLE _blockrt_paths
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _blockrt_query
+)
+if(NOT _blockrt_query EQUAL 0)
     message(FATAL_ERROR
-        "megakernel is required to compile operators but was not found at:\n"
-        "  ${MK_SOURCE_DIR}\n"
-        "Initialize it with:\n"
-        "  git submodule update --init --recursive 3rdparty/megakernel")
+        "blockrt is not importable. Install the runtime wheel first, e.g.\n"
+        "  pip install blockrt-<version>-<platform>.whl")
 endif()
+string(REPLACE "\n" ";" _blockrt_lines "${_blockrt_paths}")
+list(GET _blockrt_lines 0 _blockrt_pkg)
+list(GET _blockrt_lines 1 _blockrt_cmake)
+list(APPEND CMAKE_PREFIX_PATH "${_blockrt_cmake}")
+find_package(megakernel REQUIRED)
+message(STATUS "blockrt package  = ${_blockrt_pkg}")
+
+# megakernel_FOUND covers a missing payload (the package sets it itself). This
+# extra check catches an older installed wheel whose config reported FOUND but
+# exported nothing, which surfaces much later as "OpGraph does not name a type".
+if(NOT MK_HOST_INCLUDES OR NOT MK_DEVICE_INCLUDES)
+    message(FATAL_ERROR
+        "find_package(megakernel) reported FOUND=${megakernel_FOUND} but exported no "
+        "include directories. The installed blockrt wheel is incomplete or too old; "
+        "rebuild and reinstall it.")
+endif()
+message(STATUS "MK_HOST_INCLUDES = ${MK_HOST_INCLUDES}")
 
 if(NOT DEFINED ASCEND_TOOLKIT_HOME)
     if(DEFINED ENV{ASCEND_TOOLKIT_HOME})
@@ -34,9 +61,6 @@ set(MK_OPERATOR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sgl_npu_mega/operators/a
 
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
-
-include(${MK_SOURCE_DIR}/cmake/aicpu_toolchain.cmake)
-include(${MK_SOURCE_DIR}/cmake/cann_runtime_headers.cmake)
 
 set(LIBMEGA_EXTRA_FLAGS "")
 if ($ENV{ENABLE_PLATFORM_A3} MATCHES "ON")
@@ -96,8 +120,7 @@ find_package(pybind11 CONFIG REQUIRED)
 set(Torch_DIR "${TORCH_DIR}/share/cmake/Torch" CACHE PATH "" FORCE)
 find_package(Torch CONFIG REQUIRED)
 
-include_directories(${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-                    ${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-                    ${MK_SOURCE_DIR}/blade/runtime/src/inc/host)
-add_subdirectory(${MK_SOURCE_DIR}/blade ${CMAKE_BINARY_DIR}/blade)
+# Blade headers and libraries come from the installed wheel; the runtime itself
+# is not built here any more.
+include_directories(${MK_DEVICE_INCLUDES} ${MK_HOST_INCLUDES})
 add_subdirectory(sgl_npu_mega/operators/ascendc examples/operators)

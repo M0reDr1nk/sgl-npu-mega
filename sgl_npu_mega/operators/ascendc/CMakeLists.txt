@@ -1,13 +1,15 @@
-# Parent sgl-npu-mega build sets these. Standalone inclusion still resolves
-# the vendored runtime instead of assuming this tree is megakernel.
+# Parent sgl-npu-mega build sets MK_SOURCE_DIR through find_package(megakernel),
+# pointing at the installed blockrt package. The Blade payload there carries the
+# headers and libraries but no CMakeLists, so validate against the public header.
 if(NOT MK_SOURCE_DIR)
-    get_filename_component(MK_SOURCE_DIR
-        "${CMAKE_CURRENT_LIST_DIR}/../../../3rdparty/megakernel" ABSOLUTE)
-endif()
-if(NOT EXISTS "${MK_SOURCE_DIR}/blade/CMakeLists.txt")
     message(FATAL_ERROR
-        "megakernel not found at ${MK_SOURCE_DIR}. "
-        "Run: git submodule update --init --recursive 3rdparty/megakernel")
+        "MK_SOURCE_DIR is not set. Configure through the parent project, which "
+        "calls find_package(megakernel) from the installed blockrt wheel.")
+endif()
+if(NOT EXISTS "${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h")
+    message(FATAL_ERROR
+        "Blade payload not found at ${MK_SOURCE_DIR}. "
+        "Install the blockrt wheel for this platform.")
 endif()
 if(NOT MK_OUTPUT_DIR)
     get_filename_component(MK_OUTPUT_DIR
@@ -24,6 +26,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
 else()
     set(ARCH_PREFIX "x86_64-linux")
     set(CROSS_COMPILE OFF)
+endif()
+
+# No manual include reordering here: the Blade payload resolves its own
+# includes relative to each header, so toolkit headers of the same name
+# (CANN ships graph/graph.h too) cannot be picked up instead. The per-target
+# target_include_directories() calls below already expose the include root.
+if(NOT MK_SOURCE_DIR)
+    message(FATAL_ERROR
+        "MK_SOURCE_DIR is empty; the blockrt payload include paths cannot be set. "
+        "Configure through the parent project, which calls find_package(megakernel).")
 endif()
 
 option(AICORE_ARCH "AI Core architecture: c220 or c310" "c310")
@@ -280,7 +292,7 @@ function(mk_add_example EXAMPLE_NAME)
 
     file(MAKE_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR})
 
-    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${CMAKE_BINARY_DIR}/blade/runtime/core:${TORCH_LIB_DIR}")
+    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
 
     # 收集该算子的 C++ 注册源文件
     set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}")
@@ -385,8 +397,7 @@ function(mk_add_example EXAMPLE_NAME)
             -L${TORCH_LIB_DIR}
             -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
             -L${MK_OUTPUT_DIR}/lib
-            -L${CMAKE_BINARY_DIR}/blade/builder/src
-            -L${CMAKE_BINARY_DIR}/blade/runtime
+            -L${MK_BLADE_LIB_DIR}
             -L${CMAKE_BINARY_DIR}/examples/operators
             -Wl,--disable-new-dtags
             -Wl,-rpath,${RPATH_VALUE}
@@ -422,7 +433,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
     set(${EXAMPLE_NAME}_EXE ${EXAMPLE_NAME}_exe)
     set(${EXAMPLE_NAME}_BUILD_DIR ${MK_BUILD_DIR}/examples/operators)
     file(MAKE_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR})
-    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${CMAKE_BINARY_DIR}/blade/runtime/core:${TORCH_LIB_DIR}")
+    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
 
     if(SHMEM_INSTALL_DIR)
         set(SHMEM_INC_FLAGS
@@ -548,8 +559,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             -L${TORCH_LIB_DIR}
             -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
             -L${MK_OUTPUT_DIR}/lib
-            -L${CMAKE_BINARY_DIR}/blade/builder/src
-            -L${CMAKE_BINARY_DIR}/blade/runtime
+            -L${MK_BLADE_LIB_DIR}
             -L${CMAKE_BINARY_DIR}/examples/operators
             ${SHMEM_LIB_FLAGS}
             -Wl,--disable-new-dtags
