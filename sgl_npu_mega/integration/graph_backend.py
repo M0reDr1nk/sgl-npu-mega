@@ -24,6 +24,20 @@ def _strict_update():
     return os.getenv("SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE", "0") == "1"
 
 
+def _dbg_sync(stage, **fields):
+    if os.getenv("SGLANG_NPU_MK_SYNC_DEBUG", "1") == "0":
+        return
+    rank = (
+        torch.distributed.get_rank()
+        if torch.distributed.is_available() and torch.distributed.is_initialized()
+        else -1
+    )
+    extra = " ".join(f"{k}={v}" for k, v in fields.items())
+    print(f"[SYNC-DBG] rank={rank} enter={stage} {extra}", flush=True)
+    torch.npu.synchronize()
+    print(f"[SYNC-DBG] rank={rank} done={stage} {extra}", flush=True)
+
+
 class MegaGraphBackend(NPUCudaGraphBackend):
     uses_capture_batch = True
 
@@ -235,7 +249,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 result = self._replay_target(shape_key, static_forward_batch, unit)
                 if result is not _NATIVE_FALLBACK:
                     return result
-        return super().replay(shape_key, static_forward_batch, **kwargs)
+        _dbg_sync("before_native_replay", role=self.binding.role, shape=shape_key)
+        out = super().replay(shape_key, static_forward_batch, **kwargs)
+        _dbg_sync("after_native_replay", role=self.binding.role, shape=shape_key)
+        return out
 
     def _bind_update(self, unit, shape_key, args, kwargs):
         try:
@@ -258,9 +275,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             prepare = bridge.build_target_verify if verify else bridge.build
             step = prepare(batch, batch.input_ids, batch.positions)
             info, ids, positions = step.info, step.ids, step.positions
+            _dbg_sync("before_target_update", verify=verify, shape=shape_key)
             if not self._bind_update(unit, shape_key, (info, ids, positions), {}):
                 return _NATIVE_FALLBACK
+            _dbg_sync("before_target_replay", verify=verify, shape=shape_key)
             unit.replay()
+            _dbg_sync("after_target_replay", verify=verify, shape=shape_key)
             logits, hidden = unit.outputs
             role = "target_verify" if verify else "target_decode"
             self.binding.hit("replay_" + role)
@@ -313,9 +333,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     )
             return None
         inputs = self._draft_inputs(io)
+        _dbg_sync("before_draft_update", shape=shape_key)
         if not self._bind_update(unit, shape_key, (), inputs):
             return None
+        _dbg_sync("before_draft_replay", shape=shape_key)
         unit.replay()
+        _dbg_sync("after_draft_replay", shape=shape_key)
         self.binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
 
