@@ -448,16 +448,30 @@ class Glm52Attention(nn.Module):
         if self.tp_size > 1:
             self.all_reduce = AllReduce(self.tp_size)
         self._alignment_tensors: dict[str, torch.Tensor] = {}
+        # Storage pointers the host model still owns; see preprocess_weights.
+        self._host_owned_storages: frozenset = frozenset()
 
-    def preprocess_weights(self):
+    def preprocess_weights(self, host_owned_storages=None):
         """Prepare attention weights once, before DAG capture.
 
         Convert row-major MXFP8 projections to their runtime layout, then
         split ``kv_b_proj.weight`` into ``w_kc`` (Q absorption) and ``w_vc``
         (V inverse transform).  The original KV-B parameter is not used by
-        forward after the split, so release its storage instead of retaining
-        a full duplicate for every decoder layer.
+        this model's forward after the split, so release its storage instead
+        of retaining a full duplicate for every decoder layer.
+
+        ``host_owned_storages`` lists the storages handed over zero-copy by
+        the host model.  Those are never released here: the host keeps
+        serving eager prefill (``layer.kv_b_proj(kv_a)``) and its own NPU
+        graphs from the same addresses, and freeing them hands live weight
+        memory back to the allocator.  The set is remembered so the lazy
+        call in ``prepare_attn`` keeps the same guarantee.
         """
+
+        if host_owned_storages is None:
+            host_owned_storages = self._host_owned_storages
+        else:
+            self._host_owned_storages = frozenset(host_owned_storages)
 
         for projection in (
             self.q_a_proj,
@@ -482,6 +496,7 @@ class Glm52Attention(nn.Module):
             self.w_kc.untyped_storage().data_ptr(),
             self.w_vc.untyped_storage().data_ptr(),
         }
+        kept.update(host_owned_storages)
         self.kv_b_proj.weight = nn.Parameter(
             torch.empty(
                 0,

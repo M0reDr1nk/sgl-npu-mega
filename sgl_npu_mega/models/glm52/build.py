@@ -11,11 +11,22 @@ def _init_shemm(rank, size):
 
 
 def _rank_local_weights(model):
+    """Return ``(weights, host_owned)`` for the zero-copy weight handover.
+
+    ``host_owned`` holds the storage pointers the SGLang model still owns.
+    The runtime shares those addresses, so its weight preprocessing must not
+    free or resize them; only the tensors built below belong to BlockRT.
+    """
     import torch
 
     weights = {
         name: tensor.detach()
         for name, tensor in model.state_dict(keep_vars=True).items()
+    }
+    host_owned = {
+        tensor.untyped_storage().data_ptr()
+        for tensor in weights.values()
+        if tensor.untyped_storage().nbytes()
     }
     # Some loaders release KV-B after producing the two MLA absorption tensors.
     for name, attention in model.named_modules():
@@ -39,10 +50,12 @@ def _rank_local_weights(model):
             or v.shape != (k.shape[0], cfg.kv_lora_rank, cfg.v_head_dim)
         ):
             raise ValueError(f"Unsupported postprocessed KV-B layout for {name}")
+        # Rebuilt here from the host's absorption tensors, so this storage is
+        # BlockRT's own and preprocess_weights may release it.
         weights[key] = torch.cat(
             (k.detach(), v.detach().transpose(1, 2)), dim=1
         ).flatten(0, 1)
-    return weights
+    return weights, host_owned
 
 
 def build_runtime(model, *, draft):
@@ -79,9 +92,12 @@ def build_runtime(model, *, draft):
             setattr(args, name, value)
     if not draft:
         args.num_nextn_predict_layers = 0
-    weights = _rank_local_weights(model)
+    weights, host_owned = _rank_local_weights(model)
     if draft and getattr(model.model, "rot_weight", None) is not None:
-        weights["rot.weight"] = model.model.rot_weight.detach()
+        rotation = model.model.rot_weight.detach()
+        weights["rot.weight"] = rotation
+        if rotation.untyped_storage().nbytes():
+            host_owned.add(rotation.untyped_storage().data_ptr())
     runtime = factory(args, weights, tp_size=parallel.tp_size, tp_rank=parallel.tp_rank)
     inner = runtime.model if draft else runtime.model.model
     if (
@@ -92,8 +108,11 @@ def build_runtime(model, *, draft):
     # Release temporary state-dict references before finalizing the per-layer layouts.
     runtime.weight_dict = None
     del weights
+    runtime.mark_host_owned_storages(host_owned)
     if draft:
-        runtime.model.mtp_model.layers[0].mtp_block.self_attn.preprocess_weights()
+        runtime.model.mtp_model.layers[0].mtp_block.self_attn.preprocess_weights(
+            host_owned
+        )
         runtime.param_dict = dict(runtime.model.named_parameters())
     else:
         runtime._prepare_runtime_weights()
