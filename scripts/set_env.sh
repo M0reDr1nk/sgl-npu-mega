@@ -2,7 +2,9 @@
 # Plugin environment for the current shell.
 # Usage: source scripts/set_env.sh
 #
-# Exports CANN, SHMEM, MK_OPERATOR_HOME, and the source trees on PYTHONPATH.
+# Exports CANN, SHMEM library path, and the source trees on PYTHONPATH.
+# Does not set MK_OPERATOR_HOME. Import resolves the operator payload from
+# the installed wheel. Export it yourself only to override that.
 # Running this file does not leave those variables in the caller.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
@@ -37,14 +39,6 @@ fi
 
 # blockrt reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
-
-# Dev/build: CMake writes kernel objects here. Installed wheels ship the same
-# tree under ``sgl_npu_mega/operators/runtime/``; runtime uses ``MK_OPERATOR_HOME``.
-export MK_OPERATOR_HOME="${MK_OPERATOR_HOME:-${_plugin_root}/output/ascendc}"
-case ":${LD_LIBRARY_PATH:-}:" in
-    *":${MK_OPERATOR_HOME}:"*) ;;
-    *) export LD_LIBRARY_PATH="${MK_OPERATOR_HOME}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
-esac
 
 # megakernel's set_env.sh prepends its python/ tree. That tree imports as
 # blockrt but has no blade/cmake payload, so it hides the installed wheel

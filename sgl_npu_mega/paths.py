@@ -91,11 +91,33 @@ def packaged_operator_source_root() -> Path | None:
     return None
 
 
+def _warn_wheel_override(key: str, chosen: Path, packaged: Path) -> None:
+    warnings.warn(
+        f"{key}={chosen} overrides the installed wheel path {packaged}. "
+        "Unset it to use the wheel.",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+
+
 def ensure_operator_sources() -> Path | None:
     """Publish the packaged operator sources. An explicit export wins."""
     root = packaged_operator_source_root()
     if root is not None:
-        os.environ.setdefault("MK_OPERATOR_SOURCE_DIR", str(root.resolve()))
+        packaged = root.resolve()
+        preset = os.environ.get("MK_OPERATOR_SOURCE_DIR", "").strip()
+        if preset:
+            chosen = Path(preset).expanduser().resolve()
+            if chosen != packaged:
+                _warn_wheel_override("MK_OPERATOR_SOURCE_DIR", chosen, packaged)
+        os.environ.setdefault("MK_OPERATOR_SOURCE_DIR", str(packaged))
+    catlass = _PKG_ROOT / "third_party"
+    preset_catlass = os.environ.get("MK_CATLASS_ROOT", "").strip()
+    if preset_catlass and (catlass / "catlass" / "include").is_dir():
+        chosen = Path(preset_catlass).expanduser().resolve()
+        packaged = catlass.resolve()
+        if chosen != packaged:
+            _warn_wheel_override("MK_CATLASS_ROOT", chosen, packaged)
     return root
 
 

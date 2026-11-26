@@ -5,7 +5,7 @@ import warnings
 from pathlib import Path
 from unittest.mock import patch
 
-from sgl_npu_mega.paths import ensure_operator_home, resolve_operator_home
+from sgl_npu_mega.paths import ensure_operator_home, ensure_operator_sources, resolve_operator_home
 
 
 class OperatorHomeOverrideTests(unittest.TestCase):
@@ -108,6 +108,36 @@ class OperatorHomeOverrideTests(unittest.TestCase):
                 self.assertEqual(home, other.resolve())
                 self.assertEqual(os.environ["MK_OPERATOR_HOME"], str(other.resolve()))
                 self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/cann/lib64")
+
+    def test_source_dir_override_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packaged = root / "operators" / "ascendc"
+            packaged.mkdir(parents=True)
+            other = root / "elsewhere"
+            other.mkdir()
+            env = {"MK_OPERATOR_SOURCE_DIR": str(other), "MK_CATLASS_ROOT": ""}
+            with patch.dict(os.environ, env, clear=False), patch(
+                "sgl_npu_mega.paths._PKG_ROOT", root
+            ):
+                with self.assertWarns(RuntimeWarning) as caught:
+                    ensure_operator_sources()
+            self.assertIn("MK_OPERATOR_SOURCE_DIR", str(caught.warning))
+            self.assertIn(str(packaged.resolve()), str(caught.warning))
+
+    def test_catlass_root_override_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "third_party" / "catlass" / "include").mkdir(parents=True)
+            other = root / "other-catlass"
+            other.mkdir()
+            env = {"MK_CATLASS_ROOT": str(other), "MK_OPERATOR_SOURCE_DIR": ""}
+            with patch.dict(os.environ, env, clear=False), patch(
+                "sgl_npu_mega.paths._PKG_ROOT", root
+            ):
+                with self.assertWarns(RuntimeWarning) as caught:
+                    ensure_operator_sources()
+            self.assertIn("MK_CATLASS_ROOT", str(caught.warning))
 
 
 if __name__ == "__main__":

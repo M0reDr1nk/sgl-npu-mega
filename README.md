@@ -110,7 +110,7 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 
 | 变量 | 原因 |
 | --- | --- |
-| `MEGA_KERNEL_HOME` | 已弃用。未设 `MK_OPERATOR_HOME` 时，blockrt 仍把它当成算子根。`megakernel/set_env.sh` 把它指到 Blade 的 `output/`，那里没有算子 `.o` |
+| `MEGA_KERNEL_HOME` | megakernel 的构建输出，不是算子根。blockrt 不读它来找算子。插件仅在该目录已有 `blockrt_ops.so` 时把它当作覆盖并告警 |
 | `MEGA_KERNEL_DIR` | 已弃用。只在未设 `MK_PROFILE_DIR` 时当作 profiling 目录 |
 
 ### 服务进程不读取

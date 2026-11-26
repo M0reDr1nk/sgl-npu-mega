@@ -149,12 +149,12 @@ site-packages/sgl_npu_mega/
 | 变量 | 默认 | 谁写 | 覆盖 |
 | --- | --- | --- | --- |
 | `SCHEDULING_MODE` | `static` | 不写。`blockrt/scheduling.py` 在 import 时读 | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期融合 |
-| `MK_SOURCE_DIR` | `import blockrt` 且包内有 `blade/` 时 `setdefault` 为包根。C++ 未设置时用 `dladdr` 从 `libmk_system_builder.so` 上溯（`blade/lib` → 包根，`output/lib` → 仓库根） | `blockrt/__init__.py` | 显式 export 优先 |
+| `MK_SOURCE_DIR` | `import blockrt` 且包内有 `blade/` 时 `setdefault` 为包根。C++ 未设置时用 `dladdr` 从 `libmk_system_builder.so` 上溯（`blade/lib` → 包根，`output/lib` → 仓库根） | `blockrt/__init__.py` | 显式 export 优先。与 whl 路径不同时发 `RuntimeWarning` |
 | `MK_OPERATOR_HOME` | `import sgl_npu_mega` 解析后**写入** `operators/runtime` | `paths.ensure_operator_home()` | 仅当 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME` 指向的目录里已经有 `blockrt_ops.so` 时采用该目录，并在与 whl 路径不同时发 `RuntimeWarning` |
-| `MK_OPERATOR_SOURCE_DIR` | `setdefault` 为包内 `operators/ascendc` | 同上 | 显式 export 优先，给动态融合找算子源码 |
+| `MK_OPERATOR_SOURCE_DIR` | `setdefault` 为包内 `operators/ascendc` | 同上 | 显式 export 优先，给动态融合找算子源码。与 whl 内目录不同时发 `RuntimeWarning` |
 | `MK_KERNEL_MANIFEST` | `declare()` 写一个临时文件 `名字<TAB>绝对路径` | `blockrt.artifacts.declare()` | 用户不设。C++ 第一次构图前必须已经 declare |
 
-`resolve_operator_home()` 的顺序：已有且含 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blockrt.constants.operator_home()` 更松：`MK_OPERATOR_HOME` 非空就用，否则 `MEGA_KERNEL_HOME` 非空就用，不检查文件是否存在。服务路径以 `paths.py` 先写好的 `MK_OPERATOR_HOME` 为准。
+`paths.resolve_operator_home()` 的顺序：已有且含 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blockrt.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
 
 `import blockrt` 不加载设备扩展。`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
 
@@ -169,7 +169,7 @@ site-packages/sgl_npu_mega/
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
 | `SHMEM_HOME_PATH` | 未设置 | 编译通信算子，以及 `dynamic` 融合，都从这里取头文件。源码仓根（`include/shmem.h`）或安装前缀（`shmem/include/shmem.h`）。不用 pip 包 `cann-shmem`：1.8.0 的 wheel 缺少 `src/host_device`，设备侧 `#include "shmem.h"` 会在算子代码之前失败。不要 source shmem 自己的 `scripts/set_env.sh`，它会改写这个变量 |
-| `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯，whl 用 `third_party/`，源码树用 `3rdparty/` | 显式设置时优先。目录下应有 `catlass/include` |
+| `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯，whl 用 `third_party/`，源码树用 `3rdparty/` | 显式设置时优先。whl 内已有 `third_party/catlass/include` 且路径不同时，import 发 `RuntimeWarning` |
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 开启 fused draft decode |
 | `MK_TRITON_SUPPORT_ENABLE` | `0` | `1` 时注册 Triton 算子 |
 | `MK_GLM52_FUSED_ROPE_QUANT` | `1` | `1` 开启 fused RoPE quant |
@@ -215,7 +215,7 @@ site-packages/sgl_npu_mega/
 
 | 变量 | 原因 |
 | --- | --- |
-| `MEGA_KERNEL_HOME` | 已弃用。`blockrt.constants.operator_home()` 在没有 `MK_OPERATOR_HOME` 时把它当成算子根，而且不检查目录里有没有 `blockrt_ops.so`。`megakernel/set_env.sh` 把它指到 Blade 的 `output/` |
+| `MEGA_KERNEL_HOME` | megakernel 的构建输出目录，给 `install.sh` 和开发机的库搜索路径用。blockrt 不再把它当成算子根。插件 `paths.py` 仅在该目录里已经有 `blockrt_ops.so` 时仍会把它当作覆盖，并告警 |
 | `MEGA_KERNEL_DIR` | 已弃用。只在未设 `MK_PROFILE_DIR` 时当作 profiling 目录 |
 
 开发脚本才会读、服务进程不读的变量：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`megakernel/set_env.sh` 不再写死设备和口令；需要时在 source 之前自行 export。`ci/run_profile.sh` 在口令未设置时直接退出。
@@ -270,9 +270,9 @@ import sgl_npu_mega.operators
 | P4 | `ensure_operator_home()` 在进程内改 `LD_LIBRARY_PATH` | **已修复**。函数不再写它。`launch.sh` 只把 `MK_OPERATOR_HOME` 交给下一个进程 |
 | P5 | `mk-env` 把 `blade/lib` 接到 `LD_LIBRARY_PATH` | **已验证，必须保留**。`blockrt_ops.so` 的 `$ORIGIN` 找不到另一个 whl 里的 `libmk_system_builder.so` |
 | P6 | 部署必须 source CANN 的 `set_env.sh` | **保持，与 SGLang 一致**。两个 whl 都不带 `libascendcl.so` |
-| P7 | `megakernel/set_env.sh` 把源码 `python/` 插到 `PYTHONPATH` 最前，并把 `MEGA_KERNEL_HOME` 指到 Blade 的 `output/` | **未修复**。服务不要 source 它。见第 8 节 |
+| P7 | `megakernel/set_env.sh` 把源码 `python/` 插到 `PYTHONPATH` 最前，并把 `MEGA_KERNEL_HOME` 当算子根 | **已修复**。`set_env.sh` 不再把 `python/` 放进 `PYTHONPATH`。`MEGA_KERNEL_HOME` 仍是构建输出。`operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。CMake 编 blockrt 和插件都不依赖那条 `PYTHONPATH` |
 | P8 | `set_env.sh` 写死设备和口令 | **已修复**。不指定设备，口令无默认值，汇总不打印口令 |
-| P9 | 插件 `scripts/set_env.sh` 把 `MK_OPERATOR_HOME` 固定成源码树 `output/ascendc` | **未修复**。部署不要 source 它。见第 8 节 |
+| P9 | 插件 `scripts/set_env.sh` 把 `MK_OPERATOR_HOME` 固定成源码树 `output/ascendc` | **已修复**。`set_env.sh` 不再设置它，也不再把它接到 `LD_LIBRARY_PATH`。`build.sh` 只用局部变量检查 `output/ascendc`，不 export。`setup.py` 在变量未设置时本来就用这个目录 |
 | P10 | `blockrt_ops` 把构建机 CANN/libtorch 绝对路径写进 RPATH | **已修复**。只留 `$ORIGIN`，关掉 `INSTALL_RPATH_USE_LINK_PATH`。旧 whl 要重编才丢掉构建机路径 |
 | P11 | 动态融合把 CANN 和 Catlass 路径烧进 `libmk_system_builder.so` | **已修复**。按执行机和 whl 解析。SHMEM 仍是 `SHMEM_HOME_PATH`。要重装 blockrt 后才在运行时生效 |
 | P12 | 预先 export 的算子目录会盖住 whl | **保留覆盖，已加 warning**。目录里有 `blockrt_ops.so` 且与 whl 不同时，`RuntimeWarning` 写出被盖住的路径 |
@@ -291,11 +291,11 @@ import sgl_npu_mega.operators
 
 | 项 | 代码事实 | 判断 |
 | --- | --- | --- |
-| P7 | `megakernel/set_env.sh` 把 `python/` 放在 `PYTHONPATH` 最前。那个目录能 `import blockrt`，但没有 `blade/cmake`。同时 `MEGA_KERNEL_HOME=<repo>/output`。`constants.operator_home()` 不检查这个目录里有没有 `blockrt_ops.so` | 开发脚本会挡住已安装的 whl。推荐：默认不要把 `python/` 放进 `PYTHONPATH`；blockrt 只认 `MK_OPERATOR_HOME` 作为算子根 |
-| P9 | 插件 `scripts/set_env.sh` 总是 `export MK_OPERATOR_HOME=<repo>/output/ascendc`，并在进程启动前把它接到 `LD_LIBRARY_PATH` | 该目录里一旦有本地 `blockrt_ops.so` 就盖住 whl。推荐：仅当这个文件存在时才 export，并只在这时改 `LD_LIBRARY_PATH` |
-| 两套算子根 | `paths.resolve_operator_home()` 要求目录里有 `blockrt_ops.so`。`constants.operator_home()` 只要变量非空 | 服务若先 import 插件，会先写成正确的 `MK_OPERATOR_HOME`。单独用 blockrt、又 source 了 megakernel 的 `set_env.sh` 时，会把 Blade 的 `output/` 当成算子目录。应收成 `paths.py` 这一套规则 |
+| P7 | 已按上面的方式改完。编译不读这条 `PYTHONPATH`：megakernel 的 CMake 直接编源码，插件 CMake 只接受带 `blade/cmake` 的已安装 blockrt | 保留。要跑源码树里的 blockrt 时，调用方自己把 `python/` 加到 `PYTHONPATH` |
+| P9 | 已从 `set_env.sh` 去掉。source 它不再选择算子目录。要用刚编出来的 `output/ascendc`，自己 export `MK_OPERATOR_HOME`，import 时 P12 仍会告警 | 保留 |
+| 两套算子根 | `paths.resolve_operator_home()` 在 `MEGA_KERNEL_HOME` 目录里已有 `blockrt_ops.so` 时仍会采用它并告警。blockrt 自己的 `operator_home()` 和 `graph.cpp` 已经不读这个变量 | 插件这条覆盖是 P12。blockrt 侧已经不再把构建输出当成算子目录 |
 | `megakernel/set_env.sh` 与 SHMEM | 插件脚本明确不要 source shmem 自己的 `set_env.sh`。megakernel 的脚本在 `SHMEM_HOME_PATH/set_env.sh` 存在时仍会 source，那个脚本会改写 `SHMEM_HOME_PATH` | 两个开发脚本行为不一致。megakernel 侧也应只追加 `shmem/lib`，不 source 那段脚本 |
 | 未声明的 `.o` | C++ 和 Python 对未 `declare` 的名字仍回退 `kernels/` 和 `examples/operators/` | 旧 whl 还能跑。新调用方都应 declare。回退可以留到旧布局消失再删 |
 | `MK_KERNEL_MANIFEST` | C++ 第一次解析时读入，之后 `declare()` 不再更新 | `import sgl_npu_mega` 必须发生在第一次构图之前。当前插件 import 顺序满足这一点 |
 
-还开着、需要改代码的只有 P7 和 P9。P5、P6 按验证和与 SGLang 的对齐保留。P12 的覆盖是开发机换本地产物的口子，告警已经够用。
+P5、P6 按验证和与 SGLang 的对齐保留。P12 的覆盖是开发机换本地产物的口子，告警已经够用。`set_env.sh` 不再自动走进这个口子。

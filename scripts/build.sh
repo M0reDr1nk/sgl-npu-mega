@@ -27,7 +27,9 @@ if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shme
 fi
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
-export MK_OPERATOR_HOME="$root/output/ascendc"
+# CMake installs here. Not exported: setup.py already defaults to this
+# directory, and a sourced set_env.sh must not point serving at it.
+operator_home="$root/output/ascendc"
 if [[ "$clean" -eq 1 ]]; then
     echo "Removing CMake, install, and wheel build trees"
     rm -rf "$root/build" "$root/output" "$root/dist"
@@ -49,7 +51,7 @@ cmake --build "$root/build" --parallel "${JOBS:-8}"
 cmake --install "$root/build"
 # libmega / libaicpu_manager now come from the blockrt wheel, not from this build.
 for path in blockrt_ops.so kernels/add_rms_norm.o; do
-    test -s "$MK_OPERATOR_HOME/$path" || { echo "Missing $MK_OPERATOR_HOME/$path" >&2; exit 1; }
+    test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
 wheels=$(mktemp -d)
 trap 'rm -rf "$wheels"' EXIT
@@ -57,10 +59,11 @@ wheel_args=(--no-build-isolation --no-deps)
 if [[ "$clean" -eq 1 ]]; then
     wheel_args+=(--no-cache-dir)
 fi
-"$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
+env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
+    "$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
-# Import from the wheel only (no dev-tree PYTHONPATH shadowing).
-(cd "$wheels" && env -u PYTHONPATH "$python" -c '
+# Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
+(cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
 from blockrt import load_native
 load_native()
 import sgl_npu_mega.paths as paths
