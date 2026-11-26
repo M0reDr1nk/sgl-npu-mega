@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import warnings
 from functools import lru_cache
 from pathlib import Path
 
@@ -12,7 +14,7 @@ _PKG_RUNTIME = _PKG_ROOT / "operators" / "runtime"
 
 @lru_cache(maxsize=1)
 def packaged_ascendc_root() -> Path | None:
-    """Wheel payload: ``operators/runtime`` (sources stay in ``operators/ascendc``)."""
+    """Wheel payload: ``operators/runtime`` (``blockrt_ops.so`` and kernel objects)."""
     for candidate in (
         _PKG_RUNTIME,
         _PKG_ROOT / "operators" / "ascendc",  # transitional
@@ -33,18 +35,33 @@ def _has_blockrt_ops(home: Path) -> bool:
     ).is_file()
 
 
+def _operator_home_from(path: Path) -> Path:
+    if (path / "lib" / "blockrt_ops.so").is_file():
+        return (path / "lib").resolve().parent  # legacy output/ with lib/
+    return path.resolve()
+
+
 def resolve_operator_home() -> Path:
     """AscendC payload root passed to blockrt as ``MK_OPERATOR_HOME``."""
+    packaged = packaged_ascendc_root()
+    packaged_resolved = packaged.resolve() if packaged is not None else None
     for key in ("MK_OPERATOR_HOME", "MEGA_KERNEL_HOME"):
         raw = os.environ.get(key, "").strip()
         if not raw:
             continue
         path = Path(raw).expanduser()
-        if _has_blockrt_ops(path):
-            if (path / "lib" / "blockrt_ops.so").is_file():
-                return (path / "lib").resolve().parent  # legacy output/ with lib/
-            return path.resolve()
-    packaged = packaged_ascendc_root()
+        if not _has_blockrt_ops(path):
+            continue
+        resolved = _operator_home_from(path)
+        if packaged_resolved is not None and resolved != packaged_resolved:
+            warnings.warn(
+                f"{key}={resolved} contains blockrt_ops.so and overrides "
+                f"the installed wheel payload at {packaged_resolved}. "
+                "Unset it to use the wheel.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return resolved
     if packaged is not None:
         return packaged
     dev = (_PKG_ROOT.parent / "output" / "ascendc").resolve()
@@ -66,19 +83,64 @@ def blockrt_ops_so() -> Path:
     return path
 
 
+def packaged_operator_source_root() -> Path | None:
+    """AscendC sources shipped at ``operators/ascendc`` for runtime fusion."""
+    candidate = _PKG_ROOT / "operators" / "ascendc"
+    if candidate.is_dir():
+        return candidate
+    return None
+
+
+def ensure_operator_sources() -> Path | None:
+    """Publish the packaged operator sources. An explicit export wins."""
+    root = packaged_operator_source_root()
+    if root is not None:
+        os.environ.setdefault("MK_OPERATOR_SOURCE_DIR", str(root.resolve()))
+    return root
+
+
+def declare_operator_objects(home: Path) -> None:
+    """Tell blockrt the absolute ``.o`` paths. blockrt does not infer the layout."""
+    objects: dict[str, str] = {}
+    manifest = home / "artifacts.json"
+    if manifest.is_file():
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            payload = {}
+        kernels = payload.get("kernels") if isinstance(payload, dict) else None
+        if isinstance(kernels, dict):
+            for name, rel in kernels.items():
+                path = (home / str(rel)).resolve()
+                if path.is_file():
+                    objects[str(name)] = str(path)
+    kernels_dir = home / "kernels"
+    if kernels_dir.is_dir():
+        for obj in sorted(kernels_dir.glob("*.o")):
+            objects.setdefault(obj.stem, str(obj.resolve()))
+    if not objects:
+        return
+    import blockrt.artifacts as artifacts
+
+    declare = getattr(artifacts, "declare", None)
+    if declare is None:
+        return
+    declare(objects)
+
+
 def ensure_operator_home() -> Path:
+    """Publish the operator payload.
+
+    ``blockrt_ops.so`` is loaded by absolute path, and its RPATH is ``$ORIGIN``.
+    ``LD_LIBRARY_PATH`` is left alone: glibc reads it at process start, so
+    writing it here would not change library search for this process. CANN's
+    ``libascendcl.so`` still has to be on the search path before the process
+    starts.
+    """
+    ensure_operator_sources()
     home = resolve_operator_home()
     os.environ["MK_OPERATOR_HOME"] = str(home)
-    so = home / "blockrt_ops.so"
-    if not so.is_file():
-        so = home / "lib" / "blockrt_ops.so"
-    if so.is_file():
-        lib_dir = str(so.parent)
-        current = os.environ.get("LD_LIBRARY_PATH", "")
-        if lib_dir not in {p for p in current.split(os.pathsep) if p}:
-            os.environ["LD_LIBRARY_PATH"] = (
-                f"{lib_dir}{os.pathsep}{current}" if current else lib_dir
-            )
+    declare_operator_objects(home)
     return home
 
 

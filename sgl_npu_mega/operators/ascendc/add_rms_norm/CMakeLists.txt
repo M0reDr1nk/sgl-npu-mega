@@ -33,9 +33,7 @@ set(OPS_CCEC_INCLUDE_DIR
     -I${3RDPARTY_SRC_DIR}/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/aarch64-linux/include/graph/
-    -I${SHMEM_INSTALL_DIR}/shmem/include
-    -I${SHMEM_INSTALL_DIR}/memfabric_hybrid/include/smem/device
-    -I${SHMEM_INSTALL_DIR}/shmem/src/device
+    ${SHMEM_INC_FLAGS}
     -I${MK_SOURCE_DIR}/blade/builder/include
     -I${MK_SOURCE_DIR}/blade/runtime/include
     -I${MK_SOURCE_DIR}/blade/callbacks

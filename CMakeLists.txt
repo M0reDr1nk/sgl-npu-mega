@@ -12,6 +12,34 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
 # existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# SHMEM headers come from the source tree named by SHMEM_HOME_PATH.
+# Source layout: <root>/include/shmem.h, <root>/src/device, <root>/src/host_device.
+# Install layout: <prefix>/shmem/include/shmem.h and <prefix>/shmem/src/...
+if(NOT DEFINED ENV{SHMEM_HOME_PATH} OR "$ENV{SHMEM_HOME_PATH}" STREQUAL "")
+    message(FATAL_ERROR
+        "SHMEM_HOME_PATH is not set. Point it at the shmem source tree "
+        "(the directory that contains include/shmem.h).")
+endif()
+set(SHMEM_HOME_PATH "$ENV{SHMEM_HOME_PATH}")
+set(SHMEM_INCLUDE_DIRS "")
+if(EXISTS "${SHMEM_HOME_PATH}/include/shmem.h")
+    list(APPEND SHMEM_INCLUDE_DIRS
+        "${SHMEM_HOME_PATH}/include"
+        "${SHMEM_HOME_PATH}/src/device"
+        "${SHMEM_HOME_PATH}/src")
+elseif(EXISTS "${SHMEM_HOME_PATH}/shmem/include/shmem.h")
+    list(APPEND SHMEM_INCLUDE_DIRS
+        "${SHMEM_HOME_PATH}/shmem/include"
+        "${SHMEM_HOME_PATH}/shmem/src/device"
+        "${SHMEM_HOME_PATH}/shmem/src")
+endif()
+if(NOT SHMEM_INCLUDE_DIRS)
+    message(FATAL_ERROR
+        "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} has neither include/shmem.h "
+        "nor shmem/include/shmem.h.")
+endif()
+message(STATUS "SHMEM_HOME_PATH = ${SHMEM_HOME_PATH}")
+message(STATUS "SHMEM includes  = ${SHMEM_INCLUDE_DIRS}")
 # Walk sys.path instead of importing the first ``blockrt``. A megakernel source
 # checkout is often on PYTHONPATH (its set_env.sh puts python/ there) and
 # imports as blockrt, but the blade/cmake payload exists only in the installed

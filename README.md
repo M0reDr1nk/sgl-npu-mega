@@ -22,14 +22,100 @@ bash "$PLUGIN/scripts/launch.sh" native
 bash "$PLUGIN/scripts/launch.sh" decode_loop
 ```
 
-Deploy the generated AI CPU manager using the site's CANN procedure before serving.
+Deploy the generated AI CPU manager with `mk-install-cann` before serving.
 Keep the build directory on the machine that compiles kernels. Deploy with
-`blockrt` plus the **platform** `sgl_npu_mega` wheel (native code under
-``sgl_npu_mega/operators/runtime/``). Runtime sets ``MK_OPERATOR_HOME`` to that directory
-automatically; serving hosts do not need a separate checkout or ``output/`` tree. Install the plugin on all TP ranks. If using an entry
-point allowlist include `npu_megakernel`.
+`blockrt` plus the **platform** `sgl_npu_mega` wheel. The wheel carries
+prebuilt objects under ``sgl_npu_mega/operators/runtime/`` and AscendC sources
+under ``sgl_npu_mega/operators/ascendc/``. Import sets ``MK_OPERATOR_HOME`` and
+``MK_OPERATOR_SOURCE_DIR`` from those directories. Install the plugin on all TP
+ranks. If using an entry point allowlist include `npu_megakernel`.
 
-For environment variables and deployment, see [docs/wheel_only_environment.md](docs/wheel_only_environment.md). Package layout: [docs/wheel_layout.md](docs/wheel_layout.md). Build and wheel packaging for both repos: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
+Package layout: [docs/wheel_layout.md](docs/wheel_layout.md). Build and the
+open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
+
+## 运行期环境变量
+
+下表是服务进程里 **blockrt 与 sgl_npu_mega 会读取的全部环境变量**。部署只需要 CANN 自己的环境。`SCHEDULING_MODE` 默认 `static`，`MK_SOURCE_DIR` 默认从已安装的 `blockrt` 包解析，都不必再 export。
+
+`ensure_operator_home()` 不修改 `LD_LIBRARY_PATH`。glibc 在进程启动时读这个变量，进程内再改对当前进程无效。`SCHEDULING_MODE` 在 `import blockrt.scheduling` 时读一次，之后再改无效。
+
+### 进程启动前必须已有
+
+这些来自 CANN 的 `set_env.sh`，不在两个 whl 里。
+
+| 变量 | 谁读取 | 不设置时 |
+| --- | --- | --- |
+| `LD_LIBRARY_PATH`（CANN `lib64`） | 动态链接器；`ctypes.CDLL("libascendcl.so")` | `libascendcl.so` 找不到 |
+| `ASCEND_HOME_PATH` | `mk-install-cann`（`blockrt/cann.py`）；torch_npu | AICPU 包无法注册 |
+| `ASCEND_TOOLKIT_HOME` | 构建期必需。运行期 `SCHEDULING_MODE=dynamic` 的融合编译读本机这个变量；没有则依次用 `ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest` | 都没有时动态融合报错。默认 `static` 不走这条路径。部署仍要先 source CANN 的 `set_env.sh`，与 SGLang 相同 |
+| `ASCEND_RT_VISIBLE_DEVICES` | CANN runtime（`pk_launch.cpp` 把可见 ID 转成物理 ID） | 未设置时使用全部可见设备 |
+
+### 安装后自动生效，部署不要 export
+
+| 变量 | 默认 | 谁读取 | 覆盖方式 |
+| --- | --- | --- | --- |
+| `SCHEDULING_MODE` | `static` | `blockrt/scheduling.py`（import 一次）；`examples/models/qwen3-30B/service.cpp` 缺省同样是 `static` | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期跨算子融合 |
+| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blockrt/constants.py`；`graph.cpp` | 仅当该目录里已经有 `blockrt_ops.so` 时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
+| `MK_OPERATOR_SOURCE_DIR` | `import sgl_npu_mega` 指向包内 `operators/ascendc` | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 显式 export 指向另一份算子源码 |
+| `MK_SOURCE_DIR` | 不导出。`libmk_system_builder.so` 位于 `blade/lib` 或 `output/lib` 时，上溯到包含 `blade/` 的目录；`import blockrt` 且包内有 `blade/` 时写入同一路径 | `project_path.h` | 显式 export 优先，用于布局不符合上述两种目录的情况 |
+
+### 可选开关（不设即用默认）
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 开启 fused draft decode。只接受 `0` 或 `1` |
+| `MK_FUSED_DRAFT` | 未设置 | **已废弃**。只要出现在环境里，启动直接报错 |
+| `SGLANG_ASCEND_DRAFT_MODE` | 未设置 | **已废弃**。只要出现在环境里，启动直接报错 |
+| `MK_TRITON_SUPPORT_ENABLE` | `0` | `1` 时注册 Triton 算子，并让 GLM-5.2 attention 走 Triton indexer RoPE |
+| `MK_GLM52_FUSED_ROPE_QUANT` | `1` | `1` 开启 fused RoPE quant |
+| `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭 gate-up + swiglu 融合 |
+| `MK_GLM52_FUSED_DOWN_FINALIZE` | `1` | 仅 `1` 开启 down + finalize 融合 |
+| `MK_GLM52_FUSED_GATEUP_UB` | `1` | `1` 开启 gate-up UB fusion |
+| `MK_GLM52_DOWN_N_SPLIT` | `0` | `1` 且非 gate-up 时拆 N |
+| `MK_MATMUL_ROPE_CAST_IN_PREV` | `0` | 非 `0` 时 matmul+RoPE 在前序算子里做 cast |
+| `MK_ALLREDUCE_RSAG` | `1` | `0` 关闭 world size 8、bf16 的 RSAG allreduce |
+| `MK_ALLREDUCE_ONEHOT` | `1` | `0` 关闭小 batch one-hot allreduce |
+| `MK_ALL_GATHER_ONEHOT` | `1` | `0` 关闭小 batch one-hot all-gather |
+| `MK_PREWARM_BATCH_SIZES` | 空 | 非空时按列出的 batch 预热图 |
+| `MK_PREWARM_MIN_FREE_MB` | `4096` | 预热前要求的空闲显存（MB） |
+| `MK_PREWARM_KV_UPPER` | `128` | 预热用的 KV 上界 |
+| `MK_PREWARM_MTP` | 空 | 非空时按规格预热 MTP 图 |
+| `MK_MTP_GRAPH_CAPACITY` | 空 | MTP 图容量 |
+| `MK_MTP_VALUE_HASH` | `0` | `1` 时把 paged/indexer 字段值折进 MTP 图哈希 |
+| `MK_MTP_VALUE_HASH_FIELDS` | 空 | 参与哈希的字段子集 |
+| `MK_MTP_DEBUG` | 空 | 非空开启 MTP 调试日志 |
+| `MK_DUMP_ENABLE` | 空 | `1` / `true` / `yes` / `on` 要求 tensor dump。加载的 `ascendmk_rt` 必须是 Dump 构建 |
+| `MK_DUMP_MODE` | `semantic` | `semantic` / `ops` / `both` |
+| `MK_DUMP_LAYERS` | 空 | 层过滤 |
+| `MK_DUMP_NAME_REGEX` | 空 | 算子名正则 |
+| `MK_DUMP_INPUTS` | `1` | `0` / `false` / `no` / `off` 不 dump 输入 |
+| `MK_DUMP_WEIGHTS` | `0` | `1` / `true` / `yes` / `on` dump 权重 |
+| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 非空则关闭显存复用 |
+| `MK_LOG_PATH` | 未设置 | builder 日志落盘路径；同时把 stdout 重定向到该文件 |
+| `MK_PROFILE_DIR` | 未设置 | 插件 profiling 输出目录 |
+| `ENABLE_PROFILE` | 未设置 | `on` / `true` / `yes` / `1` 打开 host profiling。运行中可以改 |
+| `ENABLE_PROFILE_AICORE` | 未设置 | 同上，打开 AICore profiling。依赖 `ENABLE_PROFILE` |
+| `PROFILE_FILTER_LEVEL` | 未设置 | profiling 过滤级别 |
+| `MEGA_PROFILE_OUTPUT_DIR` | 未设置时用 `mega_profile/` | profiling 输出根 |
+| `MEGA_PROFILE_HOST_OUTPUT_DIR` | 未设置时落在上面的 `host/worker_<pid>` | host profiling 输出目录 |
+| `SHMEM_HOME_PATH` | 未设置 | 编译期指向 shmem 源码仓（含 `include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量 |
+| `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯：whl 用包内 `third_party/`，源码树用仓库 `3rdparty/` | 动态融合的 Catlass 根，下面应有 `catlass/include`。显式设置时优先于自动查找 |
+| `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
+| `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
+| `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |
+| `SGLANG_ASCEND_AUDIT_ROUNDS` | `4` | audit 轮数上限 |
+| `GLM52_WEIGHT_DEBUG` | `0` | `1` 打印权重加载调试信息 |
+
+### 部署不要设置
+
+| 变量 | 原因 |
+| --- | --- |
+| `MEGA_KERNEL_HOME` | 已弃用。未设 `MK_OPERATOR_HOME` 时，blockrt 仍把它当成算子根。`megakernel/set_env.sh` 把它指到 Blade 的 `output/`，那里没有算子 `.o` |
+| `MEGA_KERNEL_DIR` | 已弃用。只在未设 `MK_PROFILE_DIR` 时当作 profiling 目录 |
+
+### 服务进程不读取
+
+这些只出现在构建脚本或开发机 `set_env.sh` 里，whl 安装后的服务进程不会读它们：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、`PYTHONPATH`（开发树）、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`operators/ascendc` 下的独立脚本还会读 `DEVICE_ID` 和 `GEN_DATA_QUANT_BACKEND`，那不是服务路径。
 
 ## Dispatch
 

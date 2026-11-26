@@ -45,13 +45,26 @@ def _locate_ascendc_sources(home: Path) -> tuple[Path, Path | None, Path | None]
     )
 
 
+def _ignore_operator_build_noise(_directory, names):
+    """Ship sources. Drop bytecode and compiled objects."""
+    return [
+        n for n in names
+        if n == "__pycache__" or n.endswith((".pyc", ".pyo", ".o", ".so", ".delete"))
+    ]
+
+
 class BuildPyWithAscendc(build_py):
     def run(self) -> None:
         super().run()
-        # AscendC sources live under operators/ascendc/; never ship them in the wheel.
-        stray = Path(self.build_lib) / "sgl_npu_mega" / "operators" / "ascendc"
-        if stray.is_dir():
-            shutil.rmtree(stray)
+        source = ROOT / "sgl_npu_mega" / "operators" / "ascendc"
+        if not source.is_dir():
+            raise FileNotFoundError(
+                f"Operator sources missing at {source}; the wheel must ship them."
+            )
+        dest = Path(self.build_lib) / "sgl_npu_mega" / "operators" / "ascendc"
+        shutil.copytree(
+            source, dest, dirs_exist_ok=True, ignore=_ignore_operator_build_noise,
+        )
         home = _artifact_home()
         _, so_src, kernels_src = _locate_ascendc_sources(home)
 
@@ -84,6 +97,21 @@ class BuildPyWithAscendc(build_py):
             json.dumps({"version": 1, "kernels": manifest}, indent=2) + "\n",
             encoding="utf-8",
         )
+        _copy_catlass_includes(Path(self.build_lib))
+
+
+def _copy_catlass_includes(build_lib: Path) -> None:
+    """Ship Catlass headers so dynamic fusion does not use the build machine path."""
+    dest_root = build_lib / "sgl_npu_mega" / "third_party"
+    for name in ("catlass", "catlass_a5"):
+        src = ROOT / "3rdparty" / name / "include"
+        if not (src / "catlass").is_dir():
+            raise FileNotFoundError(
+                f"Catlass headers missing at {src}. "
+                "Initialize the 3rdparty submodules before building the wheel."
+            )
+        dest = dest_root / name / "include"
+        shutil.copytree(src, dest, dirs_exist_ok=True)
 
 
 class BinaryDistribution(Distribution):
@@ -100,6 +128,5 @@ setup(
     ext_modules=[Extension("sgl_npu_mega._wheel_stub", sources=[])],
     cmdclass={"build_py": BuildPyWithAscendc},
     distclass=BinaryDistribution,
-    exclude_package_data={"sgl_npu_mega": ["operators/ascendc/**"]},
     zip_safe=False,
 )

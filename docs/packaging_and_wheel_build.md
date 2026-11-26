@@ -164,14 +164,14 @@ bash scripts/build.sh -p A5 -c --smoke           # 或 run_smoke.py --wheel dist
 
 - SGLang 插件：`sglang.srt.plugins` → `npu_megakernel`。
 - 模型与集成层 Python 代码。
-- AscendC 算子：**源码**在 `sgl_npu_mega/operators/ascendc/`（不进 whl）；**二进制**打进 `sgl_npu_mega/operators/runtime/`。
+- AscendC 算子：**源码**打进 `sgl_npu_mega/operators/ascendc/`，供无源码部署时的运行期融合读取；**二进制**打进 `sgl_npu_mega/operators/runtime/`。
 
 依赖声明：`pyproject.toml` 中 `blockrt==0.2.0`。
 
 ### 3.2 前置条件
 
 - **已安装** 与目标平台匹配的 `blockrt` whl（CMake 通过 Python 查找带 `blade/cmake/megakernelConfig.cmake` 的 `blockrt` 包）。
-- `source scripts/set_env.sh`：`ASCEND_TOOLKIT_HOME`、`SHMEM_HOME_PATH`。
+- `source scripts/set_env.sh`：`ASCEND_TOOLKIT_HOME`。另设 `SHMEM_HOME_PATH` 指向 shmem 源码仓。
 - A5 场景：`ENABLE_PLATFORM_A5=ON`（`build.sh` 已固定）。
 - PyTorch / torch_npu / Triton / CMake；子模块 `3rdparty/catlass`、`3rdparty/catlass_a5`（`build.sh` 会 `submodule update` 并校验 revision）。
 
@@ -218,13 +218,13 @@ output/
 
 实现：`setup.py` 中 `BuildPyWithAscendc`：
 
-- 拷贝 Python 包（`find_packages`，**排除** `operators/ascendc/**`）。
+- 拷贝 Python 包，并把 `operators/ascendc/` 源码树复制进 whl（去掉 `__pycache__`、`.pyc`、`.o`、`.so`）。
+- 拷贝 `3rdparty/catlass/include` 与 `3rdparty/catlass_a5/include` 到 whl 内 `sgl_npu_mega/third_party/`，供动态融合在执行机上取头文件。
 - 从 `_artifact_home()` 取 AscendC 载荷并安装到 `build_lib/.../operators/runtime/`：
   - 默认：`output/ascendc/`（与 `MK_OPERATOR_HOME` 开发默认值一致）。
   - 覆盖：`MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME`（兼容旧变量）。
 - 支持遗留布局探测（`lib/blockrt_ops.so`、`examples/operators` 层级等），但标准路径为扁平 `ascendc/`。
 - 生成/覆盖 `artifacts.json`（`version` + `kernels` 映射）。
-- 删除误入的 `operators/ascendc` 目录；`exclude_package_data` 双重保障。
 
 **平台标签**：与 blockrt 相同，通过 `_wheel_stub` 空扩展声明 binary wheel。
 
@@ -250,8 +250,8 @@ source scripts/set_env.sh
 bash scripts/build.sh --clean
 
 # 单独检查 whl 内容：
-unzip -l dist/sgl_npu_mega-*.whl | rg 'operators/runtime'
-# 不应出现 operators/ascendc 下的 .py
+unzip -l dist/sgl_npu_mega-*.whl | rg 'operators/(runtime|ascendc)'
+# operators/ascendc 下应有 .cpp/.h，不应有 .o/.so
 
 env -u PYTHONPATH python3 -c "
 from blockrt import load_native
@@ -283,16 +283,15 @@ pip wheel --no-build-isolation --no-deps -w dist .
 # 3) 部署机
 source $CANN_DIR/set_env.sh
 pip install blockrt-0.2.0-*.whl sgl_npu_mega-0.3.0-*-linux_aarch64.whl
-eval "$(python3 -m blockrt.env)"
-export SCHEDULING_MODE=static
 mk-install-cann
+# 不必再 export SCHEDULING_MODE（默认 static）或 MK_SOURCE_DIR（从安装路径解析）
 ```
 
 | 检查项 | 说明 |
 | --- | --- |
 | F1 | megakernel C++ 变更后必须跑 `megakernel/scripts/build.sh` 并重装 **blockrt** whl；只跑根目录 `build.sh` 不会更新 whl |
 | F2 | 插件算子变更后重跑 `sgl-npu-mega/scripts/build.sh` |
-| F3 | `sgl_npu_mega` whl 仅含 `operators/runtime/`，无 `operators/ascendc` 源码 |
+| F3 | `sgl_npu_mega` whl 同时含 `operators/runtime/` 二进制和 `operators/ascendc/` 源码 |
 | 版本配对 | `pyproject.toml` 中 `blockrt==0.2.0` 与 megakernel `setup.py` version 一致 |
 
 ---
@@ -305,7 +304,7 @@ mk-install-cann
 | `MEGA_KERNEL_HOME` | `output/`（开发兜底加载） | 一般不用于打 whl | 不推荐；用 `blockrt.env` |
 | `MK_WHEEL_ARTIFACTS` | 打 blockrt whl 时定位 CMake 产物 | — | 不用 |
 | `MK_OPERATOR_HOME` | — | 开发默认 `output/ascendc`；`setup.py` 打包源 | `ensure_operator_home()` → whl 内 `operators/runtime` |
-| `MK_SOURCE_DIR` | — | CMake 由 blockrt 导出 | `python -m blockrt.env` 设置 |
+| `MK_SOURCE_DIR` | — | CMake 变量由 `megakernelConfig.cmake` 从包路径导出，与环境变量无关 | 不必设置。未设置时从 `libmk_system_builder.so` 的安装路径上溯 |
 | `ARCH_PREFIX` / 平台开关 | `scripts/build.sh -p A3/A5` | `ENABLE_PLATFORM_A5` 等 | 与构建 whl 时一致 |
 
 ---
@@ -314,7 +313,9 @@ mk-install-cann
 
 | 路径 | blockrt whl | sgl_npu_mega whl |
 | --- | --- | --- |
-| Python API | `blockrt/**` | `sgl_npu_mega/**`（无 `operators/ascendc`） |
+| Python API | `blockrt/**` | `sgl_npu_mega/**` |
+| 算子源码 | — | `operators/ascendc/`（`.cpp`/`.h`，无 `.o`/`.so`） |
+| Catlass 头文件 | — | `third_party/catlass/include`、`third_party/catlass_a5/include` |
 | Blade 原生库 | `blockrt/blade/lib/*.so` | — |
 | 头文件 / CMake | `blockrt/blade/builder|runtime|callbacks|cmake` | — |
 | CANN AICPU 包 | `blockrt/blade/cann/*.tar.gz` + 安装脚本 | — |
@@ -334,3 +335,26 @@ mk-install-cann
 | [megakernel/tests/wheel/README.md](../../megakernel/tests/wheel/README.md) | wheel 契约测试说明 |
 | [wheel_layout.md](wheel_layout.md) | 双 whl 路径与 `kernel_object_path` |
 | [wheel_only_environment.md](wheel_only_environment.md) | 仅 whl 部署 gap 与验收标准 |
+
+---
+
+## 8. 已发现问题与修复状态
+
+对照 2026-11-26 的环境变量审查。状态只描述本分支已经落地的改动；「未修复」留待后续提交关掉。
+
+| ID | 问题 | 状态 |
+| --- | --- | --- |
+| P1 | 运行期环境变量没有在 README 里列全 | **已修复**。全集在 `sgl-npu-mega/README.md`「运行期环境变量」；blockrt 自身的表在 `megakernel/README.md` |
+| P2 | 无源码部署仍要 export `MK_SOURCE_DIR`，且 whl 不含算子源码 | **已修复**。`sgl_npu_mega` whl 带上 `operators/ascendc/`；import 时 `setdefault MK_OPERATOR_SOURCE_DIR`。`MK_SOURCE_DIR` 改为可选：`installedPackageRoot()` 从 `libmk_system_builder.so`（`blade/lib` 或 `output/lib`）上溯，`import blockrt` 在包内有 `blade/` 时写入同一路径。`mk-env` 不再导出它 |
+| P3 | 两仓 `SCHEDULING_MODE` 默认不一致（blockrt `dynamic`，插件 `static`） | **已修复**。`blockrt/scheduling.py`、`megakernel/set_env.sh`、`qwen3-30B/service.cpp` 与插件同为 `static`。`dynamic` 必须在进程启动前 export |
+| P4 | `ensure_operator_home()` 在进程内改 `LD_LIBRARY_PATH`，动态链接器看不到 | **已修复**。函数不再写 `LD_LIBRARY_PATH`。`blockrt_ops.so` 按绝对路径加载，同目录依赖靠 `$ORIGIN`。CANN 的 `libascendcl.so` 仍依赖进程启动前的搜索路径（P6）。`launch.sh` 只把 `MK_OPERATOR_HOME` 交给下一个进程 |
+| P5 | `mk-env` 仍把 `blade/lib` 接到 `LD_LIBRARY_PATH` | **未修复**。`$ORIGIN` 已加上，真机确认前保留这段兜底 |
+| P6 | 部署仍必须 source CANN 的 `set_env.sh` | **保持，与 SGLang 一致**。SGLang 的 NPU 教程、`run_npu_testcase.sh` 都在进程启动前 source CANN（以及 `nnal/atb`）的 `set_env.sh`。`check_env.py` 只读已经存在的 `ASCEND_TOOLKIT_HOME` / `ASCEND_INSTALL_PATH`，不会自己找 `libascendcl.so`。两个 whl 同样不带 CANN 库 |
+| P7 | `megakernel/set_env.sh` 把 `python/` 插到 `PYTHONPATH` 最前，并让 `MEGA_KERNEL_HOME` 指向 Blade 的 `output/` | **未修复**（开发脚本）。服务进程不要 source 它 |
+| P8 | `megakernel/set_env.sh` 写死 `DEVICE_ID`/`NPU_ID`，并带默认设备口令 | **未修复**。服务进程不读这些变量 |
+| P9 | 插件 `scripts/set_env.sh` 把 `MK_OPERATOR_HOME` 固定成源码树 `output/ascendc`，会盖住已安装 whl | **未修复**。这是开发构建行为；部署不要 source 该脚本 |
+| P10 | `blockrt_ops` 打开了 `INSTALL_RPATH_USE_LINK_PATH`，whl 里会带上构建机的 CANN/libtorch 绝对路径 | **未修复** |
+| P11 | `SCHEDULING_MODE=dynamic` 的融合编译仍使用编译 blockrt 时烧进二进制的 `ASCEND_TOOLKIT_HOME` 和 Catlass 路径 | **已修复**。融合编译读执行机的 `ASCEND_TOOLKIT_HOME`（其次 `ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest`）。Catlass 从 whl 的 `sgl_npu_mega/third_party/`，或从 `MK_OPERATOR_SOURCE_DIR` 上溯到源码树 `3rdparty/`。`MK_CATLASS_ROOT` 可覆盖。编译期路径只在该目录仍存在于本机时作最后回退。SHMEM 仍是编译期 `SHMEM_HOME_PATH` |
+| P12 | 若环境里已有 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME`，且该目录含 `blockrt_ops.so`，会跳过 whl 内载荷 | **保留覆盖，已加 warning**。与 whl 内 `operators/runtime` 不是同一目录时，`resolve_operator_home()` 发 `RuntimeWarning`，并写出被盖住的 whl 路径 |
+| P13 | 换 CANN 或换 blockrt whl 后仍要单独跑一次 `mk-install-cann` | **已修复**。`import blockrt` 时若载荷存在且 `ASCEND_HOME_PATH` 已设置，自动执行安装；已注册且归档大小一致则跳过 |
+| P14 | 算子 `.o` 的目录约定写在 blockrt 里，两仓耦合 | **已修复**。上层 `declare_operator_objects()` 把绝对路径交给 `blockrt.artifacts.declare()`，并写入 `MK_KERNEL_MANIFEST`。C++ 优先用这份清单。未声明的名字仍回退到旧的 `kernels/` 与 `examples/operators/` 布局 |

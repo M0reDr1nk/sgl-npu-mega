@@ -20,7 +20,11 @@ source "$root/scripts/set_env.sh"
 python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
 : "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
-: "${SHMEM_HOME_PATH:?source scripts/set_env.sh first}"
+: "${SHMEM_HOME_PATH:?Set SHMEM_HOME_PATH to the shmem source tree}"
+if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shmem/include/shmem.h" ]]; then
+    echo "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} does not contain include/shmem.h" >&2
+    exit 1
+fi
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
 export MK_OPERATOR_HOME="$root/output/ascendc"
