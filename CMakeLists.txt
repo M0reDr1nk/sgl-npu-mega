@@ -12,6 +12,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
 # existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# cann-shmem is a pip wheel, not a source checkout. Findcann_shmem.cmake reads
+# the installed package and publishes cann_shmem_INCLUDE_DIRS.
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+find_package(cann_shmem REQUIRED MODULE)
+message(STATUS "cann-shmem root     = ${cann_shmem_ROOT}")
+message(STATUS "cann-shmem includes = ${cann_shmem_INCLUDE_DIRS}")
 # Walk sys.path instead of importing the first ``blockrt``. A megakernel source
 # checkout is often on PYTHONPATH (its set_env.sh puts python/ there) and
 # imports as blockrt, but the blade/cmake payload exists only in the installed

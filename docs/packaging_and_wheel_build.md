@@ -171,7 +171,7 @@ bash scripts/build.sh -p A5 -c --smoke           # 或 run_smoke.py --wheel dist
 ### 3.2 前置条件
 
 - **已安装** 与目标平台匹配的 `blockrt` whl（CMake 通过 Python 查找带 `blade/cmake/megakernelConfig.cmake` 的 `blockrt` 包）。
-- `source scripts/set_env.sh`：`ASCEND_TOOLKIT_HOME`、`SHMEM_HOME_PATH`。
+- `source scripts/set_env.sh`：`ASCEND_TOOLKIT_HOME`。SHMEM 头文件由 `find_package(cann_shmem)` 从已安装的 `cann-shmem` 取得，不必再下载源码或设置 `SHMEM_HOME_PATH`。
 - A5 场景：`ENABLE_PLATFORM_A5=ON`（`build.sh` 已固定）。
 - PyTorch / torch_npu / Triton / CMake；子模块 `3rdparty/catlass`、`3rdparty/catlass_a5`（`build.sh` 会 `submodule update` 并校验 revision）。
 
@@ -352,7 +352,7 @@ mk-install-cann
 | P8 | `megakernel/set_env.sh` 写死 `DEVICE_ID`/`NPU_ID`，并带默认设备口令 | **未修复**。服务进程不读这些变量 |
 | P9 | 插件 `scripts/set_env.sh` 把 `MK_OPERATOR_HOME` 固定成源码树 `output/ascendc`，会盖住已安装 whl | **未修复**。这是开发构建行为；部署不要 source 该脚本 |
 | P10 | `blockrt_ops` 打开了 `INSTALL_RPATH_USE_LINK_PATH`，whl 里会带上构建机的 CANN/libtorch 绝对路径 | **未修复** |
-| P11 | `SCHEDULING_MODE=dynamic` 的融合编译仍使用编译 blockrt 时烧进二进制的 `ASCEND_TOOLKIT_HOME` 和 Catlass 路径，并读取 `SHMEM_HOME_PATH` | **未修复**。默认 `static` 不走融合。算子源码已经能从 whl 找到 |
+| P11 | `SCHEDULING_MODE=dynamic` 的融合编译仍使用编译 blockrt 时烧进二进制的 `ASCEND_TOOLKIT_HOME` 和 Catlass 路径 | **部分修复**。算子编译的 SHMEM 头文件改为 `find_package(cann_shmem)`，不再要求 `SHMEM_HOME_PATH`。动态融合源码在环境变量不是源码安装树时改从 pip 包取 include；已安装的 blockrt 二进制要重新出包后才带上这个行为。CANN 与 Catlass 路径仍是编译期烧入 |
 | P12 | 若环境里已有 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME`，且该目录含 `blockrt_ops.so`，会跳过 whl 内载荷 | **未修复**。保留为开发覆盖；部署不要预先 export |
-| P13 | 换 CANN 或换 blockrt whl 后仍要单独跑一次 `mk-install-cann` | **未修复**。一次性安装步骤，不是每次启动的环境变量 |
-| P14 | 算子 `.o` 的目录约定仍写在 blockrt 里（`env_vars.md` D1） | **未修复**。当前用 `artifacts.json` + `kernels/` 缓解 |
+| P13 | 换 CANN 或换 blockrt whl 后仍要单独跑一次 `mk-install-cann` | **已修复**。`import blockrt` 时若载荷存在且 `ASCEND_HOME_PATH` 已设置，自动执行安装；已注册且归档大小一致则跳过 |
+| P14 | 算子 `.o` 的目录约定写在 blockrt 里，两仓耦合 | **已修复**。上层 `declare_operator_objects()` 把绝对路径交给 `blockrt.artifacts.declare()`，并写入 `MK_KERNEL_MANIFEST`。C++ 优先用这份清单。未声明的名字仍回退到旧的 `kernels/` 与 `examples/operators/` 布局 |

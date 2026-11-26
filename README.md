@@ -98,7 +98,7 @@ open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_b
 | `PROFILE_FILTER_LEVEL` | 未设置 | profiling 过滤级别 |
 | `MEGA_PROFILE_OUTPUT_DIR` | 未设置时用 `mega_profile/` | profiling 输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 未设置时落在上面的 `host/worker_<pid>` | host profiling 输出目录 |
-| `SHMEM_HOME_PATH` | 未设置 | 只在 `SCHEDULING_MODE=dynamic` 的融合编译里追加 SHMEM include。构建算子时仍然必需 |
+| `SHMEM_HOME_PATH` | 未设置 | 构建算子不再读取。头文件由 `find_package(cann_shmem)` 从 pip 包 `cann-shmem` / `memfabric_hybrid` 取得。仅当它指向一份带 `shmem/include/shmem.h` 的源码安装时，动态融合才改用那棵树 |
 | `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
 | `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
 | `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |

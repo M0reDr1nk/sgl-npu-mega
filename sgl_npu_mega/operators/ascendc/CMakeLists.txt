@@ -65,7 +65,16 @@ file(MAKE_DIRECTORY ${ASCENDC_RUNTIME_DIR} ${ASCENDC_KERNELS_DIR})
 set(ASCENDC_OPS_DIR "${ASCENDC_KERNELS_DIR}" CACHE PATH "Installed AscendC kernel .o directory")
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
-set(SHMEM_HOME_PATH "$ENV{SHMEM_HOME_PATH}")
+# Include directories come from find_package(cann_shmem) in the top-level
+# CMakeLists. SHMEM_HOME_PATH is not consulted.
+set(SHMEM_INC_FLAGS "")
+foreach(_shmem_inc IN LISTS cann_shmem_INCLUDE_DIRS)
+    list(APPEND SHMEM_INC_FLAGS "-I${_shmem_inc}")
+endforeach()
+if(NOT SHMEM_INC_FLAGS)
+    message(FATAL_ERROR
+        "cann_shmem_INCLUDE_DIRS is empty. find_package(cann_shmem) must run before this directory.")
+endif()
 
 # ccec delegates host-example linking to lld.  On distro layouts where
 # /usr/lib64/libm.so is a linker script containing absolute /lib64 paths but
@@ -448,15 +457,10 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
     file(MAKE_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR})
     set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
 
-    if(SHMEM_INSTALL_DIR)
-        set(SHMEM_INC_FLAGS
-            -I${SHMEM_INSTALL_DIR}/shmem/include
-            -I${SHMEM_INSTALL_DIR}/shmem/include/host
-            -I${SHMEM_INSTALL_DIR}/shmem/include/host_device
-            -I${SHMEM_INSTALL_DIR}/shmem/include/device
-        )
+    set(SHMEM_LIB_FLAGS "")
+    if(cann_shmem_LIBRARY_DIR)
         set(SHMEM_LIB_FLAGS
-            -L${SHMEM_INSTALL_DIR}/shmem/lib
+            -L${cann_shmem_LIBRARY_DIR}
             -lshmem
         )
     endif()
@@ -609,8 +613,7 @@ endfunction()
 #     -DCATLASS_ARCH=2201
 # )
 
-set(SHMEM_INSTALL_DIR "$ENV{SHMEM_HOME_PATH}")
-message("OP SHMEM_INSTALL_DIR:${SHMEM_INSTALL_DIR}")
+message(STATUS "OP SHMEM includes: ${cann_shmem_INCLUDE_DIRS}")
 
 if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
     set(CATLASS_DIR ${3RDPARTY_SRC_DIR}/catlass_a5)
@@ -632,9 +635,7 @@ set(MK_CCE_COMMON_INCLUDES
     -I${CATLASS_DIR}/include
     -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/graph/
-    -I${SHMEM_INSTALL_DIR}/shmem/include
-    -I${SHMEM_INSTALL_DIR}/memfabric_hybrid/include/smem/device
-    -I${SHMEM_INSTALL_DIR}/shmem/src/device
+    ${SHMEM_INC_FLAGS}
     -I${MK_SOURCE_DIR}/blade/builder/include
     -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
         -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device

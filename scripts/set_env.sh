@@ -19,25 +19,28 @@ if [[ -f "${CANN_DIR}/set_env.sh" ]]; then
 fi
 export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
 
-# Source the installed SHMEM tree. scripts/set_env.sh belongs to the source
-# tree and points SHMEM_HOME_PATH at that scripts directory.
-_shmem_given="${SHMEM_HOME_PATH:-/usr/local/Ascend/shmem/latest}"
-if [[ "${_shmem_given}" == */scripts ]]; then
-    _shmem_given="${_shmem_given%/scripts}"
+# Compile includes come from the pip package cann-shmem. A source-tree
+# SHMEM_HOME_PATH is optional and only used to source that tree's runtime
+# libraries when the caller already pointed it at an install.
+if [[ -n "${SHMEM_HOME_PATH:-}" ]]; then
+    _shmem_given="${SHMEM_HOME_PATH}"
+    if [[ "${_shmem_given}" == */scripts ]]; then
+        _shmem_given="${_shmem_given%/scripts}"
+    fi
+    if [[ -f "${_shmem_given}/install/set_env.sh" ]]; then
+        _shmem_root="${_shmem_given}/install"
+    elif [[ -f "${_shmem_given}/set_env.sh" ]]; then
+        _shmem_root="${_shmem_given}"
+    else
+        _shmem_root="${_shmem_given}"
+    fi
+    if [[ -f "${_shmem_root}/set_env.sh" ]]; then
+        # shellcheck disable=SC1091
+        source "${_shmem_root}/set_env.sh"
+    fi
+    export SHMEM_HOME_PATH="${_shmem_root}"
+    unset _shmem_given _shmem_root
 fi
-if [[ -f "${_shmem_given}/install/set_env.sh" ]]; then
-    _shmem_root="${_shmem_given}/install"
-elif [[ -f "${_shmem_given}/set_env.sh" ]]; then
-    _shmem_root="${_shmem_given}"
-else
-    _shmem_root="${_shmem_given}"
-fi
-if [[ -f "${_shmem_root}/set_env.sh" ]]; then
-    # shellcheck disable=SC1091
-    source "${_shmem_root}/set_env.sh"
-fi
-export SHMEM_HOME_PATH="${_shmem_root}"
-unset _shmem_given _shmem_root
 
 # blockrt reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"

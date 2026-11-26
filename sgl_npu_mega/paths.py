@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -82,10 +83,40 @@ def ensure_operator_sources() -> Path | None:
     return root
 
 
+def declare_operator_objects(home: Path) -> None:
+    """Tell blockrt the absolute ``.o`` paths. blockrt does not infer the layout."""
+    objects: dict[str, str] = {}
+    manifest = home / "artifacts.json"
+    if manifest.is_file():
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            payload = {}
+        kernels = payload.get("kernels") if isinstance(payload, dict) else None
+        if isinstance(kernels, dict):
+            for name, rel in kernels.items():
+                path = (home / str(rel)).resolve()
+                if path.is_file():
+                    objects[str(name)] = str(path)
+    kernels_dir = home / "kernels"
+    if kernels_dir.is_dir():
+        for obj in sorted(kernels_dir.glob("*.o")):
+            objects.setdefault(obj.stem, str(obj.resolve()))
+    if not objects:
+        return
+    import blockrt.artifacts as artifacts
+
+    declare = getattr(artifacts, "declare", None)
+    if declare is None:
+        return
+    declare(objects)
+
+
 def ensure_operator_home() -> Path:
     ensure_operator_sources()
     home = resolve_operator_home()
     os.environ["MK_OPERATOR_HOME"] = str(home)
+    declare_operator_objects(home)
     so = home / "blockrt_ops.so"
     if not so.is_file():
         so = home / "lib" / "blockrt_ops.so"
