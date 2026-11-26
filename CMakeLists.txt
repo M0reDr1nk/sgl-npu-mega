@@ -5,15 +5,92 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Operators compile against the vendored megakernel tree.
-set(MK_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/megakernel")
-if(NOT EXISTS "${MK_SOURCE_DIR}/blade/CMakeLists.txt")
+# Operators compile against the blockrt wheel, which ships the Blade headers,
+# libraries and CANN payload. No megakernel source checkout is needed.
+#
+# Locate the installed payload through the package itself rather than an
+# environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
+# existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# Walk sys.path instead of importing the first ``blockrt``. A megakernel source
+# checkout is often on PYTHONPATH (its set_env.sh puts python/ there) and
+# imports as blockrt, but the blade/cmake payload exists only in the installed
+# wheel. The two trees are meant to be used together, so the payload-bearing
+# install must win.
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} -c [=[
+import os, sys
+
+def _payload(root):
+    cfg = os.path.join(root, "blade", "cmake", "megakernelConfig.cmake")
+    return cfg if os.path.isfile(cfg) else ""
+
+chosen = ""
+for entry in sys.path:
+    if not entry:
+        continue
+    root = os.path.join(entry, "blockrt")
+    if os.path.isfile(os.path.join(root, "__init__.py")) and _payload(root):
+        chosen = root
+        break
+if not chosen:
+    import blockrt
+    chosen = os.path.dirname(os.path.abspath(blockrt.__file__))
+print(chosen)
+print(os.path.join(chosen, "blade", "cmake"))
+]=]
+    OUTPUT_VARIABLE _blockrt_paths
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _blockrt_query
+)
+if(NOT _blockrt_query EQUAL 0)
     message(FATAL_ERROR
-        "megakernel is required to compile operators but was not found at:\n"
-        "  ${MK_SOURCE_DIR}\n"
-        "Initialize it with:\n"
-        "  git submodule update --init --recursive 3rdparty/megakernel")
+        "blockrt is not importable. Install the runtime wheel first, e.g.\n"
+        "  pip install blockrt-<version>-<platform>.whl")
 endif()
+string(REPLACE "\n" ";" _blockrt_lines "${_blockrt_paths}")
+list(GET _blockrt_lines 0 _blockrt_pkg)
+list(GET _blockrt_lines 1 _blockrt_cmake)
+# megakernelConfig.cmake sits directly in this directory. On Linux, CMake does
+# not search <prefix>/<Package>Config.cmake when the path is only on
+# CMAKE_PREFIX_PATH, so point megakernel_DIR at the file's directory.
+set(_blockrt_cmake_config "${_blockrt_cmake}/megakernelConfig.cmake")
+if(NOT EXISTS "${_blockrt_cmake_config}")
+    message(FATAL_ERROR
+        "blockrt imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
+        "  ${_blockrt_cmake_config}\n"
+        "Install the blockrt wheel into ${Python3_EXECUTABLE}. A megakernel "
+        "source tree on PYTHONPATH shadows that wheel and has no blade/cmake payload.")
+endif()
+set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
+    "Directory containing megakernelConfig.cmake" FORCE)
+# CANN headers and libraries live under <toolkit>/<arch>-linux. The installed
+# package reads ARCH_PREFIX from the environment when it fills
+# MK_TOOLKIT_INCLUDES, so publish it before find_package.
+if(NOT ARCH_PREFIX)
+    if(DEFINED ENV{ARCH_PREFIX} AND NOT "$ENV{ARCH_PREFIX}" STREQUAL "")
+        set(ARCH_PREFIX "$ENV{ARCH_PREFIX}")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        set(ARCH_PREFIX "aarch64-linux")
+    else()
+        set(ARCH_PREFIX "x86_64-linux")
+    endif()
+endif()
+set(ENV{ARCH_PREFIX} "${ARCH_PREFIX}")
+message(STATUS "ARCH_PREFIX = ${ARCH_PREFIX}")
+find_package(megakernel REQUIRED CONFIG)
+message(STATUS "blockrt package  = ${_blockrt_pkg}")
+
+# megakernel_FOUND covers a missing payload (the package sets it itself). This
+# extra check catches an older installed wheel whose config reported FOUND but
+# exported nothing, which surfaces much later as "OpGraph does not name a type".
+if(NOT MK_HOST_INCLUDES OR NOT MK_DEVICE_INCLUDES)
+    message(FATAL_ERROR
+        "find_package(megakernel) reported FOUND=${megakernel_FOUND} but exported no "
+        "include directories. The installed blockrt wheel is incomplete or too old; "
+        "rebuild and reinstall it.")
+endif()
+message(STATUS "MK_HOST_INCLUDES = ${MK_HOST_INCLUDES}")
 
 if(NOT DEFINED ASCEND_TOOLKIT_HOME)
     if(DEFINED ENV{ASCEND_TOOLKIT_HOME})
@@ -34,9 +111,6 @@ set(MK_OPERATOR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sgl_npu_mega/operators/a
 
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
-
-include(${MK_SOURCE_DIR}/cmake/aicpu_toolchain.cmake)
-include(${MK_SOURCE_DIR}/cmake/cann_runtime_headers.cmake)
 
 set(LIBMEGA_EXTRA_FLAGS "")
 if ($ENV{ENABLE_PLATFORM_A3} MATCHES "ON")
@@ -96,8 +170,7 @@ find_package(pybind11 CONFIG REQUIRED)
 set(Torch_DIR "${TORCH_DIR}/share/cmake/Torch" CACHE PATH "" FORCE)
 find_package(Torch CONFIG REQUIRED)
 
-include_directories(${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-                    ${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-                    ${MK_SOURCE_DIR}/blade/runtime/src/inc/host)
-add_subdirectory(${MK_SOURCE_DIR}/blade ${CMAKE_BINARY_DIR}/blade)
+# Blade headers and libraries come from the installed wheel; the runtime itself
+# is not built here any more.
+include_directories(${MK_DEVICE_INCLUDES} ${MK_HOST_INCLUDES})
 add_subdirectory(sgl_npu_mega/operators/ascendc examples/operators)

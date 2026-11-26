@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch_npu
-from blockrt.constants import MEGA_KERNEL_DIR
+from blockrt.constants import operator_home
 import torch.distributed as dist
 from blockrt.scheduling import moe_callback_options
 
@@ -457,19 +457,24 @@ class Glm52MegaKernel:
         * a list of ``str`` op names (post-fusion, from C++ ``Session`` —
           the authoritative source that matches profile opIds).
 
-        The target directory is ``$MK_PROFILE_DIR`` or
-        ``$MEGA_KERNEL_DIR/tools/profile`` (resolved from the ``MEGA_KERNEL_DIR``
-        environment variable set by ``set_env.sh``, with a package-location
-        fallback).  Independent of the process working directory.
+        The target directory is ``$MK_PROFILE_DIR``, else
+        ``$MEGA_KERNEL_DIR/tools/profile`` when a source-tree ``set_env.sh``
+        still exports that variable, else ``$MEGA_KERNEL_HOME/tools/profile``.
+        The wheel no longer exports a ``MEGA_KERNEL_DIR`` symbol. Independent
+        of the process working directory.
         Failures are logged to stderr and never raise — profiling is best-effort.
         """
         import datetime
         import os
 
-        profile_dir = os.environ.get(
-            "MK_PROFILE_DIR",
-            str(MEGA_KERNEL_DIR / "tools" / "profile"),
-        )
+        profile_dir = os.environ.get("MK_PROFILE_DIR")
+        if not profile_dir:
+            legacy = os.environ.get("MEGA_KERNEL_DIR")
+            profile_dir = (
+                os.path.join(legacy, "tools", "profile")
+                if legacy
+                else str(operator_home() / "tools" / "profile")
+            )
         try:
             os.makedirs(profile_dir, exist_ok=True)
             dag_file = os.path.join(profile_dir, filename)

@@ -11,7 +11,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from blockrt.constants import MEGA_KERNEL_DIR
+from blockrt.constants import operator_home
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
@@ -45,10 +45,14 @@ def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: 
     import datetime
     import os
 
-    profile_dir = os.environ.get(
-        "MK_PROFILE_DIR",
-        str(MEGA_KERNEL_DIR / "tools" / "profile"),
-    )
+    profile_dir = os.environ.get("MK_PROFILE_DIR")
+    if not profile_dir:
+        legacy = os.environ.get("MEGA_KERNEL_DIR")
+        profile_dir = (
+            os.path.join(legacy, "tools", "profile")
+            if legacy
+            else str(operator_home() / "tools" / "profile")
+        )
     try:
         os.makedirs(profile_dir, exist_ok=True)
         dag_file = os.path.join(profile_dir, filename)

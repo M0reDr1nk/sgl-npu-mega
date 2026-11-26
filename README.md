@@ -23,9 +23,13 @@ bash "$PLUGIN/scripts/launch.sh" decode_loop
 ```
 
 Deploy the generated AI CPU manager using the site's CANN procedure before serving.
-Keep the build and source directories: static fusion uses the operator sources
-and intermediate objects. The runtime wheel in this build contains the Python\nAPI; native libraries and AscendC objects are installed under MEGA_KERNEL_HOME.\nDo not deploy just the two wheels. Install the plugin on all TP ranks. If using an entry
+Keep the build directory on the machine that compiles kernels. Deploy with
+`blockrt` plus the **platform** `sgl_npu_mega` wheel (native code under
+``sgl_npu_mega/operators/runtime/``). Runtime sets ``MK_OPERATOR_HOME`` to that directory
+automatically; serving hosts do not need a separate checkout or ``output/`` tree. Install the plugin on all TP ranks. If using an entry
 point allowlist include `npu_megakernel`.
+
+For environment variables and deployment, see [docs/wheel_only_environment.md](docs/wheel_only_environment.md). Package layout: [docs/wheel_layout.md](docs/wheel_layout.md). Build and wheel packaging for both repos: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
 
 ## Dispatch
 

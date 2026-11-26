@@ -5,7 +5,3 @@
 	path = 3rdparty/catlass_a5
 	url = https://gitcode.com/weizhong_chou/catlass.git
 	branch = br.bmm.transposed
-[submodule "3rdparty/megakernel"]
-	path = 3rdparty/megakernel
-	url = https://gitcode.com/xupengpeng1/megakernel.git
-	branch = oss-sgl-npu-mega

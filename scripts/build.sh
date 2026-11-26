@@ -21,18 +21,18 @@ python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
 : "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
 : "${SHMEM_HOME_PATH:?source scripts/set_env.sh first}"
-export BLOCKRT_EXTERNAL_RUNTIME=1
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
-export MEGA_KERNEL_HOME="$root/output"
+export MK_OPERATOR_HOME="$root/output/ascendc"
 if [[ "$clean" -eq 1 ]]; then
     echo "Removing CMake, install, and wheel build trees"
-    rm -rf "$root/build" "$root/output" "$root/dist" \
-        "$root/3rdparty/megakernel/build" "$root/3rdparty/megakernel/dist"
-    find "$root" "$root/3rdparty/megakernel" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
+    rm -rf "$root/build" "$root/output" "$root/dist"
+    find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-git -C "$root" submodule update --init --recursive
-for module in megakernel catlass catlass_a5; do
+# The Blade runtime comes from an installed blockrt wheel; only catlass stays a
+# submodule of this repo.
+git -C "$root" submodule update --init --recursive 3rdparty/catlass 3rdparty/catlass_a5
+for module in catlass catlass_a5; do
     revision=$(git -C "$root" rev-parse "HEAD:3rdparty/$module")
     if [[ $(git -C "$root/3rdparty/$module" rev-parse HEAD) != "$revision" ]]; then
         echo "Submodule $module not at $revision after submodule update" >&2
@@ -43,8 +43,9 @@ cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
 cmake --build "$root/build" --parallel "${JOBS:-8}"
 cmake --install "$root/build"
-for path in lib/blockrt_ops.so lib/libmega.so libaicpu_manager.so examples/operators/add_rms_norm/add_rms_norm.o; do
-    test -s "$MEGA_KERNEL_HOME/$path" || { echo "Missing $path" >&2; exit 1; }
+# libmega / libaicpu_manager now come from the blockrt wheel, not from this build.
+for path in blockrt_ops.so kernels/add_rms_norm.o; do
+    test -s "$MK_OPERATOR_HOME/$path" || { echo "Missing $MK_OPERATOR_HOME/$path" >&2; exit 1; }
 done
 wheels=$(mktemp -d)
 trap 'rm -rf "$wheels"' EXIT
@@ -52,6 +53,15 @@ wheel_args=(--no-build-isolation --no-deps)
 if [[ "$clean" -eq 1 ]]; then
     wheel_args+=(--no-cache-dir)
 fi
-"$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root/3rdparty/megakernel" "$root"
+"$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
-(cd "$wheels" && "$python" -c 'from blockrt import load_native; load_native(); from sgl_npu_mega import operators; from sgl_npu_mega.integration.graph_backend import MegaGraphBackend; from sgl_npu_mega.models.glm52.adapter import Target, NextN')
+# Import from the wheel only (no dev-tree PYTHONPATH shadowing).
+(cd "$wheels" && env -u PYTHONPATH "$python" -c '
+from blockrt import load_native
+load_native()
+import sgl_npu_mega.paths as paths
+assert paths.packaged_ascendc_root(), "wheel missing sgl_npu_mega/operators/runtime"
+from sgl_npu_mega import operators
+from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+from sgl_npu_mega.models.glm52.adapter import Target, NextN
+')

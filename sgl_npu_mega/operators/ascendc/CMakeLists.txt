@@ -1,13 +1,15 @@
-# Parent sgl-npu-mega build sets these. Standalone inclusion still resolves
-# the vendored runtime instead of assuming this tree is megakernel.
+# Parent sgl-npu-mega build sets MK_SOURCE_DIR through find_package(megakernel),
+# pointing at the installed blockrt package. The Blade payload there carries the
+# headers and libraries but no CMakeLists, so validate against the public header.
 if(NOT MK_SOURCE_DIR)
-    get_filename_component(MK_SOURCE_DIR
-        "${CMAKE_CURRENT_LIST_DIR}/../../../3rdparty/megakernel" ABSOLUTE)
-endif()
-if(NOT EXISTS "${MK_SOURCE_DIR}/blade/CMakeLists.txt")
     message(FATAL_ERROR
-        "megakernel not found at ${MK_SOURCE_DIR}. "
-        "Run: git submodule update --init --recursive 3rdparty/megakernel")
+        "MK_SOURCE_DIR is not set. Configure through the parent project, which "
+        "calls find_package(megakernel) from the installed blockrt wheel.")
+endif()
+if(NOT EXISTS "${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h")
+    message(FATAL_ERROR
+        "Blade payload not found at ${MK_SOURCE_DIR}. "
+        "Install the blockrt wheel for this platform.")
 endif()
 if(NOT MK_OUTPUT_DIR)
     get_filename_component(MK_OUTPUT_DIR
@@ -18,12 +20,31 @@ if(NOT 3RDPARTY_SRC_DIR)
         "${CMAKE_CURRENT_LIST_DIR}/../../../3rdparty" ABSOLUTE)
 endif()
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
-    set(ARCH_PREFIX "${ARCH_PREFIX}")
+# Parent project sets ARCH_PREFIX before find_package. A standalone configure
+# of this directory still has to name the CANN arch directory: copying an
+# empty ARCH_PREFIX on aarch64 points -I at <toolkit>/tikcpp, which does not
+# exist (the real tree is <toolkit>/aarch64-linux/tikcpp).
+if(NOT ARCH_PREFIX)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        set(ARCH_PREFIX "aarch64-linux")
+    else()
+        set(ARCH_PREFIX "x86_64-linux")
+    endif()
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     set(CROSS_COMPILE ON)
 else()
-    set(ARCH_PREFIX "x86_64-linux")
     set(CROSS_COMPILE OFF)
+endif()
+
+# No manual include reordering here: the Blade payload resolves its own
+# includes relative to each header, so toolkit headers of the same name
+# (CANN ships graph/graph.h too) cannot be picked up instead. The per-target
+# target_include_directories() calls below already expose the include root.
+if(NOT MK_SOURCE_DIR)
+    message(FATAL_ERROR
+        "MK_SOURCE_DIR is empty; the blockrt payload include paths cannot be set. "
+        "Configure through the parent project, which calls find_package(megakernel).")
 endif()
 
 option(AICORE_ARCH "AI Core architecture: c220 or c310" "c310")
@@ -38,7 +59,10 @@ elseif (AICORE_ARCH STREQUAL "c310")
 )
 endif()
 
-set(ASCENDC_OPS_DIR "${MK_OUTPUT_DIR}/examples/operators" CACHE PATH "AscendC kernel output dir")
+set(ASCENDC_RUNTIME_DIR "${MK_OUTPUT_DIR}/ascendc")
+set(ASCENDC_KERNELS_DIR "${ASCENDC_RUNTIME_DIR}/kernels")
+file(MAKE_DIRECTORY ${ASCENDC_RUNTIME_DIR} ${ASCENDC_KERNELS_DIR})
+set(ASCENDC_OPS_DIR "${ASCENDC_KERNELS_DIR}" CACHE PATH "Installed AscendC kernel .o directory")
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
 set(SHMEM_HOME_PATH "$ENV{SHMEM_HOME_PATH}")
@@ -212,7 +236,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
             VERBATIM
         )
     else()
-        set(KERNEL_OBJ "${ASCENDC_OPS_DIR}/${OP_NAME}/${OP_NAME}.o")
+        set(KERNEL_OBJ "${ASCENDC_KERNELS_DIR}/${OP_NAME}.o")
         if(NOT EXISTS ${KERNEL_OBJ})
             message(FATAL_ERROR "Prebuilt kernel object not found: ${KERNEL_OBJ}\n"
                 "Re-run: cmake -DBUILD_KERNELS=ON")
@@ -229,7 +253,8 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     set(_BLOCKRT_KERNEL_OBJECTS "${_BLOCKRT_KERNEL_OBJECTS}" PARENT_SCOPE)
 
     install(FILES ${KERNEL_OBJ}
-        DESTINATION ${MK_OUTPUT_DIR}/examples/operators/${OP_NAME}
+        DESTINATION ${ASCENDC_KERNELS_DIR}
+        RENAME ${OP_NAME}.o
     )
 endfunction()
 
@@ -280,7 +305,7 @@ function(mk_add_example EXAMPLE_NAME)
 
     file(MAKE_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR})
 
-    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${CMAKE_BINARY_DIR}/blade/runtime/core:${TORCH_LIB_DIR}")
+    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
 
     # 收集该算子的 C++ 注册源文件
     set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}")
@@ -385,8 +410,7 @@ function(mk_add_example EXAMPLE_NAME)
             -L${TORCH_LIB_DIR}
             -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
             -L${MK_OUTPUT_DIR}/lib
-            -L${CMAKE_BINARY_DIR}/blade/builder/src
-            -L${CMAKE_BINARY_DIR}/blade/runtime
+            -L${MK_BLADE_LIB_DIR}
             -L${CMAKE_BINARY_DIR}/examples/operators
             -Wl,--disable-new-dtags
             -Wl,-rpath,${RPATH_VALUE}
@@ -422,7 +446,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
     set(${EXAMPLE_NAME}_EXE ${EXAMPLE_NAME}_exe)
     set(${EXAMPLE_NAME}_BUILD_DIR ${MK_BUILD_DIR}/examples/operators)
     file(MAKE_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR})
-    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${CMAKE_BINARY_DIR}/blade/runtime/core:${TORCH_LIB_DIR}")
+    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
 
     if(SHMEM_INSTALL_DIR)
         set(SHMEM_INC_FLAGS
@@ -548,8 +572,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             -L${TORCH_LIB_DIR}
             -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
             -L${MK_OUTPUT_DIR}/lib
-            -L${CMAKE_BINARY_DIR}/blade/builder/src
-            -L${CMAKE_BINARY_DIR}/blade/runtime
+            -L${MK_BLADE_LIB_DIR}
             -L${CMAKE_BINARY_DIR}/examples/operators
             ${SHMEM_LIB_FLAGS}
             -Wl,--disable-new-dtags
@@ -909,7 +932,7 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
 
     # Build directly into a relocatable output/lib with local MK libraries first.
     set_target_properties(blockrt_ops PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${MK_OUTPUT_DIR}/lib"
+        LIBRARY_OUTPUT_DIRECTORY "${ASCENDC_RUNTIME_DIR}"
         OUTPUT_NAME "blockrt_ops"
         PREFIX ""
         SUFFIX ".so"
@@ -924,6 +947,13 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
     foreach(dep ${_kernel_deps})
         add_dependencies(blockrt_ops ${dep})
     endforeach()
+endif()
+
+if(BUILD_BLOCKRT AND TARGET blockrt_ops)
+    install(TARGETS blockrt_ops
+        LIBRARY DESTINATION ${ASCENDC_RUNTIME_DIR}
+        RUNTIME DESTINATION ${ASCENDC_RUNTIME_DIR}
+    )
 endif()
 
 # ── Create registration.cpp if it doesn't exist ───────────────────────
