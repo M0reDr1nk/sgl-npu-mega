@@ -623,7 +623,15 @@ else()
     set(CATLASS_DIR ${3RDPARTY_SRC_DIR}/catlass)
 endif()
 
+# Blade roots precede the toolkit. Device kernels include "pk_kernel_args.h"
+# and headers that say "graph/graph.h"; the toolkit ships the same names.
 set(MK_CCE_COMMON_INCLUDES
+    -I${MK_SOURCE_DIR}/blade/builder/include
+    -I${MK_SOURCE_DIR}/blade/runtime/include
+    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
+    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
+    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
+    -I${MK_SOURCE_DIR}/blade/callbacks
     -I${ASCEND_TOOLKIT_HOME}/compiler/tikcpp/tikcfw
     -I${ASCEND_TOOLKIT_HOME}/acllib/include
     -I${ASCEND_TOOLKIT_HOME}
@@ -638,12 +646,6 @@ set(MK_CCE_COMMON_INCLUDES
     -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/graph/
     ${SHMEM_INC_FLAGS}
-    -I${MK_SOURCE_DIR}/blade/builder/include
-    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
-        -I${MK_SOURCE_DIR}/blade/runtime/include
-    -I${MK_SOURCE_DIR}/blade/callbacks
 )
 
 if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
@@ -888,13 +890,13 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
         PRIVATE
             ${CMAKE_CURRENT_BINARY_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}
+            ${MK_SOURCE_DIR}/blade/builder/include
+            ${MK_SOURCE_DIR}/blade/runtime/include
+            ${_ALL_OPERATOR_INCLUDES}
             ${TORCH_NPU_DIR}/include
             ${TORCH_INCLUDE_DIRS}
             ${PYBIND11_INCLUDE_DIR}
             ${Python3_INCLUDE_DIRS}
-            ${_ALL_OPERATOR_INCLUDES}
-            ${MK_SOURCE_DIR}/blade/builder/include
-            ${MK_SOURCE_DIR}/blade/runtime/include
             ${ASCEND_TOOLKIT_HOME}/include
             ${ASCEND_TOOLKIT_HOME}/include/experiment/runtime
             ${ASCEND_TOOLKIT_HOME}/pkg_inc
