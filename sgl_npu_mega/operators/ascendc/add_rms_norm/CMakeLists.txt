@@ -20,6 +20,9 @@ file(GLOB_RECURSE ADD_RMS_NORM_KERNEL_HEADERS CONFIGURE_DEPENDS
 )
 
 set(OPS_CCEC_INCLUDE_DIR
+    -I${MK_SOURCE_DIR}/blade/builder/include
+    -I${MK_SOURCE_DIR}/blade/runtime/include
+    -I${MK_SOURCE_DIR}/blade/callbacks
     -I${ASCEND_TOOLKIT_HOME}/compiler/tikcpp/tikcfw
     -I${ASCEND_TOOLKIT_HOME}/acllib/include
     -I${ASCEND_TOOLKIT_HOME}
@@ -34,9 +37,6 @@ set(OPS_CCEC_INCLUDE_DIR
     -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/aarch64-linux/include/graph/
     ${SHMEM_INC_FLAGS}
-    -I${MK_SOURCE_DIR}/blade/builder/include
-    -I${MK_SOURCE_DIR}/blade/runtime/include
-    -I${MK_SOURCE_DIR}/blade/callbacks
     -I${CMAKE_CURRENT_SOURCE_DIR}/register/op_host
     -I${CMAKE_CURRENT_SOURCE_DIR}/register/op_kernel
 )
