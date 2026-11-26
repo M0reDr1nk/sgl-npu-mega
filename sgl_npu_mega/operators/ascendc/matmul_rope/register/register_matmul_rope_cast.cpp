@@ -6,6 +6,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 /**
  * workSpace: format:ND, shape:(B * S, numHead, matmulK), dtype:bfloat16
  * W is a shape source only (the kernel does not read it).

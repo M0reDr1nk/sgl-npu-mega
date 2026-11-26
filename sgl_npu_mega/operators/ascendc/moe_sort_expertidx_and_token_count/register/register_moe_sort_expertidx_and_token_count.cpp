@@ -7,6 +7,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMoeSortExpertIdxAndTokenCountSchema() {
     using namespace blade;
     const auto totalRows = dim("expertIdx", 0) * dim("expertIdx", 1);

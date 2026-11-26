@@ -3,6 +3,7 @@
 #include "logger.h"
 
 namespace mk::operators {
+
 using namespace blade;
 struct MoeInitRoutingOpArgs;
 }

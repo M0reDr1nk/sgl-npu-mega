@@ -2,6 +2,7 @@
 #include "op_host/matmul_rope_tiling.h"
 #include "op_host/matmul_rope_tile_grid.h"
 namespace mk::operators {
+
 using namespace blade;
 /**
  * X: format:ND, shape:(B * S, numHead * (qcHeadSize + qrHeadSize)), dtype:float32

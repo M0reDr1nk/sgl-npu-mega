@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineConcat2dSchema() {
     using namespace blade;
     auto op = schemaBuilder("concat_D_2d").inputs("x1", "x2").outputs("y");

@@ -7,6 +7,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineScatterUpdateSchema() {
     using namespace blade;
     auto op = schemaBuilder("scatter_update")

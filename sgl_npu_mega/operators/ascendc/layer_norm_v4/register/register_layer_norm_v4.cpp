@@ -7,6 +7,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineLayerNormV4Schema() {
     using namespace blade;
     auto op = schemaBuilder("layer_norm_v4")

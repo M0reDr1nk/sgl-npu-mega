@@ -6,6 +6,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineCompactActiveExpertsSchema() {
     using namespace blade;
     auto op = schemaBuilder("compact_active_experts")

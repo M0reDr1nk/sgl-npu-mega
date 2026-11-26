@@ -8,6 +8,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineLayerNormV4A5Schema()
 {
     using namespace blade;

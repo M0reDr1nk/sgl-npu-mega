@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineAbsSchema() {
     using namespace blade;
     auto op = schemaBuilder("abs").inputs("x").outputs("y");

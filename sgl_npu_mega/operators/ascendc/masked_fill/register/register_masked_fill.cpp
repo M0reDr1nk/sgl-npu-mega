@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMaskedFillSchema() {
     using namespace blade;
     // aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill

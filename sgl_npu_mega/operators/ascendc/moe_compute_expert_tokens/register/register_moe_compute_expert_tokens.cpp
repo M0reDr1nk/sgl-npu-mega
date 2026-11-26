@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMoeComputeExpertTokensSchema() {
     using namespace blade;
     // ios layout: [0]=sortedExperts (input), [1]=out (output), [2]=workspace (scratch)

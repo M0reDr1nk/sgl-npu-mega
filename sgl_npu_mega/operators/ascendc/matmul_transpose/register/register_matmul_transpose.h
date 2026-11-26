@@ -4,7 +4,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 struct MatmulTransposeOpArgs {
     uint64_t M, N, K;
     uint64_t numBatchs;

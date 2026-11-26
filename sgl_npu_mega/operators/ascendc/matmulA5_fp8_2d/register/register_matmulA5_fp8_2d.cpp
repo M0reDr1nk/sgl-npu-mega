@@ -9,6 +9,7 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 namespace mk::operators {
 
 using namespace blade;
+
 static blade::SchemaBuilder defineMatmulFP8TransBSchema() {
     using namespace blade;
     auto op = schemaBuilder("Ascend950_fp8_mx_matmul").inputs("A", "B", "scaleA", "scaleB").outputs("C");

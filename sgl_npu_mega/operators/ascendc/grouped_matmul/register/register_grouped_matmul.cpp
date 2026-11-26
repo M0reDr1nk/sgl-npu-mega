@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineGroupedMatmulUpGateSchema() {
     using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_up_gate").inputs("X", "W", "groupList").outputs("Y");

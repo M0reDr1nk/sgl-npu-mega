@@ -5,7 +5,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 // ZerosLike: y[i] = 0   (与输入 x 同 shape/dtype，但不读取 x 的数据)
 // 输入: x(INT32, [M, N])   输出: y(INT32, [M, N])  全零
 struct ZerosLikeTilingData {

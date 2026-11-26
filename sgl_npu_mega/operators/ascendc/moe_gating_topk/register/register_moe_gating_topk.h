@@ -4,7 +4,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 using MoeGatingTopKOpArgs = MoeGatingTopKRegbaseTilingData;
 
 } // namespace mk::operators

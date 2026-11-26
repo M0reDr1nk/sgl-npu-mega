@@ -121,6 +121,7 @@ __attribute__((weak)) void *__dso_handle = nullptr;
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineDynamicQuantV2Schema() {
     using namespace blade;
     auto op = schemaBuilder("dynamic_quant_v2").inputs("x").outputs("y", "scale", "offset");

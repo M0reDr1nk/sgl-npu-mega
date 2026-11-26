@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMoeInitRoutingSchema() {
     using namespace blade;
     // Framework bindOpHandles: all inputs then all outputs.

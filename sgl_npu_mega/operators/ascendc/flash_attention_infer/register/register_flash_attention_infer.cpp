@@ -8,6 +8,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineFaiSchema() {
     using namespace blade;
     // FAI kernel: each tile processes numHeadsInTile heads for one batch.

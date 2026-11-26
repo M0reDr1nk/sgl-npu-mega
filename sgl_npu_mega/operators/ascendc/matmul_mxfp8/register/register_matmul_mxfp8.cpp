@@ -3,6 +3,7 @@
 #include <iostream>
 
 namespace mk::operators {
+
 using namespace blade;
 /**
  * A: format:ND, shape:(m, k)

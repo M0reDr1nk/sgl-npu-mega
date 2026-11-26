@@ -6,6 +6,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMatmulTransposeSchema() {
     using namespace blade;
     auto op = schemaBuilder("matmul_transpose").inputs("A", "B").outputs("Y");

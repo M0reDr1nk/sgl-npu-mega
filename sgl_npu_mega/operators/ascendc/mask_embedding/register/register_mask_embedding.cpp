@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMaskEmbeddingSchema() {
     using namespace blade;
     // 词表掩码算子 (MaskEmbedding)

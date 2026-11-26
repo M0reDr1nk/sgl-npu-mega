@@ -8,6 +8,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineSwigluGroupQuantSchema() {
     using namespace blade;
     int dim2 = 2;

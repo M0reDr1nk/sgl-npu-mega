@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineSwigluForwardSchema()
 {
     using namespace blade;

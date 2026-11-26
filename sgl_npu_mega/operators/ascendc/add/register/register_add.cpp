@@ -6,6 +6,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineAddSchema() {
     using namespace blade;
     auto op = schemaBuilder("add").inputs("x1", "x2").outputs("y");

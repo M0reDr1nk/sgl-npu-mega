@@ -8,6 +8,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineReshapeAndCacheSchema() {
     using namespace blade;
     // keyIn/valueIn: 2D [numTokens, kvDim] (flat K/V data)

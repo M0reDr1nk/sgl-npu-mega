@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineSelectV2Schema() {
     using namespace blade;
     // aclnnSWhere_SelectV2

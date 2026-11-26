@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineRopeSchema() {
     using namespace blade;
     auto op = schemaBuilder("rope").inputs("position", "query", "key", "cosSinCache").outputs("queryOut", "keyOut");
