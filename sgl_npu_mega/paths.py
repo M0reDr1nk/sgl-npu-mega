@@ -129,20 +129,18 @@ def declare_operator_objects(home: Path) -> None:
 
 
 def ensure_operator_home() -> Path:
+    """Publish the operator payload.
+
+    ``blockrt_ops.so`` is loaded by absolute path, and its RPATH is ``$ORIGIN``.
+    ``LD_LIBRARY_PATH`` is left alone: glibc reads it at process start, so
+    writing it here would not change library search for this process. CANN's
+    ``libascendcl.so`` still has to be on the search path before the process
+    starts.
+    """
     ensure_operator_sources()
     home = resolve_operator_home()
     os.environ["MK_OPERATOR_HOME"] = str(home)
     declare_operator_objects(home)
-    so = home / "blockrt_ops.so"
-    if not so.is_file():
-        so = home / "lib" / "blockrt_ops.so"
-    if so.is_file():
-        lib_dir = str(so.parent)
-        current = os.environ.get("LD_LIBRARY_PATH", "")
-        if lib_dir not in {p for p in current.split(os.pathsep) if p}:
-            os.environ["LD_LIBRARY_PATH"] = (
-                f"{lib_dir}{os.pathsep}{current}" if current else lib_dir
-            )
     return home
 
 

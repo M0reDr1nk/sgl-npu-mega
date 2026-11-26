@@ -347,7 +347,7 @@ mk-install-cann
 | P1 | 运行期环境变量没有在 README 里列全 | **已修复**。全集在 `sgl-npu-mega/README.md`「运行期环境变量」；blockrt 自身的表在 `megakernel/README.md` |
 | P2 | 无源码部署仍要 export `MK_SOURCE_DIR`，且 whl 不含算子源码 | **已修复**。`sgl_npu_mega` whl 带上 `operators/ascendc/`；import 时 `setdefault MK_OPERATOR_SOURCE_DIR`。`MK_SOURCE_DIR` 改为可选：`installedPackageRoot()` 从 `libmk_system_builder.so`（`blade/lib` 或 `output/lib`）上溯，`import blockrt` 在包内有 `blade/` 时写入同一路径。`mk-env` 不再导出它 |
 | P3 | 两仓 `SCHEDULING_MODE` 默认不一致（blockrt `dynamic`，插件 `static`） | **已修复**。`blockrt/scheduling.py`、`megakernel/set_env.sh`、`qwen3-30B/service.cpp` 与插件同为 `static`。`dynamic` 必须在进程启动前 export |
-| P4 | `ensure_operator_home()` 在进程内改 `LD_LIBRARY_PATH`，动态链接器看不到 | **未修复**。载荷 `.so` 已按绝对路径或 `$ORIGIN` 加载；CANN 的 `libascendcl.so` 仍依赖进程启动前的搜索路径 |
+| P4 | `ensure_operator_home()` 在进程内改 `LD_LIBRARY_PATH`，动态链接器看不到 | **已修复**。函数不再写 `LD_LIBRARY_PATH`。`blockrt_ops.so` 按绝对路径加载，同目录依赖靠 `$ORIGIN`。CANN 的 `libascendcl.so` 仍依赖进程启动前的搜索路径（P6）。`launch.sh` 只把 `MK_OPERATOR_HOME` 交给下一个进程 |
 | P5 | `mk-env` 仍把 `blade/lib` 接到 `LD_LIBRARY_PATH` | **未修复**。`$ORIGIN` 已加上，真机确认前保留这段兜底 |
 | P6 | 部署仍必须 source CANN 的 `set_env.sh` | **保持，与 SGLang 一致**。SGLang 的 NPU 教程、`run_npu_testcase.sh` 都在进程启动前 source CANN（以及 `nnal/atb`）的 `set_env.sh`。`check_env.py` 只读已经存在的 `ASCEND_TOOLKIT_HOME` / `ASCEND_INSTALL_PATH`，不会自己找 `libascendcl.so`。两个 whl 同样不带 CANN 库 |
 | P7 | `megakernel/set_env.sh` 把 `python/` 插到 `PYTHONPATH` 最前，并让 `MEGA_KERNEL_HOME` 指向 Blade 的 `output/` | **未修复**（开发脚本）。服务进程不要 source 它 |

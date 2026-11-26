@@ -37,7 +37,7 @@ open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_b
 
 下表是服务进程里 **blockrt 与 sgl_npu_mega 会读取的全部环境变量**。部署只需要 CANN 自己的环境。`SCHEDULING_MODE` 默认 `static`，`MK_SOURCE_DIR` 默认从已安装的 `blockrt` 包解析，都不必再 export。
 
-进程启动之后再改 `LD_LIBRARY_PATH` 不会影响动态链接器。`SCHEDULING_MODE` 在 `import blockrt.scheduling` 时读一次，之后再改无效。
+`ensure_operator_home()` 不修改 `LD_LIBRARY_PATH`。glibc 在进程启动时读这个变量，进程内再改对当前进程无效。`SCHEDULING_MODE` 在 `import blockrt.scheduling` 时读一次，之后再改无效。
 
 ### 进程启动前必须已有
 

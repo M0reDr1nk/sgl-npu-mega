@@ -28,7 +28,7 @@ if (( ${#plugin[@]} )); then
 import os, shlex
 from sgl_npu_mega.paths import ensure_operator_home
 ensure_operator_home()
-for key in ("MK_OPERATOR_HOME", "LD_LIBRARY_PATH"):
+for key in ("MK_OPERATOR_HOME",):
     val = os.environ.get(key, "")
     if val:
         print(f"export {key}={shlex.quote(val)}")

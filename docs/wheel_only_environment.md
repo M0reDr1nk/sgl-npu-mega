@@ -85,7 +85,7 @@ flowchart LR
 | --- | --- |
 | **`MK_OPERATOR_HOME`** | `operators/runtime/` 或 dev 的 `output/ascendc` |
 | `MEGA_KERNEL_HOME` | **已弃用**；blockrt 可读并告警，与上同义 |
-| `LD_LIBRARY_PATH` | `ensure_operator_home()` prepend `MK_OPERATOR_HOME`（`blockrt_ops.so` 与 kernels 同级，无 `lib/`） |
+| `LD_LIBRARY_PATH` | `ensure_operator_home()` 不修改。`blockrt_ops.so` 按绝对路径加载，同目录依赖靠 `$ORIGIN` |
 | `SCHEDULING_MODE` | 建议 `static`（与 `set_env.sh` / launch 一致） |
 
 开发覆盖：`export MK_OPERATOR_HOME=<repo>/output/ascendc`。

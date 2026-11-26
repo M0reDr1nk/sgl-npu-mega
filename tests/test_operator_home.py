@@ -5,7 +5,7 @@ import warnings
 from pathlib import Path
 from unittest.mock import patch
 
-from sgl_npu_mega.paths import resolve_operator_home
+from sgl_npu_mega.paths import ensure_operator_home, resolve_operator_home
 
 
 class OperatorHomeOverrideTests(unittest.TestCase):
@@ -91,6 +91,23 @@ class OperatorHomeOverrideTests(unittest.TestCase):
                     home = resolve_operator_home()
             self.assertEqual(home, other.resolve())
             self.assertEqual(caught, [])
+
+    def test_ensure_operator_home_does_not_change_ld_library_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "output"
+            self._so(other)
+            env = {
+                "MK_OPERATOR_HOME": str(other),
+                "MEGA_KERNEL_HOME": "",
+                "LD_LIBRARY_PATH": "/cann/lib64",
+            }
+            with patch.dict(os.environ, env, clear=False), patch(
+                "sgl_npu_mega.paths.packaged_ascendc_root", return_value=None
+            ):
+                home = ensure_operator_home()
+                self.assertEqual(home, other.resolve())
+                self.assertEqual(os.environ["MK_OPERATOR_HOME"], str(other.resolve()))
+                self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/cann/lib64")
 
 
 if __name__ == "__main__":
