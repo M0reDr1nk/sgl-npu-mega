@@ -323,7 +323,13 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def has_draft_graph(self):
         return "draft_decode" in self.units
 
-    def execute_draft_graph(self, io, shape_key=None):
+    def execute_draft_graph(self, io, shape_key=None, *, admitted=True):
+        # sglang's eagle runner calls this with its own local eligibility as
+        # ``admitted`` (sglang/srt/kernel_plugins/npu/eagle.py). The parameter
+        # was dropped from this signature while the caller kept passing it, so
+        # every fused-draft run raised TypeError before replaying.
+        if not admitted or io is None:
+            return None
         unit = None if shape_key is None else self._sessions.get(shape_key)
         if unit is None:
             if shape_key is not None:
