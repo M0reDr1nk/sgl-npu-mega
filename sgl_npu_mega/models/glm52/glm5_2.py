@@ -1591,7 +1591,7 @@ class _Glm52MTPRuntimeModel(nn.Module):
 class _Glm52SGLangMTPProposer(Glm52MTPProposer):
     """One-step proposer that leaves logits and sampling to SGLang.
 
-    The upstream proposer used by ``test_mtp.py`` owns an autoregressive loop,
+    The upstream proposer used by ``test_glm52_mtp.py`` owns an autoregressive loop,
     executes the MTP vocabulary head and samples with argmax.  SGLang already
     performs that loop and must preserve its logits processor and sampler, so
     this adapter stops after the selected recurrent hidden states.  It keeps

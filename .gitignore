@@ -4,3 +4,6 @@ __pycache__/
 build/
 dist/
 output/
+# CI single-op test artifacts (see ci/run_operator_tests.sh)
+report/*
+!report/.gitkeep

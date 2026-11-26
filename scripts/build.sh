@@ -72,3 +72,6 @@ from sgl_npu_mega import operators
 from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
 from sgl_npu_mega.models.glm52.adapter import Target, NextN
 ')
+mkdir -p "$root/dist"
+rm -f "$root"/dist/sgl_npu_mega-*.whl "$root"/dist/sgl-npu-mega-*.whl
+cp -f "$wheels"/*.whl "$root/dist/"

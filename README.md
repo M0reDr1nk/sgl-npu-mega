@@ -1,6 +1,6 @@
 # Ascend NPU MegaKernel for SGLang
 
-A map of this tree onto the execution contract below is in [docs/architecture.md](docs/architecture.md).
+A map of this tree onto the execution contract below is in [docs/architecture.md](docs/architecture.md). CI layout and commands are in [docs/ci.md](docs/ci.md).
 
 This provider registers GLM-5.2 target and NextN draft specs through the `sglang.srt.plugins` group. The entry point publishes architecture-to-spec paths. SGLang resolves those paths only when the provider is enabled, after model weight processing and KV allocation. A TP-wide preflight precedes building the execution objects.
 
