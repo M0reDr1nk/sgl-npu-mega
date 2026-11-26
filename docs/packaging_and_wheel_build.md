@@ -11,8 +11,8 @@
 ```mermaid
 flowchart LR
   subgraph mk [megakernel]
-    A[build.sh / CMake] --> B[output/ 原生载荷]
-    B --> C[setup.py bdist_wheel]
+    A[scripts/build.sh] --> B[output/ 原生载荷]
+    B --> C[blockrt whl]
     C --> D[blockrt-*.whl]
   end
   subgraph sgl [sgl-npu-mega]
@@ -34,8 +34,8 @@ flowchart LR
 | 当前版本 | `0.2.0`（`setup.py`） | `0.3.0`（`pyproject.toml`） |
 | 包类型 | **平台 whl**（内嵌 AICore 设备码） | **平台 whl**（`.so` + `kernels/*.o`） |
 | 构建后端 | `setuptools` + 自定义 `build_py` | `setuptools.build_meta`（`pyproject.toml`）+ 自定义 `build_py` |
-| C++ 编译 | 本仓 CMake（`build.sh`） | 本仓 CMake，**依赖已安装的 blockrt whl** |
-| whl 命令 | `python setup.py bdist_wheel` | `pip wheel` 或 `python -m build`（`scripts/build.sh` 用 `pip wheel`） |
+| C++ 编译 | `scripts/build.sh` 调用根目录 `build.sh` | 本仓 CMake，**依赖已安装的 blockrt whl** |
+| whl 命令 | 同一条 `scripts/build.sh`（内部 `setup.py bdist_wheel`） | `scripts/build.sh`（内部 `pip wheel`） |
 | 运行时依赖 | `torch` | `blockrt==0.2.0` |
 
 **发版顺序**：必须先构建并安装 **blockrt** whl，再在相同 CANN / `AICORE_ARCH` 机器上构建 **sgl_npu_mega** whl。两包应成对发布，只升级其一可能导致 `megakernelConfig.cmake`、载荷布局或 `artifacts.json` 不匹配。
@@ -62,7 +62,7 @@ flowchart LR
 
 ### 2.3 阶段一：CMake 原生构建
 
-入口脚本：`megakernel/build.sh`（等价于手工 cmake）。
+这一步由根目录 `megakernel/build.sh` 完成（等价于手工 cmake）。出包不要停在这里：完整入口是 `megakernel/scripts/build.sh`，它会接着打 whl。
 
 ```bash
 cd megakernel
@@ -290,7 +290,7 @@ mk-install-cann
 
 | 检查项 | 说明 |
 | --- | --- |
-| F1 | megakernel C++ 变更后必须重打 **blockrt** whl 并重装；否则 `libmega.so` 与算子路径约定不一致 |
+| F1 | megakernel C++ 变更后必须跑 `megakernel/scripts/build.sh` 并重装 **blockrt** whl；只跑根目录 `build.sh` 不会更新 whl |
 | F2 | 插件算子变更后重跑 `sgl-npu-mega/scripts/build.sh` |
 | F3 | `sgl_npu_mega` whl 仅含 `operators/runtime/`，无 `operators/ascendc` 源码 |
 | 版本配对 | `pyproject.toml` 中 `blockrt==0.2.0` 与 megakernel `setup.py` version 一致 |
@@ -306,7 +306,7 @@ mk-install-cann
 | `MK_WHEEL_ARTIFACTS` | 打 blockrt whl 时定位 CMake 产物 | — | 不用 |
 | `MK_OPERATOR_HOME` | — | 开发默认 `output/ascendc`；`setup.py` 打包源 | `ensure_operator_home()` → whl 内 `operators/runtime` |
 | `MK_SOURCE_DIR` | — | CMake 由 blockrt 导出 | `python -m blockrt.env` 设置 |
-| `ARCH_PREFIX` / 平台开关 | `build.sh -p A3/A5` | `ENABLE_PLATFORM_A5` 等 | 与构建 whl 时一致 |
+| `ARCH_PREFIX` / 平台开关 | `scripts/build.sh -p A3/A5` | `ENABLE_PLATFORM_A5` 等 | 与构建 whl 时一致 |
 
 ---
 

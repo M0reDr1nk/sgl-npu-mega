@@ -105,7 +105,7 @@ mk-install-cann
 
 | 项 | 动作 | 验收 |
 | --- | --- | --- |
-| F1 | 与 **megakernel** 分支 `br_personal/c00959233/blockrt-wheel` 对齐后重装 **blockrt** whl（含 `artifacts.py` + C++ `kernels/` 回退） | `python3 -c "import blockrt.artifacts"` |
+| F1 | **megakernel C++ 变更后必须** `megakernel/scripts/build.sh`（CMake install + `blockrt` whl）并重装；只跑根目录 `build.sh` 不会更新 whl。旧 `libmega.so` 只认 `examples/operators/`，会报 `gather_v2.o` 等缺失 | `strings …/libmega.so` 含 `operatorHome` 或 capture 不再失败 |
 | F2 | 在同一 CANN/架构机器上 `scripts/build.sh`，确认 `output/ascendc/{blockrt_ops.so,kernels/*.o}` | build 末尾 smoke 通过 |
 | F3 | `pip wheel` 检查 whl **仅有** `operators/runtime/`，无 `operators/ascendc/*.py` | `unzip -l … \| rg operators/ascendc` 无输出 |
 | F4 | 部署机：`env -u PYTHONPATH` + 双 whl + CANN；`kernel_object_path('add_rms_norm')` 落在 `…/operators/runtime/kernels/` | 路径打印正确 |
