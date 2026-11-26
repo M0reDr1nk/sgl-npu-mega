@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineEqualSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineEqualSchema() {
+    using namespace blade;
     // aclnnGeScalar (== 分支)
     // 输入: x(INT32, [N]) + scalar_value(attr, INT32)   输出: y(BOOL/U8, [N])
     // scalar 作为 attribute 传入（同 arg_max_v2 的 dim/keepdim），不在 schema 里当作 tensor 输入。
@@ -29,7 +30,7 @@ mk::SchemaBuilder defineEqualSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> EqualTilingFunc(
+std::vector<blade::TileSize> EqualTilingFunc(
     const OpTilingContext &ctx,
     EqualTilingData &tilingData) {
 
@@ -63,5 +64,5 @@ MK_DEFINE_OP(equal,
         "equal",
         "equal",
         "./operators/equal/op_kernel/equal.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

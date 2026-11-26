@@ -7,8 +7,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineSwigluGroupQuantSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineSwigluGroupQuantSchema() {
+    using namespace blade;
     int dim2 = 2;
     auto op = schemaBuilder("swiglu_group_quant")
         .inputs("x", "groupList", "expert_depend")
@@ -43,7 +44,7 @@ mk::SchemaBuilder defineSwigluGroupQuantSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> SwigluGroupQuantTilingFunc(
+std::vector<blade::TileSize> SwigluGroupQuantTilingFunc(
     const OpTilingContext &ctx,
     SwigluGroupQuantOpArgs &tilingData) {
 
@@ -86,10 +87,10 @@ std::vector<mk::TileSize> SwigluGroupQuantTilingFunc(
 
     // Use repeatedTile: numGroups identical tiles, each covering the full row x col space.
     return {
-        mk::repeatedTile("y", {row, tilingData.splitD}, expertTileCount),
-        mk::repeatedTile("yScale", {row, k, e}, expertTileCount),
-        mk::repeatedTile("yOrigin", {row, tilingData.splitD}, expertTileCount),
-        mk::TileSize{"expert", std::vector<std::vector<int64_t>>{expertSplits}}
+        blade::repeatedTile("y", {row, tilingData.splitD}, expertTileCount),
+        blade::repeatedTile("yScale", {row, k, e}, expertTileCount),
+        blade::repeatedTile("yOrigin", {row, tilingData.splitD}, expertTileCount),
+        blade::TileSize{"expert", std::vector<std::vector<int64_t>>{expertSplits}}
     };
 }
 
@@ -100,6 +101,6 @@ MK_DEFINE_OP(swiglu_group_quant,
     mk::operators::defineSwigluGroupQuantSchema,
     mk::operators::SwigluGroupQuantTilingFunc,
     {
-        "swiglu_group_quant", "swiglu_group_quant", "./operators/swiglu_group_quant/kernel/swiglu_group_quant.cpp", mk::TileOpTypeVector,
+        "swiglu_group_quant", "swiglu_group_quant", "./operators/swiglu_group_quant/kernel/swiglu_group_quant.cpp", blade::TileOpTypeVector,
     }
 );

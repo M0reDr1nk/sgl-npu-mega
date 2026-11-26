@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 using SwigluGroupQuantOpArgs = SwigluGroupQuantTilingData;
 
 } // namespace mk::operators

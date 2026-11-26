@@ -25,12 +25,12 @@ static inline int64_t AlignN(const int64_t x, const int64_t N)
     return (x + N - 1) & ~(N - 1);
 }
 
-// Returns the byte size of a given mk::DType.  Replaces the former hand-rolled
+// Returns the byte size of a given blade::DType.  Replaces the former hand-rolled
 // GetLengthByType() which redefined its own DataType enum — we now use the
-// unified mk::DType + mk::dtype_size() from common/types.h.
-static inline int64_t DtypeSize(mk::DType dtype)
+// unified blade::DType + blade::dtype_size() from common/types.h.
+static inline int64_t DtypeSize(blade::DType dtype)
 {
-    return static_cast<int64_t>(mk::dtype_size(dtype));
+    return static_cast<int64_t>(blade::dtype_size(dtype));
 }
 
 static inline int64_t safeMod(const int64_t a, const int64_t b)
@@ -45,7 +45,7 @@ static inline int64_t safeDiv(const int64_t a, const int64_t b)
 
 static inline bool isFloatDtype(const int64_t inputDtypeSize)
 {
-    return inputDtypeSize == DtypeSize(mk::DType::F32);
+    return inputDtypeSize == DtypeSize(blade::DType::F32);
 }
 
 /*
@@ -186,9 +186,9 @@ static inline void TilingToken(MoeTokenUnpermuteParam& param)
 static inline void SetTilingKey(MoeTokenUnpermuteInputDtypes &dtypes, MoeTokenUnpermuteParam& param)
 {
     auto permuted_tokens_dtype = dtypes.tokensDtype;
-    if (permuted_tokens_dtype == mk::DType::FP16) {
+    if (permuted_tokens_dtype == blade::DType::FP16) {
         param.core.tilingKey += TILINGKEY_FLOAT16;
-    } else if (permuted_tokens_dtype == mk::DType::F32) {
+    } else if (permuted_tokens_dtype == blade::DType::F32) {
         param.core.tilingKey += TILINGKEY_FLOAT;
     }
     if (param.input.haveProbs) {
@@ -197,11 +197,11 @@ static inline void SetTilingKey(MoeTokenUnpermuteInputDtypes &dtypes, MoeTokenUn
         auto probs_dtype = dtypes.probsDtype;
         if (permuted_tokens_dtype != probs_dtype) {
             // 支持混合精度类型
-            if (probs_dtype == mk::DType::BF16) {
+            if (probs_dtype == blade::DType::BF16) {
                 param.core.tilingKey += TILINGKEY_MIX_BF16;
-            } else if (probs_dtype == mk::DType::FP16) {
+            } else if (probs_dtype == blade::DType::FP16) {
                 param.core.tilingKey += TILINGKEY_MIX_FP16;
-            } else if (probs_dtype == mk::DType::F32) {
+            } else if (probs_dtype == blade::DType::F32) {
                 param.core.tilingKey += TILINGKEY_MIX_FP32;
             }
         }

@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineSelectV2Schema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineSelectV2Schema() {
+    using namespace blade;
     // aclnnSWhere_SelectV2
     // 输入: cond(BOOL/U8, [M]) + true_val(T, [M, inner]) + false_val(T, [M, inner])
     // 输出: y(T, [M, inner])，T 支持 INT32 / BF16
@@ -33,7 +34,7 @@ mk::SchemaBuilder defineSelectV2Schema() {
     return op;
 }
 
-std::vector<mk::TileSize> SelectV2TilingFunc(
+std::vector<blade::TileSize> SelectV2TilingFunc(
     const OpTilingContext &ctx,
     SelectV2TilingData &tilingData) {
 
@@ -90,5 +91,5 @@ MK_DEFINE_OP(select_v2,
         "select_v2",
         "select_v2",
         "./operators/select_v2/op_kernel/select_v2.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

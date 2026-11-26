@@ -38,7 +38,7 @@ static uint32_t AlignedD(uint32_t D) {
     return (D + ALIGN_ELEM - 1) / ALIGN_ELEM * ALIGN_ELEM;
 }
 
-std::vector<mk::TileSize> DynamicQuantV2Tiling(const mk::OpTilingContext &ctx,
+std::vector<blade::TileSize> DynamicQuantV2Tiling(const blade::OpTilingContext &ctx,
     DynamicQuantV2TilingData &tilingData) {
     // ---- Read attributes ---------------------------------------------------
     int64_t isSym = ctx.attrs.get<int64_t>("is_symmetrical", 0);
@@ -106,9 +106,9 @@ std::vector<mk::TileSize> DynamicQuantV2Tiling(const mk::OpTilingContext &ctx,
     }
 
     return {
-        mk::TileSize{"y", std::vector<std::vector<int64_t>>{rowSplits, {static_cast<int64_t>(rowLen)}}},
-        mk::TileSize{"scale", std::vector<std::vector<int64_t>>{rowSplits}},
-        mk::TileSize{"offset", std::vector<std::vector<int64_t>>{rowSplits}},
+        blade::TileSize{"y", std::vector<std::vector<int64_t>>{rowSplits, {static_cast<int64_t>(rowLen)}}},
+        blade::TileSize{"scale", std::vector<std::vector<int64_t>>{rowSplits}},
+        blade::TileSize{"offset", std::vector<std::vector<int64_t>>{rowSplits}},
     };
 }
 
@@ -120,8 +120,9 @@ __attribute__((weak)) void *__dso_handle = nullptr;
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineDynamicQuantV2Schema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineDynamicQuantV2Schema() {
+    using namespace blade;
     auto op = schemaBuilder("dynamic_quant_v2").inputs("x").outputs("y", "scale", "offset");
     op.output("y").dtype(DType::FP8_E4M3).layout(LayoutTag::RowMajor).shape({dim("x", 0), dim("x", 1)}).poolHint(MemoryPool::Recyclable);
     op.output("scale").dtype(DType::F32).layout(LayoutTag::RowMajor).shape({dim("x", 0)}).poolHint(MemoryPool::Recyclable);
@@ -149,5 +150,5 @@ MK_DEFINE_OP(dynamic_quant_v2,
         "tiled_dynamic_quant_v2_mk",
         "dynamic_quant_v2",
         "./operators/dynamic_quant_v2/op_kernel/dynamic_quant_v2.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

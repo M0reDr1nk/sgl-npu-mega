@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineIndexSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineIndexSchema() {
+    using namespace blade;
     // aclnnIndex_IndexAiCore_Index (对 x 第 0 维做 index_select)
     // 输入: x(INT32/BF16, [D, inner...]) + indices(INT32/INT64, [M])
     // 输出: y(与 x 同 dtype, [M] + x.shape[1:])，y[m][...] = x[indices[m]][...]；
@@ -43,7 +44,7 @@ mk::SchemaBuilder defineIndexSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> IndexTilingFunc(
+std::vector<blade::TileSize> IndexTilingFunc(
     const OpTilingContext &ctx,
     IndexTilingData &tilingData) {
 
@@ -107,8 +108,8 @@ std::vector<mk::TileSize> IndexTilingFunc(
 //              → y/yBefore(与 x 同 dtype, [M, H, W])，第一维被 indices 选择 n 个 [H,W] 块
 // kernel 完全复用 index（inner 扁平 = H*W），仅 schema/shape 为 3 维、TileSize 3 维。 ──
 
-mk::SchemaBuilder defineIndex3dSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineIndex3dSchema() {
+    using namespace blade;
     auto op = schemaBuilder("index_3d")
         .inputs("x", "indices")
         .outputs("y", "yBefore");
@@ -137,7 +138,7 @@ mk::SchemaBuilder defineIndex3dSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> Index3dTilingFunc(
+std::vector<blade::TileSize> Index3dTilingFunc(
     const OpTilingContext &ctx,
     IndexTilingData &tilingData) {
 
@@ -207,7 +208,7 @@ MK_DEFINE_OP(index,
         "index",
         "index",
         "./operators/index/op_kernel/index.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });
 
 MK_DEFINE_OP(index_3d,
@@ -218,5 +219,5 @@ MK_DEFINE_OP(index_3d,
         "index",        // kernelName = 共享 __global__ 入口符号 index()
         "index",        // objectName = 同一个 kernel .o
         "./operators/index/op_kernel/index.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

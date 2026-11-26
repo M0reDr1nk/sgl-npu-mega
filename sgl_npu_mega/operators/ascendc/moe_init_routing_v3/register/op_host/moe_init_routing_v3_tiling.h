@@ -121,7 +121,7 @@ class MoeInitRoutingTilingBase {
   ~MoeInitRoutingTilingBase() = default;
   // aivLanes: the AIV lane count this op may use. It is resolved by the register
   //   side TilingFunc - which is the only place with an OpTilingContext - via
-  //   ::mk::rowTileLanes(lane_count, lane_count > 0 ? 0 : ::mk::get_core_num(::mk::CoreType::AIV))
+  //   ::blade::rowTileLanes(lane_count, lane_count > 0 ? 0 : ::blade::get_core_num(::blade::CoreType::AIV))
   // and passed down. It is a REQUIRED parameter on purpose: a default would let a
   // platform constant silently drift back in, which is exactly how `aivNum = 8`
   // (a 56 -> 8 debug regression) survived for months. Resolve it once, at the edge.

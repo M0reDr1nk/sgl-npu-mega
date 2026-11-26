@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct AllReduceOpArgs {
     AllReduceTilingData tilingData;
 };
@@ -20,7 +21,7 @@ MK_DECLARE_OP(all_reduce_onehot, 1);
 MK_DECLARE_OP(all_reduce_publish, 2);
 MK_DECLARE_OP(all_reduce_consume, 1);
 
-namespace mk::ops {
+namespace blade::ops {
 
 inline bool useAllReduceOnehot(const GraphTensor &x)
 {
@@ -45,10 +46,10 @@ inline GraphTensor all_reduce(const GraphTensor &x)
 }
 
 template <class NameArg,
-    std::enable_if_t<mk::detail::IsGraphOpNameArg<NameArg>::value, int> = 0>
+    std::enable_if_t<blade::detail::IsGraphOpNameArg<NameArg>::value, int> = 0>
 inline GraphTensor all_reduce(NameArg &&name, const OpAttributes &attrs, const GraphTensor &x)
 {
-    auto instanceName = mk::detail::toOpNameView(std::forward<NameArg>(name));
+    auto instanceName = blade::detail::toOpNameView(std::forward<NameArg>(name));
     if (useAllReduceOnehot(x)) {
         return all_reduce_onehot(instanceName, attrs, x);
     }
@@ -57,7 +58,7 @@ inline GraphTensor all_reduce(NameArg &&name, const OpAttributes &attrs, const G
         published[0], published[1]);
 }
 
-} // namespace mk::ops
+} // namespace blade::ops
 #endif
 
 #ifdef ENABLE_PLATFORM_A5

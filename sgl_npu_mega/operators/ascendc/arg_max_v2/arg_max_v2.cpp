@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <string>
 
-using namespace mk;
+using namespace blade;
 using bfloat16 = op::bfloat16;
 
 int main() {
@@ -66,7 +66,7 @@ int main() {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = compiler.buildLaunchPlan(graph, compileOpts);
 

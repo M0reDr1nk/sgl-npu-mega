@@ -6,8 +6,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAllGatherSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAllGatherSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_gather").inputs("x", "allgather_ranks").outputs("y").workspaces("shmem_buf");
     op.output("y").like(op.input("x")).shape({dim("x", 0), dim("x", 1) * dim("allgather_ranks", 0)}).poolHint(MemoryPool::External);
     // shmem_buf: 容纳一份数据拷贝 (1x 输入大小)，框架在 shmem 上自动分配
@@ -18,7 +19,7 @@ mk::SchemaBuilder defineAllGatherSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AllGatherTilingFunc(
+std::vector<blade::TileSize> AllGatherTilingFunc(
     const OpTilingContext &ctx,
     AllGatherOpArgs &opArgs) {
 
@@ -40,7 +41,7 @@ std::vector<mk::TileSize> AllGatherTilingFunc(
     // [numTokens, vocabSize] = [numTokens, dim1 * rankSize].
     opArgs.tilingData.numTokens = static_cast<uint32_t>(dim0);
 
-    return {mk::repeatedTile("y", {dim0, dim1 * rankSize}, rankSize)};
+    return {blade::repeatedTile("y", {dim0, dim1 * rankSize}, rankSize)};
 }
 
 } // namespace mk::operators
@@ -50,7 +51,7 @@ MK_DEFINE_OP(all_gather,
     mk::operators::defineAllGatherSchema,
     mk::operators::AllGatherTilingFunc,
     {
-        "all_gather_kernel", "all_gather", "./operators/all_gather/kernel/all_gather.cpp", mk::TileOpTypeVector,
+        "all_gather_kernel", "all_gather", "./operators/all_gather/kernel/all_gather.cpp", blade::TileOpTypeVector,
     }
 );
 
@@ -61,6 +62,7 @@ MK_DEFINE_OP(all_gather,
 
 namespace mk::operators {
 
+using namespace blade;
 namespace {
 
 constexpr int64_t kFlagStride = static_cast<int64_t>(mk_collective::kFlagStride);
@@ -90,8 +92,8 @@ void fillAllGatherTiling(const OpTilingContext &ctx, AllGatherOpArgs &opArgs)
 
 }  // namespace
 
-mk::SchemaBuilder defineAllGatherOnehotSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineAllGatherOnehotSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_gather_onehot")
         .inputs("x", "allgather_ranks")
         .outputs("y")
@@ -114,7 +116,7 @@ mk::SchemaBuilder defineAllGatherOnehotSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AllGatherOnehotTilingFunc(
+std::vector<blade::TileSize> AllGatherOnehotTilingFunc(
     const OpTilingContext &ctx,
     AllGatherOpArgs &opArgs)
 {
@@ -123,7 +125,7 @@ std::vector<mk::TileSize> AllGatherOnehotTilingFunc(
     const int64_t dim0 = inputShape[0];
     const int64_t dim1 = (inputShape.size() > 1) ? inputShape[1] : 1;
     const int64_t rankSize = ctx.attrs.get<int64_t>("rank_size", 1);
-    return {mk::repeatedTile("y", {dim0, dim1 * rankSize}, rankSize)};
+    return {blade::repeatedTile("y", {dim0, dim1 * rankSize}, rankSize)};
 }
 
 } // namespace mk::operators
@@ -133,14 +135,15 @@ MK_DEFINE_OP(all_gather_onehot,
     mk::operators::defineAllGatherOnehotSchema,
     mk::operators::AllGatherOnehotTilingFunc,
     {
-        "all_gather_kernel", "all_gather", "./operators/all_gather/kernel/all_gather.cpp", mk::TileOpTypeVector,
+        "all_gather_kernel", "all_gather", "./operators/all_gather/kernel/all_gather.cpp", blade::TileOpTypeVector,
     }
 );
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAllGatherPublishSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAllGatherPublishSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_gather_publish")
         .inputs("x", "allgather_ranks")
         .outputs("stage", "sync");
@@ -157,8 +160,8 @@ mk::SchemaBuilder defineAllGatherPublishSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineAllGatherConsumeSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineAllGatherConsumeSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_gather_consume")
         .inputs("stage", "sync", "allgather_ranks")
         .outputs("y");
@@ -173,7 +176,7 @@ mk::SchemaBuilder defineAllGatherConsumeSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AllGatherPublishTilingFunc(
+std::vector<blade::TileSize> AllGatherPublishTilingFunc(
     const OpTilingContext &ctx,
     AllGatherOpArgs &opArgs)
 {
@@ -187,12 +190,12 @@ std::vector<mk::TileSize> AllGatherPublishTilingFunc(
         static_cast<int64_t>(mk_collective::syncSlotCount(static_cast<uint32_t>(kMaxRank))) *
         kFlagStride;
     return {
-        mk::repeatedTile("stage", {dim0, dim1}, rankSize),
-        mk::repeatedTile("sync", {syncElems}, rankSize),
+        blade::repeatedTile("stage", {dim0, dim1}, rankSize),
+        blade::repeatedTile("sync", {syncElems}, rankSize),
     };
 }
 
-std::vector<mk::TileSize> AllGatherConsumeTilingFunc(
+std::vector<blade::TileSize> AllGatherConsumeTilingFunc(
     const OpTilingContext &ctx,
     AllGatherOpArgs &opArgs)
 {
@@ -203,7 +206,7 @@ std::vector<mk::TileSize> AllGatherConsumeTilingFunc(
     int64_t dim0 = stageShape[0];
     int64_t dim1 = (stageShape.size() > 1) ? stageShape[1] : 1;
     const int64_t rankSize = ctx.attrs.get<int64_t>("rank_size", 1);
-    return {mk::repeatedTile("y", {dim0, dim1 * rankSize}, rankSize)};
+    return {blade::repeatedTile("y", {dim0, dim1 * rankSize}, rankSize)};
 }
 
 } // namespace mk::operators
@@ -214,7 +217,7 @@ MK_DEFINE_OP(all_gather_publish,
     mk::operators::AllGatherPublishTilingFunc,
     {
         "all_gather_publish_kernel", "all_gather",
-        "./operators/all_gather/kernel/all_gather.cpp", mk::TileOpTypeVector, false,
+        "./operators/all_gather/kernel/all_gather.cpp", blade::TileOpTypeVector, false,
     }
 );
 
@@ -224,7 +227,7 @@ MK_DEFINE_OP(all_gather_consume,
     mk::operators::AllGatherConsumeTilingFunc,
     {
         "all_gather_consume_kernel", "all_gather",
-        "./operators/all_gather/kernel/all_gather.cpp", mk::TileOpTypeVector, false,
+        "./operators/all_gather/kernel/all_gather.cpp", blade::TileOpTypeVector, false,
     }
 );
 

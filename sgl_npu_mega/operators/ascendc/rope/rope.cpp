@@ -12,7 +12,7 @@ using bfloat16 = op::bfloat16;
 #include <cmath>
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     // prepare the device
     const char* devIdEnv = std::getenv("DEVICE_ID");
@@ -44,13 +44,13 @@ int main() {
     auto result = ops::rope(position, query, key, cache);
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = compiler.buildLaunchPlan(graph, compileOpts);
     // debug
     TileGraphDumpOptions opts;
     opts.maxEdges = 200;
-    mk::dumpTileGraph(plan.tileGraph, std::cout, opts);
+    blade::dumpTileGraph(plan.tileGraph, std::cout, opts);
 
     // Get op handle
     auto* handle = &plan.opHandles[result.opId];

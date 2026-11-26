@@ -153,25 +153,25 @@ int main(int argc, char **argv)
     const int64_t globalExperts = static_cast<int64_t>(rankSize) * kLocalExperts;
     const int64_t recvCapacityRows = static_cast<int64_t>(kSendRows) * rankSize;
 
-    mk::GraphBuilder gb;
+    blade::GraphBuilder gb;
     auto localOutput = gb.tensor("local_expert_output",
-        {recvCapacityRows, kHiddenSize}, mk::DType::BF16);
+        {recvCapacityRows, kHiddenSize}, blade::DType::BF16);
     auto cumsum = gb.tensor("expert_cumsum_matrix",
-        {globalExperts, static_cast<int64_t>(rankSize)}, mk::DType::I64);
-    mk::OpAttributes attrs;
+        {globalExperts, static_cast<int64_t>(rankSize)}, blade::DType::I64);
+    blade::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
     attrs.items["global_expert_num"] = globalExperts;
-    auto result = mk::ops::moe_combine(attrs, localOutput, cumsum);
+    auto result = blade::ops::moe_combine(attrs, localOutput, cumsum);
     const int outputId = result.id();
 
     auto graph = gb.buildOpGraph();
-    mk::LaunchPlanner planner;
-    mk::CompileOptions options;
+    blade::LaunchPlanner planner;
+    blade::CompileOptions options;
     const char *home = std::getenv("MEGA_KERNEL_HOME");
     options.mega_kernel_home = home ? home : "";
     auto plan = planner.buildLaunchPlan(graph, options);
-    mk::BufferManager<> buffers(plan);
+    blade::BufferManager<> buffers(plan);
     buffers.setShmemMemory(gShmemPtr, gShmemBytes);
     buffers.allocate();
     buffers.bindOpHandles();

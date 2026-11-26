@@ -102,7 +102,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    using namespace mk;
+    using namespace blade;
     aclrtStream stm = nullptr;
     aclrtCreateStream(&stm);
 
@@ -118,7 +118,7 @@ int main(int argc, char* argv[]) {
     // x 放普通 GM (Persistent)，kernel 内部会拷贝到 shmem workspace
     GraphTensor x = gb.tensor("x", {m, n}, DType::BF16).pool(MemoryPool::Persistent);
 
-    mk::OpAttributes attrs;
+    blade::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
 
@@ -127,7 +127,7 @@ int main(int argc, char* argv[]) {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = compiler.buildLaunchPlan(graph, compileOpts);
 
@@ -379,17 +379,17 @@ int main(int argc, char *argv[])
     aclrtCreateStream(&stream);
 
     setenv("MK_ALLREDUCE_ONEHOT", "0", 1);
-    mk::GraphBuilder graphBuilder;
-    auto x = graphBuilder.tensor("x", {dim0, dim1}, mk::DType::BF16)
-                 .pool(mk::MemoryPool::Persistent);
+    blade::GraphBuilder graphBuilder;
+    auto x = graphBuilder.tensor("x", {dim0, dim1}, blade::DType::BF16)
+                 .pool(blade::MemoryPool::Persistent);
 
-    mk::OpAttributes attrs;
+    blade::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
     // Explicit publish/consume so the planner inserts a coarse edge between
     // the two ops.  The convenience wrapper ops::all_reduce does the same.
-    const auto published = mk::ops::all_reduce_publish(attrs, x);
-    auto result = mk::ops::all_reduce_consume(attrs, published[0], published[1]);
+    const auto published = blade::ops::all_reduce_publish(attrs, x);
+    auto result = blade::ops::all_reduce_consume(attrs, published[0], published[1]);
 
     auto graph = graphBuilder.buildOpGraph();
     if (graph.ops.size() != 2) {
@@ -404,8 +404,8 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    mk::LaunchPlanner compiler;
-    mk::CompileOptions options;
+    blade::LaunchPlanner compiler;
+    blade::CompileOptions options;
     const char *megaKernelHome = std::getenv("MEGA_KERNEL_HOME");
     options.mega_kernel_home = megaKernelHome ? megaKernelHome : "";
     auto plan = compiler.buildLaunchPlan(graph, options);
@@ -431,7 +431,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    mk::BufferManager<> bufferManager(plan);
+    blade::BufferManager<> bufferManager(plan);
     bufferManager.setShmemMemory(g_shmemPtr, 10 * BLOCK_SIZE);
     bufferManager.allocate();
     bufferManager.bindOpHandles();

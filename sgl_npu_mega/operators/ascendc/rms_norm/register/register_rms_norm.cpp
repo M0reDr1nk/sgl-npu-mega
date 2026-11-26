@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineRmsNormSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineRmsNormSchema() {
+    using namespace blade;
     auto op = schemaBuilder("rms_norm").inputs("x", "gamma").outputs("y");
     op.output("y").like(op.input("x")).shape({dim("x", 0), dim("gamma", 0)}).poolHint(MemoryPool::Recyclable);
     op.outputTile("y")
@@ -16,7 +17,7 @@ mk::SchemaBuilder defineRmsNormSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> RmsNormTilingFunc(
+std::vector<blade::TileSize> RmsNormTilingFunc(
     const OpTilingContext &ctx,
     Mega::RmsNormForwardTilingData &tilingData) {
 
@@ -90,6 +91,6 @@ MK_DEFINE_OP(rms_norm,
     mk::operators::defineRmsNormSchema,
     mk::operators::RmsNormTilingFunc,
     {
-        "rms_norm_forward", "rms_norm", "./operators/rms_norm/kernel/rms_norm.cpp", mk::TileOpTypeVector,
+        "rms_norm_forward", "rms_norm", "./operators/rms_norm/kernel/rms_norm.cpp", blade::TileOpTypeVector,
     }
 );

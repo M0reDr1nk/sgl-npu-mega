@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 using RopeOpArgs = RopeWithSinCosCacheTilingData;
 
 } // namespace mk::operators

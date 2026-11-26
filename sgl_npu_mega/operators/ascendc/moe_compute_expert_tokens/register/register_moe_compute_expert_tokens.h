@@ -6,6 +6,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct MoeComputeExpertTokensOpArgs {
     TileOps::MoeComputeExpertTokensTilingData tilingData;
 };

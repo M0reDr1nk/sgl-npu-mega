@@ -8,8 +8,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeInitRoutingV3Schema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeInitRoutingV3Schema() {
+    using namespace blade;
     auto op = schemaBuilder("moe_init_routing_v3")
         .inputs("x", "expertIdx", "expandedRowIdx", "sortExpertAndTokenCount")
         .outputs("expandedX", "expandedScale");
@@ -69,7 +70,7 @@ static inline void CopyTilingFromTileOps(
     dst.tilingkey = src.tilingkey;
 }
 
-std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
+std::vector<blade::TileSize> MoeInitRoutingV3TilingFunc(
     const OpTilingContext &ctx,
     MoeInitRoutingV3OpArgs &tilingData) {
 
@@ -134,7 +135,7 @@ std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
     // truth. Never fall back to a literal: `aivNum = 8` was a hang-fix regression.
     const auto laneCount = ctx.attrs.get<int64_t>("lane_count", 0);
     const uint32_t aivLanes =
-        ::mk::rowTileLanes(laneCount, laneCount > 0 ? 0 : ::mk::get_core_num(::mk::CoreType::AIV));
+        ::blade::rowTileLanes(laneCount, laneCount > 0 ? 0 : ::blade::get_core_num(::blade::CoreType::AIV));
     ::TileOps::MoeInitRoutingV3TilingData fullTiling;
     ::TileOps::MoeInitRoutingTilingBase tilingBase;
     if (tilingBase.DoTiling(&fullTiling, "moe_init_routing_v3",
@@ -154,10 +155,10 @@ std::vector<mk::TileSize> MoeInitRoutingV3TilingFunc(
     if (activeCoreNum <= 0) activeCoreNum = 1;
     int64_t perCoreM = (totalLength + activeCoreNum - 1) / activeCoreNum;
 
-    std::vector<mk::TileSize> tiles;
+    std::vector<blade::TileSize> tiles;
     for (int64_t i = 0; i < activeCoreNum; i++) {
-        tiles.push_back(mk::TileSize{"expandedX", std::vector<int64_t>{perCoreM, cols}});
-        tiles.push_back(mk::TileSize{"expandedScale", std::vector<int64_t>{perCoreM, scaleCols, 2}});
+        tiles.push_back(blade::TileSize{"expandedX", std::vector<int64_t>{perCoreM, cols}});
+        tiles.push_back(blade::TileSize{"expandedScale", std::vector<int64_t>{perCoreM, scaleCols, 2}});
     }
     return tiles;
 }
@@ -169,6 +170,6 @@ MK_DEFINE_OP(moe_init_routing_v3,
     mk::operators::defineMoeInitRoutingV3Schema,
     mk::operators::MoeInitRoutingV3TilingFunc,
     {
-        "moe_init_routing_v3", "moe_init_routing_v3", "./operators/moe_init_routing_v3/kernel/moe_init_routing_v3.cpp", mk::TileOpTypeVector,
+        "moe_init_routing_v3", "moe_init_routing_v3", "./operators/moe_init_routing_v3/kernel/moe_init_routing_v3.cpp", blade::TileOpTypeVector,
     }
 );

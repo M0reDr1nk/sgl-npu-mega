@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineScatterUpdateScalarSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineScatterUpdateScalarSchema() {
+    using namespace blade;
     // 标量索引模式（indices 为一个数，attr 传标量，不传 tensor）：
     // 输入只有 data(M,N) + updates(1,N) 两个 tensor，选中 data 一行整行替换。
     auto op = schemaBuilder("scatter_update_scalar")
@@ -32,7 +33,7 @@ mk::SchemaBuilder defineScatterUpdateScalarSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> ScatterUpdateScalarTilingFunc(
+std::vector<blade::TileSize> ScatterUpdateScalarTilingFunc(
     const OpTilingContext &ctx, ScatterUpdateScalarTilingData &t)
 {
     uint32_t totalRows = static_cast<uint32_t>(ctx.inputs[0].shape[0]);
@@ -78,7 +79,7 @@ std::vector<mk::TileSize> ScatterUpdateScalarTilingFunc(
         static_cast<int64_t>(rowSize)
     };
 
-    return {mk::repeatedTile("y", sizes, 1)};
+    return {blade::repeatedTile("y", sizes, 1)};
 }
 
 } // namespace mk::operators
@@ -91,5 +92,5 @@ MK_DEFINE_OP(scatter_update_scalar,
         "scatter_update_scalar",
         "scatter_update_scalar",
         "./operators/scatter_update_scalar/op_kernel/scatter_update_scalar.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

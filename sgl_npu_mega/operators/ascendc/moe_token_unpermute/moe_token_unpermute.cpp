@@ -3,6 +3,7 @@
 #include "logger.h"
 
 namespace mk::operators {
+using namespace blade;
 struct MoeTokenUnpermuteOpArgs;
 }
 
@@ -36,7 +37,7 @@ using bfloat16 = op::bfloat16;
 // =============================================================================
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     // ---- 1. Runtime init ----
     // Match reference (moe_finalize_routing_v2) pattern: do NOT wrap init/sync
@@ -83,7 +84,7 @@ int main() {
 
     // ---- 4. Build LaunchPlan ----
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     LaunchPlan plan = planner.buildLaunchPlan(graph, compileOpts);
 

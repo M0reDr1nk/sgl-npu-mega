@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMatmulTransposeSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMatmulTransposeSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_transpose").inputs("A", "B").outputs("Y");
     op.output("Y")
          .like(op.input("A"))
@@ -22,7 +23,7 @@ mk::SchemaBuilder defineMatmulTransposeSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MatmulTransposeTilingFunc(
+std::vector<blade::TileSize> MatmulTransposeTilingFunc(
     const OpTilingContext &ctx,
     MatmulTransposeOpArgs &opArgs) {
     // X (inputs[0]) can be  3D [M, B, K] .
@@ -40,7 +41,7 @@ std::vector<mk::TileSize> MatmulTransposeTilingFunc(
                           ((opArgs.N + tileN - 1) / tileN);
     uint64_t coreNum = totalTiles < maxCoreNum ? totalTiles : maxCoreNum;
 
-    return {mk::repeatedTile("Y", {static_cast<int64_t>(opArgs.M),
+    return {blade::repeatedTile("Y", {static_cast<int64_t>(opArgs.M),
                                    static_cast<int64_t>(opArgs.numBatchs),
                                    static_cast<int64_t>(opArgs.N)},
                              static_cast<int64_t>(coreNum))};
@@ -51,7 +52,7 @@ MK_DEFINE_OP(matmul_transpose,
     mk::operators::defineMatmulTransposeSchema,
     mk::operators::MatmulTransposeTilingFunc,
     {
-        "tiled_matmul_transpose", "matmul_transpose", "./operators/matmul_transpose/kernel/matmul_transpose.cpp", mk::TileOpTypeCube,
+        "tiled_matmul_transpose", "matmul_transpose", "./operators/matmul_transpose/kernel/matmul_transpose.cpp", blade::TileOpTypeCube,
     }
 );
 

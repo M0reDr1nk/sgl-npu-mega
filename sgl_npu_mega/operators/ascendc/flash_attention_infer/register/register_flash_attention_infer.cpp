@@ -7,8 +7,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineFaiSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineFaiSchema() {
+    using namespace blade;
     // FAI kernel: each tile processes numHeadsInTile heads for one batch.
     // Tile parallelism: batch * (numHeadsTotal / numHeadsInTile) tiles.
     // All inputs are read in full (paged KV cache, mask, etc.).
@@ -32,7 +33,7 @@ mk::SchemaBuilder defineFaiSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> FaiTilingFunc(
+std::vector<blade::TileSize> FaiTilingFunc(
     const OpTilingContext &ctx,
     FaiOpArgs &tilingData) {
 
@@ -99,7 +100,7 @@ std::vector<mk::TileSize> FaiTilingFunc(
     const auto &qShape = ctx.inputs[0].shape;
     int64_t tileDimD = qShape[1] / tilePerBatch;  // qSize / tilePerBatch
     return {
-        mk::TileSize{"o", std::vector<int64_t>{static_cast<int64_t>(tilingData.q_seq_len), tileDimD}}
+        blade::TileSize{"o", std::vector<int64_t>{static_cast<int64_t>(tilingData.q_seq_len), tileDimD}}
     };
 }
 
@@ -110,6 +111,6 @@ MK_DEFINE_OP(tiled_fai,
     mk::operators::defineFaiSchema,
     mk::operators::FaiTilingFunc,
     {
-        "tiled_fai_mk", "flash_attention_infer", "./operators/flash_attention_infer/flash_attention_infer.cpp", mk::TileOpTypeMix,
+        "tiled_fai_mk", "flash_attention_infer", "./operators/flash_attention_infer/flash_attention_infer.cpp", blade::TileOpTypeMix,
     }
 );

@@ -147,23 +147,23 @@ int main(int argc, char **argv)
     const int64_t globalExperts =
         static_cast<int64_t>(rankSize) * kLocalExperts;
 
-    mk::GraphBuilder gb;
+    blade::GraphBuilder gb;
     auto localCumsum = gb.tensor(
-        "local_expert_cumsum", {globalExperts}, mk::DType::I64);
-    mk::OpAttributes attrs;
+        "local_expert_cumsum", {globalExperts}, blade::DType::I64);
+    blade::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
     attrs.items["global_expert_num"] = globalExperts;
-    auto result = mk::ops::moe_metadata_exchange(attrs, localCumsum);
+    auto result = blade::ops::moe_metadata_exchange(attrs, localCumsum);
 
     auto graph = gb.buildOpGraph();
-    mk::LaunchPlanner planner;
-    mk::CompileOptions options;
+    blade::LaunchPlanner planner;
+    blade::CompileOptions options;
     const char *home = std::getenv("MEGA_KERNEL_HOME");
     options.mega_kernel_home = home ? home : "";
     auto plan = planner.buildLaunchPlan(graph, options);
 
-    mk::BufferManager<> buffers(plan);
+    blade::BufferManager<> buffers(plan);
     buffers.setShmemMemory(gShmemPtr, gShmemBytes);
     buffers.allocate();
     buffers.bindOpHandles();

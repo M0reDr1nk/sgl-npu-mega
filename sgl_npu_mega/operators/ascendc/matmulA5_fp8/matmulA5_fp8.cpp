@@ -14,7 +14,7 @@
 #include "cpu_simulator.h"
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     // prepare the device
     const char* devIdEnv = std::getenv("DEVICE_ID");
@@ -49,7 +49,7 @@ int main() {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     
     std::cout << "Compiling plan..." << std::endl;

@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineGroupedMatmulUpGateSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineGroupedMatmulUpGateSchema() {
+    using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_up_gate").inputs("X", "W", "groupList").outputs("Y");
     op.output("Y")
          .like(op.input("X"))
@@ -21,8 +22,8 @@ mk::SchemaBuilder defineGroupedMatmulUpGateSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineGroupedMatmulUpGateNSplitSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineGroupedMatmulUpGateNSplitSchema() {
+    using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_up_gate_nsplit").inputs("X", "W", "groupList").outputs("Y");
     // Output Y shape: [numExperts, M, N] �� same as up_gate, but tiles only split N.
     op.output("Y")
@@ -46,8 +47,8 @@ mk::SchemaBuilder defineGroupedMatmulUpGateNSplitSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineGroupedMatmulDownSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineGroupedMatmulDownSchema() {
+    using namespace blade;
 
     auto op = schemaBuilder("tiled_grouped_matmul_down").inputs("X", "W", "groupList").outputs("Y");
     op.output("Y")
@@ -62,7 +63,7 @@ mk::SchemaBuilder defineGroupedMatmulDownSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> GroupedMatmulTilingFunc(
+std::vector<blade::TileSize> GroupedMatmulTilingFunc(
     const OpTilingContext &ctx,
     GroupedMatmulOpArgs &opArgs) {
     // X (inputs[0]) can be 2D [M, K] (up_gate: flat tokens from init_routing)
@@ -122,10 +123,10 @@ std::vector<mk::TileSize> GroupedMatmulTilingFunc(
     }
 
     auto outputShape = ctx.outputs[0].shape;
-    return {mk::TileSize{"Y", std::vector<int64_t>{1, outputShape[1], static_cast<int64_t>(opArgs.TN)}}};
+    return {blade::TileSize{"Y", std::vector<int64_t>{1, outputShape[1], static_cast<int64_t>(opArgs.TN)}}};
 }
 
-std::vector<mk::TileSize> GroupedMatmulNSplitTilingFunc(
+std::vector<blade::TileSize> GroupedMatmulNSplitTilingFunc(
     const OpTilingContext &ctx,
     GroupedMatmulOpArgs &opArgs) {
     // N-only split variant: X is always 2D [totalRows, K] (up_gate).
@@ -158,7 +159,7 @@ std::vector<mk::TileSize> GroupedMatmulNSplitTilingFunc(
     auto outputShape = ctx.outputs[0].shape;
     // N-only split: e-dim tile = numExperts (full), m-dim tile = totalRows (full), h-dim tile = TN.
     // System computes tileNNum = N / TN tiles, e/m dims each produce 1 tile.
-    return {mk::TileSize{"Y", std::vector<int64_t>{
+    return {blade::TileSize{"Y", std::vector<int64_t>{
         static_cast<int64_t>(opArgs.numGroups),
         outputShape[1],
         static_cast<int64_t>(opArgs.TN)}}};
@@ -171,7 +172,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_up_gate,
     mk::operators::defineGroupedMatmulUpGateSchema,
     mk::operators::GroupedMatmulTilingFunc,
     {
-        "tiled_grouped_matmul_up_gate_mk", "grouped_matmul", "./operators/grouped_matmul/kernel/grouped_matmul.cpp", mk::TileOpTypeCube,
+        "tiled_grouped_matmul_up_gate_mk", "grouped_matmul", "./operators/grouped_matmul/kernel/grouped_matmul.cpp", blade::TileOpTypeCube,
     }
 );
 
@@ -180,7 +181,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_up_gate_nsplit,
     mk::operators::defineGroupedMatmulUpGateNSplitSchema,
     mk::operators::GroupedMatmulNSplitTilingFunc,
     {
-        "tiled_grouped_matmul_up_gate_nsplit_mk", "grouped_matmul", "./operators/grouped_matmul/kernel/grouped_matmul.cpp", mk::TileOpTypeCube,
+        "tiled_grouped_matmul_up_gate_nsplit_mk", "grouped_matmul", "./operators/grouped_matmul/kernel/grouped_matmul.cpp", blade::TileOpTypeCube,
     }
 );
 
@@ -189,6 +190,6 @@ MK_DEFINE_OP(tiled_grouped_matmul_down,
     mk::operators::defineGroupedMatmulDownSchema,
     mk::operators::GroupedMatmulTilingFunc,
     {
-        "tiled_grouped_matmul_down_mk", "grouped_matmul", "./operators/grouped_matmul/kernel/grouped_matmul.cpp", mk::TileOpTypeCube,
+        "tiled_grouped_matmul_down_mk", "grouped_matmul", "./operators/grouped_matmul/kernel/grouped_matmul.cpp", blade::TileOpTypeCube,
     }
 );

@@ -3,14 +3,15 @@
 #include <iostream>
 
 namespace mk::operators {
+using namespace blade;
 /**
  * A: format:ND, shape:(m, k)
  * B: format:NZ, shape:(n / 32, k / 16, 16, 32)
  * dequantScaleA: format:ND, shape:(m, k / 32)
  * dequantScaleB: format:ND, shape:(n, k / 32)
 **/
-static mk::SchemaBuilder defineMatmulSchema() {
-    using namespace mk;
+static blade::SchemaBuilder defineMatmulSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_mxfp8").inputs("A", "B", "dequantScaleA", "dequantScaleB").outputs("C");
     op.output("C").like(op.input("A")).shape({dim("A", 0), dim("B", 0) * dim("B", 3)}).dtype(DType::F32);
     op.coarse();
@@ -18,7 +19,7 @@ static mk::SchemaBuilder defineMatmulSchema() {
     return op;
 }
 
-static std::vector<mk::TileSize> MatmulTilingFunc(
+static std::vector<blade::TileSize> MatmulTilingFunc(
     const OpTilingContext &ctx,
     MatmulQuantOpArgs &tilingData) {
     tilingData.M = ctx.inputs[0].shape[0];
@@ -55,6 +56,6 @@ MK_DEFINE_OP(matmul_mxfp8,
         "matmul_mxfp8",
         "matmul_mxfp8",
         "./operators/matmul_mxfp8/kernel/matmul_mxfp8.cpp",
-        mk::TileOpTypeCube,
+        blade::TileOpTypeCube,
     }
 );

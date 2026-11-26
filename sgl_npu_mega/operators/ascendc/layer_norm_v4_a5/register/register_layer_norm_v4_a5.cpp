@@ -7,9 +7,10 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineLayerNormV4A5Schema()
+using namespace blade;
+blade::SchemaBuilder defineLayerNormV4A5Schema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("layer_norm_v4_a5")
                   .inputs("x", "normalized_shape", "gamma", "beta")
                   .outputs("y", "mean", "rstd");
@@ -37,17 +38,17 @@ static uint64_t ShapeNumel(const std::vector<int64_t>& shape)
     return result;
 }
 
-static uint32_t MapA5DType(mk::DType dtype)
+static uint32_t MapA5DType(blade::DType dtype)
 {
     switch (dtype) {
-        case mk::DType::F32: return LNV4_A5_FLOAT;
-        case mk::DType::FP16: return LNV4_A5_FP16;
-        case mk::DType::BF16: return LNV4_A5_BF16;
+        case blade::DType::F32: return LNV4_A5_FLOAT;
+        case blade::DType::FP16: return LNV4_A5_FP16;
+        case blade::DType::BF16: return LNV4_A5_BF16;
         default: return UINT32_MAX;
     }
 }
 
-std::vector<mk::TileSize> LayerNormV4A5TilingFunc(
+std::vector<blade::TileSize> LayerNormV4A5TilingFunc(
     const OpTilingContext& ctx, LayerNormV4A5TilingData& tilingData)
 {
     const auto& x = ctx.inputs[0];
@@ -108,6 +109,6 @@ MK_DEFINE_OP(layer_norm_v4_a5,
         "tiled_layer_norm_v4_a5",
         "layer_norm_v4_a5",
         "./operators/layer_norm_v4_a5/kernel/layer_norm_v4_a5.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     }
 );

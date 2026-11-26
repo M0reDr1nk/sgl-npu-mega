@@ -180,9 +180,9 @@ static void goldenMxQuant(const std::vector<uint16_t> &x,
     }
 }
 
-static bool runTest(aclrtStream stm, const mk::CompileOptions &opts,
+static bool runTest(aclrtStream stm, const blade::CompileOptions &opts,
     int64_t M, int64_t K, bool refreshCtx) {
-    using namespace mk;
+    using namespace blade;
     size_t numel = M * K;
     uint32_t numBlocks = (K + MX_BLOCK_SIZE - 1) / MX_BLOCK_SIZE;
 
@@ -201,9 +201,9 @@ static bool runTest(aclrtStream stm, const mk::CompileOptions &opts,
     OpAttributes attrs;
     auto result = ops::dynamic_mx_quant(attrs, x);
     OpGraph graph = gb.buildOpGraph();
-    auto plan = LaunchPlanner().buildLaunchPlan<mk::callbacks::PrintCtx>(graph, opts);
+    auto plan = LaunchPlanner().buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, opts);
 
-    BufferManager<mk::callbacks::PrintCtx> buf(plan);
+    BufferManager<pk_runtime::callbacks::PrintCtx> buf(plan);
     buf.allocate();
     buf.copyToTensor("x", reinterpret_cast<const bfloat16 *>(hostX.data()));
     buf.bindOpHandles();
@@ -248,9 +248,9 @@ static bool runTest(aclrtStream stm, const mk::CompileOptions &opts,
 }
 
 // 3D test runner (input [E, M, K], outputs y[E, M, K] + scale[E, M, S, 2])
-static bool runTest3D(aclrtStream stm, const mk::CompileOptions &opts,
+static bool runTest3D(aclrtStream stm, const blade::CompileOptions &opts,
     int64_t E, int64_t M, int64_t K, bool refreshCtx) {
-    using namespace mk;
+    using namespace blade;
     size_t numel = E * M * K;
     uint32_t numBlocks = (K + MX_BLOCK_SIZE - 1) / MX_BLOCK_SIZE;
     int64_t totalRows = E * M;
@@ -270,9 +270,9 @@ static bool runTest3D(aclrtStream stm, const mk::CompileOptions &opts,
     OpAttributes attrs;
     auto result = ops::dynamic_mx_quant_3d(attrs, x);
     OpGraph graph = gb.buildOpGraph();
-    auto plan = LaunchPlanner().buildLaunchPlan<mk::callbacks::PrintCtx>(graph, opts);
+    auto plan = LaunchPlanner().buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, opts);
 
-    BufferManager<mk::callbacks::PrintCtx> buf(plan);
+    BufferManager<pk_runtime::callbacks::PrintCtx> buf(plan);
     buf.allocate();
     buf.copyToTensor("x", reinterpret_cast<const bfloat16 *>(hostX.data()));
     buf.bindOpHandles();
@@ -323,7 +323,7 @@ int main() {
     MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
     MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
-    mk::CompileOptions opts;
+    blade::CompileOptions opts;
     opts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
 
     // 1. Self-check

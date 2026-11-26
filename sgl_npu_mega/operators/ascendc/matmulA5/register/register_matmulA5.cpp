@@ -8,8 +8,9 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 
 namespace mk::operators {
 
-static mk::SchemaBuilder defineMatmulSchema() {
-    using namespace mk;
+using namespace blade;
+static blade::SchemaBuilder defineMatmulSchema() {
+    using namespace blade;
     auto op = schemaBuilder("MatmulA5").inputs("A", "B").outputs("C");
     op.output("C").like(op.input("A")).shape({dim("A", 0), dim("B", 1)});
     op.coarse();
@@ -22,8 +23,8 @@ static mk::SchemaBuilder defineMatmulSchema() {
     return op;
 }
 
-static mk::SchemaBuilder defineMatmulF32Bf16Schema() {
-    using namespace mk;
+static blade::SchemaBuilder defineMatmulF32Bf16Schema() {
+    using namespace blade;
     // MoE router / gate: A=[M,K](BF16) x B=[N,K](BF16, column-major) -> C=[M,N](FP32)
     auto op = schemaBuilder("MatmulA5F32Bf16").inputs("A", "B").outputs("C");
     op.output("C")
@@ -70,7 +71,7 @@ void DefaultTilingStrategy(int m, int n, int k, int l1m_block, int l1n_block, in
     return;
 }
 
-static std::vector<mk::TileSize> MatmulTilingFunc(
+static std::vector<blade::TileSize> MatmulTilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     tilingData.M = ctx.inputs[0].shape[0];
@@ -109,7 +110,7 @@ const int64_t kF32Bf16SupportedTN[] = {16, 32, 64, 128, 192, 256, 320};
 const int64_t kColumnMajorSupportedTN[] = {16, 32, 64, 128, 192, 256, 320, 608};
 } // namespace
 
-static std::vector<mk::TileSize> MatmulF32Bf16TilingFunc(
+static std::vector<blade::TileSize> MatmulF32Bf16TilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     // MoE router / gate contract: BF16 A x BF16 B (column-major) -> FP32 C.
@@ -166,7 +167,7 @@ static std::vector<mk::TileSize> MatmulF32Bf16TilingFunc(
     return {{"C", sizes}};
 }
 
-static std::vector<mk::TileSize> MatmulQKVTilingFunc(
+static std::vector<blade::TileSize> MatmulQKVTilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     tilingData.M = ctx.inputs[0].shape[0];
@@ -177,7 +178,7 @@ static std::vector<mk::TileSize> MatmulQKVTilingFunc(
     return {{"C", sizes}};
 }
 
-static std::vector<mk::TileSize> MatmulGateTilingFunc(
+static std::vector<blade::TileSize> MatmulGateTilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     tilingData.M = ctx.inputs[0].shape[0];
@@ -188,7 +189,7 @@ static std::vector<mk::TileSize> MatmulGateTilingFunc(
     return {{"C", sizes}};
 }
 
-static std::vector<mk::TileSize> MatmulLmHeadTilingFunc(
+static std::vector<blade::TileSize> MatmulLmHeadTilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     tilingData.M = ctx.inputs[0].shape[0];
@@ -238,8 +239,8 @@ static std::vector<mk::TileSize> MatmulLmHeadTilingFunc(
     return {{"C", sizes}};
 }
 
-static mk::SchemaBuilder defineMatmulQkvSchema() {
-    using namespace mk;
+static blade::SchemaBuilder defineMatmulQkvSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_qkv").inputs("A", "B").outputs("C");
     op.output("C").like(op.input("A")).shape({dim("A", 0), dim("B", 1)});
     op.coarse();
@@ -250,8 +251,8 @@ static mk::SchemaBuilder defineMatmulQkvSchema() {
     return op;
 }
 
-static mk::SchemaBuilder defineMatmulGateSchema() {
-    using namespace mk;
+static blade::SchemaBuilder defineMatmulGateSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_gate").inputs("A", "B").outputs("C");
     op.output("C").like(op.input("A")).shape({dim("A", 0), dim("B", 1)});
     op.coarse();
@@ -263,8 +264,8 @@ static mk::SchemaBuilder defineMatmulGateSchema() {
     return op;
 }
 
-static mk::SchemaBuilder defineMatmulLmHeadSchema() {
-    using namespace mk;
+static blade::SchemaBuilder defineMatmulLmHeadSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_lmhead").inputs("A", "B").outputs("C");
     op.output("C").like(op.input("A")).dtype(DType::BF16).shape({dim("A", 0), dim("B", 0)});
     op.coarse();

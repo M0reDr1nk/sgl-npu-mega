@@ -83,7 +83,7 @@ static int runMatmulTransposeTest(
     int M, int K, int N, int batchCount,
     aclrtStream stream, int deviceId)
 {
-    using namespace mk;
+    using namespace blade;
 
     std::cout << "\n=== Test: M=" << M << " K=" << K << " N=" << N
               << " batchCount=" << batchCount << " ===" << std::endl;
@@ -137,12 +137,12 @@ static int runMatmulTransposeTest(
         .pool(MemoryPool::External).addr(deviceB);
 
     OpAttributes gmmAttrs;
-    auto mm = mk::ops::matmul_transpose(gmmAttrs, inputA, inputB);
+    auto mm = blade::ops::matmul_transpose(gmmAttrs, inputA, inputB);
     mm.pool(MemoryPool::External).addr(deviceC);
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
 
@@ -213,7 +213,7 @@ static int runMatmulTransposeTest(
 // Main
 // ============================================================================
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 3;

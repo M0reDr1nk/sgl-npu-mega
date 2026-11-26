@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct AllGatherOpArgs {
     AllGatherTilingData tilingData;
 };
@@ -20,7 +21,7 @@ MK_DECLARE_OP(all_gather_onehot, 1);
 MK_DECLARE_OP(all_gather_publish, 2);
 MK_DECLARE_OP(all_gather_consume, 1);
 
-namespace mk::ops {
+namespace blade::ops {
 
 inline bool useAllGatherOnehot(const GraphTensor &x)
 {
@@ -45,5 +46,5 @@ inline GraphTensor all_gather(const GraphTensor &x, const GraphTensor &allgather
     return all_gather(OpAttributes{}, x, allgatherRanks);
 }
 
-} // namespace mk::ops
+} // namespace blade::ops
 #endif  // ENABLE_PLATFORM_A3

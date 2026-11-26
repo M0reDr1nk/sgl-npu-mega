@@ -156,14 +156,14 @@ uint32_t GetAiCoreNum()
     return coreNum;
 }
 
-mk::DType GetWeightGraphDtype(uint32_t weightsDtype)
+blade::DType GetWeightGraphDtype(uint32_t weightsDtype)
 {
-    return weightsDtype == Mega::QLI_DTYPE_BFLOAT16 ? mk::DType::BF16 : mk::DType::FP16;
+    return weightsDtype == Mega::QLI_DTYPE_BFLOAT16 ? blade::DType::BF16 : blade::DType::FP16;
 }
 
-mk::DType GetScaleGraphDtype(uint32_t scaleDtype)
+blade::DType GetScaleGraphDtype(uint32_t scaleDtype)
 {
-    return scaleDtype == Mega::QLI_DTYPE_FLOAT32 ? mk::DType::F32 : mk::DType::FP16;
+    return scaleDtype == Mega::QLI_DTYPE_FLOAT32 ? blade::DType::F32 : blade::DType::FP16;
 }
 
 void ValidateA5DtypeCombination(const TestCase &testCase)
@@ -644,7 +644,7 @@ void DumpScoreWorkspace(const TestCase &testCase,
 
 bool RunCase(const TestCase &testCase, aclrtStream stream, uint32_t aiCoreNum)
 {
-    using namespace mk;
+    using namespace blade;
 
     ValidateA5DtypeCombination(testCase);
     std::cout << "\n========== Running " << testCase.name << " ==========" << std::endl;

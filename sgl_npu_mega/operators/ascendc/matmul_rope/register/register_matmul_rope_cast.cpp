@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 /**
  * workSpace: format:ND, shape:(B * S, numHead, matmulK), dtype:bfloat16
  * W is a shape source only (the kernel does not read it).
@@ -14,8 +15,8 @@ namespace mk::operators {
  * in-tile CrossCoreSet/WaitFlag handshake does not work under the megakernel
  * persistent task-loop model.
  **/
-mk::SchemaBuilder defineMatmulRopeCastSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineMatmulRopeCastSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_rope_cast").inputs("X", "W").outputs("workSpace");
     // Rank-3 keeps tileDim "n" in head units — same as matmul_rope's Y/W —
     // so cast and matmul share one (b, n) grid. Contiguous storage matches
@@ -32,7 +33,7 @@ mk::SchemaBuilder defineMatmulRopeCastSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MatmulRopeCastTilingFunc(
+std::vector<blade::TileSize> MatmulRopeCastTilingFunc(
     const OpTilingContext &ctx,
     matmulRope::MatmulRopeTilingData &tilingData) {
     tilingData.bs = ctx.inputs[0].shape[0];
@@ -64,5 +65,5 @@ MK_DEFINE_OP(matmul_rope_cast,
         "matmul_rope_cast",
         "matmul_rope_cast",
         "./operators/matmul_rope/register/op_kernel/matmul_rope_cast.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

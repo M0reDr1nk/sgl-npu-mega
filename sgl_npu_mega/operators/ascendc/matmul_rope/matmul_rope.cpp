@@ -29,7 +29,7 @@ constexpr int64_t kQnHeadSize = 512;
 // dual-op form (matmul_rope_cast + matmul_rope) regardless of the env var.
 // Returns the number of mismatched output elements.
 int64_t runCase(int64_t bs, bool xIsBf16, aclrtStream stm) {
-    using namespace mk;
+    using namespace blade;
 
     cpuSimulator::MatmulRope matmulRope(bs, 1, kNumHead, kQcHeadSize,
         kQrHeadSize, kQnHeadSize, xIsBf16);
@@ -52,14 +52,14 @@ int64_t runCase(int64_t bs, bool xIsBf16, aclrtStream stm) {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
 
     // debug
     TileGraphDumpOptions opts;
     opts.maxEdges = 200;
-    mk::dumpTileGraph(plan.tileGraph, std::cout, opts);
+    blade::dumpTileGraph(plan.tileGraph, std::cout, opts);
 
     // 显存管理
     BufferManager bufferManager(plan); // 创建管理器
@@ -106,7 +106,7 @@ int64_t runCase(int64_t bs, bool xIsBf16, aclrtStream stm) {
 }  // namespace
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     // prepare the device
     const char* devIdEnv = std::getenv("DEVICE_ID");

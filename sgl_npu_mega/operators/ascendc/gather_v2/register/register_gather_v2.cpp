@@ -5,9 +5,10 @@
 #include "blade.h"
 
 namespace mk::operators {
-mk::SchemaBuilder defineGatherV2Schema()
+using namespace blade;
+blade::SchemaBuilder defineGatherV2Schema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("gather_v2").inputs("x", "index").outputs("y");
     op.output("y").like(op.input("x")).shape({dim("index", 0), dim("x", 1)});
     // op.coarse();
@@ -19,7 +20,7 @@ mk::SchemaBuilder defineGatherV2Schema()
     return op;
 }
 
-std::vector<mk::TileSize> GatherV2TilingFunc(
+std::vector<blade::TileSize> GatherV2TilingFunc(
     const OpTilingContext& ctx,
     TileOps::GatherV2TilingData& tilingData)
 {
@@ -39,10 +40,10 @@ std::vector<mk::TileSize> GatherV2TilingFunc(
 
     // 根据 indices 的 dtype 设置 indicesDtypeSize
     switch (ctx.inputs[1].dtype) {
-        case mk::DType::I32:
+        case blade::DType::I32:
             tilingData.indicesDtypeSize = 4;
             break;
-        case mk::DType::I64:
+        case blade::DType::I64:
             tilingData.indicesDtypeSize = 8;
             break;
         default:
@@ -125,6 +126,6 @@ MK_DEFINE_OP(gather_v2,
              mk::operators::defineGatherV2Schema,
              mk::operators::GatherV2TilingFunc,
              {
-        "gather_v2", "gather_v2", "./operators/gather_v2/kernel/gather_v2.cpp", mk::TileOpTypeVector,
+        "gather_v2", "gather_v2", "./operators/gather_v2/kernel/gather_v2.cpp", blade::TileOpTypeVector,
     }
 );

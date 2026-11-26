@@ -28,7 +28,7 @@ using std::cout;
 using std::endl;
 
 int main(int argc, char *argv[]) {
-    using namespace mk;
+    using namespace blade;
 
     const char *devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
@@ -167,7 +167,7 @@ int main(int argc, char *argv[]) {
     MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(tilingDevice, tilingSize, &faTilingData, tilingSize, ACL_MEMCPY_HOST_TO_DEVICE));
 
     // Call the op
-    mk::OpAttributes attrs;
+    blade::OpAttributes attrs;
     attrs.items["numHeads"] = (int64_t)numHeads;
     attrs.items["numKvHeads"] = (int64_t)kvHeads;
     attrs.items["headDim"] = (int64_t)embeddingSize;
@@ -185,14 +185,14 @@ int main(int argc, char *argv[]) {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
 
-    auto plan = planner.buildLaunchPlan<mk::callbacks::PrintCtx>(graph, compileOpts);
+    auto plan = planner.buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, compileOpts);
 
     TileGraphDumpOptions dumpOpts;
     dumpOpts.maxEdges = 200;
-    mk::dumpTileGraph(plan.tileGraph, std::cout, dumpOpts);
+    blade::dumpTileGraph(plan.tileGraph, std::cout, dumpOpts);
 
     BufferManager bufferManager(plan);
     bufferManager.allocate();

@@ -6,8 +6,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeSortExpertIdxAndTokenCountSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeSortExpertIdxAndTokenCountSchema() {
+    using namespace blade;
     const auto totalRows = dim("expertIdx", 0) * dim("expertIdx", 1);
     const auto alignedRows =
         ((totalRows + cst(7)) / cst(8)) * cst(8);
@@ -89,7 +90,7 @@ static inline void CopyTilingFromTileOps(
     dst.enableMoeSortVecCumsum = src.enableMoeSortVecCumsum;
 }
 
-std::vector<mk::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
+std::vector<blade::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
     const OpTilingContext &ctx,
     MoeSortExpertIdxAndTokenCountOpArgs &tilingData) {
 
@@ -160,12 +161,12 @@ std::vector<mk::TileSize> MoeSortExpertIdxAndTokenCountTilingFunc(
     int64_t workspaceLength =
         (workspaceElements + activeCoreNum - 1) / activeCoreNum;
 
-    std::vector<mk::TileSize> tiles;
+    std::vector<blade::TileSize> tiles;
     for (int64_t i = 0; i < activeCoreNum; i++) {
-        tiles.push_back(mk::TileSize{"sortExpertAndTokenCount", std::vector<int64_t>{workspaceLength}});
-        tiles.push_back(mk::TileSize{"expandedRowIdx", std::vector<int64_t>{perCoreM}});
-        tiles.push_back(mk::TileSize{"localExpertCumsum", std::vector<int64_t>{localExpertCumsumLength}});
-        tiles.push_back(mk::TileSize{"activeExperts", std::vector<int64_t>{expertNum + 1}});
+        tiles.push_back(blade::TileSize{"sortExpertAndTokenCount", std::vector<int64_t>{workspaceLength}});
+        tiles.push_back(blade::TileSize{"expandedRowIdx", std::vector<int64_t>{perCoreM}});
+        tiles.push_back(blade::TileSize{"localExpertCumsum", std::vector<int64_t>{localExpertCumsumLength}});
+        tiles.push_back(blade::TileSize{"activeExperts", std::vector<int64_t>{expertNum + 1}});
     }
     return tiles;
 }
@@ -177,6 +178,6 @@ MK_DEFINE_OP(moe_sort_expertidx_and_token_count,
     mk::operators::defineMoeSortExpertIdxAndTokenCountSchema,
     mk::operators::MoeSortExpertIdxAndTokenCountTilingFunc,
     {
-        "moe_sort_expertidx_and_token_count", "moe_sort_expertidx_and_token_count", "./operators/moe_sort_expertidx_and_token_count/kernel/moe_sort_expertidx_and_token_count.cpp", mk::TileOpTypeVector,
+        "moe_sort_expertidx_and_token_count", "moe_sort_expertidx_and_token_count", "./operators/moe_sort_expertidx_and_token_count/kernel/moe_sort_expertidx_and_token_count.cpp", blade::TileOpTypeVector,
     }
 );

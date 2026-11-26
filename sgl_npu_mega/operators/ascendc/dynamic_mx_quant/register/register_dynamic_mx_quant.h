@@ -2,8 +2,9 @@
 #include "blade.h"
 
 namespace mk::operators {
-mk::SchemaBuilder defineDynamicMxQuantSchema();
-mk::SchemaBuilder defineDynamicMxQuant3DSchema();
+using namespace blade;
+blade::SchemaBuilder defineDynamicMxQuantSchema();
+blade::SchemaBuilder defineDynamicMxQuant3DSchema();
 } // namespace mk::operators
 
 MK_DECLARE_OP(dynamic_mx_quant, 2);

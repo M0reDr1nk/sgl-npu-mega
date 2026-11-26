@@ -221,26 +221,26 @@ int main(int argc, char **argv)
     aclrtStream stream = nullptr;
     aclrtCreateStream(&stream);
 
-    mk::GraphBuilder graphBuilder;
+    blade::GraphBuilder graphBuilder;
     auto expandedX = graphBuilder
-                         .tensor("expanded_x", {kSendRows, kHiddenSize}, mk::DType::FP8_E4M3)
-                         .pool(mk::MemoryPool::Persistent);
+                         .tensor("expanded_x", {kSendRows, kHiddenSize}, blade::DType::FP8_E4M3)
+                         .pool(blade::MemoryPool::Persistent);
     auto expandedScale = graphBuilder
                              .tensor("expanded_scale",
                                  {kSendRows, kScaleGroups, kScaleLanes},
-                                 mk::DType::FP8_E8M0)
-                             .pool(mk::MemoryPool::Persistent);
+                                 blade::DType::FP8_E8M0)
+                             .pool(blade::MemoryPool::Persistent);
     auto cumsumMatrix = graphBuilder
                             .tensor("expert_cumsum_matrix",
                                 {globalExperts, static_cast<int64_t>(rankSize)},
-                                mk::DType::I64)
-                            .pool(mk::MemoryPool::Persistent);
+                                blade::DType::I64)
+                            .pool(blade::MemoryPool::Persistent);
 
-    mk::OpAttributes attrs;
+    blade::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
     attrs.items["global_expert_num"] = globalExperts;
-    auto result = mk::ops::moe_dispatch(attrs, expandedX, expandedScale, cumsumMatrix);
+    auto result = blade::ops::moe_dispatch(attrs, expandedX, expandedScale, cumsumMatrix);
 
     const int recvXId = result.output(0).id();
     const int recvScaleId = result.output(1).id();
@@ -248,13 +248,13 @@ int main(int argc, char **argv)
     const int localActiveId = result.output(3).id();
 
     auto graph = graphBuilder.buildOpGraph();
-    mk::LaunchPlanner compiler;
-    mk::CompileOptions options;
+    blade::LaunchPlanner compiler;
+    blade::CompileOptions options;
     const char *megaKernelHome = std::getenv("MEGA_KERNEL_HOME");
     options.mega_kernel_home = megaKernelHome ? megaKernelHome : "";
     auto plan = compiler.buildLaunchPlan(graph, options);
 
-    mk::BufferManager<> bufferManager(plan);
+    blade::BufferManager<> bufferManager(plan);
     bufferManager.setShmemMemory(gShmemPtr, gShmemBytes);
     bufferManager.allocate();
     bufferManager.bindOpHandles();

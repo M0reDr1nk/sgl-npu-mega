@@ -7,8 +7,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeGatingTopKSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeGatingTopKSchema() {
+    using namespace blade;
     auto op = schemaBuilder("moe_gating_topk")
         .inputs("x", "bias", "workspace")
         .outputs("y", "expertIdx", "out");
@@ -20,7 +21,7 @@ mk::SchemaBuilder defineMoeGatingTopKSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MoeGatingTopKTilingFunc(
+std::vector<blade::TileSize> MoeGatingTopKTilingFunc(
     const OpTilingContext &ctx,
     MoeGatingTopKOpArgs &tilingData) {
 
@@ -85,9 +86,9 @@ std::vector<mk::TileSize> MoeGatingTopKTilingFunc(
     splitsByDimMK.push_back(kSplits);
     std::vector<TileSize>tiles;
 
-    tiles.push_back(mk::TileSize{"y", splitsByDimMN});
-    tiles.push_back(mk::TileSize{"expertIdx", splitsByDimMN});
-    tiles.push_back(mk::TileSize{"out", splitsByDimMK});
+    tiles.push_back(blade::TileSize{"y", splitsByDimMN});
+    tiles.push_back(blade::TileSize{"expertIdx", splitsByDimMN});
+    tiles.push_back(blade::TileSize{"out", splitsByDimMK});
 
     return tiles;
 }
@@ -99,6 +100,6 @@ MK_DEFINE_OP(moe_gating_topk,
     mk::operators::defineMoeGatingTopKSchema,
     mk::operators::MoeGatingTopKTilingFunc,
     {
-        "moe_gating_topk", "moe_gating_topk", "./operators/moe_gating_topk/kernel/moe_gating_topk.cpp", mk::TileOpTypeVector,
+        "moe_gating_topk", "moe_gating_topk", "./operators/moe_gating_topk/kernel/moe_gating_topk.cpp", blade::TileOpTypeVector,
     }
 );

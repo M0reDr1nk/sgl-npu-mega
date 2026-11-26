@@ -16,8 +16,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeTokenUnpermuteSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeTokenUnpermuteSchema() {
+    using namespace blade;
     // 3 inputs: permuted_tokens (2D), sorted_indices (1D), probs (2D, optional via attr)
     // 1 output: unpermuted_tokens (2D)
     // Output shape: [tokens_num, hidden_size]
@@ -41,7 +42,7 @@ mk::SchemaBuilder defineMoeTokenUnpermuteSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MoeTokenUnpermuteTilingFunc(
+std::vector<blade::TileSize> MoeTokenUnpermuteTilingFunc(
     const OpTilingContext &ctx,
     MoeTokenUnpermuteOpArgs &tilingData)
 {
@@ -69,11 +70,11 @@ std::vector<mk::TileSize> MoeTokenUnpermuteTilingFunc(
     inputShapes.outShape = {static_cast<int>(ctx.outputs[0].shape[0]),
                             static_cast<int>(ctx.outputs[0].shape[1])};
 
-    // Build input dtypes for tiling — ctx.inputs[i].dtype is already mk::DType,
+    // Build input dtypes for tiling — ctx.inputs[i].dtype is already blade::DType,
     // which is what the op_host tiling expects.  No conversion needed.
     ::TileOps::MoeTokenUnpermuteInputDtypes dtypes;
     dtypes.tokensDtype = ctx.inputs[0].dtype;
-    dtypes.sortedIndicesDtype = mk::DType::I32;
+    dtypes.sortedIndicesDtype = blade::DType::I32;
     if (probsIsNull == 0 && ctx.inputs.size() > 2) {
         dtypes.probsDtype = ctx.inputs[2].dtype;
     } else {
@@ -115,10 +116,10 @@ std::vector<mk::TileSize> MoeTokenUnpermuteTilingFunc(
                             ? static_cast<int64_t>(ctx.outputs[0].shape[1])
                             : 1;
     int64_t coreNum = fullTiling.usedCoreNum;
-    std::vector<mk::TileSize> tiles;
+    std::vector<blade::TileSize> tiles;
 
     for (int64_t i = 0; i < coreNum; i++) {
-        tiles.push_back(mk::TileSize{"out", std::vector<int64_t>{1, hiddenDim}});
+        tiles.push_back(blade::TileSize{"out", std::vector<int64_t>{1, hiddenDim}});
     }
     return tiles;
 }
@@ -132,6 +133,6 @@ MK_DEFINE_OP(moe_token_unpermute,
     {
         "moe_token_unpermute", "moe_token_unpermute",
         "./operators/moe_token_unpermute/op_kernel/moe_token_unpermute.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     }
 );

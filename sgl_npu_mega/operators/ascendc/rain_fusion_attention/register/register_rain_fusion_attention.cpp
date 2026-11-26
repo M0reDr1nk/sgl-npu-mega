@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineRainFusionAttentionSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineRainFusionAttentionSchema() {
+    using namespace blade;
     auto op = schemaBuilder("rain_fusion_attention").inputs("q", "k", "v",  "select_idx", "select_num_idx", "block_shape",
                 "actual_seq_lengths","actual_seq_lengths_kv","workspace_s","workspace_p","workspace_o_tmp", "workspace_o_update","block_table","debug_buf")
                   .outputs("y");
@@ -52,7 +53,7 @@ uint32_t FloatToBits(float value)
  
 } // namespace
 
-std::vector<mk::TileSize> RainFusionTilingFunc(
+std::vector<blade::TileSize> RainFusionTilingFunc(
     const OpTilingContext &ctx,
     Mega::RainFusionForwardTilingData &tilingData)
 {
@@ -209,7 +210,7 @@ std::vector<mk::TileSize> RainFusionTilingFunc(
     tilingData.reserved3 = 0;
  
     return {
-        mk::TileSize{"y", std::vector<int64_t>{
+        blade::TileSize{"y", std::vector<int64_t>{
             static_cast<int64_t>(BASIC_BLOCK_SIZE),
             1,
             static_cast<int64_t>(headDim)}}
@@ -225,6 +226,6 @@ MK_DEFINE_OP(rain_fusion_attention,
         "rain_fusion_attention",
         "rain_fusion_attention",
         "./operators/rain_fusion_attention/kernel/rain_fusion_attention.cpp",
-        mk::TileOpTypeMix,
+        blade::TileOpTypeMix,
     }
 );

@@ -3,6 +3,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 } // namespace mk::operators
 
 MK_DECLARE_OP(concat_D_2d, 1);

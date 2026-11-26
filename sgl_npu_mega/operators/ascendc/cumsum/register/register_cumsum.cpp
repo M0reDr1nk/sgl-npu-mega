@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineCumsumSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineCumsumSchema() {
+    using namespace blade;
     auto op = schemaBuilder("cumsum")
         .inputs("x")           // 输入数据
         .outputs("y");        // axis 作为属性传入
@@ -25,7 +26,7 @@ mk::SchemaBuilder defineCumsumSchema() {
 }
 
 
-std::vector<mk::TileSize> CumsumTilingFunc(
+std::vector<blade::TileSize> CumsumTilingFunc(
     const OpTilingContext &ctx,
     CumsumTilingData &tilingData) {
 
@@ -69,5 +70,5 @@ MK_DEFINE_OP(cumsum,
         "cumsum",
         "cumsum",
         "./operators/cumsum/op_kernel/cumsum.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

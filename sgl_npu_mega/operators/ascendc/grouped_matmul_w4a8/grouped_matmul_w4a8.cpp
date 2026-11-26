@@ -452,7 +452,7 @@ static int runGroupedMatmulTest(
     const std::vector<int64_t>& groupListSizes,
     aclrtStream stream, int deviceId)
 {
-    using namespace mk;
+    using namespace blade;
 
     std::cout << "\n=== Test: M=" << M << " K=" << K << " N=" << N
               << " numGroups=" << numGroups << " ===" << std::endl;
@@ -531,14 +531,14 @@ static int runGroupedMatmulTest(
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
 
     // 现在传入 6 个输入
-    auto grouped_mm = mk::ops::tiled_grouped_matmul_gateup_w4a8(
+    auto grouped_mm = blade::ops::tiled_grouped_matmul_gateup_w4a8(
         gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor, expertDependTensor);
     grouped_mm.output(0).pool(MemoryPool::External).addr(dC);
     grouped_mm.output(1).pool(MemoryPool::External);  // expert 输出
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
 
@@ -636,7 +636,7 @@ static int runGroupedMatmulTest(
 // Main
 // ============================================================================
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;

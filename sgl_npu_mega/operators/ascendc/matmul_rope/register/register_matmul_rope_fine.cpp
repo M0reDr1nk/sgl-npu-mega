@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 /**
  * X: format:ND, shape:(B * S, numHead * (qcHeadSize + qrHeadSize)), dtype:bfloat16
  * W: format:ND, shape:(numHead, qcHeadSize, qnHeadSize), dtype:bfloat16
@@ -15,8 +16,8 @@ namespace mk::operators {
  * already published BF16 (fixpipe F322BF16), so there is no cast half and no
  * workSpace tensor. Cube and rope write disjoint Y columns in one MIX tile.
  **/
-mk::SchemaBuilder defineMatmulRopeFineSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineMatmulRopeFineSchema() {
+    using namespace blade;
     auto op = schemaBuilder("matmul_rope_fine").inputs("X", "W", "Sin", "Cos").outputs("Y");
     op.output("Y").like(op.input("X")).shape({dim("X", 0), dim("W", 0), dim("W", 2) + dim("Sin", 1)}).dtype(DType::BF16);
     op.outputTile("Y")
@@ -29,7 +30,7 @@ mk::SchemaBuilder defineMatmulRopeFineSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MatmulRopeFineTilingFunc(
+std::vector<blade::TileSize> MatmulRopeFineTilingFunc(
     const OpTilingContext &ctx,
     matmulRope::MatmulRopeTilingData &tilingData) {
     tilingData.bs = ctx.inputs[0].shape[0];
@@ -54,5 +55,5 @@ MK_DEFINE_OP(matmul_rope_fine,
         "matmul_rope_fine",
         "matmul_rope_fine",
         "./operators/matmul_rope/register/op_kernel/matmul_rope_fine.cpp",
-        mk::TileOpTypeMix,
+        blade::TileOpTypeMix,
     });

@@ -6,8 +6,9 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 
 namespace mk::operators {
 
-static mk::SchemaBuilder defineMatmulSchema() {
-    using namespace mk;
+using namespace blade;
+static blade::SchemaBuilder defineMatmulSchema() {
+    using namespace blade;
     auto op = schemaBuilder("MatmulA5_w4a8").inputs("A", "B", "scaleA", "scaleB").outputs("C");
     op.output("C").dtype(DType::BF16).shape({dim("A", 0), dim("B", 1) * dim("B", 2)});
     op.outputTile("C")
@@ -41,7 +42,7 @@ void DefaultTilingStrategyA5(int m, int n, int k, int l1m_block, int l1n_block, 
     }
     return;
 }
-static std::vector<mk::TileSize> MatmulTilingFunc(
+static std::vector<blade::TileSize> MatmulTilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     // M from activation A=[M,K]

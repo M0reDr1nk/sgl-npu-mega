@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // SelectV2 (SWhere): out[i][j] = cond[i] ? true_val[i][j] : false_val[i][j]
 // 输入: cond(BOOL/U8, [M]) + true_val(T, [M, inner]) + false_val(T, [M, inner])
 // 输出: y(T, [M, inner]), T 支持 INT32 / BF16

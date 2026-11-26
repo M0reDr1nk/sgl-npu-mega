@@ -6,6 +6,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct GroupedMatmulOpArgs {
     uint64_t M, N, K;
     uint64_t numGroups;

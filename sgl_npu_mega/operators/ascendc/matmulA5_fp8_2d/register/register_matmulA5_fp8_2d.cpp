@@ -8,8 +8,9 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 
 namespace mk::operators {
 
-static mk::SchemaBuilder defineMatmulFP8TransBSchema() {
-    using namespace mk;
+using namespace blade;
+static blade::SchemaBuilder defineMatmulFP8TransBSchema() {
+    using namespace blade;
     auto op = schemaBuilder("Ascend950_fp8_mx_matmul").inputs("A", "B", "scaleA", "scaleB").outputs("C");
     op.output("C").like(op.input("A")).shape({dim("A", 0), dim("B", 0)}).dtype(DType::BF16);
     op.coarse();
@@ -46,7 +47,7 @@ int64_t clampToSupportedTN(int64_t tn, const int64_t *supported, size_t count)
 const int64_t kFp82dSupportedTN[] = {16, 24, 32, 48, 64, 96, 128, 192, 256, 384};
 } // namespace
 
-static std::vector<mk::TileSize> MatmulFP8TransBTilingFunc(
+static std::vector<blade::TileSize> MatmulFP8TransBTilingFunc(
     const OpTilingContext &ctx,
     MatmulOpArgs &tilingData) {
     tilingData.M = ctx.inputs[0].shape[0];
@@ -116,7 +117,7 @@ static std::vector<mk::TileSize> MatmulFP8TransBTilingFunc(
               << " tiles=" << hostTiles
               << (useRegularTile ? " (regular)" : " (repeated)") << std::endl;
     if (!useRegularTile) {
-        return {mk::repeatedTile(
+        return {blade::repeatedTile(
             "C",
             std::vector<int64_t>{static_cast<int64_t>(tilingData.M), static_cast<int64_t>(tilingData.N)},
             static_cast<int64_t>(hostTiles))};

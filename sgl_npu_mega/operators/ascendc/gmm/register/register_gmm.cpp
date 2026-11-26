@@ -6,6 +6,7 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 
 namespace mk::operators {
 
+using namespace blade;
 // ── 常量 (与 host SetMatMulTiling 对齐) ─────────────────────────────────────
 constexpr uint64_t GMM_BASE_M = 256;
 constexpr uint64_t GMM_BASE_N = 256;
@@ -26,8 +27,8 @@ constexpr uint64_t GMM_GROUP_SIZE = 32; // MX per-32-K-block
 // 输出:
 //   Y (C)           [M, N]                        BF16      (ND)
 // 注: W 用 U8 承载 packed FP4, 物理 NZ fractal 布局由 kernel 解释.
-static mk::SchemaBuilder defineGmmSchema() {
-    using namespace mk;
+static blade::SchemaBuilder defineGmmSchema() {
+    using namespace blade;
     auto op = schemaBuilder("tiled_gmm")
         .inputs("X", "W", "antiquantScale", "perTokenScale", "groupList")
         .outputs("Y");
@@ -52,7 +53,7 @@ static mk::SchemaBuilder defineGmmSchema() {
 // 相比单 tile + controller 多组循环: 跨 group 无 AIC/AIV 竞态, 且天然并行.
 // coreNum 固定 1: 每个 tile 在单个 AIC+AIV 上串行跑完该 group 的全部 N-block
 // (controller 的多核 diagonal 遍历依赖 blockIdx, 与 megakernel tile 调度不兼容).
-static std::vector<mk::TileSize> GmmTilingFunc(const OpTilingContext &ctx, GmmOpArgs &opArgs) {
+static std::vector<blade::TileSize> GmmTilingFunc(const OpTilingContext &ctx, GmmOpArgs &opArgs) {
     int64_t M = ctx.inputs[0].shape[0];
     int64_t K = ctx.inputs[0].shape[1];
     // W 声明为 5D [numGroups, K_blk, N_blk, 16, 32] (NZ fractal), N = N_blk*16
@@ -88,7 +89,7 @@ static std::vector<mk::TileSize> GmmTilingFunc(const OpTilingContext &ctx, GmmOp
     //   groupIdx = tId; m = groupList[g] - groupList[g-1];
     //   A/C 行偏移 = groupList[g-1]).
     // 这样 group 大小可以不相等, 无 M % numGroups == 0 的限制.
-    return {mk::repeatedTile("Y", {M, N}, numGroups)};
+    return {blade::repeatedTile("Y", {M, N}, numGroups)};
 }
 
 } // namespace mk::operators
@@ -101,6 +102,6 @@ MK_DEFINE_OP(tiled_gmm,
         "tiled_gmm",
         "gmm",
         "./operators/gmm/kernel/gmm.cpp",
-        mk::TileOpTypeMix,
+        blade::TileOpTypeMix,
     }
 );

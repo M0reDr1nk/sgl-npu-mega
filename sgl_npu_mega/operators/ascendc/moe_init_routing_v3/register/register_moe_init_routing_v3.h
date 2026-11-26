@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 #ifndef MK_MOE_V3_ARCH35_GATHER_OUT_COMPUTE_TILING_DATA_DEFINED
 #define MK_MOE_V3_ARCH35_GATHER_OUT_COMPUTE_TILING_DATA_DEFINED
 #pragma pack(1)

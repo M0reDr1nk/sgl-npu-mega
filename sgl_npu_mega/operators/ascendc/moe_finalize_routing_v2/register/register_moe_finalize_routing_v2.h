@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // Kernel includes "../tiling/moe_finalize_routing_v2_tiling.h" which defines
 // MoeFinalizeRoutingV2TilingData WITHOUT void* pointer fields.
 // The struct starts directly with int64_t totalCoreNum.

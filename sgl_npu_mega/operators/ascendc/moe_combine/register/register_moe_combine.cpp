@@ -6,13 +6,14 @@
 #include <vector>
 
 namespace mk::operators {
+using namespace blade;
 namespace {
 using namespace moe_ep;
 } // namespace
 
-mk::SchemaBuilder defineMoeCombineSchema()
+blade::SchemaBuilder defineMoeCombineSchema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("moe_combine")
                   .inputs("local_expert_output", "expert_cumsum_matrix")
                   .outputs("returned_output")
@@ -37,7 +38,7 @@ mk::SchemaBuilder defineMoeCombineSchema()
     return op;
 }
 
-std::vector<mk::TileSize> MoeCombineTilingFunc(
+std::vector<blade::TileSize> MoeCombineTilingFunc(
     const OpTilingContext &ctx,
     MoeCombineTilingData &tilingData)
 {
@@ -87,5 +88,5 @@ MK_DEFINE_OP(moe_combine,
         "moe_combine",
         "moe_combine",
         "./operators/moe_combine/kernel/moe_combine.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

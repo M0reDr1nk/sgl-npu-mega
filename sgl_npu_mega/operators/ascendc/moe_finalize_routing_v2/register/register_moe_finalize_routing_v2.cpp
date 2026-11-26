@@ -9,6 +9,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 namespace TileOpsHelper {
 
 static inline ::TileOps::DataType ConvertDType(DType dtype) {
@@ -26,8 +27,8 @@ static inline ::TileOps::DataType ConvertDType(DType dtype) {
 
 } // namespace TileOpsHelper
 
-mk::SchemaBuilder defineMoeFinalizeRoutingV2Schema() {
-    using namespace mk;
+blade::SchemaBuilder defineMoeFinalizeRoutingV2Schema() {
+    using namespace blade;
     auto op = schemaBuilder("moe_finalize_routing_v2")
         .inputs("expanded_x", "expanded_row_idx", "skip1", "skip2", "bias", "scales", "expert_idx", "userWS")
         .outputs("y");
@@ -62,7 +63,7 @@ mk::SchemaBuilder defineMoeFinalizeRoutingV2Schema() {
     return op;
 }
 
-std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
+std::vector<blade::TileSize> MoeFinalizeRoutingV2TilingFunc(
     const OpTilingContext &ctx,
     MoeFinalizeRoutingV2OpArgs &tilingData)
 {
@@ -139,7 +140,7 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
     // current device's Vector cores (same rule as other row-tiled Vector ops).
     const auto laneCount = ctx.attrs.get<int64_t>("lane_count", 0);
     const int64_t tileNums = static_cast<int64_t>(
-        ::mk::rowTileLanes(laneCount, laneCount > 0 ? 0 : ::mk::get_core_num(::mk::CoreType::AIV)));
+        ::blade::rowTileLanes(laneCount, laneCount > 0 ? 0 : ::blade::get_core_num(::blade::CoreType::AIV)));
     int64_t ubSize = 16 * 1024;
 
     ::TileOps::MoeFinalizeRoutingV2TilingData fullTiling;
@@ -195,7 +196,7 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
         // downstream consumers wait for every repeated producer tile.
         // repeat == coreNum <= tileNums, so the tile count stays within the
         // device lane count.
-        return {mk::repeatedTile("y", {tokenNum, hiddenDim}, coreNum)};
+        return {blade::repeatedTile("y", {tokenNum, hiddenDim}, coreNum)};
     }
 
     // One tile per working core.  The tiling gives each core
@@ -213,9 +214,9 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
     // producer-tile-i / consumer-tile-i mismatch row_tile.h exists to prevent).
     // Tile count is now ceil(M / normalCoreHandleNum) == usedCoreNum <= tileNums.
     if (coreNum <= 0 || fullTiling.normalCoreHandleNum <= 0) {
-        return {mk::TileSize{"y", std::vector<int64_t>{tokenNum, hiddenDim}}};
+        return {blade::TileSize{"y", std::vector<int64_t>{tokenNum, hiddenDim}}};
     }
-    const int64_t blockRows = static_cast<int64_t>(::mk::rowTileRows(
+    const int64_t blockRows = static_cast<int64_t>(::blade::rowTileRows(
         static_cast<uint64_t>(tokenNum), static_cast<uint32_t>(tileNums)));
     if (blockRows != fullTiling.normalCoreHandleNum) {
         throw std::runtime_error(
@@ -224,7 +225,7 @@ std::vector<mk::TileSize> MoeFinalizeRoutingV2TilingFunc(
             ") disagrees with the shared row partition (" + std::to_string(blockRows) +
             ") for M=" + std::to_string(tokenNum) + ", lanes=" + std::to_string(tileNums));
     }
-    return {mk::TileSize{"y", std::vector<int64_t>{fullTiling.normalCoreHandleNum, hiddenDim}}};
+    return {blade::TileSize{"y", std::vector<int64_t>{fullTiling.normalCoreHandleNum, hiddenDim}}};
 }
 
 } // namespace mk::operators
@@ -234,6 +235,6 @@ MK_DEFINE_OP(moe_finalize_routing_v2,
     mk::operators::defineMoeFinalizeRoutingV2Schema,
     mk::operators::MoeFinalizeRoutingV2TilingFunc,
     {
-        "moe_finalize_routing_v2", "moe_finalize_routing_v2", "./operators/moe_finalize_routing_v2/kernel/moe_finalize_routing_v2.cpp", mk::TileOpTypeVector,
+        "moe_finalize_routing_v2", "moe_finalize_routing_v2", "./operators/moe_finalize_routing_v2/kernel/moe_finalize_routing_v2.cpp", blade::TileOpTypeVector,
     }
 );

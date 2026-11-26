@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct CumsumTilingData {
     uint32_t totalElements;   // 总元素数
     uint32_t dtypeSize;       // 数据类型大小 (4 for int32, 8 for int64)
