@@ -171,7 +171,7 @@ bash scripts/build.sh -p A5 -c --smoke           # 或 run_smoke.py --wheel dist
 ### 3.2 前置条件
 
 - **已安装** 与目标平台匹配的 `blockrt` whl（CMake 通过 Python 查找带 `blade/cmake/megakernelConfig.cmake` 的 `blockrt` 包）。
-- `source scripts/set_env.sh`：`ASCEND_TOOLKIT_HOME`。SHMEM 头文件由 `find_package(cann_shmem)` 从已安装的 `cann-shmem` 取得，不必再下载源码或设置 `SHMEM_HOME_PATH`。
+- `source scripts/set_env.sh`：`ASCEND_TOOLKIT_HOME`。另设 `SHMEM_HOME_PATH` 指向 shmem 源码仓。
 - A5 场景：`ENABLE_PLATFORM_A5=ON`（`build.sh` 已固定）。
 - PyTorch / torch_npu / Triton / CMake；子模块 `3rdparty/catlass`、`3rdparty/catlass_a5`（`build.sh` 会 `submodule update` 并校验 revision）。
 
@@ -219,6 +219,7 @@ output/
 实现：`setup.py` 中 `BuildPyWithAscendc`：
 
 - 拷贝 Python 包，并把 `operators/ascendc/` 源码树复制进 whl（去掉 `__pycache__`、`.pyc`、`.o`、`.so`）。
+- 拷贝 `3rdparty/catlass/include` 与 `3rdparty/catlass_a5/include` 到 whl 内 `sgl_npu_mega/third_party/`，供动态融合在执行机上取头文件。
 - 从 `_artifact_home()` 取 AscendC 载荷并安装到 `build_lib/.../operators/runtime/`：
   - 默认：`output/ascendc/`（与 `MK_OPERATOR_HOME` 开发默认值一致）。
   - 覆盖：`MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME`（兼容旧变量）。
@@ -314,6 +315,7 @@ mk-install-cann
 | --- | --- | --- |
 | Python API | `blockrt/**` | `sgl_npu_mega/**` |
 | 算子源码 | — | `operators/ascendc/`（`.cpp`/`.h`，无 `.o`/`.so`） |
+| Catlass 头文件 | — | `third_party/catlass/include`、`third_party/catlass_a5/include` |
 | Blade 原生库 | `blockrt/blade/lib/*.so` | — |
 | 头文件 / CMake | `blockrt/blade/builder|runtime|callbacks|cmake` | — |
 | CANN AICPU 包 | `blockrt/blade/cann/*.tar.gz` + 安装脚本 | — |
@@ -347,12 +349,12 @@ mk-install-cann
 | P3 | 两仓 `SCHEDULING_MODE` 默认不一致（blockrt `dynamic`，插件 `static`） | **已修复**。`blockrt/scheduling.py`、`megakernel/set_env.sh`、`qwen3-30B/service.cpp` 与插件同为 `static`。`dynamic` 必须在进程启动前 export |
 | P4 | `ensure_operator_home()` 在进程内改 `LD_LIBRARY_PATH`，动态链接器看不到 | **未修复**。载荷 `.so` 已按绝对路径或 `$ORIGIN` 加载；CANN 的 `libascendcl.so` 仍依赖进程启动前的搜索路径 |
 | P5 | `mk-env` 仍把 `blade/lib` 接到 `LD_LIBRARY_PATH` | **未修复**。`$ORIGIN` 已加上，真机确认前保留这段兜底 |
-| P6 | 部署仍必须 source CANN 的 `set_env.sh` | **未修复**。`libascendcl.so` 不在 whl 里，按 soname 加载 |
+| P6 | 部署仍必须 source CANN 的 `set_env.sh` | **保持，与 SGLang 一致**。SGLang 的 NPU 教程、`run_npu_testcase.sh` 都在进程启动前 source CANN（以及 `nnal/atb`）的 `set_env.sh`。`check_env.py` 只读已经存在的 `ASCEND_TOOLKIT_HOME` / `ASCEND_INSTALL_PATH`，不会自己找 `libascendcl.so`。两个 whl 同样不带 CANN 库 |
 | P7 | `megakernel/set_env.sh` 把 `python/` 插到 `PYTHONPATH` 最前，并让 `MEGA_KERNEL_HOME` 指向 Blade 的 `output/` | **未修复**（开发脚本）。服务进程不要 source 它 |
 | P8 | `megakernel/set_env.sh` 写死 `DEVICE_ID`/`NPU_ID`，并带默认设备口令 | **未修复**。服务进程不读这些变量 |
 | P9 | 插件 `scripts/set_env.sh` 把 `MK_OPERATOR_HOME` 固定成源码树 `output/ascendc`，会盖住已安装 whl | **未修复**。这是开发构建行为；部署不要 source 该脚本 |
 | P10 | `blockrt_ops` 打开了 `INSTALL_RPATH_USE_LINK_PATH`，whl 里会带上构建机的 CANN/libtorch 绝对路径 | **未修复** |
-| P11 | `SCHEDULING_MODE=dynamic` 的融合编译仍使用编译 blockrt 时烧进二进制的 `ASCEND_TOOLKIT_HOME` 和 Catlass 路径 | **部分修复**。算子编译的 SHMEM 头文件改为 `find_package(cann_shmem)`，不再要求 `SHMEM_HOME_PATH`。动态融合源码在环境变量不是源码安装树时改从 pip 包取 include；已安装的 blockrt 二进制要重新出包后才带上这个行为。CANN 与 Catlass 路径仍是编译期烧入 |
-| P12 | 若环境里已有 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME`，且该目录含 `blockrt_ops.so`，会跳过 whl 内载荷 | **未修复**。保留为开发覆盖；部署不要预先 export |
+| P11 | `SCHEDULING_MODE=dynamic` 的融合编译仍使用编译 blockrt 时烧进二进制的 `ASCEND_TOOLKIT_HOME` 和 Catlass 路径 | **已修复**。融合编译读执行机的 `ASCEND_TOOLKIT_HOME`（其次 `ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest`）。Catlass 从 whl 的 `sgl_npu_mega/third_party/`，或从 `MK_OPERATOR_SOURCE_DIR` 上溯到源码树 `3rdparty/`。`MK_CATLASS_ROOT` 可覆盖。编译期路径只在该目录仍存在于本机时作最后回退。SHMEM 仍是编译期 `SHMEM_HOME_PATH` |
+| P12 | 若环境里已有 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME`，且该目录含 `blockrt_ops.so`，会跳过 whl 内载荷 | **保留覆盖，已加 warning**。与 whl 内 `operators/runtime` 不是同一目录时，`resolve_operator_home()` 发 `RuntimeWarning`，并写出被盖住的 whl 路径 |
 | P13 | 换 CANN 或换 blockrt whl 后仍要单独跑一次 `mk-install-cann` | **已修复**。`import blockrt` 时若载荷存在且 `ASCEND_HOME_PATH` 已设置，自动执行安装；已注册且归档大小一致则跳过 |
 | P14 | 算子 `.o` 的目录约定写在 blockrt 里，两仓耦合 | **已修复**。上层 `declare_operator_objects()` 把绝对路径交给 `blockrt.artifacts.declare()`，并写入 `MK_KERNEL_MANIFEST`。C++ 优先用这份清单。未声明的名字仍回退到旧的 `kernels/` 与 `examples/operators/` 布局 |

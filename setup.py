@@ -97,6 +97,21 @@ class BuildPyWithAscendc(build_py):
             json.dumps({"version": 1, "kernels": manifest}, indent=2) + "\n",
             encoding="utf-8",
         )
+        _copy_catlass_includes(Path(self.build_lib))
+
+
+def _copy_catlass_includes(build_lib: Path) -> None:
+    """Ship Catlass headers so dynamic fusion does not use the build machine path."""
+    dest_root = build_lib / "sgl_npu_mega" / "third_party"
+    for name in ("catlass", "catlass_a5"):
+        src = ROOT / "3rdparty" / name / "include"
+        if not (src / "catlass").is_dir():
+            raise FileNotFoundError(
+                f"Catlass headers missing at {src}. "
+                "Initialize the 3rdparty submodules before building the wheel."
+            )
+        dest = dest_root / name / "include"
+        shutil.copytree(src, dest, dirs_exist_ok=True)
 
 
 class BinaryDistribution(Distribution):

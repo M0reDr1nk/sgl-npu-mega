@@ -19,27 +19,20 @@ if [[ -f "${CANN_DIR}/set_env.sh" ]]; then
 fi
 export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
 
-# Compile includes come from the pip package cann-shmem. A source-tree
-# SHMEM_HOME_PATH is optional and only used to source that tree's runtime
-# libraries when the caller already pointed it at an install.
-if [[ -n "${SHMEM_HOME_PATH:-}" ]]; then
-    _shmem_given="${SHMEM_HOME_PATH}"
-    if [[ "${_shmem_given}" == */scripts ]]; then
-        _shmem_given="${_shmem_given%/scripts}"
-    fi
-    if [[ -f "${_shmem_given}/install/set_env.sh" ]]; then
-        _shmem_root="${_shmem_given}/install"
-    elif [[ -f "${_shmem_given}/set_env.sh" ]]; then
-        _shmem_root="${_shmem_given}"
-    else
-        _shmem_root="${_shmem_given}"
-    fi
-    if [[ -f "${_shmem_root}/set_env.sh" ]]; then
-        # shellcheck disable=SC1091
-        source "${_shmem_root}/set_env.sh"
-    fi
-    export SHMEM_HOME_PATH="${_shmem_root}"
-    unset _shmem_given _shmem_root
+# Compile-time SHMEM headers come from SHMEM_HOME_PATH. Point it at the shmem
+# source tree (include/shmem.h) or an install prefix (shmem/include/shmem.h).
+# Do not source shmem's own scripts/set_env.sh: that script rewrites
+# SHMEM_HOME_PATH to the scripts directory.
+if [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/install/shmem/lib" ]]; then
+    case ":${LD_LIBRARY_PATH:-}:" in
+        *":${SHMEM_HOME_PATH}/install/shmem/lib:"*) ;;
+        *) export LD_LIBRARY_PATH="${SHMEM_HOME_PATH}/install/shmem/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
+    esac
+elif [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
+    case ":${LD_LIBRARY_PATH:-}:" in
+        *":${SHMEM_HOME_PATH}/shmem/lib:"*) ;;
+        *) export LD_LIBRARY_PATH="${SHMEM_HOME_PATH}/shmem/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
+    esac
 fi
 
 # blockrt reads this once at import. Unset stays static for serving.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from functools import lru_cache
 from pathlib import Path
 
@@ -34,18 +35,33 @@ def _has_blockrt_ops(home: Path) -> bool:
     ).is_file()
 
 
+def _operator_home_from(path: Path) -> Path:
+    if (path / "lib" / "blockrt_ops.so").is_file():
+        return (path / "lib").resolve().parent  # legacy output/ with lib/
+    return path.resolve()
+
+
 def resolve_operator_home() -> Path:
     """AscendC payload root passed to blockrt as ``MK_OPERATOR_HOME``."""
+    packaged = packaged_ascendc_root()
+    packaged_resolved = packaged.resolve() if packaged is not None else None
     for key in ("MK_OPERATOR_HOME", "MEGA_KERNEL_HOME"):
         raw = os.environ.get(key, "").strip()
         if not raw:
             continue
         path = Path(raw).expanduser()
-        if _has_blockrt_ops(path):
-            if (path / "lib" / "blockrt_ops.so").is_file():
-                return (path / "lib").resolve().parent  # legacy output/ with lib/
-            return path.resolve()
-    packaged = packaged_ascendc_root()
+        if not _has_blockrt_ops(path):
+            continue
+        resolved = _operator_home_from(path)
+        if packaged_resolved is not None and resolved != packaged_resolved:
+            warnings.warn(
+                f"{key}={resolved} contains blockrt_ops.so and overrides "
+                f"the installed wheel payload at {packaged_resolved}. "
+                "Unset it to use the wheel.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return resolved
     if packaged is not None:
         return packaged
     dev = (_PKG_ROOT.parent / "output" / "ascendc").resolve()

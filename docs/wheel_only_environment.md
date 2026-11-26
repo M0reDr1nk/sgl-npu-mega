@@ -124,7 +124,7 @@ flowchart LR
 | G1 | whl 含原生载荷 | **已解决**：`setup.py` → `operators/runtime/` |
 | G2 | 算子根无安装器 | **已解决**：`MK_OPERATOR_HOME` + `ensure_operator_home()` |
 | G3 | 路径约定焊在 blockrt（D1） | **部分缓解**：新布局 + legacy 回退；长期 manifest / `declare` |
-| G4 | `MK_SOURCE_DIR` + 静态融合要源码树 | **已修**：源码进 `sgl_npu_mega` whl；`MK_SOURCE_DIR` 从安装路径解析。动态融合的 CANN/Catlass 绝对路径仍烧在 blockrt 里，见 packaging 文档 P11 |
+| G4 | `MK_SOURCE_DIR` + 静态融合要源码树 | **已修**：源码进 `sgl_npu_mega` whl；`MK_SOURCE_DIR` 从安装路径解析。动态融合的 CANN 与 Catlass 在执行机或 whl 的 `third_party/` 上解析，见 packaging 文档 P11 |
 | G5 | megakernel vs 插件 `SCHEDULING_MODE` 默认 | **已修**：两边默认 `static` |
 | G6 | PYTHONPATH shadow blockrt | 插件 `set_env.sh` 已剔除 |
 | G7 | `launch.sh` 假定开发树 | 仍 source `set_env.sh`；纯 whl 可只 pip + CANN + `blockrt.env` |

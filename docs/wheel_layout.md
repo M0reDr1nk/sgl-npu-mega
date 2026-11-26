@@ -45,16 +45,20 @@ sgl_npu_mega/
 ├── paths.py
 ├── plugin.py
 ├── models/ layers/ integration/ …
+├── third_party/              # 动态融合用的 Catlass 头文件
+│   ├── catlass/include/
+│   └── catlass_a5/include/
 └── operators/
     ├── __init__.py
     ├── python/               # torch.ops.mk_ascendc
+    ├── ascendc/              # 算子源码，MK_OPERATOR_SOURCE_DIR
     └── runtime/              # MK_OPERATOR_HOME（平台 whl，~2MB）
         ├── blockrt_ops.so
         ├── artifacts.json
         └── kernels/*.o
 ```
 
-``operators/ascendc/`` 的 C++/头文件随 whl 发布，供运行期融合在无源码机器上读取。``.o`` / ``.so`` 只放在 ``operators/runtime/``。
+``operators/ascendc/`` 的 C++/头文件随 whl 发布，供运行期融合在无源码机器上读取。``.o`` / ``.so`` 只放在 ``operators/runtime/``。Catlass 头文件在 ``third_party/``，融合编译从算子源码目录上溯找到它。
 
 ### 与开发树 CMake 输出对齐
 

@@ -47,7 +47,7 @@ open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_b
 | --- | --- | --- |
 | `LD_LIBRARY_PATH`（CANN `lib64`） | 动态链接器；`ctypes.CDLL("libascendcl.so")` | `libascendcl.so` 找不到 |
 | `ASCEND_HOME_PATH` | `mk-install-cann`（`blockrt/cann.py`）；torch_npu | AICPU 包无法注册 |
-| `ASCEND_TOOLKIT_HOME` | 构建期必需。运行期动态融合使用的是 **编译 blockrt 时写进 `libmk_system_builder.so` 的路径**，不读这个变量 | 与构建机路径不同的机器上，`SCHEDULING_MODE=dynamic` 的融合编译会找不到 CANN 头文件。默认 `static` 不走这条路径 |
+| `ASCEND_TOOLKIT_HOME` | 构建期必需。运行期 `SCHEDULING_MODE=dynamic` 的融合编译读本机这个变量；没有则依次用 `ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest` | 都没有时动态融合报错。默认 `static` 不走这条路径。部署仍要先 source CANN 的 `set_env.sh`，与 SGLang 相同 |
 | `ASCEND_RT_VISIBLE_DEVICES` | CANN runtime（`pk_launch.cpp` 把可见 ID 转成物理 ID） | 未设置时使用全部可见设备 |
 
 ### 安装后自动生效，部署不要 export
@@ -55,7 +55,7 @@ open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_b
 | 变量 | 默认 | 谁读取 | 覆盖方式 |
 | --- | --- | --- | --- |
 | `SCHEDULING_MODE` | `static` | `blockrt/scheduling.py`（import 一次）；`examples/models/qwen3-30B/service.cpp` 缺省同样是 `static` | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期跨算子融合 |
-| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blockrt/constants.py`；`graph.cpp` | 仅当该目录里已经有 `blockrt_ops.so` 时，预先 export 的值会盖住 wheel |
+| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blockrt/constants.py`；`graph.cpp` | 仅当该目录里已经有 `blockrt_ops.so` 时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
 | `MK_OPERATOR_SOURCE_DIR` | `import sgl_npu_mega` 指向包内 `operators/ascendc` | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 显式 export 指向另一份算子源码 |
 | `MK_SOURCE_DIR` | 不导出。`libmk_system_builder.so` 位于 `blade/lib` 或 `output/lib` 时，上溯到包含 `blade/` 的目录；`import blockrt` 且包内有 `blade/` 时写入同一路径 | `project_path.h` | 显式 export 优先，用于布局不符合上述两种目录的情况 |
 
@@ -98,7 +98,8 @@ open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_b
 | `PROFILE_FILTER_LEVEL` | 未设置 | profiling 过滤级别 |
 | `MEGA_PROFILE_OUTPUT_DIR` | 未设置时用 `mega_profile/` | profiling 输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 未设置时落在上面的 `host/worker_<pid>` | host profiling 输出目录 |
-| `SHMEM_HOME_PATH` | 未设置 | 构建算子不再读取。头文件由 `find_package(cann_shmem)` 从 pip 包 `cann-shmem` / `memfabric_hybrid` 取得。仅当它指向一份带 `shmem/include/shmem.h` 的源码安装时，动态融合才改用那棵树 |
+| `SHMEM_HOME_PATH` | 未设置 | 编译期指向 shmem 源码仓（含 `include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量 |
+| `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯：whl 用包内 `third_party/`，源码树用仓库 `3rdparty/` | 动态融合的 Catlass 根，下面应有 `catlass/include`。显式设置时优先于自动查找 |
 | `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
 | `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
 | `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |

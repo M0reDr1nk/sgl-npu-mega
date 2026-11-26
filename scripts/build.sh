@@ -20,11 +20,10 @@ source "$root/scripts/set_env.sh"
 python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
 : "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
-# SHMEM headers come from the pip package. Install the pinned wheel when it
-# is missing or the installed version is not the one this tree builds against.
-if ! "$python" -c 'import importlib.metadata as m; raise SystemExit(0 if m.version("cann-shmem")=="1.8.0" else 1)' >/dev/null 2>&1; then
-    echo "Installing cann-shmem==1.8.0"
-    "$python" -m pip install 'cann-shmem==1.8.0'
+: "${SHMEM_HOME_PATH:?Set SHMEM_HOME_PATH to the shmem source tree}"
+if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shmem/include/shmem.h" ]]; then
+    echo "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} does not contain include/shmem.h" >&2
+    exit 1
 fi
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
