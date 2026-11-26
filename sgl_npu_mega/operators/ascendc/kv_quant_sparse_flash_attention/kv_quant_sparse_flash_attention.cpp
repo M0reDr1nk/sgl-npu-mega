@@ -153,7 +153,7 @@ bool runDevice(const Case &item, const mk_task::HostInputs &host,
     options.mega_kernel_home = home;
     options.enableCache = false;
     LaunchPlanner planner;
-    auto plan = planner.buildLaunchPlan<callbacks::PrintCtx>(graph, options);
+    auto plan = planner.buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, options);
     if (plan.opHandles.size() != 1) throw std::runtime_error("expected a single operator plan");
     const auto &handle = plan.opHandles[0];
     if (!handle.tilingData || handle.tilingDataSize != sizeof(Mega::KvQuantSparseFlashAttentionTilingDataMla))

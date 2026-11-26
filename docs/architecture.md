@@ -18,17 +18,16 @@ sgl-npu-mega/
 ├── scripts/
 │   ├── build.sh
 │   ├── launch.sh
-│   └── set_env.sh
+│   ├── set_env.sh
+│   └── ci/                    # 编排见 docs/ci.md
+├── tests/
+│   ├── unit/
+│   ├── operators/
+│   └── models/
 ├── benchmark/
 │   └── README.md
 ├── docs/
 │   └── architecture.md
-├── tests/
-│   ├── test_decode_loop.py
-│   ├── test_glm52_handoff.py
-│   ├── test_graph_ownership.py
-│   ├── test_rank_admission.py
-│   └── test_weights.py
 ├── 3rdparty/
 │   ├── catlass/
 │   ├── catlass_a5/
@@ -310,15 +309,15 @@ flowchart LR
 
 ## 测试
 
-`tests/` 现有用例：
+不占 NPU 的单元测试在 `tests/unit/`。设备上的单算子和 GLM 整网测试见 [ci.md](ci.md)。
 
 | 文件 | 测试 |
 | --- | --- |
-| `test_decode_loop.py` | `TestDecode.test_one_call_returns_seed_and_suffix`。在 CPU 上跑真实的 recurrent proposer |
-| `test_glm52_handoff.py` | `test_cross_page_and_reuse`、`test_extend_and_suffix_physical_metadata`、`test_sampling_admission` |
-| `test_graph_ownership.py` | `test_cache_eviction_releases_side_state`、`test_graph_staging_preserves_kv_and_refreshes_slots`、`test_prewarm_update_copies_inputs_and_rejects_pool_move` |
-| `test_rank_admission.py` | `RankAdmission.test_tp_vote` |
-| `test_weights.py` | `TestWeights.test_live_and_released_kv_b` |
+| `tests/unit/test_decode_loop.py` | `TestDecode.test_one_call_returns_seed_and_suffix`。在 CPU 上跑真实的 recurrent proposer |
+| `tests/unit/test_glm52_handoff.py` | `test_cross_page_and_reuse`、`test_extend_and_suffix_physical_metadata`、`test_sampling_admission` |
+| `tests/unit/test_graph_ownership.py` | `test_cache_eviction_releases_side_state`、`test_graph_staging_preserves_kv_and_refreshes_slots`、`test_prewarm_update_copies_inputs_and_rejects_pool_move` |
+| `tests/unit/test_rank_admission.py` | `RankAdmission.test_tp_vote` |
+| `tests/unit/test_weights.py` | `TestWeights.test_live_and_released_kv_b` |
 
 `benchmark/README.md` 只写了 “Benchmarks for operators and end-to-end runs.”，目录里没有脚本。
 
