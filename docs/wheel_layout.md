@@ -98,3 +98,18 @@ mk-install-cann
 ```
 
 勿再使用 `MEGA_KERNEL_HOME`、`native/`、`payload/` 或 `examples/operators/` 作为 **安装布局** 名称；`examples/operators` 仅 CMake **遗留回退** 与老 megakernel 测试树兼容。
+
+---
+
+## Follow-up（配套发布与收尾）
+
+| 项 | 动作 | 验收 |
+| --- | --- | --- |
+| F1 | 与 **megakernel** 分支 `br_personal/c00959233/blockrt-wheel` 对齐后重装 **blockrt** whl（含 `artifacts.py` + C++ `kernels/` 回退） | `python3 -c "import blockrt.artifacts"` |
+| F2 | 在同一 CANN/架构机器上 `scripts/build.sh`，确认 `output/ascendc/{blockrt_ops.so,kernels/*.o}` | build 末尾 smoke 通过 |
+| F3 | `pip wheel` 检查 whl **仅有** `operators/runtime/`，无 `operators/ascendc/*.py` | `unzip -l … \| rg operators/ascendc` 无输出 |
+| F4 | 部署机：`env -u PYTHONPATH` + 双 whl + CANN；`kernel_object_path('add_rms_norm')` 落在 `…/operators/runtime/kernels/` | 路径打印正确 |
+| F5 | （可选）blockrt 去掉 D1：`examples/operators` 硬编码路径，仅 manifest + `kernels/` | 需 megakernel + 插件同步发版 |
+| F6 | （可选）CMake 构建目录仍名 `examples/operators`：仅源码树别名，与 whl / `MK_OPERATOR_HOME` 无关 | 文档已区分，改目录名非阻塞 |
+
+**成对版本**：部署时 **blockrt** 与 **sgl_npu_mega** 平台 whl 应来自同一轮构建/发版；只升级其一可能缺少 `artifacts.py` 或载荷布局不匹配。
