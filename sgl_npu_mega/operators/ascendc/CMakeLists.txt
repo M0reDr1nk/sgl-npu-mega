@@ -235,10 +235,14 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -static
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
+            # The blockrt wheel's public kernel surface is five headers; the
+            # operator args / sync APIs were merged into pk_kernel_args.h and
+            # NativeSystemArgs into pk_types.h (native_system_args.h and
+            # operator_sync.h no longer exist). Same list as upstream
+            # megakernel examples/operators/CMakeLists.txt.
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
                 ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h
-                ${MK_SOURCE_DIR}/blade/runtime/include/native_system_args.h
-                ${MK_SOURCE_DIR}/blade/runtime/include/operator_sync.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/pk_types.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM

@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // MaskedFill: y[i][j] = mask[i] ? value : x[i][j]   (BF16 输出)
 // aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill:
 //   输入 x(BF16, [M, inner]) + mask(BOOL/U8, [M,1] 广播) + value(BF16, [1])

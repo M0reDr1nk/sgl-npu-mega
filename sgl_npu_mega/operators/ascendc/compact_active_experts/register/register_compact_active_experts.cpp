@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineCompactActiveExpertsSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineCompactActiveExpertsSchema() {
+    using namespace blade;
     auto op = schemaBuilder("compact_active_experts")
         .inputs("expertCounts")
         .outputs("activeExperts");
@@ -24,7 +25,7 @@ mk::SchemaBuilder defineCompactActiveExpertsSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> CompactActiveExpertsTilingFunc(
+std::vector<blade::TileSize> CompactActiveExpertsTilingFunc(
     const OpTilingContext &ctx,
     CompactActiveExpertsTilingData &tilingData) {
     tilingData.numExperts = static_cast<uint32_t>(ctx.inputs[0].shape[0]);
@@ -44,5 +45,5 @@ MK_DEFINE_OP(compact_active_experts,
         "compact_active_experts",
         "compact_active_experts",
         "./operators/compact_active_experts/op_kernel/compact_active_experts.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

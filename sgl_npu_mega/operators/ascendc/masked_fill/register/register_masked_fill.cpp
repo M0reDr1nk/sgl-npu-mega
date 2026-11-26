@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMaskedFillSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMaskedFillSchema() {
+    using namespace blade;
     // aclnnInplaceMaskedFillScalar_MaskedFillAiCore_MaskedFill
     // 输入: x(BF16, [M, inner]) + mask(BOOL/U8, [M,1] 广播) + value(BF16, [1])
     // 输出: y(BF16, [M, inner])，y[i][j] = mask[i] ? value : x[i][j]
@@ -33,7 +34,7 @@ mk::SchemaBuilder defineMaskedFillSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MaskedFillTilingFunc(
+std::vector<blade::TileSize> MaskedFillTilingFunc(
     const OpTilingContext &ctx,
     MaskedFillTilingData &tilingData) {
 
@@ -77,5 +78,5 @@ MK_DEFINE_OP(masked_fill,
         "masked_fill",
         "masked_fill",
         "./operators/masked_fill/op_kernel/masked_fill.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

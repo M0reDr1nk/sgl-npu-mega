@@ -2,6 +2,7 @@
 #define MEGAKERNEL_TILE_METRIC_H
 
 namespace mk::operators {
+using namespace blade;
 #if defined(ENABLE_PLATFORM_A5)
 constexpr int32_t CORE_NUM = 28;
 #elif defined(ENABLE_PLATFORM_A3)

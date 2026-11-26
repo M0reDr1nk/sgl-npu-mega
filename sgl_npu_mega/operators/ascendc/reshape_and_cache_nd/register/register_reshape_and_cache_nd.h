@@ -3,6 +3,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // Must match the layout of ReshapeAndCacheTilingData (kernel-side struct).
 // The kernel reads tiling args starting with 7 void* GM address fields
 // (which are unused in MegaKernel since IO pointers come from ios[]),

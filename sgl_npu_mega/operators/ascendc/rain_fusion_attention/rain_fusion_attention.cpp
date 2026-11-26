@@ -48,7 +48,7 @@ struct DebugRecord {
 
 int main(int argc, char *argv[])
 {
-    using namespace mk;
+    using namespace blade;
  
     const char *devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 12;
@@ -270,7 +270,7 @@ int main(int argc, char *argv[])
         .pool(MemoryPool::External).addr(blockTableDevice);
 
 
-    mk::OpAttributes attrs;
+    blade::OpAttributes attrs;
     attrs.items["block_m"] = static_cast<int64_t>(blockShapeX);
     attrs.items["block_n"] = static_cast<int64_t>(blockShapeY);
     attrs.items["max_q_seq_len"] = static_cast<int64_t>(qSeqlen);
@@ -295,14 +295,14 @@ int main(int argc, char *argv[])
     OpGraph graph = gb.buildOpGraph();
  
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
  
-    auto plan = planner.buildLaunchPlan<mk::callbacks::PrintCtx>(graph, compileOpts);
+    auto plan = planner.buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, compileOpts);
  
     TileGraphDumpOptions dumpOpts;
     dumpOpts.maxEdges = 200;
-    mk::dumpTileGraph(plan.tileGraph, std::cout, dumpOpts);
+    blade::dumpTileGraph(plan.tileGraph, std::cout, dumpOpts);
  
     BufferManager bufferManager(plan);
     bufferManager.allocate();

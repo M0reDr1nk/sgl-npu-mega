@@ -2,6 +2,7 @@
 #include "op_host/matmul_rope_tiling.h"
 #include "op_host/matmul_rope_tile_grid.h"
 namespace mk::operators {
+using namespace blade;
 /**
  * X: format:ND, shape:(B * S, numHead * (qcHeadSize + qrHeadSize)), dtype:float32
  * W: format:ND, shape:(numHead, qcHeadSize, qnHeadSize), dtype:bfloat16
@@ -10,8 +11,8 @@ namespace mk::operators {
  * WorkSpace: format:ND, shape:(B * S, numHead, qcHeadSize), dtype:bfloat16
  * Y: format:ND, shape:(B * S, numHead, qnHeadSize + qrHeadSize), dtype:bfloat16
  **/
-mk::SchemaBuilder defineMatmulRopeSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineMatmulRopeSchema() {
+    using namespace blade;
     // workSpace is a real input tensor produced by matmul_rope_cast; the tile
     // graph orders cast -> matmul through it (no in-kernel cross-core sync).
     // Rank-3 layout [B*S, numHead, matmulK] keeps tileDim "n" in head units on
@@ -30,7 +31,7 @@ mk::SchemaBuilder defineMatmulRopeSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MatmulRopeTilingFunc(
+std::vector<blade::TileSize> MatmulRopeTilingFunc(
     const OpTilingContext &ctx,
     matmulRope::MatmulRopeTilingData &tilingData) {
     tilingData.bs = ctx.inputs[0].shape[0];
@@ -54,5 +55,5 @@ MK_DEFINE_OP(matmul_rope,
         "matmul_rope",
         "matmul_rope",
         "./operators/matmul_rope/register/op_kernel/matmul_rope.cpp",
-        mk::TileOpTypeMix,
+        blade::TileOpTypeMix,
     });

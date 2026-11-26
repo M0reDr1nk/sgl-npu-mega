@@ -4,18 +4,19 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct MatmulOpArgs {
     uint64_t M, N, K; // the shape of io tensor
     uint64_t TM, TN; // the shape of o tile
 };
 
-static mk::SchemaBuilder defineMatmulSchema();
-static std::vector<mk::TileSize> MatmulTilingFunc(const OpTilingContext &ctx, MatmulOpArgs &tilingData);
+static blade::SchemaBuilder defineMatmulSchema();
+static std::vector<blade::TileSize> MatmulTilingFunc(const OpTilingContext &ctx, MatmulOpArgs &tilingData);
 
 } // namespace mk::operators
 
 
-namespace mk::op_defs {
+namespace blade::op_defs {
     struct TritonOperator {
         inline static constexpr std::string_view type = "TritonOperator";
         static constexpr size_t outputCount = 1;
@@ -23,40 +24,40 @@ namespace mk::op_defs {
     };
 }
 
-namespace mk::ops {
+namespace blade::ops {
     template <class First, class... Rest,
-        std::enable_if_t<!mk::detail::IsGraphOpNameArg<First>::value &&
-                             !mk::detail::IsOpAttributes<First>::value,
+        std::enable_if_t<!blade::detail::IsGraphOpNameArg<First>::value &&
+                             !blade::detail::IsOpAttributes<First>::value,
             int> = 0>
     inline auto TritonOperator(const First &first, const Rest &...rest) {
-        return mk::detail::callGraphTensorOp<mk::op_defs::TritonOperator::outputCount>(
-            mk::op_defs::TritonOperator::type, mk::op_defs::TritonOperator::type, mk::OpAttributes{},
+        return blade::detail::callGraphTensorOp<blade::op_defs::TritonOperator::outputCount>(
+            blade::op_defs::TritonOperator::type, blade::op_defs::TritonOperator::type, blade::OpAttributes{},
             first, rest...);
     }
 
     template <class... Inputs>
-    inline auto TritonOperator(const mk::OpAttributes &attrs, const Inputs &...inputs) {
-        return mk::detail::callGraphTensorOp<mk::op_defs::TritonOperator::outputCount>(
-            mk::op_defs::TritonOperator::type, mk::op_defs::TritonOperator::type, attrs, inputs...);
+    inline auto TritonOperator(const blade::OpAttributes &attrs, const Inputs &...inputs) {
+        return blade::detail::callGraphTensorOp<blade::op_defs::TritonOperator::outputCount>(
+            blade::op_defs::TritonOperator::type, blade::op_defs::TritonOperator::type, attrs, inputs...);
     }
 
     template <class NameArg, class First, class... Rest,
-        std::enable_if_t<mk::detail::IsGraphOpNameArg<NameArg>::value &&
-                             !mk::detail::IsOpAttributes<First>::value,
+        std::enable_if_t<blade::detail::IsGraphOpNameArg<NameArg>::value &&
+                             !blade::detail::IsOpAttributes<First>::value,
             int> = 0>
     inline auto TritonOperator(NameArg &&name, const First &first, const Rest &...rest) {
-        auto instanceName = mk::detail::toOpNameView(std::forward<NameArg>(name));
-        return mk::detail::callGraphTensorOp<mk::op_defs::TritonOperator::outputCount>(
-            mk::op_defs::TritonOperator::type, instanceName, mk::OpAttributes{}, first, rest...);
+        auto instanceName = blade::detail::toOpNameView(std::forward<NameArg>(name));
+        return blade::detail::callGraphTensorOp<blade::op_defs::TritonOperator::outputCount>(
+            blade::op_defs::TritonOperator::type, instanceName, blade::OpAttributes{}, first, rest...);
     }
 
     template <class NameArg, class... Inputs,
-        std::enable_if_t<mk::detail::IsGraphOpNameArg<NameArg>::value, int> = 0>
-    inline auto TritonOperator(NameArg &&name, const mk::OpAttributes &attrs,
+        std::enable_if_t<blade::detail::IsGraphOpNameArg<NameArg>::value, int> = 0>
+    inline auto TritonOperator(NameArg &&name, const blade::OpAttributes &attrs,
         const Inputs &...inputs) {
-        auto instanceName = mk::detail::toOpNameView(std::forward<NameArg>(name));
-        return mk::detail::callGraphTensorOp<mk::op_defs::TritonOperator::outputCount>(
-            mk::op_defs::TritonOperator::type, instanceName, attrs, inputs...);
+        auto instanceName = blade::detail::toOpNameView(std::forward<NameArg>(name));
+        return blade::detail::callGraphTensorOp<blade::op_defs::TritonOperator::outputCount>(
+            blade::op_defs::TritonOperator::type, instanceName, attrs, inputs...);
     }
 }
 

@@ -133,9 +133,9 @@ static void goldenSym(const std::vector<uint16_t> &x,
 // ============================================================================
 // Test runner
 // ============================================================================
-static bool runTest(aclrtStream stm, const mk::CompileOptions &opts,
+static bool runTest(aclrtStream stm, const blade::CompileOptions &opts,
     bool isSym, int64_t M, int64_t D, bool refreshCtx) {
-    using namespace mk;
+    using namespace blade;
     size_t numel = M * D;
 
     // Generate test data
@@ -161,9 +161,9 @@ static bool runTest(aclrtStream stm, const mk::CompileOptions &opts,
     attrs.items["is_symmetrical"] = static_cast<int64_t>(isSym ? 1 : 0);
     auto result = ops::dynamic_quant_v2(attrs, x);
     OpGraph graph = gb.buildOpGraph();
-    auto plan = LaunchPlanner().buildLaunchPlan<mk::callbacks::PrintCtx>(graph, opts);
+    auto plan = LaunchPlanner().buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, opts);
 
-    BufferManager<mk::callbacks::PrintCtx> buf(plan);
+    BufferManager<pk_runtime::callbacks::PrintCtx> buf(plan);
     buf.allocate();
     buf.copyToTensor("x", reinterpret_cast<const bfloat16 *>(hostX.data()));
     buf.bindOpHandles();
@@ -227,7 +227,7 @@ int main() {
     MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
     MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
-    mk::CompileOptions opts;
+    blade::CompileOptions opts;
     opts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
 
     // 1. Self-check

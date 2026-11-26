@@ -18,9 +18,9 @@ using bfloat16 = op::bfloat16;
 
 template <typename T>
 int RunCase(int32_t deviceId, int64_t D, int64_t inner, const std::vector<int64_t>& indicesHost,
-            aclrtStream stm, mk::CompileOptions& compileOpts, const char* tag)
+            aclrtStream stm, blade::CompileOptions& compileOpts, const char* tag)
 {
-    using namespace mk;
+    using namespace blade;
     int64_t M = static_cast<int64_t>(indicesHost.size());
 
     std::vector<T> hostX(D * inner);
@@ -92,9 +92,9 @@ int RunCase(int32_t deviceId, int64_t D, int64_t inner, const std::vector<int64_
 template <typename T>
 int RunCase3d(int32_t deviceId, int64_t D, int64_t H, int64_t W,
               const std::vector<int64_t>& indicesHost, aclrtStream stm,
-              mk::CompileOptions& compileOpts, const char* tag)
+              blade::CompileOptions& compileOpts, const char* tag)
 {
-    using namespace mk;
+    using namespace blade;
     int64_t M = static_cast<int64_t>(indicesHost.size());
     int64_t inner = H * W;
 
@@ -161,7 +161,7 @@ int RunCase3d(int32_t deviceId, int64_t D, int64_t H, int64_t W,
 }
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
@@ -170,7 +170,7 @@ int main() {
     aclrtStream stm = nullptr;
     aclrtCreateStream(&stm);
 
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     // 三个case不能同时运行
     // case 1: INT32, x[256], indices=[2,0,3]  -> y[m] = indices[m]

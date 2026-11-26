@@ -6,8 +6,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineScatterUpdateSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineScatterUpdateSchema() {
+    using namespace blade;
     auto op = schemaBuilder("scatter_update")
         .inputs("data", "indices", "updates")
         .outputs("y");
@@ -30,7 +31,7 @@ mk::SchemaBuilder defineScatterUpdateSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> ScatterUpdateTilingFunc(
+std::vector<blade::TileSize> ScatterUpdateTilingFunc(
     const OpTilingContext &ctx, ScatterUpdateTilingData &t)
 {
     // ===== 获取形状信息 =====
@@ -123,7 +124,7 @@ std::vector<mk::TileSize> ScatterUpdateTilingFunc(
         static_cast<int64_t>(rowSize)
     };
     
-    return {mk::repeatedTile("y", sizes, numCores)};
+    return {blade::repeatedTile("y", sizes, numCores)};
 }
 
 } // namespace mk::operators
@@ -136,5 +137,5 @@ MK_DEFINE_OP(scatter_update,
         "scatter_update",
         "scatter_update",
         "./operators/scatter_update/op_kernel/scatter_update.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

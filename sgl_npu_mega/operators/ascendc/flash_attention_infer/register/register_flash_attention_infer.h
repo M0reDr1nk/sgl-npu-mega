@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // The 4-param wrapper kernel (tiled_fai_mk_op.cpp) reads ios/args
 // matching the schema order defined in register_fai.cpp:
 //   .inputs("q", "k", "v", "mask", "blockTables", "qSeq", "kvSeq",

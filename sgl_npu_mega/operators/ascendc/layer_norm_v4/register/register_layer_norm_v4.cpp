@@ -6,8 +6,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineLayerNormV4Schema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineLayerNormV4Schema() {
+    using namespace blade;
     auto op = schemaBuilder("layer_norm_v4")
                   .inputs("x", "normalized_shape", "gamma", "beta")
                   .outputs("y", "mean", "rstd");
@@ -53,7 +54,7 @@ static int64_t ShapeNumel(const std::vector<int64_t>& shape) {
 }
 
 // Helper: build a TilingTensor from a TensorDesc.
-static TilingTensor MakeTilingTensor(const mk::TensorDesc& desc) {
+static TilingTensor MakeTilingTensor(const blade::TensorDesc& desc) {
     std::vector<uint32_t> info(desc.shape.size());
     for (size_t i = 0; i < desc.shape.size(); ++i) {
         info[i] = static_cast<uint32_t>(desc.shape[i]);
@@ -61,20 +62,20 @@ static TilingTensor MakeTilingTensor(const mk::TensorDesc& desc) {
     return TilingTensor(desc.shape.size(), info);
 }
 
-static uint32_t MapDType(mk::DType dtype) {
+static uint32_t MapDType(blade::DType dtype) {
     switch (dtype) {
-        case mk::DType::F32:
+        case blade::DType::F32:
             return TENSOR_DTYPE_FLOAT;
-        case mk::DType::FP16:
+        case blade::DType::FP16:
             return TENSOR_DTYPE_FP16;
-        case mk::DType::BF16:
+        case blade::DType::BF16:
             return TENSOR_DTYPE_BF16;
         default:
             return TENSOR_DTYPE_FP16;
     }
 }
 
-std::vector<mk::TileSize> LayerNormV4TilingFunc(
+std::vector<blade::TileSize> LayerNormV4TilingFunc(
     const OpTilingContext& ctx,
     LayerNormV4CommonTilingData& tilingData) {
 
@@ -138,6 +139,6 @@ MK_DEFINE_OP(layer_norm_v4,
         "tiled_layer_norm_v4",
         "layer_norm_v4",
         "./operators/layer_norm_v4/kernel/layer_norm_v4.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     }
 );

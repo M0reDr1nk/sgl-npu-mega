@@ -34,7 +34,7 @@ std::vector<float> dequant(const std::vector<fp8_e4m3> &y, int64_t row, int64_t 
 }
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     // prepare the device
     const char* devIdEnv = std::getenv("DEVICE_ID");
@@ -72,14 +72,14 @@ int main() {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
 
     // debug
     TileGraphDumpOptions opts;
     opts.maxEdges = 200;
-    mk::dumpTileGraph(plan.tileGraph, std::cout, opts);
+    blade::dumpTileGraph(plan.tileGraph, std::cout, opts);
 
     // 显存管理
     BufferManager bufferManager(plan); // 创建管理器

@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // OpArgs struct - must be trivially copyable and match the field order of
 // TileOps::MoeTokenUnpermuteTilingData in op_host/moe_token_unpermute_tiling.h.
 // The kernel reads tiling data via manual field-by-field copy (InitTilingData),

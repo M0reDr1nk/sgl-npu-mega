@@ -6,9 +6,10 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineIndexerRopeSchema()
+using namespace blade;
+blade::SchemaBuilder defineIndexerRopeSchema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("indexer_rope")
                   .inputs("position", "query", "key", "cosSinCache")
                   .outputs("queryOut", "keyOut");
@@ -30,7 +31,7 @@ mk::SchemaBuilder defineIndexerRopeSchema()
     return op;
 }
 
-std::vector<mk::TileSize> IndexerRopeTilingFunc(
+std::vector<blade::TileSize> IndexerRopeTilingFunc(
     const OpTilingContext &ctx, IndexerRopeTilingData &t)
 {
     constexpr int64_t kHeadDim = 128;
@@ -75,5 +76,5 @@ MK_DEFINE_OP(indexer_rope,
         "indexer_rope",
         "indexer_rope",
         "./operators/indexer_rope/register/op_kernel/indexer_rope.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

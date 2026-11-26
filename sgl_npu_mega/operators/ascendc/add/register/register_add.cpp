@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAddSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAddSchema() {
+    using namespace blade;
     auto op = schemaBuilder("add").inputs("x1", "x2").outputs("y");
 
     // 输出 y 的形状与输入 x1 一致
@@ -24,7 +25,7 @@ mk::SchemaBuilder defineAddSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AddTilingFunc(
+std::vector<blade::TileSize> AddTilingFunc(
     const OpTilingContext &ctx,
     AddOpTilingData &tilingData) {
 
@@ -103,6 +104,6 @@ MK_DEFINE_OP(add,
     mk::operators::defineAddSchema,
     mk::operators::AddTilingFunc,
     {
-        "add", "add", "./operators/add/kernel/add.cpp", mk::TileOpTypeVector, true,
+        "add", "add", "./operators/add/kernel/add.cpp", blade::TileOpTypeVector, true,
     }
 );

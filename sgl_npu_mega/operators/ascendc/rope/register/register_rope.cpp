@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineRopeSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineRopeSchema() {
+    using namespace blade;
     auto op = schemaBuilder("rope").inputs("position", "query", "key", "cosSinCache").outputs("queryOut", "keyOut");
     op.output("queryOut").shapeLike(op.input("query"));
     op.output("keyOut").shapeLike(op.input("key"));
@@ -23,7 +24,7 @@ mk::SchemaBuilder defineRopeSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> RopeTilingFunc(
+std::vector<blade::TileSize> RopeTilingFunc(
     const OpTilingContext &ctx,
     RopeOpArgs &tilingData) {
 
@@ -68,6 +69,6 @@ MK_DEFINE_OP(rope,
     mk::operators::defineRopeSchema,
     mk::operators::RopeTilingFunc,
     {
-        "rope_with_sin_cos_cache", "rope", "./operators/rope/kernel/rope.cpp", mk::TileOpTypeVector,
+        "rope_with_sin_cos_cache", "rope", "./operators/rope/kernel/rope.cpp", blade::TileOpTypeVector,
     }
 );

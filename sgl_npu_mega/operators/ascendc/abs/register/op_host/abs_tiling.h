@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct AbsTilingData {
     uint32_t totalRows;
     uint32_t rowSize;

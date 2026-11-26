@@ -7,8 +7,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineReshapeAndCacheSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineReshapeAndCacheSchema() {
+    using namespace blade;
     // keyIn/valueIn: 2D [numTokens, kvDim] (flat K/V data)
     // keyCacheIn/valueCacheIn: 2D [numSlots, kvDim] (KV cache, external)
     // slotMapping: [numTokens] int32
@@ -33,7 +34,7 @@ mk::SchemaBuilder defineReshapeAndCacheSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> ReshapeAndCacheTilingFunc(
+std::vector<blade::TileSize> ReshapeAndCacheTilingFunc(
     const OpTilingContext &ctx,
     ReshapeAndCacheOpArgs &tilingData) {
 
@@ -102,8 +103,8 @@ std::vector<mk::TileSize> ReshapeAndCacheTilingFunc(
     const auto &valueCacheShape = ctx.inputs[3].shape;
 
     return {
-        mk::repeatedTile("keyCacheOut", std::vector<int64_t>(keyCacheShape.begin(), keyCacheShape.end()), tilingData.numTokens),
-        mk::repeatedTile("valueCacheOut", std::vector<int64_t>(valueCacheShape.begin(), valueCacheShape.end()), tilingData.numTokens)
+        blade::repeatedTile("keyCacheOut", std::vector<int64_t>(keyCacheShape.begin(), keyCacheShape.end()), tilingData.numTokens),
+        blade::repeatedTile("valueCacheOut", std::vector<int64_t>(valueCacheShape.begin(), valueCacheShape.end()), tilingData.numTokens)
     };
 }
 
@@ -114,6 +115,6 @@ MK_DEFINE_OP(reshape_and_cache_nd,
     mk::operators::defineReshapeAndCacheSchema,
     mk::operators::ReshapeAndCacheTilingFunc,
     {
-        "reshape_and_cache_nd", "reshape_and_cache_nd", "./operators/reshape_and_cache_nd/kernel/reshape_and_cache_nd.cpp", mk::TileOpTypeVector,
+        "reshape_and_cache_nd", "reshape_and_cache_nd", "./operators/reshape_and_cache_nd/kernel/reshape_and_cache_nd.cpp", blade::TileOpTypeVector,
     }
 );

@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineGroupedMatmulW8A8Schema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineGroupedMatmulW8A8Schema() {
+    using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_w8a8")
         .inputs("X", "W", "groupList", "scaleA", "scaleB")
         .outputs("Y");
@@ -21,7 +22,7 @@ mk::SchemaBuilder defineGroupedMatmulW8A8Schema() {
     return op;
 }
 
-std::vector<mk::TileSize> GroupedMatmulW8A8TilingFunc(
+std::vector<blade::TileSize> GroupedMatmulW8A8TilingFunc(
     const OpTilingContext &ctx,
     GroupedMatmulOpArgs &opArgs) {
 
@@ -33,7 +34,7 @@ std::vector<mk::TileSize> GroupedMatmulW8A8TilingFunc(
     opArgs.N = static_cast<uint64_t>(ctx.inputs[1].shape[2] * ctx.inputs[1].shape[3]);
     opArgs.numGroups = static_cast<uint64_t>(numGroups);
 
-    return {mk::repeatedTile("Y", {totalM, static_cast<int64_t>(opArgs.N)}, numGroups)};
+    return {blade::repeatedTile("Y", {totalM, static_cast<int64_t>(opArgs.N)}, numGroups)};
 }
 
 MK_DEFINE_OP(tiled_grouped_matmul_w8a8,
@@ -44,16 +45,17 @@ MK_DEFINE_OP(tiled_grouped_matmul_w8a8,
         "tiled_grouped_matmul_w8a8",  
         "grouped_matmul_w8a8",         
         "./operators/grouped_matmul_w8a8/kernel/grouped_matmul_w8a8.cpp",  
-        mk::TileOpTypeCube,         
+        blade::TileOpTypeCube,         
     }
 );
 
 } // namespace mk::operators
 
 namespace mk::operators {
-mk::SchemaBuilder defineGroupedMatmulW8A8NdSchema()
+using namespace blade;
+blade::SchemaBuilder defineGroupedMatmulW8A8NdSchema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_w8a8_nd")
         .inputs("X", "W", "groupList", "scaleA", "scaleB", "activeExperts")
         .outputs("Y");
@@ -72,7 +74,7 @@ mk::SchemaBuilder defineGroupedMatmulW8A8NdSchema()
     return op;
 }
 
-std::vector<mk::TileSize> GroupedMatmulW8A8NdTilingFunc(
+std::vector<blade::TileSize> GroupedMatmulW8A8NdTilingFunc(
     const OpTilingContext &ctx, GroupedMatmulOpArgs &opArgs)
 {
     const auto &weightShape = ctx.inputs[1].shape;
@@ -86,7 +88,7 @@ std::vector<mk::TileSize> GroupedMatmulW8A8NdTilingFunc(
     }
     // The lanes partition active experts and N blocks on A5 at execution time.
     constexpr int64_t cubeLanes = 32;
-    return {mk::repeatedTile("Y", {ctx.inputs[0].shape[0], weightShape[1]}, cubeLanes)};
+    return {blade::repeatedTile("Y", {ctx.inputs[0].shape[0], weightShape[1]}, cubeLanes)};
 }
 } // namespace mk::operators
 
@@ -98,6 +100,6 @@ MK_DEFINE_OP(tiled_grouped_matmul_w8a8_nd,
         "tiled_grouped_matmul_w8a8_nd",
         "grouped_matmul_w8a8",
         "./operators/grouped_matmul_w8a8/kernel/grouped_matmul_w8a8.cpp",
-        mk::TileOpTypeCube,
+        blade::TileOpTypeCube,
     }
 );

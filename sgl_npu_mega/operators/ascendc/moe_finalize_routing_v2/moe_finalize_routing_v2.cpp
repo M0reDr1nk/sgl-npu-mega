@@ -3,6 +3,7 @@
 #include "logger.h"
 
 namespace mk::operators {
+using namespace blade;
 struct MoeFinalizeRoutingV2OpArgs;
 }
 
@@ -17,7 +18,7 @@ struct MoeFinalizeRoutingV2OpArgs;
 using bfloat16 = op::bfloat16;
 
 int main() {
-    using namespace mk;
+    using namespace blade;
     static const int64_t WORKSPACE_SIZE_V2 = 16 * 1024 * 1024;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
@@ -74,7 +75,7 @@ int main() {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     LaunchPlan plan = compiler.buildLaunchPlan(graph, compileOpts);
 

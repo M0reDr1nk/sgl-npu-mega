@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeInitRoutingSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeInitRoutingSchema() {
+    using namespace blade;
     // Framework bindOpHandles: all inputs then all outputs.
     // ios layout: [0]=x, [1]=rowIdx, [2]=expertIdx, [3]=workspace,
     //             [4]=expandedX, [5]=expandedRowIdx, [6]=expandedExpertIdx
@@ -94,7 +95,7 @@ static inline void CopyTilingFromTileOps(
     dst.tilingkey = src.tilingkey;
 }
 
-std::vector<mk::TileSize> MoeInitRoutingTilingFunc(
+std::vector<blade::TileSize> MoeInitRoutingTilingFunc(
     const OpTilingContext &ctx,
     MoeInitRoutingOpArgs &tilingData) {
 
@@ -143,11 +144,11 @@ std::vector<mk::TileSize> MoeInitRoutingTilingFunc(
     if (activeCoreNum <= 0) activeCoreNum = 1;
     int64_t perCoreM = (totalLength + activeCoreNum - 1) / activeCoreNum;
 
-    std::vector<mk::TileSize> tiles;
+    std::vector<blade::TileSize> tiles;
     for (int64_t i = 0; i < activeCoreNum; i++) {
-        tiles.push_back(mk::TileSize{"expandedX", std::vector<int64_t>{perCoreM, cols}});
-        tiles.push_back(mk::TileSize{"expandedRowIdx", std::vector<int64_t>{perCoreM}});
-        tiles.push_back(mk::TileSize{"expandedExpertIdx", std::vector<int64_t>{perCoreM}});
+        tiles.push_back(blade::TileSize{"expandedX", std::vector<int64_t>{perCoreM, cols}});
+        tiles.push_back(blade::TileSize{"expandedRowIdx", std::vector<int64_t>{perCoreM}});
+        tiles.push_back(blade::TileSize{"expandedExpertIdx", std::vector<int64_t>{perCoreM}});
     }
     return tiles;
 }
@@ -159,6 +160,6 @@ MK_DEFINE_OP(moe_init_routing,
     mk::operators::defineMoeInitRoutingSchema,
     mk::operators::MoeInitRoutingTilingFunc,
     {
-        "moe_init_routing", "moe_init_routing", "./operators/moe_init_routing/kernel/moe_init_routing.cpp", mk::TileOpTypeVector,
+        "moe_init_routing", "moe_init_routing", "./operators/moe_init_routing/kernel/moe_init_routing.cpp", blade::TileOpTypeVector,
     }
 );

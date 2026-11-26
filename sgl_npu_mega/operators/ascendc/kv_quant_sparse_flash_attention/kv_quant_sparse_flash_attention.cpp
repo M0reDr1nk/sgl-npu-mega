@@ -103,7 +103,7 @@ struct DeviceBuffer {
 bool runDevice(const Case &item, const mk_task::HostInputs &host,
                const std::vector<float> &golden, aclrtStream stream)
 {
-    using namespace mk;
+    using namespace blade;
     const auto &spec = item.reference;
     const auto queryDtype = spec.queryDtype == Mega::QSFA_DTYPE_BFLOAT16 ? DType::BF16 : DType::FP16;
     DeviceBuffer query(host.query.size()), key(host.packedKey.size());
@@ -174,7 +174,7 @@ bool runDevice(const Case &item, const mk_task::HostInputs &host,
         // NaN in both FP16 and BF16: any unwritten output is rejected by the
         // frozen comparison's nonfinite check, even with a 99.5% pass ratio.
         checkAcl(aclrtMemset(buffers.devicePtr(output.id()), bytes, 0xFF, bytes), "output sentinel");
-        const uint32_t cores = mk::get_core_num(mk::CoreType::AICORE);
+        const uint32_t cores = blade::get_core_num(blade::CoreType::AICORE);
         checkAcl(aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), cores, 1, stream,
             options.mega_kernel_home + "/libprint_callback.so", plan.serializedCbCtx.data(),
             plan.serializedCbCtx.size()), "aclrtLaunchMega");

@@ -45,7 +45,7 @@ std::vector<uint64_t> CompareData(
 }
 
 int main(int argc, char* argv[]) {
-    using namespace mk;
+    using namespace blade;
 
     // ✅ 命令行参数：M N K
     int M = 256;
@@ -126,9 +126,9 @@ int main(int argc, char* argv[]) {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
-    auto plan = planner.buildLaunchPlan<mk::callbacks::PrintCtx>(graph, compileOpts);
+    auto plan = planner.buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, compileOpts);
 
     BufferManager bufferManager(plan);
     bufferManager.allocate();

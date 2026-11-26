@@ -2,6 +2,7 @@
 #include "op_host/rms_norm_rope_scatter_tiling.h"
 
 namespace mk::operators {
+using namespace blade;
 namespace {
 constexpr int64_t MXFP8_BLOCK_SIZE = 32;
 } // namespace
@@ -14,8 +15,8 @@ constexpr int64_t MXFP8_BLOCK_SIZE = 32;
  * CacheIndex: format:ND, shape:(row), dtype:int64
  * KvKrCacheUpdate: same as KvKrCache and contain a same dataPtr.
  **/
-mk::SchemaBuilder defineRmsNormRopeScatterSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineRmsNormRopeScatterSchema() {
+    using namespace blade;
     auto op = schemaBuilder("rms_norm_rope_scatter").inputs("X", "Gamma", "Sin", "Cos", "KvKrCache", "CacheIndex").outputs("KvKrCacheUpdate");
     op.output("KvKrCacheUpdate").like(op.input("KvKrCache")).shapeLike(op.input("KvKrCache")).dtype(DType::FP8_E4M3);
     op.coarse();
@@ -23,7 +24,7 @@ mk::SchemaBuilder defineRmsNormRopeScatterSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> RmsNormRopeScatterTilingFunc(
+std::vector<blade::TileSize> RmsNormRopeScatterTilingFunc(
     const OpTilingContext &ctx,
     rmsNormRope::RmsNormRopeSctterTilingData &tilingData) {
     tilingData.row = ctx.inputs[0].shape[0];
@@ -34,7 +35,7 @@ std::vector<mk::TileSize> RmsNormRopeScatterTilingFunc(
     tilingData.reciprocal = 1.0f / tilingData.rmsNormHeadSize;
     const auto &kvkrCacheShape = ctx.inputs[4].shape;
     return {
-        mk::repeatedTile("KvKrCacheUpdate", std::vector<int64_t>(kvkrCacheShape.begin(), kvkrCacheShape.end()), tilingData.row * 2),
+        blade::repeatedTile("KvKrCacheUpdate", std::vector<int64_t>(kvkrCacheShape.begin(), kvkrCacheShape.end()), tilingData.row * 2),
     };
 }
 } // namespace mk::operators
@@ -47,5 +48,5 @@ MK_DEFINE_OP(rms_norm_rope_scatter,
         "rms_norm_rope_scatter",
         "rms_norm_rope_scatter",
         "./operators/rms_norm_rope_scatter/kernel/rms_norm_rope_scatter.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

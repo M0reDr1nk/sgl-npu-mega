@@ -244,7 +244,7 @@ static std::vector<uint64_t> CompareData(const std::vector<op::bfloat16> &result
 static int runGmmTest(int M, int K, int N, int numGroups, int coreNum,
                       const std::vector<int64_t> &groupSizes, aclrtStream stream)
 {
-    using namespace mk;
+    using namespace blade;
     std::cout << "\n=== GMM Test: M=" << M << " K=" << K << " N=" << N
               << " numGroups=" << numGroups << " cores=" << coreNum << " ===" << std::endl;
     auto td = generateTestData(M, K, N, numGroups, groupSizes);
@@ -287,12 +287,12 @@ static int runGmmTest(int M, int K, int N, int numGroups, int coreNum,
     // 不传 num_cores: GmmTilingFunc 固定 coreNum=1, 输出按 M 切 numGroups 个 tile
     // (tile id == group idx), 每个 tile 只处理一个 group (见 register_gmm.cpp / kernel).
     OpAttributes attrs;
-    auto gmmOp = mk::ops::tiled_gmm(attrs, tX, tW, tScaleB, tScaleA, tGroupList);
+    auto gmmOp = blade::ops::tiled_gmm(attrs, tX, tW, tScaleB, tScaleA, tGroupList);
     gmmOp.pool(MemoryPool::External).addr(dC);
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
     for (size_t i = 0; i < plan.opHandles.size(); i++) {
@@ -361,7 +361,7 @@ static int runGmmTest(int M, int K, int N, int numGroups, int coreNum,
 
 int main()
 {
-    using namespace mk;
+    using namespace blade;
     const char *devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));

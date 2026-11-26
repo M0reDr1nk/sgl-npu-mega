@@ -16,7 +16,7 @@ using fp16_t = op::fp16_t;
 using bfloat16 = op::bfloat16;
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     // prepare the device
     const char* devIdEnv = std::getenv("DEVICE_ID");
@@ -56,15 +56,15 @@ int main() {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     // printf("MEGA_KERNEL_HOME = %s\n", compileOpts.mega_kernel_home.c_str());
-    auto plan = planner.buildLaunchPlan<mk::callbacks::PrintCtx>(graph, compileOpts);
+    auto plan = planner.buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, compileOpts);
 
     // debug
     TileGraphDumpOptions opts;
     opts.maxEdges = 200;
-    mk::dumpTileGraph(plan.tileGraph, std::cout, opts);
+    blade::dumpTileGraph(plan.tileGraph, std::cout, opts);
 
     // 自填充自定义信息
     plan.ctx.totalTiles = 0;

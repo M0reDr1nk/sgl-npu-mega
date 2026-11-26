@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeComputeExpertTokensSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeComputeExpertTokensSchema() {
+    using namespace blade;
     // ios layout: [0]=sortedExperts (input), [1]=out (output), [2]=workspace (scratch)
     // Adding workspace as schema output so bindOpHandles fills io[2] with Managed buffer.
     // Co-produced with "out" — same tile partition.
@@ -19,7 +20,7 @@ mk::SchemaBuilder defineMoeComputeExpertTokensSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MoeComputeExpertTokensTilingFunc(
+std::vector<blade::TileSize> MoeComputeExpertTokensTilingFunc(
     const OpTilingContext &ctx,
     MoeComputeExpertTokensOpArgs &opArgs) {
 
@@ -33,7 +34,7 @@ std::vector<mk::TileSize> MoeComputeExpertTokensTilingFunc(
     uint32_t ret = TileOps::Tiling4MoeComputeExpertTokens(inShape, numOfExpert, fullTiling, tileCount);
 
     if (ret != 0) {
-        return {mk::TileSize{"out", std::vector<int64_t>{256}}};
+        return {blade::TileSize{"out", std::vector<int64_t>{256}}};
     }
     opArgs.tilingData = fullTiling;
 
@@ -45,7 +46,7 @@ std::vector<mk::TileSize> MoeComputeExpertTokensTilingFunc(
     // output range.  We use RepeatedTile: one physical tile covering the
     // entire output, repeated usedCoreNumBefore times.
     int64_t coreNum = fullTiling.usedCoreNumBefore;
-    return {mk::repeatedTile("out", {static_cast<int64_t>(numOfExpert)}, coreNum)};
+    return {blade::repeatedTile("out", {static_cast<int64_t>(numOfExpert)}, coreNum)};
 }
 
 } // namespace mk::operators
@@ -55,6 +56,6 @@ MK_DEFINE_OP(moe_compute_expert_tokens,
     mk::operators::defineMoeComputeExpertTokensSchema,
     mk::operators::MoeComputeExpertTokensTilingFunc,
     {
-        "moe_compute_expert_tokens", "moe_compute_expert_tokens", "./operators/moe_compute_expert_tokens/kernel/moe_compute_expert_tokens.cpp", mk::TileOpTypeVector,
+        "moe_compute_expert_tokens", "moe_compute_expert_tokens", "./operators/moe_compute_expert_tokens/kernel/moe_compute_expert_tokens.cpp", blade::TileOpTypeVector,
     }
 );

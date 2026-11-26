@@ -1,3 +1,12 @@
+> **⚠️ 本文已被取代（2026-11-26）。**
+> runtime 底座已从 `for-sgl-npu-mega` 换成 `oss-sgl-npu-mega` 并把
+> `mega_rebuild_open_source` 的 24 笔重构回合进来（`mk` → `blade`/`pk_runtime`、
+> 对外公开头 9 → 5）。当前权威文档是 megakernel 仓里的
+> `docs/megakernel_oss_sync_adaptation.md`（含回合分析、冲突决议、本仓的迁移
+> 步骤与本轮已落地的改动）。本文保留作为历史对照：其中的
+> `namespace mk` / `pk_static.h` / `native_system_args.h` / `operator_sync.h` 等
+> 路径均已不再适用。
+
 # 基于 megakernel_oss 接入 SGLang 与 sgl-npu-mega
 
 本文按 2026-11-24 工作区里的实际检出重写。`./megakernel` 的分支是 `for-sgl-npu-mega`。模型和算子的服务副本已经在 `sgl-npu-mega`；runtime 底座用 `./megakernel_oss`。

@@ -19,11 +19,11 @@
 #include <vector>
 #include <cstddef>
 
-// Forward-declare mk::DType so this shared header (also included by device-side
+// Forward-declare blade::DType so this shared header (also included by device-side
 // kernel compilation, which lacks blade/builder/include in its include path) does
 // NOT need to include common/types.h.  Host-side TUs (op_host tiling.cpp,
 // register .cpp) include common/types.h themselves to get the full definition
-// and mk::dtype_size().
+// and blade::dtype_size().
 namespace mk { enum class DType : uint8_t; }
 
 namespace TileOps {
@@ -94,9 +94,9 @@ struct MoeTokenUnpermuteInputShapes {
 };
 
 struct MoeTokenUnpermuteInputDtypes {
-    mk::DType tokensDtype{};            // permuted_tokens dtype (mk::DType::BF16 / FP16 / F32)
-    mk::DType sortedIndicesDtype{};     // sorted_indices dtype (always mk::DType::I32)
-    mk::DType probsDtype{};             // probs dtype (unused if no probs)
+    blade::DType tokensDtype{};            // permuted_tokens dtype (blade::DType::BF16 / FP16 / F32)
+    blade::DType sortedIndicesDtype{};     // sorted_indices dtype (always blade::DType::I32)
+    blade::DType probsDtype{};             // probs dtype (unused if no probs)
 };
 
 // Tiling data struct - must match the field order expected by the kernel.

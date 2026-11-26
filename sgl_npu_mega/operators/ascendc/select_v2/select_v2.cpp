@@ -22,11 +22,11 @@ using bfloat16 = op::bfloat16;
 // ===== 通用运行框架 (按 dtype 模板化) =====
 // out[i][j] = cond[i] ? true_val[i][j] : false_val[i][j]
 // cond: [M] BOOL；true_val/false_val/y: [M, inner] T
-template <typename T, mk::DType DT>
+template <typename T, blade::DType DT>
 int runSelect(int32_t deviceId, aclrtStream stm, const std::string &name,
               int64_t M, int64_t inner) {
     (void)deviceId;
-    using namespace mk;
+    using namespace blade;
 
     GraphBuilder gb;
     GraphTensor cond = gb.tensor("cond", {M}, DType::U8).pool(MemoryPool::Recyclable);
@@ -36,7 +36,7 @@ int runSelect(int32_t deviceId, aclrtStream stm, const std::string &name,
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = compiler.buildLaunchPlan(graph, compileOpts);
 
@@ -87,7 +87,7 @@ int runSelect(int32_t deviceId, aclrtStream stm, const std::string &name,
 }
 
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;

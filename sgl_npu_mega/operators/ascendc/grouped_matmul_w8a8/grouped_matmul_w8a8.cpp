@@ -326,7 +326,7 @@ std::vector<uint64_t> CompareData(const std::vector<T1>& result, const std::vect
 // Main
 // ============================================================================
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
@@ -392,13 +392,13 @@ int main() {
     OpAttributes gmmAttrs;
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
 
-    auto grouped_mm = mk::ops::tiled_grouped_matmul_w8a8(
+    auto grouped_mm = blade::ops::tiled_grouped_matmul_w8a8(
         gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor);
     grouped_mm.pool(MemoryPool::External).addr(dC);
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     
     std::cout << "Compiling plan..." << std::endl;

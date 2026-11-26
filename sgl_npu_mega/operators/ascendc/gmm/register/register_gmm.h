@@ -4,6 +4,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // GmmOpArgs: 平铺到 kernel args[] 的参数, 字段顺序与 op_kernel/gmm.cpp 的 GmmArgIndex
 // 枚举一一对应:
 //   M, N, K, numGroups, coreNum, groupSize, baseM, baseN, baseK, stepKb,

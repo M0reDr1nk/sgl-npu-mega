@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineZerosLikeSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineZerosLikeSchema() {
+    using namespace blade;
     // aclnnInplaceZero_ZerosLikeAiCore_ZerosLike
     // 输入: x(INT32, [M, N])   输出: y(INT32, [M, N])  全零 (不读取 x 的数据)
     auto op = schemaBuilder("zeros_like")
@@ -29,7 +30,7 @@ mk::SchemaBuilder defineZerosLikeSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> ZerosLikeTilingFunc(
+std::vector<blade::TileSize> ZerosLikeTilingFunc(
     const OpTilingContext &ctx,
     ZerosLikeTilingData &tilingData) {
 
@@ -67,5 +68,5 @@ MK_DEFINE_OP(zeros_like,
         "zeros_like",
         "zeros_like",
         "./operators/zeros_like/op_kernel/zeros_like.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

@@ -6,8 +6,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAddRmsNormSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAddRmsNormSchema() {
+    using namespace blade;
     auto op = schemaBuilder("add_rms_norm").inputs("x1", "x2", "gamma").outputs("y","x","rstd");
     op.output("y").like(op.input("x1")).shape({dim("x1", 0), dim("x1", 1)}).poolHint(MemoryPool::Recyclable);
     op.output("x").like(op.input("x1")).shape({dim("x1", 0), dim("x1", 1)}).poolHint(MemoryPool::Recyclable);
@@ -33,7 +34,7 @@ mk::SchemaBuilder defineAddRmsNormSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AddRmsNormTilingFunc(
+std::vector<blade::TileSize> AddRmsNormTilingFunc(
     const OpTilingContext &ctx,
     AddRmsNormForwardTilingData &tilingData) {
 

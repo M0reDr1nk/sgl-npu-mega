@@ -13,7 +13,7 @@ static int runMoeComputeExpertTokensTest(
     int64_t numTokens, int64_t numExperts, int64_t k,
     aclrtStream stream, int deviceId)
 {
-    using namespace mk;
+    using namespace blade;
 
     std::cout << "\n=== MoeComputeExpertTokens Test: numTokens=" << numTokens
               << " numExperts=" << numExperts << " k=" << k << " ===" << std::endl;
@@ -36,7 +36,7 @@ static int runMoeComputeExpertTokensTest(
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     LaunchPlan plan = compiler.buildLaunchPlan(graph, compileOpts);
 

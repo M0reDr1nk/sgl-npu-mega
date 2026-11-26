@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineSliceSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineSliceSchema() {
+    using namespace blade;
     auto op = schemaBuilder("slice")
         .inputs("x")
         .outputs("y1", "y2");
@@ -37,7 +38,7 @@ mk::SchemaBuilder defineSliceSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> SliceTilingFunc(
+std::vector<blade::TileSize> SliceTilingFunc(
     const OpTilingContext &ctx, SliceTilingData &t)
 {
     const auto &xShape = ctx.inputs[0].shape;
@@ -95,5 +96,5 @@ MK_DEFINE_OP(slice,
         "slice",
         "slice",
         "./operators/slice/op_kernel/slice.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

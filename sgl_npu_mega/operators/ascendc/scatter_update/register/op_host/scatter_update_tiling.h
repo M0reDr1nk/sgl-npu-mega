@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 struct ScatterUpdateTilingData {
     uint32_t totalRows;         // data 总行数 M
     uint32_t rowSize;           // 每行大小 N

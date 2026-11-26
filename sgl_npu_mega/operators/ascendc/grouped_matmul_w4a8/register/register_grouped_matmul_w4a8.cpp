@@ -11,8 +11,9 @@ SwigluGroupQuantTilingData DoOpTiling(
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineGroupedMatmulUpGateSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineGroupedMatmulUpGateSchema() {
+    using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_gateup_w4a8").inputs("X", "W", "groupList", "scaleA", "scaleB", "active_experts", "expert_depend").outputs("Y", "expert");
     op.output("Y")
          .like(op.input("X"))
@@ -33,8 +34,8 @@ mk::SchemaBuilder defineGroupedMatmulUpGateSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineGroupedMatmulDownSchemaImpl(const char *name, bool splitN) {
-    using namespace mk;
+blade::SchemaBuilder defineGroupedMatmulDownSchemaImpl(const char *name, bool splitN) {
+    using namespace blade;
     auto op = schemaBuilder(name).inputs("X", "W", "groupList", "scaleA", "scaleB", "active_experts", "expert_depend").outputs("Y", "expert");
     op.output("Y")
          .like(op.input("X"))
@@ -68,16 +69,16 @@ mk::SchemaBuilder defineGroupedMatmulDownSchemaImpl(const char *name, bool split
     return op;
 }
 
-mk::SchemaBuilder defineGroupedMatmulDownSchema() {
+blade::SchemaBuilder defineGroupedMatmulDownSchema() {
     return defineGroupedMatmulDownSchemaImpl("tiled_grouped_matmul_down_w4a8", false);
 }
 
-mk::SchemaBuilder defineGroupedMatmulDownNSplitSchema() {
+blade::SchemaBuilder defineGroupedMatmulDownNSplitSchema() {
     return defineGroupedMatmulDownSchemaImpl("tiled_grouped_matmul_down_nsplit_w4a8", true);
 }
 
-mk::SchemaBuilder defineGroupedMatmulGateUpSwigluSchemaImpl(const char *name, bool ubFusion) {
-    using namespace mk;
+blade::SchemaBuilder defineGroupedMatmulGateUpSwigluSchemaImpl(const char *name, bool ubFusion) {
+    using namespace blade;
     constexpr int64_t scalePair = 2;
     auto op = schemaBuilder(name)
         .inputs("X", "W", "groupList", "scaleA", "scaleB", "active_experts", "expert_depend")
@@ -135,16 +136,16 @@ mk::SchemaBuilder defineGroupedMatmulGateUpSwigluSchemaImpl(const char *name, bo
     return op;
 }
 
-mk::SchemaBuilder defineGroupedMatmulGateUpSwigluSchema() {
+blade::SchemaBuilder defineGroupedMatmulGateUpSwigluSchema() {
     return defineGroupedMatmulGateUpSwigluSchemaImpl("tiled_grouped_matmul_gateup_swiglu_w4a8", false);
 }
 
-mk::SchemaBuilder defineGroupedMatmulGateUpSwigluUbSchema() {
+blade::SchemaBuilder defineGroupedMatmulGateUpSwigluUbSchema() {
     return defineGroupedMatmulGateUpSwigluSchemaImpl("tiled_grouped_matmul_gateup_swiglu_ub_w4a8", true);
 }
 
-mk::SchemaBuilder defineGroupedMatmulFinalizeUbSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineGroupedMatmulFinalizeUbSchema() {
+    using namespace blade;
     auto op = schemaBuilder("tiled_grouped_matmul_finalize_ub_w4a8")
         .inputs("X", "W", "groupList", "scaleA", "scaleB", "active_experts", "expert_depend",
                 "rowMap", "expertIds", "routingWeights", "skip")
@@ -158,7 +159,7 @@ mk::SchemaBuilder defineGroupedMatmulFinalizeUbSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> GroupedMatmulUbTilingFunc(
+std::vector<blade::TileSize> GroupedMatmulUbTilingFunc(
     const OpTilingContext &ctx, GroupedMatmulFusedArgs &args) {
     const bool gateUp = ctx.inputs.size() == 7;
     args = {};
@@ -187,11 +188,11 @@ std::vector<mk::TileSize> GroupedMatmulUbTilingFunc(
     }
     if (gateUp) {
         const int64_t m = args.m, n = args.n, lanes = args.lanes, experts = args.numExperts;
-        return {mk::repeatedTile("gateUp", {m, n}, lanes),
-                mk::repeatedTile("Y", {m, n / 2}, lanes),
-                mk::repeatedTile("YScale", {m, n / 128, 2}, lanes),
-                mk::repeatedTile("YOrigin", {m, n / 2}, lanes),
-                mk::repeatedTile("expert", {experts}, lanes)};
+        return {blade::repeatedTile("gateUp", {m, n}, lanes),
+                blade::repeatedTile("Y", {m, n / 2}, lanes),
+                blade::repeatedTile("YScale", {m, n / 128, 2}, lanes),
+                blade::repeatedTile("YOrigin", {m, n / 2}, lanes),
+                blade::repeatedTile("expert", {experts}, lanes)};
     }
     args.topk = ctx.inputs[9].shape[1];
     args.hasSkip = ctx.inputs[10].shape[0] != 0;
@@ -204,11 +205,11 @@ std::vector<mk::TileSize> GroupedMatmulUbTilingFunc(
         (args.hasSkip && ctx.inputs[10].shape != std::vector<int64_t>{tokens, static_cast<int64_t>(args.n)})) {
         throw std::invalid_argument("W4A8 fused finalize requires int32 routing indices, FP32 weights, topk 1..16 and an optional BF16 skip matching output");
     }
-    return {mk::repeatedTile("down", {static_cast<int64_t>(args.m), static_cast<int64_t>(args.n)}, args.lanes),
-            mk::repeatedTile("Y", {tokens, static_cast<int64_t>(args.n)}, args.lanes)};
+    return {blade::repeatedTile("down", {static_cast<int64_t>(args.m), static_cast<int64_t>(args.n)}, args.lanes),
+            blade::repeatedTile("Y", {tokens, static_cast<int64_t>(args.n)}, args.lanes)};
 }
 
-std::vector<mk::TileSize> GroupedMatmulTilingFunc(
+std::vector<blade::TileSize> GroupedMatmulTilingFunc(
     const OpTilingContext &ctx,
     GroupedMatmulOpArgs &opArgs) {
     
@@ -231,12 +232,12 @@ std::vector<mk::TileSize> GroupedMatmulTilingFunc(
         static_cast<size_t>(expertTileCount), numGroups / expertTileCount);
     for (int64_t i = 0; i < numGroups % expertTileCount; ++i) ++expertSplits[i];
 
-    return {mk::repeatedTile("Y", {totalM, static_cast<int64_t>(opArgs.N)}, expertTileCount),
-        mk::TileSize{"expert", std::vector<std::vector<int64_t>>{expertSplits}}
+    return {blade::repeatedTile("Y", {totalM, static_cast<int64_t>(opArgs.N)}, expertTileCount),
+        blade::TileSize{"expert", std::vector<std::vector<int64_t>>{expertSplits}}
     };
 }
 
-std::vector<mk::TileSize> GroupedMatmulGateUpSwigluTilingFunc(
+std::vector<blade::TileSize> GroupedMatmulGateUpSwigluTilingFunc(
     const OpTilingContext &ctx,
     GroupedMatmulSwigluOpArgs &opArgs) {
     static_assert(
@@ -271,11 +272,11 @@ std::vector<mk::TileSize> GroupedMatmulGateUpSwigluTilingFunc(
     const int64_t gateUpN = static_cast<int64_t>(opArgs.matmul.N);
     const int64_t outputN = gateUpN / 2;
     return {
-        mk::repeatedTile("gateUp", {totalM, gateUpN}, expertTileCount),
-        mk::repeatedTile("Y", {totalM, outputN}, expertTileCount),
-        mk::repeatedTile("YScale", {totalM, outputN / 64, 2}, expertTileCount),
-        mk::repeatedTile("YOrigin", {totalM, outputN}, expertTileCount),
-        mk::TileSize{"expert", std::vector<std::vector<int64_t>>{expertSplits}}
+        blade::repeatedTile("gateUp", {totalM, gateUpN}, expertTileCount),
+        blade::repeatedTile("Y", {totalM, outputN}, expertTileCount),
+        blade::repeatedTile("YScale", {totalM, outputN / 64, 2}, expertTileCount),
+        blade::repeatedTile("YOrigin", {totalM, outputN}, expertTileCount),
+        blade::TileSize{"expert", std::vector<std::vector<int64_t>>{expertSplits}}
     };
 }
 
@@ -284,7 +285,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_gateup_w4a8,
     mk::operators::defineGroupedMatmulUpGateSchema,
     mk::operators::GroupedMatmulTilingFunc,
     {
-        "tiled_grouped_matmul_w4a8", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", mk::TileOpTypeMix,
+        "tiled_grouped_matmul_w4a8", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", blade::TileOpTypeMix,
     }
 );
 
@@ -293,7 +294,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_down_w4a8,
     mk::operators::defineGroupedMatmulDownSchema,
     mk::operators::GroupedMatmulTilingFunc,
     {
-        "tiled_grouped_matmul_w4a8", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", mk::TileOpTypeMix,
+        "tiled_grouped_matmul_w4a8", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", blade::TileOpTypeMix,
     }
 );
 
@@ -302,7 +303,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_down_nsplit_w4a8,
     mk::operators::defineGroupedMatmulDownNSplitSchema,
     mk::operators::GroupedMatmulTilingFunc,
     {
-        "tiled_grouped_matmul_w4a8_down", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", mk::TileOpTypeMix,
+        "tiled_grouped_matmul_w4a8_down", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", blade::TileOpTypeMix,
     }
 );
 
@@ -311,7 +312,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_gateup_swiglu_w4a8,
     mk::operators::defineGroupedMatmulGateUpSwigluSchema,
     mk::operators::GroupedMatmulGateUpSwigluTilingFunc,
     {
-        "tiled_grouped_matmul_w4a8_swiglu", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", mk::TileOpTypeMix,
+        "tiled_grouped_matmul_w4a8_swiglu", "grouped_matmul_w4a8", "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", blade::TileOpTypeMix,
     }
 );
 
@@ -320,7 +321,7 @@ MK_DEFINE_OP(tiled_grouped_matmul_gateup_swiglu_ub_w4a8,
     mk::operators::defineGroupedMatmulGateUpSwigluUbSchema,
     mk::operators::GroupedMatmulUbTilingFunc,
     {"tiled_grouped_matmul_w4a8_swiglu_ub", "grouped_matmul_w4a8",
-     "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", mk::TileOpTypeMix}
+     "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", blade::TileOpTypeMix}
 );
 
 MK_DEFINE_OP(tiled_grouped_matmul_finalize_ub_w4a8,
@@ -328,6 +329,6 @@ MK_DEFINE_OP(tiled_grouped_matmul_finalize_ub_w4a8,
     mk::operators::defineGroupedMatmulFinalizeUbSchema,
     mk::operators::GroupedMatmulUbTilingFunc,
     {"tiled_grouped_matmul_w4a8_finalize_ub", "grouped_matmul_w4a8",
-     "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", mk::TileOpTypeMix}
+     "./operators/grouped_matmul_w4a8/kernel/grouped_matmul_w4a8.cpp", blade::TileOpTypeMix}
 );
 }

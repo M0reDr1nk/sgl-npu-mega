@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMoeGatingTopKSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMoeGatingTopKSchema() {
+    using namespace blade;
     const int topk = 8;
     auto op = schemaBuilder("moe_gating_topk_softmax")
         .inputs("gating")
@@ -25,7 +26,7 @@ mk::SchemaBuilder defineMoeGatingTopKSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MoeGatingTopKTilingFunc(
+std::vector<blade::TileSize> MoeGatingTopKTilingFunc(
     const OpTilingContext &ctx,
     MoeGatingTopKOpArgs &tilingData) {
 
@@ -58,9 +59,9 @@ std::vector<mk::TileSize> MoeGatingTopKTilingFunc(
     splitsByDimM.push_back(nSplits);
     std::vector<TileSize>tiles;
 
-    tiles.push_back(mk::TileSize{"out", splitsByDimMN});
-    tiles.push_back(mk::TileSize{"indicesOut", splitsByDimM});
-    tiles.push_back(mk::TileSize{"sourceRowsOut", splitsByDimM});
+    tiles.push_back(blade::TileSize{"out", splitsByDimMN});
+    tiles.push_back(blade::TileSize{"indicesOut", splitsByDimM});
+    tiles.push_back(blade::TileSize{"sourceRowsOut", splitsByDimM});
 
     return tiles;
 }
@@ -72,6 +73,6 @@ MK_DEFINE_OP(moe_gating_topk_softmax,
     mk::operators::defineMoeGatingTopKSchema,
     mk::operators::MoeGatingTopKTilingFunc,
     {
-        "moe_gating_topk_softmax", "moe_gating_topk_softmax", "./operators/moe_gating_topk_softmax/kernel/moe_gating_topk_softmax.cpp", mk::TileOpTypeVector,
+        "moe_gating_topk_softmax", "moe_gating_topk_softmax", "./operators/moe_gating_topk_softmax/kernel/moe_gating_topk_softmax.cpp", blade::TileOpTypeVector,
     }
 );

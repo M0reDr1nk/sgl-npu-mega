@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // Index (aclnnIndex_IndexAiCore_Index) - 仿参考 index/index 的 4 输入签名:
 //   x(INT32/BF16, [D, inner...]) + indexed_sizes(INT64, [rank]) +
 //   indexed_strides(INT64, [rank]) + indices(INT32/INT64, [M])

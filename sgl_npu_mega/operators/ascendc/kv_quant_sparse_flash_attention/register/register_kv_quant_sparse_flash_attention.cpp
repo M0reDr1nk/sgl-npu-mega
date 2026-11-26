@@ -11,9 +11,10 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineKvQuantSparseFlashAttentionSchema()
+using namespace blade;
+blade::SchemaBuilder defineKvQuantSparseFlashAttentionSchema()
 {
-    using namespace mk;
+    using namespace blade;
 
     auto op = schemaBuilder("kv_quant_sparse_flash_attention")
                   .inputs("query",
@@ -122,7 +123,7 @@ uint32_t SelectHeadsPerTile(uint32_t headNum)
 
 } // namespace
 
-std::vector<mk::TileSize> KvQuantSparseFlashAttentionTilingFunc(
+std::vector<blade::TileSize> KvQuantSparseFlashAttentionTilingFunc(
     const OpTilingContext &ctx,
     Mega::KvQuantSparseFlashAttentionTilingDataMla &tiling)
 {
@@ -298,7 +299,7 @@ std::vector<mk::TileSize> KvQuantSparseFlashAttentionTilingFunc(
     }
     tiling.reserved1 = contiguous ? 1U : 0U;
 
-    return {mk::TileSize{"attention_out", std::vector<int64_t>{
+    return {blade::TileSize{"attention_out", std::vector<int64_t>{
         1, 1, static_cast<int64_t>(headsPerTile), 512}}};
 }
 
@@ -312,6 +313,6 @@ MK_DEFINE_OP(kv_quant_sparse_flash_attention,
         "kv_quant_sparse_flash_attention",
         "kv_quant_sparse_flash_attention",
         "./operators/kv_quant_sparse_flash_attention/register/op_kernel/kv_quant_sparse_flash_attention.cpp",
-        mk::TileOpTypeMix,
+        blade::TileOpTypeMix,
     }
 );

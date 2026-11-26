@@ -5,8 +5,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAllReduceSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAllReduceSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_reduce").inputs("x").outputs("y").workspaces("shmem_buf");
     // y 放普通 GM，不再强制 shmem
     op.output("y").like(op.input("x")).shape({dim("x", 0), dim("x", 1)}).poolHint(MemoryPool::Recyclable);
@@ -17,7 +18,7 @@ mk::SchemaBuilder defineAllReduceSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AllReduceTilingFunc(
+std::vector<blade::TileSize> AllReduceTilingFunc(
     const OpTilingContext &ctx,
     AllReduceOpArgs &opArgs) {
 
@@ -34,7 +35,7 @@ std::vector<mk::TileSize> AllReduceTilingFunc(
     opArgs.tilingData.rank = rank;
     opArgs.tilingData.rankSize = rankSize;
 
-    return {mk::repeatedTile("y", {dim0, dim1}, rankSize)};
+    return {blade::repeatedTile("y", {dim0, dim1}, rankSize)};
 }
 
 } // namespace mk::operators
@@ -44,7 +45,7 @@ MK_DEFINE_OP(all_reduce,
     mk::operators::defineAllReduceSchema,
     mk::operators::AllReduceTilingFunc,
     {
-        "allreduce_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, true,
+        "allreduce_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, true,
     }
 );
 
@@ -58,6 +59,7 @@ MK_DEFINE_OP(all_reduce,
 
 namespace mk::operators {
 
+using namespace blade;
 namespace {
 constexpr int64_t kFlagStride = static_cast<int64_t>(mk_collective::kFlagStride);
 constexpr int64_t kMaxRank = static_cast<int64_t>(mk_collective::kMaxRank);
@@ -83,8 +85,8 @@ void fillAllReduceTiling(
 }
 } // namespace
 
-mk::SchemaBuilder defineAllReduceOnehotSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineAllReduceOnehotSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_reduce_onehot")
         .inputs("x")
         .outputs("y")
@@ -109,7 +111,7 @@ mk::SchemaBuilder defineAllReduceOnehotSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AllReduceOnehotTilingFunc(
+std::vector<blade::TileSize> AllReduceOnehotTilingFunc(
     const OpTilingContext &ctx,
     AllReduceOpArgs &opArgs)
 {
@@ -118,7 +120,7 @@ std::vector<mk::TileSize> AllReduceOnehotTilingFunc(
     const int64_t tokenCount = inputShape[0];
     const int64_t rowSize = inputShape[1];
     const int64_t rankSize = ctx.attrs.get<int64_t>("rank_size", 1);
-    return {mk::repeatedTile("y", {tokenCount, rowSize}, rankSize)};
+    return {blade::repeatedTile("y", {tokenCount, rowSize}, rankSize)};
 }
 
 } // namespace mk::operators
@@ -129,14 +131,15 @@ MK_DEFINE_OP(all_reduce_onehot,
     mk::operators::AllReduceOnehotTilingFunc,
     {
         "allreduce_kernel", "all_reduce",
-        "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, true,
+        "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, true,
     }
 );
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAllReducePublishSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAllReducePublishSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_reduce_publish")
         .inputs("x")
         .outputs("stage", "sync");
@@ -168,8 +171,8 @@ mk::SchemaBuilder defineAllReducePublishSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineAllReduceConsumeSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineAllReduceConsumeSchema() {
+    using namespace blade;
     auto op = schemaBuilder("all_reduce_consume")
         .inputs("stage", "sync")
         .outputs("y");
@@ -195,7 +198,7 @@ mk::SchemaBuilder defineAllReduceConsumeSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AllReducePublishTilingFunc(
+std::vector<blade::TileSize> AllReducePublishTilingFunc(
     const OpTilingContext &ctx,
     AllReduceOpArgs &opArgs)
 {
@@ -216,17 +219,17 @@ std::vector<mk::TileSize> AllReducePublishTilingFunc(
     // and orders upstream tiles per chunk.
     if (tokenCount % rankSize == 0) {
         return {
-            mk::TileSize{"stage", std::vector<int64_t>{tokenCount / rankSize, rowSize}},
-            mk::repeatedTile("sync", {syncElems}, rankSize),
+            blade::TileSize{"stage", std::vector<int64_t>{tokenCount / rankSize, rowSize}},
+            blade::repeatedTile("sync", {syncElems}, rankSize),
         };
     }
     return {
-        mk::repeatedTile("stage", {tokenCount, rowSize}, rankSize),
-        mk::repeatedTile("sync", {syncElems}, rankSize),
+        blade::repeatedTile("stage", {tokenCount, rowSize}, rankSize),
+        blade::repeatedTile("sync", {syncElems}, rankSize),
     };
 }
 
-std::vector<mk::TileSize> AllReduceConsumeTilingFunc(
+std::vector<blade::TileSize> AllReduceConsumeTilingFunc(
     const OpTilingContext &ctx,
     AllReduceOpArgs &opArgs)
 {
@@ -238,9 +241,9 @@ std::vector<mk::TileSize> AllReduceConsumeTilingFunc(
     // M-dimension split (see AllReducePublishTilingFunc): chunk p is rows
     // [p*M/R, (p+1)*M/R), matching what allreduce_consume_stage writes to y.
     if (tokenCount % rankSize == 0) {
-        return {mk::TileSize{"y", std::vector<int64_t>{tokenCount / rankSize, rowSize}}};
+        return {blade::TileSize{"y", std::vector<int64_t>{tokenCount / rankSize, rowSize}}};
     }
-    return {mk::repeatedTile("y", {tokenCount, rowSize}, rankSize)};
+    return {blade::repeatedTile("y", {tokenCount, rowSize}, rankSize)};
 }
 
 } // namespace mk::operators
@@ -251,7 +254,7 @@ MK_DEFINE_OP(all_reduce_publish,
     mk::operators::AllReducePublishTilingFunc,
     {
         "allreduce_publish_kernel", "all_reduce",
-        "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, false,
+        "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, false,
     }
 );
 
@@ -261,14 +264,15 @@ MK_DEFINE_OP(all_reduce_consume,
     mk::operators::AllReduceConsumeTilingFunc,
     {
         "allreduce_consume_kernel", "all_reduce",
-        "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, false,
+        "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, false,
     }
 );
 #endif
 
 #ifdef ENABLE_PLATFORM_A5
 namespace mk::operators {
-mk::SchemaBuilder defineRsagStageSchema() {
+using namespace blade;
+blade::SchemaBuilder defineRsagStageSchema() {
     auto op = schemaBuilder("all_reduce_rsag_stage").inputs("x").outputs("stage", "state").workspaces("arena");
     // stage: this PE's full input, first half of the shared arena.
     op.output("stage").like(op.input("x")).shape({dim("x", 0), dim("x", 1)}).poolHint(MemoryPool::ShmemRecyclable);
@@ -285,7 +289,7 @@ mk::SchemaBuilder defineRsagStageSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineRsagScatterSchema() {
+blade::SchemaBuilder defineRsagScatterSchema() {
     auto op = schemaBuilder("all_reduce_rsag_scatter").inputs("stage", "state").outputs("owned");
     // owned is a handle to the common arena: M/8 shard rows, split over
     // rankSize scatter tiles as evenly as possible (irregular tile sizes).
@@ -298,7 +302,7 @@ mk::SchemaBuilder defineRsagScatterSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineRsagPublishSchema() {
+blade::SchemaBuilder defineRsagPublishSchema() {
     auto op = schemaBuilder("all_reduce_rsag_publish").inputs("owned", "state").outputs("published");
     op.output("published").shape({cst(1)}).dtype(DType::I32).poolHint(MemoryPool::Recyclable);
     op.outputTile("published").tileDims("s")
@@ -307,7 +311,7 @@ mk::SchemaBuilder defineRsagPublishSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineRsagGatherSchema() {
+blade::SchemaBuilder defineRsagGatherSchema() {
     auto op = schemaBuilder("all_reduce_rsag_gather").inputs("owned", "state", "published").outputs("y");
     // y rebuilds the full [M,6144] result from the rankSize shards.
     op.output("y").like(op.input("owned")).shape({dim("owned", 0) * 8, dim("owned", 1)}).poolHint(MemoryPool::Recyclable);
@@ -317,7 +321,7 @@ mk::SchemaBuilder defineRsagGatherSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> RsagTiling(const OpTilingContext &ctx, AllReduceOpArgs &args) {
+std::vector<blade::TileSize> RsagTiling(const OpTilingContext &ctx, AllReduceOpArgs &args) {
     // stage/scatter see the full [M,6144] input; publish/gather see the
     // [M/8,6144] shard and must multiply the row count back by rankSize.
     const bool fullInput = ctx.type == "all_reduce_rsag_stage" ||
@@ -346,8 +350,8 @@ std::vector<mk::TileSize> RsagTiling(const OpTilingContext &ctx, AllReduceOpArgs
     const int64_t shardRows = totalRows / rankSize;
     const int64_t stateElements = 4 * 8 * ALL_REDUCE_SYNC_FLAG_STRIDE;
     if (ctx.type == "all_reduce_rsag_stage")
-        return {mk::TileSize{"stage", std::vector<int64_t>{shardRows, rowSize}},
-                mk::TileSize{"state", std::vector<int64_t>{stateElements / rankSize}}};
+        return {blade::TileSize{"stage", std::vector<int64_t>{shardRows, rowSize}},
+                blade::TileSize{"state", std::vector<int64_t>{stateElements / rankSize}}};
     if (ctx.type == "all_reduce_rsag_scatter") {
         // Irregular split (sizes, not offsets): the first shardRows % rankSize
         // tiles take one extra row. The kernel re-derives the same runs with
@@ -360,24 +364,24 @@ std::vector<mk::TileSize> RsagTiling(const OpTilingContext &ctx, AllReduceOpArgs
                 static_cast<uint32_t>(tile))));
         }
         splits[1].push_back(rowSize);
-        return {mk::TileSize{"owned", std::move(splits)}};
+        return {blade::TileSize{"owned", std::move(splits)}};
     }
     if (ctx.type == "all_reduce_rsag_publish")
-        return {mk::TileSize{"published", std::vector<int64_t>{1}}};
-    return {mk::TileSize{"y", std::vector<int64_t>{shardRows, rowSize}}};
+        return {blade::TileSize{"published", std::vector<int64_t>{1}}};
+    return {blade::TileSize{"y", std::vector<int64_t>{shardRows, rowSize}}};
 }
 }
 
 MK_DEFINE_OP(all_reduce_rsag_stage, mk::operators::AllReduceOpArgs,
     mk::operators::defineRsagStageSchema, mk::operators::RsagTiling,
-    {"allreduce_rsag_stage_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, true});
+    {"allreduce_rsag_stage_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, true});
 MK_DEFINE_OP(all_reduce_rsag_scatter, mk::operators::AllReduceOpArgs,
     mk::operators::defineRsagScatterSchema, mk::operators::RsagTiling,
-    {"allreduce_rsag_scatter_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, true});
+    {"allreduce_rsag_scatter_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, true});
 MK_DEFINE_OP(all_reduce_rsag_publish, mk::operators::AllReduceOpArgs,
     mk::operators::defineRsagPublishSchema, mk::operators::RsagTiling,
-    {"allreduce_rsag_publish_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, true});
+    {"allreduce_rsag_publish_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, true});
 MK_DEFINE_OP(all_reduce_rsag_gather, mk::operators::AllReduceOpArgs,
     mk::operators::defineRsagGatherSchema, mk::operators::RsagTiling,
-    {"allreduce_rsag_gather_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", mk::TileOpTypeVector, true});
+    {"allreduce_rsag_gather_kernel", "all_reduce", "./operators/all_reduce/op_kernel/all_reduce.cpp", blade::TileOpTypeVector, true});
 #endif

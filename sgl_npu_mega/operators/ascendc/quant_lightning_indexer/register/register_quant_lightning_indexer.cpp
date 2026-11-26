@@ -10,9 +10,10 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineQuantLightningIndexerSchema()
+using namespace blade;
+blade::SchemaBuilder defineQuantLightningIndexerSchema()
 {
-    using namespace mk;
+    using namespace blade;
 
     auto op = schemaBuilder("quant_lightning_indexer")
                   .inputs("query",
@@ -163,7 +164,7 @@ void FillActualSeq(uint32_t *dst,
 
 } // namespace
 
-std::vector<mk::TileSize> QuantLightningIndexerTilingFunc(
+std::vector<blade::TileSize> QuantLightningIndexerTilingFunc(
     const OpTilingContext &ctx,
     Mega::QuantLightningIndexerTilingData &tilingData)
 {
@@ -433,7 +434,7 @@ std::vector<mk::TileSize> QuantLightningIndexerTilingFunc(
     tilingData.keyScaleDtype = scaleDtype;
     tilingData.outputDtype = Mega::QLI_DTYPE_INT32;
 
-    return {mk::TileSize{"sparse_indices", std::vector<int64_t>{
+    return {blade::TileSize{"sparse_indices", std::vector<int64_t>{
         1,
         static_cast<int64_t>(s1BaseSize),
         1,
@@ -450,6 +451,6 @@ MK_DEFINE_OP(quant_lightning_indexer,
         "quant_lightning_indexer",
         "quant_lightning_indexer",
         "./operators/quant_lightning_indexer/kernel/quant_lightning_indexer.cpp",
-        mk::TileOpTypeMix,
+        blade::TileOpTypeMix,
     }
 );

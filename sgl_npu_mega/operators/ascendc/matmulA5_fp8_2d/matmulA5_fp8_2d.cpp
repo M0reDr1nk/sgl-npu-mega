@@ -272,7 +272,7 @@ static bool arShmemInit() {
 // Main
 // ============================================================================
 int main(int argc, char* argv[]) {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
@@ -391,12 +391,12 @@ int main(int argc, char* argv[]) {
     }
 
     if (totalTilesHint >= 1) {
-        mk::OpAttributes attrs;
+        blade::OpAttributes attrs;
         attrs.items["tile_count"] = totalTilesHint;
         auto result = ops::matmulA5_fp8_transB(attrs, inputA, inputB, scaleATensor, scaleBTensor);
         std::cout << "[fp8_2d-exe] tile_count=" << totalTilesHint << std::endl;
         if (useAllReduce) {
-            mk::OpAttributes arAttrs;
+            blade::OpAttributes arAttrs;
             arAttrs.items["rank"] = static_cast<int64_t>(0);
             arAttrs.items["rank_size"] = static_cast<int64_t>(1);
             if (arForceTiles > 0) {
@@ -409,7 +409,7 @@ int main(int argc, char* argv[]) {
     } else {
         auto mm = ops::matmulA5_fp8_transB(inputA, inputB, scaleATensor, scaleBTensor);
         if (useAllReduce) {
-            mk::OpAttributes arAttrs;
+            blade::OpAttributes arAttrs;
             arAttrs.items["rank"] = static_cast<int64_t>(0);
             arAttrs.items["rank_size"] = static_cast<int64_t>(1);
             if (arForceTiles > 0) {
@@ -423,7 +423,7 @@ int main(int argc, char* argv[]) {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     
     std::cout << "Compiling plan..." << std::endl;

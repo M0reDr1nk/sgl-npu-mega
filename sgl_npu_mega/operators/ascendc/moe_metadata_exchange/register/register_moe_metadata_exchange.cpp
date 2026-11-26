@@ -6,15 +6,16 @@
 #include <vector>
 
 namespace mk::operators {
+using namespace blade;
 namespace {
 using namespace moe_ep;
 constexpr int64_t kMaxGlobalExperts = 4096;
 } // namespace
 
 
-mk::SchemaBuilder defineMoeMetadataExchangeSchema()
+blade::SchemaBuilder defineMoeMetadataExchangeSchema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("moe_metadata_exchange")
                   .inputs("local_expert_cumsum")
                   .outputs("expert_cumsum_matrix")
@@ -35,7 +36,7 @@ mk::SchemaBuilder defineMoeMetadataExchangeSchema()
     return op;
 }
 
-std::vector<mk::TileSize> MoeMetadataExchangeTilingFunc(
+std::vector<blade::TileSize> MoeMetadataExchangeTilingFunc(
     const OpTilingContext &ctx,
     MoeMetadataExchangeTilingData &tilingData)
 {
@@ -64,7 +65,7 @@ std::vector<mk::TileSize> MoeMetadataExchangeTilingFunc(
 
     // Metadata is tiny (normally 256 int64 values). One tile avoids multiple
     // cores updating different columns in the same output cache line.
-    return {mk::TileSize{"expert_cumsum_matrix",
+    return {blade::TileSize{"expert_cumsum_matrix",
         std::vector<int64_t>{
             localCumsum.shape[0],
             static_cast<int64_t>(tilingData.rankSize)}}};
@@ -80,5 +81,5 @@ MK_DEFINE_OP(moe_metadata_exchange,
         "moe_metadata_exchange",
         "moe_metadata_exchange",
         "./operators/moe_metadata_exchange/kernel/moe_metadata_exchange.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

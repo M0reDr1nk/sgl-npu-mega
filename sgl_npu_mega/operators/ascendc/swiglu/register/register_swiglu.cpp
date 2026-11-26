@@ -4,9 +4,10 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineSwigluForwardSchema()
+using namespace blade;
+blade::SchemaBuilder defineSwigluForwardSchema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("swiglu_forward").inputs("input", "groupList").outputs("output");
     op.output("output").like(op.input("input")).shape({dim("input", 0), dim("input", 1), dim("input", 2) / 2});
     // op.coarse();
@@ -18,9 +19,9 @@ mk::SchemaBuilder defineSwigluForwardSchema()
     op.inlineSync();
     return op;
 }
-mk::SchemaBuilder defineSwigluForwardSchema2d()
+blade::SchemaBuilder defineSwigluForwardSchema2d()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("swiglu_forward_2d").inputs("input", "groupList").outputs("output");
     op.output("output").like(op.input("input")).shape({dim("input", 0), dim("input", 1) / 2});
     const auto dimHalf = dim("input", 1) / 2;
@@ -122,19 +123,19 @@ static void ComputeSwigluTilingArgs2D(const OpTilingContext& ctx, TileOps::SwiGl
 
 
 // swiglu_forward: one MK tile per expert, framework distributes tiles across AICores.
-std::vector<mk::TileSize> SwigluForwardTilingFunc(const OpTilingContext& ctx, TileOps::SwiGluForwardTilingData& opArgs)
+std::vector<blade::TileSize> SwigluForwardTilingFunc(const OpTilingContext& ctx, TileOps::SwiGluForwardTilingData& opArgs)
 {
     uint32_t rowLen, colLen;
     if (ctx.inputs[0].shape.size() == 3) {
         ComputeSwigluTilingArgs(ctx, opArgs, rowLen, colLen);
         auto outputShape = ctx.outputs[0].shape;
         std::vector<int64_t> outShape{1, outputShape[1], outputShape[2]};
-        return {mk::TileSize{"output", outShape}};
+        return {blade::TileSize{"output", outShape}};
     } else {
         ComputeSwigluTilingArgs2D(ctx, opArgs, rowLen, colLen);
         auto outputShape = ctx.outputs[0].shape;
         std::vector<int64_t> outShape{1, outputShape[1]};
-        return {mk::TileSize{"output", outShape}};
+        return {blade::TileSize{"output", outShape}};
     }
 
 }
@@ -147,7 +148,7 @@ MK_DEFINE_OP(swiglu_forward, TileOps::SwiGluForwardTilingData, mk::operators::de
                  "swiglu_forward",
                  "swiglu",
                  "./operators/swiglu_forward/kernel/swiglu.cpp",
-                 mk::TileOpTypeVector,
+                 blade::TileOpTypeVector,
              });
 
 MK_DEFINE_OP(swiglu_forward_2d, TileOps::SwiGluForwardTilingData, mk::operators::defineSwigluForwardSchema2d,
@@ -156,5 +157,5 @@ MK_DEFINE_OP(swiglu_forward_2d, TileOps::SwiGluForwardTilingData, mk::operators:
                  "swiglu_forward",
                  "swiglu",
                  "./operators/swiglu_forward/kernel/swiglu.cpp",
-                 mk::TileOpTypeVector,
+                 blade::TileOpTypeVector,
              });

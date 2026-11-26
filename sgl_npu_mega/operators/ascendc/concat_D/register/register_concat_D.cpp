@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineConcat2dSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineConcat2dSchema() {
+    using namespace blade;
     auto op = schemaBuilder("concat_D_2d").inputs("x1", "x2").outputs("y");
     op.output("y").like(op.input("x1")).poolHint(MemoryPool::Recyclable);
     op.output("y").shape({dim("x1", 0), dim("x1", 1) + dim("x2", 1)});
@@ -17,8 +18,8 @@ mk::SchemaBuilder defineConcat2dSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineConcat3dSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineConcat3dSchema() {
+    using namespace blade;
     auto op = schemaBuilder("concat_D_3d").inputs("x1", "x2").outputs("y");
     op.output("y").like(op.input("x1")).poolHint(MemoryPool::Recyclable);
     op.output("y").shape({dim("x1", 0), dim("x1", 1), dim("x1", 2) + dim("x2", 2)});
@@ -30,7 +31,7 @@ mk::SchemaBuilder defineConcat3dSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> Concat2dTilingFunc(
+std::vector<blade::TileSize> Concat2dTilingFunc(
     const OpTilingContext &ctx, ConcatOpTilingData &tilingData) {
 
     const auto &x1Shape = ctx.inputs[0].shape;
@@ -56,7 +57,7 @@ std::vector<mk::TileSize> Concat2dTilingFunc(
     return {TileSize{"y", std::vector<int64_t>{static_cast<int64_t>(blockRows), static_cast<int64_t>(yCol)}}};
 }
 
-std::vector<mk::TileSize> Concat3dTilingFunc(
+std::vector<blade::TileSize> Concat3dTilingFunc(
     const OpTilingContext &ctx, ConcatOpTilingData &tilingData) {
 
     const auto &x1Shape = ctx.inputs[0].shape;
@@ -86,8 +87,8 @@ std::vector<mk::TileSize> Concat3dTilingFunc(
 
 MK_DEFINE_OP(concat_D_2d, ConcatOpTilingData,
     mk::operators::defineConcat2dSchema, mk::operators::Concat2dTilingFunc,
-    {"concat_D", "concat_D", "./operators/concat_D/op_kernel/concat_D.cpp", mk::TileOpTypeVector});
+    {"concat_D", "concat_D", "./operators/concat_D/op_kernel/concat_D.cpp", blade::TileOpTypeVector});
 
 MK_DEFINE_OP(concat_D_3d, ConcatOpTilingData,
     mk::operators::defineConcat3dSchema, mk::operators::Concat3dTilingFunc,
-    {"concat_D", "concat_D", "./operators/concat_D/op_kernel/concat_D.cpp", mk::TileOpTypeVector});
+    {"concat_D", "concat_D", "./operators/concat_D/op_kernel/concat_D.cpp", blade::TileOpTypeVector});

@@ -13,7 +13,8 @@
 
 namespace mk::operators {
 
-static uint32_t MapDTypeToArgMaxV2(mk::DType dtype) {
+using namespace blade;
+static uint32_t MapDTypeToArgMaxV2(blade::DType dtype) {
     switch (dtype) {
         case DType::FP16: return ARG_MAX_V2_DTYPE_FP16;
         case DType::F32:  return ARG_MAX_V2_DTYPE_FLOAT;
@@ -23,7 +24,7 @@ static uint32_t MapDTypeToArgMaxV2(mk::DType dtype) {
     }
 }
 
-static uint32_t GetElementSize(mk::DType dtype) {
+static uint32_t GetElementSize(blade::DType dtype) {
     switch (dtype) {
         case DType::FP16: return 2;
         case DType::BF16: return 2;
@@ -33,8 +34,8 @@ static uint32_t GetElementSize(mk::DType dtype) {
     }
 }
 
-mk::SchemaBuilder defineArgMaxV2Schema() {
-    using namespace mk;
+blade::SchemaBuilder defineArgMaxV2Schema() {
+    using namespace blade;
     auto op = schemaBuilder("arg_max_v2").inputs("logits").outputs("token_ids");
 
     op.output("token_ids")
@@ -51,7 +52,7 @@ mk::SchemaBuilder defineArgMaxV2Schema() {
     return op;
 }
 
-std::vector<mk::TileSize> ArgMaxV2TilingFunc(const OpTilingContext &ctx, ArgMaxV2OpArgs &tilingData) {
+std::vector<blade::TileSize> ArgMaxV2TilingFunc(const OpTilingContext &ctx, ArgMaxV2OpArgs &tilingData) {
     const auto &logitsDesc = ctx.inputs[0];
     int64_t batch = logitsDesc.shape[0];
     int64_t vocabSize = logitsDesc.shape[1];
@@ -87,6 +88,6 @@ MK_DEFINE_OP(arg_max_v2,
         "tiled_arg_max_v2",
         "arg_max_v2",
         "./operators/arg_max_v2/kernel/arg_max_v2.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     }
 );

@@ -5,6 +5,7 @@
 
 namespace mk::operators {
 
+using namespace blade;
 // scatter_update_scalar：indices 为一个数（attr 标量，不是 tensor），
 // 选中 data 的第一维（一行），把 updates 单行整行替换进 data[index, :]。
 // 输入: data(M, N) + updates(1, N)   输出: y(M, N)，与 data 共享 GM（in-place）。

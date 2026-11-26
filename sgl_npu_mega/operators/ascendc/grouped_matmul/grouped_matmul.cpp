@@ -80,7 +80,7 @@ static int runGroupedMatmulTest(
     const std::vector<int32_t>& groupList,
     aclrtStream stream, int deviceId)
 {
-    using namespace mk;
+    using namespace blade;
 
     std::cout << "\n=== Test (up_gate): M=" << M << " K=" << K << " N=" << N
               << " numGroups=" << numGroups << " tileN=" << tileN << " ===" << std::endl;
@@ -129,11 +129,11 @@ static int runGroupedMatmulTest(
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
     gmmAttrs.items["tile_n"] = static_cast<int64_t>(tileN);
 
-    auto grouped_mm = mk::ops::tiled_grouped_matmul_up_gate(gmmAttrs, inputA, inputB, groupListTensor);
+    auto grouped_mm = blade::ops::tiled_grouped_matmul_up_gate(gmmAttrs, inputA, inputB, groupListTensor);
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
 
@@ -273,7 +273,7 @@ static int runGroupedMatmulDownTest(
     const std::vector<int32_t>& groupList,
     aclrtStream stream, int deviceId)
 {
-    using namespace mk;
+    using namespace blade;
 
     std::cout << "\n=== Test (down): M=" << M << " K=" << K << " N=" << N
               << " numGroups=" << numGroups << " tileN=" << tileN << " ===" << std::endl;
@@ -329,11 +329,11 @@ static int runGroupedMatmulDownTest(
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
     gmmAttrs.items["tile_n"] = static_cast<int64_t>(tileN);
 
-    auto grouped_mm = mk::ops::tiled_grouped_matmul_down(gmmAttrs, inputA, inputB, groupListTensor);
+    auto grouped_mm = blade::ops::tiled_grouped_matmul_down(gmmAttrs, inputA, inputB, groupListTensor);
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner planner;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = planner.buildLaunchPlan(graph, compileOpts);
 
@@ -435,7 +435,7 @@ static int runGroupedMatmulDownTest(
 // Main: run multiple test cases covering N-splitting scenarios
 // ============================================================================
 int main() {
-    using namespace mk;
+    using namespace blade;
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;

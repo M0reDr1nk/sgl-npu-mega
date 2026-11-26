@@ -125,7 +125,7 @@ int main(int argc, char* argv[]) {
 #ifndef ENABLE_PLATFORM_A3
     setenv("MK_ALL_GATHER_ONEHOT", "0", 1);
 #endif
-    using namespace mk;
+    using namespace blade;
     aclrtStream stm = nullptr;
     aclrtCreateStream(&stm);
 
@@ -142,7 +142,7 @@ int main(int argc, char* argv[]) {
     GraphTensor allgather_ranks = gb.tensor("lmHead_allgather_ranks",
         {static_cast<int64_t>(rankSize)}, DType::BF16).pool(MemoryPool::Persistent);
 
-    mk::OpAttributes attrs;
+    blade::OpAttributes attrs;
     attrs.items["rank"] = static_cast<int64_t>(rank);
     attrs.items["rank_size"] = static_cast<int64_t>(rankSize);
 
@@ -173,7 +173,7 @@ int main(int argc, char* argv[]) {
 #endif
 
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = compiler.buildLaunchPlan(graph, compileOpts);
 

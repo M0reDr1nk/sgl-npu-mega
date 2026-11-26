@@ -14,30 +14,30 @@
 using bfloat16 = op::bfloat16;
 
 // 解析数据类型
-mk::DType ParseDType(const char* str) {
+blade::DType ParseDType(const char* str) {
     if (strcmp(str, "f32") == 0 || strcmp(str, "float") == 0) {
-        return mk::DType::F32;
+        return blade::DType::F32;
     } else if (strcmp(str, "fp16") == 0 || strcmp(str, "half") == 0) {
-        return mk::DType::FP16;
+        return blade::DType::FP16;
     } else if (strcmp(str, "bf16") == 0) {
-        return mk::DType::BF16;
+        return blade::DType::BF16;
     } else {
         std::cerr << "Invalid dtype: " << str << ", using bf16" << std::endl;
-        return mk::DType::BF16;
+        return blade::DType::BF16;
     }
 }
 
-const char* DTypeToString(mk::DType dtype) {
+const char* DTypeToString(blade::DType dtype) {
     switch (dtype) {
-        case mk::DType::F32: return "F32";
-        case mk::DType::FP16: return "FP16";
-        case mk::DType::BF16: return "BF16";
+        case blade::DType::F32: return "F32";
+        case blade::DType::FP16: return "FP16";
+        case blade::DType::BF16: return "BF16";
         default: return "Unknown";
     }
 }
 
 int main(int argc, char* argv[]) {
-    using namespace mk;
+    using namespace blade;
 
     // 默认配置
     DType xDtype = DType::BF16;
@@ -104,7 +104,7 @@ int main(int argc, char* argv[]) {
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     auto plan = compiler.buildLaunchPlan(graph, compileOpts);
 

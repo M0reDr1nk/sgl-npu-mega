@@ -7,13 +7,14 @@
 #include <vector>
 
 namespace mk::operators {
+using namespace blade;
 namespace {
 using namespace moe_ep;
 } // namespace
 
-mk::SchemaBuilder defineMoeDispatchSchema()
+blade::SchemaBuilder defineMoeDispatchSchema()
 {
-    using namespace mk;
+    using namespace blade;
     auto op = schemaBuilder("moe_dispatch")
                   .inputs("expanded_x", "expanded_scale", "expert_cumsum_matrix")
                   .outputs("recv_x", "recv_scale", "local_expert_cumsum", "local_active_experts")
@@ -59,7 +60,7 @@ mk::SchemaBuilder defineMoeDispatchSchema()
     return op;
 }
 
-std::vector<mk::TileSize> MoeDispatchTilingFunc(
+std::vector<blade::TileSize> MoeDispatchTilingFunc(
     const OpTilingContext &ctx,
     MoeDispatchTilingData &tilingData)
 {
@@ -128,5 +129,5 @@ MK_DEFINE_OP(moe_dispatch,
         "moe_dispatch",
         "moe_dispatch",
         "./operators/moe_dispatch/kernel/moe_dispatch.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

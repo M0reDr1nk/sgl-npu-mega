@@ -33,8 +33,8 @@ static int64_t CeilDiv(int64_t a, int64_t b) {
     return (a + b - 1) / b;
 }
 
-std::vector<mk::TileSize> DynamicMxQuantTiling(
-    const mk::OpTilingContext &ctx,
+std::vector<blade::TileSize> DynamicMxQuantTiling(
+    const blade::OpTilingContext &ctx,
     DynamicMxQuantTilingData &tilingData)
 {
     auto xShape = ctx.inputs[0].shape;
@@ -127,8 +127,8 @@ std::vector<mk::TileSize> DynamicMxQuantTiling(
         auto yShape = ctx.outputs[0].shape;
         auto sShape = ctx.outputs[1].shape;
         return {
-            mk::TileSize{"y", std::vector<int64_t>{1, yShape[1], yShape[2]}},
-            mk::TileSize{"scale", std::vector<int64_t>{1, sShape[1], sShape[2], sShape[3]}},
+            blade::TileSize{"y", std::vector<int64_t>{1, yShape[1], yShape[2]}},
+            blade::TileSize{"scale", std::vector<int64_t>{1, sShape[1], sShape[2], sShape[3]}},
         };
     }
 
@@ -140,10 +140,10 @@ std::vector<mk::TileSize> DynamicMxQuantTiling(
     rowSplits.push_back(rowTailLen);
 
     return {
-        mk::TileSize{"y", std::vector<std::vector<int64_t>>{
+        blade::TileSize{"y", std::vector<std::vector<int64_t>>{
             rowSplits,
             {static_cast<int64_t>(colNum)}}},
-        mk::TileSize{"scale", std::vector<std::vector<int64_t>>{
+        blade::TileSize{"scale", std::vector<std::vector<int64_t>>{
             rowSplits,
             {scaleDim},
             {static_cast<int64_t>(2)}}},
@@ -158,8 +158,9 @@ __attribute__((weak)) void *__dso_handle = nullptr;
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineDynamicMxQuantSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineDynamicMxQuantSchema() {
+    using namespace blade;
     auto k = dim("x", 1);
     auto blocksPerRow = (k + cst(31)) / cst(32);
     auto scaleDim = (blocksPerRow + cst(1)) / cst(2);
@@ -189,8 +190,8 @@ mk::SchemaBuilder defineDynamicMxQuantSchema() {
     return op;
 }
 
-mk::SchemaBuilder defineDynamicMxQuant3DSchema() {
-    using namespace mk;
+blade::SchemaBuilder defineDynamicMxQuant3DSchema() {
+    using namespace blade;
     auto k = dim("x", 2);
     auto blocksPerRow = (k + cst(31)) / cst(32);
     auto scaleDim = (blocksPerRow + cst(1)) / cst(2);
@@ -221,7 +222,7 @@ MK_DEFINE_OP(dynamic_mx_quant,
         "tiled_dynamic_mx_quant_mk",
         "dynamic_mx_quant",
         "./operators/dynamic_mx_quant/op_kernel/dynamic_mx_quant.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
         true,
     });
 
@@ -233,5 +234,5 @@ MK_DEFINE_OP(dynamic_mx_quant_3d,
         "tiled_dynamic_mx_quant_mk",
         "dynamic_mx_quant",
         "./operators/dynamic_mx_quant/op_kernel/dynamic_mx_quant.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

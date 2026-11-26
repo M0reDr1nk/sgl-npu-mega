@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineAbsSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineAbsSchema() {
+    using namespace blade;
     auto op = schemaBuilder("abs").inputs("x").outputs("y");
 
     op.output("y")
@@ -19,7 +20,7 @@ mk::SchemaBuilder defineAbsSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> AbsTilingFunc(
+std::vector<blade::TileSize> AbsTilingFunc(
     const OpTilingContext &ctx,
     AbsTilingData &tilingData) {
 
@@ -65,5 +66,5 @@ MK_DEFINE_OP(abs,
         "abs",
         "abs",
         "./operators/abs/op_kernel/abs.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });

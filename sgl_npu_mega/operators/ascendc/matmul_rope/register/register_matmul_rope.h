@@ -13,7 +13,7 @@ MK_DECLARE_OP(matmul_rope, 1);
 // Fine-grained single-op path: X is already BF16 (cast lives in q_b_proj).
 MK_DECLARE_OP(matmul_rope_fine, 1);
 
-namespace mk::ops {
+namespace blade::ops {
 
 // MK_MATMUL_ROPE_CAST_IN_PREV=1 selects the fine path: q_b_proj publishes
 // BF16 (fixpipe cast) and matmul_rope_fine reads it directly — no
@@ -38,11 +38,11 @@ inline auto matmul_rope(const GraphTensor &X, const GraphTensor &W,
         return matmul_rope_fine(X, W, Sin, Cos);
     }
     const GraphTensor workSpace = matmul_rope_cast(X, W);
-    return mk::detail::callGraphTensorOp<mk::op_defs::matmul_rope::outputCount>(
-        mk::op_defs::matmul_rope::type, mk::op_defs::matmul_rope::type,
-        mk::OpAttributes{}, X, W, Sin, Cos, workSpace);
+    return blade::detail::callGraphTensorOp<blade::op_defs::matmul_rope::outputCount>(
+        blade::op_defs::matmul_rope::type, blade::op_defs::matmul_rope::type,
+        blade::OpAttributes{}, X, W, Sin, Cos, workSpace);
 }
 
-}  // namespace mk::ops
+}  // namespace blade::ops
 
 #endif // MEGAKERNEL_REGISTER_MATMUL_ROPE_H

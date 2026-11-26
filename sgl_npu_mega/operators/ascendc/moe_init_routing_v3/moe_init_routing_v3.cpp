@@ -3,6 +3,7 @@
 #include "logger.h"
 
 namespace mk::operators {
+using namespace blade;
 struct MoeInitRoutingOpArgs;
 }
 
@@ -122,7 +123,7 @@ static void goldenMoeGatherMxfp8(const std::vector<uint16_t> &x, int64_t n, int6
 
 int main()
 {
-    using namespace mk;
+    using namespace blade;
 
     const char *devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
@@ -168,7 +169,7 @@ int main()
 
     OpGraph graph = gb.buildOpGraph();
     LaunchPlanner compiler;
-    mk::CompileOptions compileOpts;
+    blade::CompileOptions compileOpts;
     compileOpts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
     LaunchPlan plan = compiler.buildLaunchPlan(graph, compileOpts);
 
@@ -274,7 +275,7 @@ int main()
         maxTiles = std::max(maxTiles, plan.ctx.ops[i].totalTiles);
     }
     const uint32_t neededAic = (maxTiles + 1u) / 2u;   // two AIV lanes per AIC lane
-    const uint32_t hwAic = mk::get_core_num(mk::CoreType::AICORE);
+    const uint32_t hwAic = blade::get_core_num(blade::CoreType::AICORE);
     uint32_t blockDim = std::max(neededAic, hwAic);
     if (blockDim > 64u) blockDim = 64u;                // static schedule limit
     MK_ASSERT(blockDim * 2u >= maxTiles);              // every tile must have a lane

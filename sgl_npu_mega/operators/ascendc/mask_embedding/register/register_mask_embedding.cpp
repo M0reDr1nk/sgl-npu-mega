@@ -4,8 +4,9 @@
 
 namespace mk::operators {
 
-mk::SchemaBuilder defineMaskEmbeddingSchema() {
-    using namespace mk;
+using namespace blade;
+blade::SchemaBuilder defineMaskEmbeddingSchema() {
+    using namespace blade;
     // 词表掩码算子 (MaskEmbedding)
     // 对每个词元的 token-id(idx) 计算 原始词表区间 / 新增词表区间 掩码,
     // 并在命中时做偏移: y = (idx - offset) * in_vocab, mask = in_vocab ? 1 : 0。
@@ -38,7 +39,7 @@ mk::SchemaBuilder defineMaskEmbeddingSchema() {
     return op;
 }
 
-std::vector<mk::TileSize> MaskEmbeddingTilingFunc(
+std::vector<blade::TileSize> MaskEmbeddingTilingFunc(
     const OpTilingContext &ctx,
     MaskEmbeddingTilingData &tilingData) {
 
@@ -89,5 +90,5 @@ MK_DEFINE_OP(mask_embedding,
         "mask_embedding",
         "mask_embedding",
         "./operators/mask_embedding/op_kernel/mask_embedding.cpp",
-        mk::TileOpTypeVector,
+        blade::TileOpTypeVector,
     });
