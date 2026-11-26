@@ -124,8 +124,8 @@ flowchart LR
 | G1 | whl 含原生载荷 | **已解决**：`setup.py` → `operators/runtime/` |
 | G2 | 算子根无安装器 | **已解决**：`MK_OPERATOR_HOME` + `ensure_operator_home()` |
 | G3 | 路径约定焊在 blockrt（D1） | **部分缓解**：新布局 + legacy 回退；长期 manifest / `declare` |
-| G4 | `MK_SOURCE_DIR` + 静态融合要源码树 | 未变；`SCHEDULING_MODE=static` 可避开 |
-| G5 | megakernel vs 插件 `SCHEDULING_MODE` 默认 | 文档化：`static` vs `dynamic` |
+| G4 | `MK_SOURCE_DIR` + 静态融合要源码树 | **已修**：源码进 `sgl_npu_mega` whl；`MK_SOURCE_DIR` 从安装路径解析。动态融合的 CANN/Catlass 绝对路径仍烧在 blockrt 里，见 packaging 文档 P11 |
+| G5 | megakernel vs 插件 `SCHEDULING_MODE` 默认 | **已修**：两边默认 `static` |
 | G6 | PYTHONPATH shadow blockrt | 插件 `set_env.sh` 已剔除 |
 | G7 | `launch.sh` 假定开发树 | 仍 source `set_env.sh`；纯 whl 可只 pip + CANN + `blockrt.env` |
 | G8 | SGLang 不在 whl 依赖 | 预期 |
@@ -146,8 +146,6 @@ pip install sgl_npu_mega-0.3.0-*-linux_aarch64.whl
 
 ```bash
 source "$CANN_DIR/set_env.sh"
-export SCHEDULING_MODE=static
-eval "$(python3 -m blockrt.env)"
 python3 -c "
 import sgl_npu_mega
 from blockrt.artifacts import kernel_object_path, operator_blockrt_so

@@ -79,8 +79,9 @@ if [[ -z "${ARCH_PREFIX:-}" ]]; then
     esac
 fi
 
-# Blade runtime comes from the installed blockrt wheel: let it export
-# LD_LIBRARY_PATH for its payload and MK_SOURCE_DIR for the builder.
+# Blade runtime comes from the installed blockrt wheel. mk-env prepends
+# blade/lib onto LD_LIBRARY_PATH. MK_SOURCE_DIR is not exported: the builder
+# resolves the package root from libmk_system_builder.so.
 if "$(command -v python3 || command -v python)" -c "import blockrt" >/dev/null 2>&1; then
     eval "$("$(command -v python3 || command -v python)" -m blockrt.env)"
 else

@@ -13,6 +13,3 @@ npu_megakernel = "sgl_npu_mega.plugin:register"
 
 [tool.setuptools.packages.find]
 include = ["sgl_npu_mega*"]
-
-[tool.setuptools.exclude-package-data]
-"sgl_npu_mega" = ["operators/ascendc/**"]
