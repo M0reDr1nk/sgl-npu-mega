@@ -929,7 +929,10 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
             ${TORCH_NPU_DIR}/lib/libtorch_npu.so
     )
 
-    # Build directly into a relocatable output/lib with local MK libraries first.
+    # $ORIGIN covers libraries next to this file. CANN, libtorch and
+    # blockrt/blade/lib come from the process-start LD_LIBRARY_PATH.
+    # Do not enable INSTALL_RPATH_USE_LINK_PATH: it would record this
+    # machine's absolute library directories in the wheel.
     set_target_properties(blockrt_ops PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${ASCENDC_RUNTIME_DIR}"
         OUTPUT_NAME "blockrt_ops"
@@ -937,7 +940,7 @@ if(BUILD_BLOCKRT AND _BLOCKRT_OP_NAMES)
         SUFFIX ".so"
         BUILD_WITH_INSTALL_RPATH TRUE
         INSTALL_RPATH "$ORIGIN"
-        INSTALL_RPATH_USE_LINK_PATH TRUE
+        INSTALL_RPATH_USE_LINK_PATH FALSE
     )
 
     # add_dependencies(blockrt_ops build_add_rms_norm_kernel)
