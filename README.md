@@ -30,12 +30,12 @@ under ``sgl_npu_mega/operators/ascendc/``. Import sets ``MK_OPERATOR_HOME`` and
 ``MK_OPERATOR_SOURCE_DIR`` from those directories. Install the plugin on all TP
 ranks. If using an entry point allowlist include `npu_megakernel`.
 
-Package layout: [docs/wheel_layout.md](docs/wheel_layout.md). Build and the
-open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
+Build, package layout, environment variables, and the boundary between the
+two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
 
 ## 运行期环境变量
 
-下表是服务进程里 **blockrt 与 sgl_npu_mega 会读取的全部环境变量**。部署只需要 CANN 自己的环境。`SCHEDULING_MODE` 默认 `static`，`MK_SOURCE_DIR` 默认从已安装的 `blockrt` 包解析，都不必再 export。
+服务进程会读的变量、默认值，以及两个 whl 的边界，以 [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md) 第 4 节为准。下面是同一份清单，方便在本页查阅。部署只需要 CANN 自己的环境，再 `eval "$(python -m blockrt.env)"`。`SCHEDULING_MODE` 默认 `static`，`MK_SOURCE_DIR` 默认从已安装的 `blockrt` 包解析，都不必再 export。
 
 `ensure_operator_home()` 不修改 `LD_LIBRARY_PATH`。glibc 在进程启动时读这个变量，进程内再改对当前进程无效。`SCHEDULING_MODE` 在 `import blockrt.scheduling` 时读一次，之后再改无效。
 
@@ -98,7 +98,7 @@ open-issue table: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_b
 | `PROFILE_FILTER_LEVEL` | 未设置 | profiling 过滤级别 |
 | `MEGA_PROFILE_OUTPUT_DIR` | 未设置时用 `mega_profile/` | profiling 输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 未设置时落在上面的 `host/worker_<pid>` | host profiling 输出目录 |
-| `SHMEM_HOME_PATH` | 未设置 | 编译期指向 shmem 源码仓（含 `include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量 |
+| `SHMEM_HOME_PATH` | 未设置 | 编译期指向 shmem 源码仓（目录里有 `include/shmem.h`，或安装前缀下的 `shmem/include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量。不用 pip 包 `cann-shmem`：1.8.0 的 wheel 缺少 `src/host_device`，设备侧 `#include "shmem.h"` 会在算子代码之前失败。不要 source shmem 自己的 `scripts/set_env.sh`，它会改写这个变量 |
 | `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯：whl 用包内 `third_party/`，源码树用仓库 `3rdparty/` | 动态融合的 Catlass 根，下面应有 `catlass/include`。显式设置时优先于自动查找 |
 | `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
 | `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
