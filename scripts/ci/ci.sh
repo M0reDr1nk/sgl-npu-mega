@@ -7,10 +7,12 @@
 #   bash scripts/ci/ci.sh build                                # scripts/build.sh only
 #   bash scripts/ci/ci.sh ops                                  # single-operator tests only
 #   bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1       # whole-model forward + MTP only
+#   bash scripts/ci/ci.sh forward weights=synthetic            # constructed weights, no checkpoint
 #   bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1
 #
 # With no stage name, build, ops, and forward all run.
-# model= or exported MODEL is required for forward when GLM_WEIGHTS=real.
+# weights=real (the default when MODEL is set) requires model= or exported MODEL.
+# With no MODEL and no weights=, forward uses weights=synthetic.
 # -c / --clean is passed to scripts/build.sh.
 # After packaging, the wheel in dist/ is force-reinstalled before tests.
 # Other extra arguments are passed to scripts/ci/run_operator_tests.sh.
@@ -23,7 +25,7 @@ root=$(cd "$ci_dir/../.." && pwd)
 source "$ci_dir/env.sh"
 
 usage() {
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 run_build=0
@@ -66,9 +68,17 @@ while [[ $# -gt 0 ]]; do
             build_args+=(--clean)
             shift
             ;;
-        model=*|--model-path=*|tp=*|deviceid=*)
+        model=*|--model-path=*|tp=*|deviceid=*|weights=*|--weights=*)
             fwd_args+=("$1")
             shift
+            ;;
+        --weights)
+            if [[ -z "${2:-}" ]]; then
+                echo "--weights requires synthetic or real" >&2
+                exit 2
+            fi
+            fwd_args+=("$1" "$2")
+            shift 2
             ;;
         --model-path)
             if [[ -z "${2:-}" ]]; then

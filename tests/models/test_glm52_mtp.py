@@ -37,7 +37,16 @@ def main():
     parser.add_argument("--num-spec-steps", type=int, default=7)
     parser.add_argument("--iterations", type=int, default=20000,
                         help="Number of forward iterations")
+    parser.add_argument(
+        "--weights",
+        choices=("synthetic", "real"),
+        default="synthetic",
+        help=("synthetic constructs module parameters and does not read a checkpoint. "
+              "This smoke has no checkpoint loader."),
+    )
     args = parser.parse_args()
+    if args.weights != "synthetic":
+        parser.error("MTP smoke constructs weights in process; pass --weights synthetic")
 
     # dump_enable = tp_size = args.dump
 
@@ -49,7 +58,11 @@ def main():
     device_id = args.device_id if args.device_id is not None else rank % num_devices
     device = torch.device(f"npu:{device_id}")
     torch.npu.set_device(device)
-    print(f"[rank {rank}/{tp_size}] device=npu:{device_id}  num_devices={num_devices}", flush=True)
+    print(
+        f"[rank {rank}/{tp_size}] device=npu:{device_id}  num_devices={num_devices}  "
+        "weights=synthetic (constructed, no checkpoint)",
+        flush=True,
+    )
 
     # ── Distributed init ─────────────────────────────────────────────────
     dist.init_process_group(
