@@ -40,7 +40,7 @@ bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1
 
 `-c` / `--clean` 传给 `scripts/build.sh`。`model=`、`tp=`、`deviceid=` 和设备号传给整网测试。其余参数传给单算子测试。
 
-真实权重的整网测试必须有 `model=`，或者事先 `export MODEL=`。`MODEL_PATH` 只在 `MODEL` 未设置时作为别名。
+`weights=real` 的整网测试必须有 `model=`，或者事先 `export MODEL=`。`MODEL_PATH` 只在 `MODEL` 未设置时作为别名。没有 `MODEL`、也没有写 `weights=` 时，forward 和 MTP 使用 `weights=synthetic`：不读 checkpoint，参数在进程里构造。显式写法是 `bash scripts/ci/ci.sh forward weights=synthetic`。给了 `MODEL` 且没写 `weights=` 时仍是 `weights=real`。
 
 ## 编译出包
 

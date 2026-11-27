@@ -7,11 +7,13 @@
 #   scripts/ci/run_glm52.sh 0 1                     # TP2 on devices 0 and 1
 #   scripts/ci/run_glm52.sh tp=2 deviceid=0,1       # same shape as megakernel CI
 #   scripts/ci/run_glm52.sh model=/path/to/GLM 0 1  # real checkpoint
+#   scripts/ci/run_glm52.sh weights=synthetic       # construct weights, no checkpoint
 #
 # Environment:
 #   MODEL               checkpoint directory (same name as scripts/launch.sh)
 #   MODEL_PATH          used when MODEL is unset
-#   GLM_WEIGHTS         real | synthetic (default: real)
+#   GLM_WEIGHTS         real | synthetic. CLI weights= wins. Unset follows MODEL:
+#                       a checkpoint selects real; no checkpoint selects synthetic.
 #   NUM_LAYERS          transformer layers to build (default: 15)
 #   ITERATIONS          timed forward iterations (default: 100)
 #   BATCH_SIZE          synthetic batch (default: 8)
@@ -32,22 +34,33 @@ FORWARD_STALL_SEC=${FORWARD_STALL_SEC:-180}
 NUM_LAYERS=${NUM_LAYERS:-15}
 ITERATIONS=${ITERATIONS:-100}
 BATCH_SIZE=${BATCH_SIZE:-8}
-GLM_WEIGHTS=${GLM_WEIGHTS:-real}
 MTP_TEST_ARGS=${MTP_TEST_ARGS:---iterations 100}
 
 usage() {
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 device_ids=()
 tp=""
 cli_model=""
+cli_weights=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
         tp=[0-9]*) tp="${1#tp=}" ;;
         deviceid=*)
             IFS=',' read -ra device_ids <<< "${1#deviceid=}"
+            ;;
+        weights=*|--weights=*)
+            cli_weights="${1#*=}"
+            ;;
+        --weights)
+            cli_weights="${2:-}"
+            if [[ -z "$cli_weights" ]]; then
+                echo "--weights requires synthetic or real" >&2
+                exit 2
+            fi
+            shift
             ;;
         model=*|--model-path=*)
             cli_model="${1#*=}"
@@ -75,6 +88,19 @@ if [[ -n "$cli_model" ]]; then
     MODEL="$cli_model"
 else
     MODEL="${MODEL:-${MODEL_PATH:-}}"
+fi
+if [[ -n "$cli_weights" ]]; then
+    GLM_WEIGHTS="$cli_weights"
+elif [[ -z "${GLM_WEIGHTS:-}" ]]; then
+    if [[ -n "$MODEL" ]]; then
+        GLM_WEIGHTS=real
+    else
+        GLM_WEIGHTS=synthetic
+    fi
+fi
+if [[ "$GLM_WEIGHTS" != "real" && "$GLM_WEIGHTS" != "synthetic" ]]; then
+    echo "weights must be synthetic or real, got: $GLM_WEIGHTS" >&2
+    exit 2
 fi
 if [[ "$GLM_WEIGHTS" == "real" ]]; then
     if [[ -z "$MODEL" ]]; then
@@ -186,6 +212,9 @@ fi
 
 if [[ "$rc" -eq 0 ]]; then
     echo "=== run_mtp.sh ===" | tee -a "$log_file"
+    if [[ "$GLM_WEIGHTS" == "synthetic" ]]; then
+        MTP_TEST_ARGS="${MTP_TEST_ARGS} --weights synthetic"
+    fi
     export MTP_TEST_ARGS
     export MTP_STALL_SEC="$FORWARD_STALL_SEC"
     export MTP_WALL_SEC="$FORWARD_TIMEOUT"
