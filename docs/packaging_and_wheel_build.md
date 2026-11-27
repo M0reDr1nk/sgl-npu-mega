@@ -150,11 +150,11 @@ site-packages/sgl_npu_mega/
 | --- | --- | --- | --- |
 | `SCHEDULING_MODE` | `static` | 不写。`blockrt/scheduling.py` 在 import 时读 | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期融合 |
 | `MK_SOURCE_DIR` | `import blockrt` 且包内有 `blade/` 时 `setdefault` 为包根。C++ 未设置时用 `dladdr` 从 `libmk_system_builder.so` 上溯（`blade/lib` → 包根，`output/lib` → 仓库根） | `blockrt/__init__.py` | 显式 export 优先。与 whl 路径不同时发 `RuntimeWarning` |
-| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 解析后**写入** `operators/runtime` | `paths.ensure_operator_home()` | 仅当 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME` 指向的目录里已经有 `blockrt_ops.so` 时采用该目录，并在与 whl 路径不同时发 `RuntimeWarning` |
+| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 解析后**写入** `operators/runtime` | `paths.ensure_operator_home()` | 仅当 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME` 指向的目录，或其 `lib/`，已经有 `blockrt_ops.so` 时采用该目录，并在与 whl 路径不同时发 `RuntimeWarning` |
 | `MK_OPERATOR_SOURCE_DIR` | `setdefault` 为包内 `operators/ascendc` | 同上 | 显式 export 优先，给动态融合找算子源码。与 whl 内目录不同时发 `RuntimeWarning` |
 | `MK_KERNEL_MANIFEST` | `declare()` 写一个临时文件 `名字<TAB>绝对路径` | `blockrt.artifacts.declare()` | 用户不设。C++ 第一次构图前必须已经 declare |
 
-`paths.resolve_operator_home()` 的顺序：已有且含 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blockrt.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
+`paths.resolve_operator_home()` 的顺序：目录或 `lib/` 里已有 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blockrt.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
 
 `import blockrt` 不加载设备扩展。`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
 
@@ -173,8 +173,8 @@ site-packages/sgl_npu_mega/
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 开启 fused draft decode |
 | `MK_TRITON_SUPPORT_ENABLE` | `0` | `1` 时注册 Triton 算子 |
 | `MK_GLM52_FUSED_ROPE_QUANT` | `1` | `1` 开启 fused RoPE quant |
-| `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭 |
-| `MK_GLM52_FUSED_DOWN_FINALIZE` | `1` | 仅 `1` 开启 |
+| `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭。值为其他内容时，还要没有 expert parallel，且 routed expert 不是 MXFP8，融合才打开 |
+| `MK_GLM52_FUSED_DOWN_FINALIZE` | `1` | 仅值为 `1`，并且同样没有 expert parallel、routed expert 不是 MXFP8 时开启 |
 | `MK_GLM52_FUSED_GATEUP_UB` | `1` | `1` 开启 gate-up UB fusion |
 | `MK_GLM52_DOWN_N_SPLIT` | `0` | `1` 且非 gate-up 时拆 N |
 | `MK_MATMUL_ROPE_CAST_IN_PREV` | `0` | 非 `0` 时在前序算子里做 cast |
@@ -195,7 +195,7 @@ site-packages/sgl_npu_mega/
 | `MK_DUMP_NAME_REGEX` | 空 | 算子名正则 |
 | `MK_DUMP_INPUTS` | `1` | `0` / `false` / `no` / `off` 不 dump 输入 |
 | `MK_DUMP_WEIGHTS` | `0` | `1` / `true` / `yes` / `on` dump 权重 |
-| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 非空则关闭显存复用 |
+| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 值为 `1` 时关闭显存复用。其他取值保持复用 |
 | `MK_LOG_PATH` | 未设置 | builder 日志路径 |
 | `MK_PROFILE_DIR` | 未设置 | 插件 profiling 输出目录 |
 | `ENABLE_PROFILE` | 未设置 | `on` / `true` / `yes` / `1` 打开 host profiling |
@@ -216,7 +216,7 @@ site-packages/sgl_npu_mega/
 | 变量 | 原因 |
 | --- | --- |
 | `MEGA_KERNEL_HOME` | megakernel 的构建输出目录，给 `install.sh` 和开发机的库搜索路径用。blockrt 不再把它当成算子根。插件 `paths.py` 仅在该目录里已经有 `blockrt_ops.so` 时仍会把它当作覆盖，并告警 |
-| `MEGA_KERNEL_DIR` | 已弃用。只在未设 `MK_PROFILE_DIR` 时当作 profiling 目录 |
+| `MEGA_KERNEL_DIR` | 已弃用。未设 `MK_PROFILE_DIR` 时使用 `$MEGA_KERNEL_DIR/tools/profile`。这个变量也没有时，改用算子目录下的 `tools/profile` |
 
 开发脚本才会读、服务进程不读的变量：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`megakernel/set_env.sh` 不再写死设备和口令；需要时在 source 之前自行 export。`ci/run_profile.sh` 在口令未设置时直接退出。
 

@@ -6,12 +6,12 @@ This provider registers GLM-5.2 target and NextN draft specs through the `sglang
 
 ## Build on Ascend A5
 
-Use the matching community SGLang checkout and a Linux A5 environment with CANN,
-SHMEM, PyTorch, torch_npu, Triton, CMake, setuptools, wheel and pybind11.
-Use an isolated environment; do not install the old blockrt-runtime wheel
-alongside blockrt. Use the runtime submodule, not a monolithic MegaKernel checkout.
+Supported platform is Atlas A5 only (`ENABLE_PLATFORM_A5=ON`, `AICORE_ARCH=c310`).
+
+Use the matching community SGLang checkout and a Linux A5 machine with CANN 9.2.0 or newer, Ascend HDK 25.6.rc3.1 or newer, a SHMEM source tree, PyTorch, torch_npu, Triton, CMake, setuptools, wheel, and pybind11. Install the `blockrt==0.2.0` wheel built from megakernel for A5 before this package. Use an isolated environment. Do not install the old `blockrt-runtime` package next to `blockrt`. The runtime is that wheel. This repo's submodules are Catlass only.
 
 ```bash
+export SHMEM_HOME_PATH=/path/to/shmem
 export SG=/path/to/sglang PLUGIN=/path/to/sgl-npu-mega
 source "$PLUGIN/scripts/set_env.sh"
 bash "$PLUGIN/scripts/build.sh"
@@ -22,7 +22,7 @@ bash "$PLUGIN/scripts/launch.sh" native
 bash "$PLUGIN/scripts/launch.sh" decode_loop
 ```
 
-Deploy the generated AI CPU manager with `mk-install-cann` before serving.
+`import blockrt` registers the AICPU package when `ASCEND_HOME_PATH` is set. Run `mk-install-cann` only if that registration fails.
 Keep the build directory on the machine that compiles kernels. Deploy with
 `blockrt` plus the **platform** `sgl_npu_mega` wheel. The wheel carries
 prebuilt objects under ``sgl_npu_mega/operators/runtime/`` and AscendC sources
@@ -32,6 +32,8 @@ ranks. If using an entry point allowlist include `npu_megakernel`.
 
 Build, package layout, environment variables, and the boundary between the
 two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
+
+`bash scripts/ci/ci.sh` builds the wheel, runs operator tests, then GLM forward and MTP. With no `MODEL`, forward uses `weights=synthetic` and constructs weights in process. A checkpoint selects `weights=real`. See [docs/ci.md](docs/ci.md).
 
 ## 运行期环境变量
 
@@ -46,7 +48,7 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 | 变量 | 谁读取 | 不设置时 |
 | --- | --- | --- |
 | `LD_LIBRARY_PATH`（CANN `lib64`） | 动态链接器；`ctypes.CDLL("libascendcl.so")` | `libascendcl.so` 找不到 |
-| `ASCEND_HOME_PATH` | `mk-install-cann`（`blockrt/cann.py`）；torch_npu | AICPU 包无法注册 |
+| `ASCEND_HOME_PATH` | `import blockrt` 时的 AICPU 注册（`blockrt/cann.py`）；torch_npu | 跳过注册，import 继续。注册失败时再执行 `mk-install-cann` |
 | `ASCEND_TOOLKIT_HOME` | 构建期必需。运行期 `SCHEDULING_MODE=dynamic` 的融合编译读本机这个变量；没有则依次用 `ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest` | 都没有时动态融合报错。默认 `static` 不走这条路径。部署仍要先 source CANN 的 `set_env.sh`，与 SGLang 相同 |
 | `ASCEND_RT_VISIBLE_DEVICES` | CANN runtime（`pk_launch.cpp` 把可见 ID 转成物理 ID） | 未设置时使用全部可见设备 |
 
@@ -54,8 +56,8 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 
 | 变量 | 默认 | 谁读取 | 覆盖方式 |
 | --- | --- | --- | --- |
-| `SCHEDULING_MODE` | `static` | `blockrt/scheduling.py`（import 一次）；`examples/models/qwen3-30B/service.cpp` 缺省同样是 `static` | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期跨算子融合 |
-| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blockrt/constants.py`；`graph.cpp` | 仅当该目录里已经有 `blockrt_ops.so` 时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
+| `SCHEDULING_MODE` | `static` | `blockrt/scheduling.py`（import 一次） | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期跨算子融合 |
+| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blockrt/constants.py`；`graph.cpp` | 该目录或其中的 `lib/` 已有 `blockrt_ops.so`，且和 wheel 不同时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
 | `MK_OPERATOR_SOURCE_DIR` | `import sgl_npu_mega` 指向包内 `operators/ascendc` | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 显式 export 指向另一份算子源码 |
 | `MK_SOURCE_DIR` | 不导出。`libmk_system_builder.so` 位于 `blade/lib` 或 `output/lib` 时，上溯到包含 `blade/` 的目录；`import blockrt` 且包内有 `blade/` 时写入同一路径 | `project_path.h` | 显式 export 优先，用于布局不符合上述两种目录的情况 |
 
@@ -64,12 +66,13 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 开启 fused draft decode。只接受 `0` 或 `1` |
-| `MK_FUSED_DRAFT` | 未设置 | **已废弃**。只要出现在环境里，启动直接报错 |
-| `SGLANG_ASCEND_DRAFT_MODE` | 未设置 | **已废弃**。只要出现在环境里，启动直接报错 |
+| `MK_FUSED_DRAFT` | 未设置 | **已废弃**。只要出现在环境里，`draft_mode()` 直接报错 |
+| `SGLANG_ASCEND_DRAFT_MODE` | 未设置 | **已废弃**。只要出现在环境里，`draft_mode()` 直接报错 |
+| `MK_FUSED_DRAFT_STEP_OPT` | `0` | 融合 MTP proposer 还要它和 `MK_FUSED_DRAFT` 都是 `1` / `true` / `yes` / `on`。`MK_FUSED_DRAFT` 出现即报错，所以服务启动检查之后到不了这条 |
 | `MK_TRITON_SUPPORT_ENABLE` | `0` | `1` 时注册 Triton 算子，并让 GLM-5.2 attention 走 Triton indexer RoPE |
 | `MK_GLM52_FUSED_ROPE_QUANT` | `1` | `1` 开启 fused RoPE quant |
-| `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭 gate-up + swiglu 融合 |
-| `MK_GLM52_FUSED_DOWN_FINALIZE` | `1` | 仅 `1` 开启 down + finalize 融合 |
+| `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭。值为其他内容时，还要没有 expert parallel，且 routed expert 不是 MXFP8，融合才打开 |
+| `MK_GLM52_FUSED_DOWN_FINALIZE` | `1` | 仅值为 `1`，并且同样没有 expert parallel、routed expert 不是 MXFP8 时开启 |
 | `MK_GLM52_FUSED_GATEUP_UB` | `1` | `1` 开启 gate-up UB fusion |
 | `MK_GLM52_DOWN_N_SPLIT` | `0` | `1` 且非 gate-up 时拆 N |
 | `MK_MATMUL_ROPE_CAST_IN_PREV` | `0` | 非 `0` 时 matmul+RoPE 在前序算子里做 cast |
@@ -90,7 +93,7 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 | `MK_DUMP_NAME_REGEX` | 空 | 算子名正则 |
 | `MK_DUMP_INPUTS` | `1` | `0` / `false` / `no` / `off` 不 dump 输入 |
 | `MK_DUMP_WEIGHTS` | `0` | `1` / `true` / `yes` / `on` dump 权重 |
-| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 非空则关闭显存复用 |
+| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 值为 `1` 时关闭显存复用。其他取值保持复用 |
 | `MK_LOG_PATH` | 未设置 | builder 日志落盘路径；同时把 stdout 重定向到该文件 |
 | `MK_PROFILE_DIR` | 未设置 | 插件 profiling 输出目录 |
 | `ENABLE_PROFILE` | 未设置 | `on` / `true` / `yes` / `1` 打开 host profiling。运行中可以改 |
@@ -111,11 +114,11 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 | 变量 | 原因 |
 | --- | --- |
 | `MEGA_KERNEL_HOME` | megakernel 的构建输出，不是算子根。blockrt 不读它来找算子。插件仅在该目录已有 `blockrt_ops.so` 时把它当作覆盖并告警 |
-| `MEGA_KERNEL_DIR` | 已弃用。只在未设 `MK_PROFILE_DIR` 时当作 profiling 目录 |
+| `MEGA_KERNEL_DIR` | 已弃用。未设 `MK_PROFILE_DIR` 时使用 `$MEGA_KERNEL_DIR/tools/profile`。这个变量也没有时，改用算子目录下的 `tools/profile` |
 
 ### 服务进程不读取
 
-这些只出现在构建脚本或开发机 `set_env.sh` 里，whl 安装后的服务进程不会读它们：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、`PYTHONPATH`（开发树）、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`operators/ascendc` 下的独立脚本还会读 `DEVICE_ID` 和 `GEN_DATA_QUANT_BACKEND`，那不是服务路径。
+`scripts/build.sh` 固定 `ENABLE_PLATFORM_A5=ON`、`ENABLE_PLATFORM_A3=OFF`。服务进程不读这两个开关，也不读 `CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`operators/ascendc` 下的独立脚本还会读 `DEVICE_ID` 和 `GEN_DATA_QUANT_BACKEND`，那不是服务路径。
 
 ## Dispatch
 
