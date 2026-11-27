@@ -60,19 +60,26 @@ def _impl_matmul_colmajor(A: torch.Tensor, B: torch.Tensor, rankSize: int, total
         if K!=  B.shape:
             # print(f"{A.shape=} {B.shape=}", flush=True)
             assert(K == B.shape[1])
-        A_2d = A.view(M, K)
-        # print(f"[_impl_matmul_colmajor]  {A_2d.size()=} {B.size()=} {out.size()=} {A_2d.data_ptr()=} {B.data_ptr()=} {out.data_ptr()=}")
+        if not A.is_contiguous():
+            raise RuntimeError(
+                "matmul capture requires a contiguous A: the kernel reads it as "
+                f"[{M}, {K}], got shape={tuple(A.shape)} strides={tuple(A.stride())}"
+            )
+        shape_overrides = (
+            {0: [int(M), int(K)]} if tuple(A.shape) != (int(M), int(K)) else None
+        )
         attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             #! note: 这个opName与MK DEFINE OP 对齐, _KERNEL_NAME与实现对齐.
             op_name="matmul_lmheadA5",
-            inputs=[A_2d, B],
+            inputs=[A, B],
             outputs=[out],
             kernel_bundle=_kernel_bundle,
             attrs=attrs,
+            input_shape_overrides=shape_overrides,
         )
         ctx.record(opnode)
 
-        return out.view(M, N)
+        return out
 
     return blockrt_ops.matmul(A, B)

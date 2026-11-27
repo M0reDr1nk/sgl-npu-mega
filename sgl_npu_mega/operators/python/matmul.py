@@ -77,17 +77,21 @@ def _impl_matmul(A: torch.Tensor, B: torch.Tensor, total_tiles: int = -1) -> tor
         # out = torch.empty((M, N), dtype=out_dtype, device=A.device)
         # out = torch.empty((M, B.shape[0]), dtype=A.dtype, device=A.device)
         out = torch.empty((M, B.shape[1]), dtype=A.dtype, device=A.device)
-        A_2d = A.view(M, K)
+        shape_overrides = (
+            {0: [int(M), int(K)]} if tuple(A.shape) != (int(M), int(K)) else None
+        )
         attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         opnode = OpNode.from_capture(
             op_name=op_name,
-            inputs=[A_2d, B],
+            inputs=[A, B],
             outputs=[out],
             kernel_bundle=kernel_bundle,
             attrs=attrs,
+            input_shape_overrides=shape_overrides,
         )
         ctx.record(opnode)
-        return out.view(M, N)
+
+        return out
 
     return blockrt_ops.matmul(A, B)
 
