@@ -604,7 +604,7 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         if self.proposer.mtp_model.tp_rank == 0:
             fused_names = graph.op_names
-            dump_nodes = fused_names if fused_names else capture._nodes
+            dump_nodes = fused_names if fused_names else capture.nodes
             print("\n===== MTP DAG NODES (post-fusion) =====", flush=True)
             for op_id, item in enumerate(dump_nodes):
                 op_name = item if isinstance(item, str) else item.op_name

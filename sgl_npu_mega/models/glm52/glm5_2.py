@@ -546,7 +546,7 @@ class Glm52MegaKernel:
 
         def record(cap):
             # The run_once walk may already have filled this capture.
-            if cap._nodes or getattr(cap, "_segments", None):
+            if cap.nodes or cap.node_groups():
                 return
             self._record_target(
                 cap, forward_batch_info, input_ids, positions,
@@ -555,7 +555,7 @@ class Glm52MegaKernel:
 
         def build(cap):
             has_routed_tiles = any(
-                node.op_name.startswith("tiled_grouped_matmul") for node in cap._nodes
+                node.op_name.startswith("tiled_grouped_matmul") for node in cap.nodes
             )
             num_experts = (
                 getattr(self.model.model_args, "n_routed_experts", 0)
@@ -567,7 +567,7 @@ class Glm52MegaKernel:
                               **callback_options)
             if self.topology.world_rank == 0:
                 fused_names = graph.op_names
-                dump_nodes = fused_names if fused_names else cap._nodes
+                dump_nodes = fused_names if fused_names else cap.nodes
                 print("\n===== TARGET DAG NODES (post-fusion) =====", flush=True)
                 for op_id, item in enumerate(dump_nodes):
                     op_name = item if isinstance(item, str) else item.op_name
