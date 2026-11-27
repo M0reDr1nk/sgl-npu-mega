@@ -12,7 +12,7 @@
 - 本仓起点：`8120965`（`sync/megakernel-oss-20261126`）
 - 本轮分支：`sync/megakernel-oss-20261128`
 - 对端：`megakernel@sync/megakernel-oss-20261128`（`164d53b86`）发布的 `blockrt` **0.3.0**
-- 状态：方案（§6/§7 在检视与执行后回填）
+- 状态：**已实施**（commit `717573b`）；§6 独立检视、§7 执行记录已回填
 
 ---
 
@@ -190,4 +190,30 @@ cmake -S . -B build && cmake --build build -j8
 
 ## 7. 执行记录
 
-（待执行后回填。）
+### 7.1 落地的改动（commit `717573b`，4 个文件）
+
+| 文件 | 改动 |
+| --- | --- |
+| `pyproject.toml` | `blockrt==0.2.0` → `blockrt==0.3.0` |
+| `sgl_npu_mega/models/glm52/glm5_2.py` | 3 处：`:549` 判空改 `cap.nodes or cap.node_groups()`；`:558`/`:570` 改 `cap.nodes` |
+| `sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py` | 1 处：`:607` 改 `capture.nodes` |
+| `tests/test_blockrt_interface.py`（新增） | 接口门禁 4 项：声明的 12 类模块、逐模块 import（env gate 不判失败）、禁止私有字段、pin 校验 |
+
+### 7.2 验证
+
+| 项 | 结果 |
+| --- | --- |
+| 接口门禁 `test_blockrt_interface` | **4/4 OK**；`environment-gated: ['blockrt.dist.utils', 'blockrt.runtime.model_cache', 'blockrt.runtime.tracer']`（本机无 torch/shmem） |
+| 12 类 import（模块口径） | 9 成功 / 3 gate / **0 broken**（from-import 口径 8 / 4 / 0） |
+| 私有字段残留 | `grep -rn '\._nodes\|\._segments\|\._hosts\|\._aliases' sgl_npu_mega` → **0 命中** |
+| torch-free 插件测试 | `test_operator_home`（7 项）、`test_resolve_backend`、`test_blockrt_interface` 全绿 |
+| 其余 6 个测试文件 | 模块级 `import torch` ⇒ 本机不可跑（合并前后一致，非本轮引入） |
+| `python3 -m compileall sgl_npu_mega` | OK |
+
+### 7.3 待 CANN 机执行
+
+`pip install --force-reinstall --no-deps dist/blockrt-0.3.0-*.whl` → `cmake -S . -B build` → `cmake --build` → 插件 ops 冒烟。
+
+### 7.4 终审（独立 agent）结论
+
+10 项实测：核心改动（pin、4 处访问器迁移、门禁测试、文档 §1 落点映射）**全部成立且自洽**；发现的 2 个 P2 是文档问题（§7 执行记录为空、状态仍标"方案"），已在本次提交回填。
