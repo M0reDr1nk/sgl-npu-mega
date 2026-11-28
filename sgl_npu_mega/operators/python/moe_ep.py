@@ -66,6 +66,9 @@ class MoeDispatchOp(_MoeEPBase):
     kernel_object = "moe_dispatch"
 
     def _preflight(self, expanded_x: Tensor, expanded_scale: Tensor, matrix: Tensor, rank: int, rank_size: int) -> None:
+        # Baseline validates the EP matrix before the activation tensor; keep
+        # the same first-error ordering as well as the same valid-input path.
+        self._matrix_attrs(matrix, rank, rank_size)
         if (expanded_x.ndim != 2 or expanded_x.shape[0] <= 0
                 or expanded_x.shape[1] <= 0 or expanded_x.shape[1] % 64):
             raise ValueError("Dispatch requires positive rows and H divisible by 64")
@@ -76,7 +79,6 @@ class MoeDispatchOp(_MoeEPBase):
                 or expanded_x.device != expanded_scale.device
                 or expanded_x.device != matrix.device):
             raise ValueError("Dispatch requires FP8 X[R,H], E8M0 scale[R,H/64,2] on one device")
-        self._matrix_attrs(matrix, rank, rank_size)
 
     def capture(self, expanded_x: Tensor, expanded_scale: Tensor, matrix: Tensor, rank: int, rank_size: int):
         self._preflight(expanded_x, expanded_scale, matrix, rank, rank_size)
@@ -103,11 +105,11 @@ class MoeCombineOp(_MoeEPBase):
     kernel_object = "moe_combine"
 
     def _preflight(self, local_output: Tensor, matrix: Tensor, rank: int, rank_size: int) -> None:
+        self._matrix_attrs(matrix, rank, rank_size)
         if (local_output.ndim != 2 or local_output.dtype != torch.bfloat16
                 or local_output.shape[0] <= 0 or local_output.shape[0] % rank_size
                 or local_output.shape[1] <= 0 or local_output.device != matrix.device):
             raise ValueError("Combine requires BF16[P*R,H] and cumsum on one device")
-        self._matrix_attrs(matrix, rank, rank_size)
 
     def capture(self, local_output: Tensor, matrix: Tensor, rank: int, rank_size: int):
         self._preflight(local_output, matrix, rank, rank_size)
