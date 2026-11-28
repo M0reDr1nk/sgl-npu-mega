@@ -23,6 +23,14 @@ class SwigluOp(AscendCOp):
     def capture(self, x: Tensor, dim: int = -1):
         out = torch.empty(*x.shape[:-1], x.shape[-1] // 2,
                           dtype=x.dtype, device=x.device)
+        # swiglu_forward_2d reads cumulative int32 row boundaries. An
+        # uninitialized tensor or int64 dtype can produce corrupt row ranges.
+        groupList = torch.arange(
+            1,
+            x.shape[0] + 1,
+            dtype=torch.int32,
+            device=x.device,
+        )
         return CaptureResult(inputs=[x, groupList], outputs=[out], options={"op_name": 'swiglu_forward_2d'})
 
     def eager(self, x: Tensor, dim: int = -1):

@@ -4,6 +4,8 @@ Under capture it records an ``OpNode`` with the pre-compiled kernel; in
 eager mode it calls the C++ host wrapper directly via pybind11.
 """
 
+import math
+
 import torch
 from torch import Tensor
 

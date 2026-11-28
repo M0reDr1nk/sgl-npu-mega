@@ -23,6 +23,18 @@ class MatmulWAOp(AscendCOp):
     def capture(self, A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor, upGate:bool = False):
         if A.ndim != 2 or B.ndim != 4:
             raise ValueError("A must be 2D and B must be 4D(nz).")
+        if upGate:
+            out = torch.empty(
+                (A.shape[0], B.shape[1] * B.shape[2] * 2),
+                dtype=torch.bfloat16,
+                device=A.device,
+            )
+        else:
+            out = torch.empty(
+                (A.shape[0], B.shape[1] * B.shape[2]),
+                dtype=torch.bfloat16,
+                device=A.device,
+            )
         return CaptureResult(inputs=[A, B, dequantScaleA, dequantScaleB], outputs=[out], options={"op_name": 'matmulA5_w4a8'})
 
     def eager(self, A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor, upGate:bool = False):

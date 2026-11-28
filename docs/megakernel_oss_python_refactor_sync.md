@@ -2,7 +2,7 @@
 
 本仓是 megakernel 的**消费方**（插件）。本轮上游把 Python 包整体重构：
 
-- 删除 `python/blockrt/**` + `python/megakernel/**`，新建 `blade/graph/**` 作为 `blade-graph` 分发包；
+- 删除 `python/blockrt/**` + `python/megakernel/**`，新建 `blade/graph/**`（发行包名后续统一为 `blade`）；
 - 算子与模型实现移到 `examples/python/**`（不打包）；
 - 随后在上游 fix 分支把本仓依赖的 L1 接口**恢复到 canonical**（`blade/graph/**`）；
 - 本仓侧的 megakernel 已把这套重构回合进 `sync/megakernel-oss-20261128`（commit `73c17290c` + `164d53b86`），并把 `python/blockrt/**` 重建为 26 个只做 re-export 的 **shim**。
@@ -11,8 +11,8 @@
 
 - 本仓起点：`8120965`（`sync/megakernel-oss-20261126`）
 - 本轮分支：`sync/megakernel-oss-20261128`
-- 对端：`megakernel@sync/megakernel-oss-20261128`（`164d53b86`）发布的 `blockrt` **0.3.0**
-- 状态：**已实施**（commit `717573b`）；§6 独立检视、§7 执行记录已回填
+- 初始对端：`megakernel@sync/megakernel-oss-20261128`（`164d53b86`）发布的 `blockrt` **0.3.0**；当前发行包为 **`blade==0.3.1`**
+- 状态：**初始适配已实施（commit `717573b`）；第二阶段 BaseOp 迁移已完成，见 §8**
 
 ---
 
@@ -30,7 +30,7 @@
 | `blockrt.dist.utils` | `init_shmem`（原 `init_shemm`，第 5 轮统一拼写） | `blade.graph.compile.shmem` | ✅ |
 | `blockrt.opnode` | `OpNode`、`_resolve_tensor_id` | `blade.graph.capture` | ✅ |
 | `blockrt.opnode.kernel` | `KernelBundle` | `blade.graph.capture.kernel` | ✅ |
-| `blockrt.opnode.types` | `KernelType`、`OpType`（**31 个具名成员 0–30 + `UNKNOWN=31`，共 32 个**） | `blade.graph.capture.types` | ✅ legacy 值域已恢复 |
+| `blockrt.opnode.types` | `KernelType`、`OpType`（开放枚举：各算子模块 `OpType.register(...)` 自注册；兼容表已于第二阶段删除） | `blade.graph.capture.types` | ✅ |
 | `blockrt.runtime.graph_unit` | `GraphUnit`、`capture_units`、`noop_update` | `blade.graph.compile.graph_unit` | ✅ |
 | `blockrt.runtime.model_cache` | `GraphCacheKey`、`ModelCache`、`compute_graph_cache_key` | `blade.graph.cache.model` | ✅ |
 | `blockrt.runtime.registry` | `MegaCapture`、`_get_capture_context`、`_set_layer_id`、`_reset_layer_id` | `blade.graph.capture.registry` | ✅ |
@@ -212,8 +212,42 @@ cmake -S . -B build && cmake --build build -j8
 
 ### 7.3 待 CANN 机执行
 
-`pip install --force-reinstall --no-deps dist/blockrt-0.3.0-*.whl` → `cmake -S . -B build` → `cmake --build` → 插件 ops 冒烟。
+当前形态：`pip install --force-reinstall --no-deps dist/blade-0.3.1-*.whl` → `cmake -S . -B build` → `cmake --build` → 插件 ops 冒烟。
 
 ### 7.4 终审（独立 agent）结论
 
 10 项实测：核心改动（pin、4 处访问器迁移、门禁测试、文档 §1 落点映射）**全部成立且自洽**；发现的 2 个 P2 是文档问题（§7 执行记录为空、状态仍标"方案"），已在本次提交回填。
+
+---
+
+## 8. 第二阶段实施记录（当前分支）
+
+### 8.1 接口与发行形态更新
+
+| 项 | 当前状态 |
+| --- | --- |
+| 发行包 | `blade==0.3.1`（distribution 名；**import 包仍为 `blockrt`**，shim 未删除） |
+| 捕获入口 | `MegaCapture(CaptureMode.DAG)`；`MegaCapture` 已上移为 `blade.graph.capture.dag` 的会话基类，`DAGCapture` 为策略子类，新增 `open_capture()` 工厂 |
+| `OpType` | 上游开放枚举（`UNKNOWN=0` + `register()`）；L2 的 `LEGACY_OP_TYPE_NAMES` 已删除，算子模块自注册 |
+| 旧拼写 | `"DAGGraph"` / `"Eager"` 已删除，传入会显式 `ValueError` |
+| 算子实现 | 52 个 AscendC 模块、9 个 Triton 模块已迁到上游 `BaseOp`/`TritonOp` + `@register` 范式 |
+| 依赖 pin | `pyproject.toml: dependencies = ["blade==0.3.1"]` |
+
+### 8.2 迁移提交
+
+| 批次 | 提交 |
+| --- | --- |
+| B0 范式试点 | `4541f1b` |
+| B1 简单算子 | `7fee183` |
+| B2 两批 AscendC 完成 | `367b22b`、`c0f5b6a` |
+| B3 Triton 与独立实现复核修复 | `99c5a8f` |
+| 与主线 blade 命名合并 | `c482a0d` |
+
+### 8.3 验证与上机项
+
+- `tools/check_operator_parity.py`（基线 `35eb50d`）：**E1 65/65、E2 63/63（另有 RSAG 动态组 1/1）、E3 31/31**。
+- `compileall` 全仓通过；recursive `symtable` 无未定义全局；torch-free 的接口、operator home、resolve backend 测试通过。
+- 独立实现复核初轮发现 5 个 P0（迁移丢代码）+ 1 个 eager 守卫问题，全部修复；窄复核 PASS。
+- **上机必做**：真实 import 注册（含 `MK_TRITON_SUPPORT_ENABLE=1`）、图构建、Triton capture 行为、`constexprs/attrs` 的 `None`→`{}` 兼容性、GLM-5.2 目标与 MTP 草稿端到端逐 token 一致性、性能回归。
+
+详细设计与实施记录见 `megakernel/docs/plugin_operators_baseop_migration_plan.md` §11。

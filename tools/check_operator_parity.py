@@ -111,6 +111,15 @@ def new_schemas() -> set[str]:
             value = _const_arg(call)
             if value:
                 schemas.add(value)
+    # Declaration-only ops may remain in the package initializer.
+    for relative in (f"{PY_ROOT}/__init__.py", f"{TRITON_ROOT}/__init__.py"):
+        path = ROOT / relative
+        if not path.exists():
+            continue
+        for call in _calls(ast.parse(path.read_text(encoding="utf-8")), "define"):
+            value = _const_arg(call)
+            if value:
+                schemas.add(value)
     return schemas
 
 
@@ -171,18 +180,55 @@ def old_kernel_pairs(baseline: str) -> set[tuple[str, str]]:
                     obj = _resolve_obj(kw.value, object_names)
             if kernel_name:
                 pairs.add((kernel_name, obj or kernel_name))
+        pairs = _expand_named_record_pairs(tree, pairs)
     return pairs
 
 
+def _expand_named_record_pairs(tree: ast.AST, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Resolve ``_record("name", ...)`` around a name-driven KernelBundle.
+
+    EP ops build their bundle from a runtime ``name`` argument, but every call
+    site passes a literal. Expanding those call sites makes the old and new
+    forms comparable without weakening the equality check for true variants.
+    """
+    markers = {("<dynamic>", "<dynamic>"), ("<dynamic>", "<unresolved>")}
+    if not pairs.intersection(markers):
+        return pairs
+    expanded = set(pairs) - markers
+    for call in _calls(tree, "_record"):
+        name = _const_arg(call)
+        if name:
+            expanded.add((name, name))
+    return expanded
+
 def new_kernel_pairs() -> set[tuple[str, str]]:
+    """Kernel pairs from class defaults *and* runtime variant bundles."""
     pairs: set[tuple[str, str]] = set()
     for path in _module_files():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for cls in _register_classes(tree):
             kernel = _class_attr(cls, "kernel")
-            if not kernel:
-                continue
-            pairs.add((kernel, _class_attr(cls, "kernel_object") or kernel))
+            if kernel:
+                pairs.add((kernel, _class_attr(cls, "kernel_object") or kernel))
+        # Multi-variant ops keep explicit KernelBundle objects and select one in
+        # CaptureResult.options, so include those as well as class attributes.
+        object_names = _module_object_names(tree)
+        for call in _calls(tree, "KernelBundle"):
+            kernel_name = None
+            obj = None
+            for kw in call.keywords:
+                if kw.arg == "kernel_name":
+                    if isinstance(kw.value, ast.Constant):
+                        kernel_name = kw.value.value
+                    elif isinstance(kw.value, ast.Name):
+                        kernel_name = object_names.get(kw.value.id, "<dynamic>")
+                    else:
+                        kernel_name = "<dynamic>"
+                elif kw.arg == "kernel_fn":
+                    obj = _resolve_obj(kw.value, object_names)
+            if kernel_name:
+                pairs.add((kernel_name, obj or kernel_name))
+        pairs = _expand_named_record_pairs(tree, pairs)
     return pairs
 
 
@@ -243,11 +289,13 @@ def main() -> int:
     report("E1 schemas", old_schemas(args.baseline), new_schemas())
 
     old_pairs = old_kernel_pairs(args.baseline)
-    dynamic = {pair for pair in old_pairs if pair[0] == "<dynamic>"}
-    if dynamic:
-        print(f"E2 dynamic kernel names (selected at runtime, excluded from equality): "
-              f"{len(dynamic)}")
-    report("E2 kernel pairs (static)", old_pairs - dynamic, new_kernel_pairs())
+    new_pairs = new_kernel_pairs()
+    old_dynamic = {pair for pair in old_pairs if pair[0] == "<dynamic>"}
+    new_dynamic = {pair for pair in new_pairs if pair[0] == "<dynamic>"}
+    if old_dynamic or new_dynamic:
+        print(f"E2 dynamic kernel-name groups (runtime variants, excluded from equality): "
+              f"old={len(old_dynamic)} new={len(new_dynamic)}")
+    report("E2 kernel pairs (static)", old_pairs - old_dynamic, new_pairs - new_dynamic)
     report("E3 op types", old_op_types(args.baseline), new_op_types())
     return 1 if failures else 0
 

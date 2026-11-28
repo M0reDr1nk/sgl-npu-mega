@@ -13,93 +13,82 @@ Two implementations, selected by ``MK_MATMUL_ROPE_CAST_IN_PREV`` and X's dtype:
   host wrapper directly via pybind11.
 """
 
-from typing import List, Tuple
-
 import os
 
 import torch
 from torch import Tensor
 
-from blade.graph.capture import OpNode
-from blade.graph.capture.kernel import KernelBundle
-from blade.graph.capture.types import KernelType, OpType
+from blade.graph.ops import (
+    AscendCOp,
+    CaptureResult,
+    KernelBundle,
+    KernelType,
+    OpNode,
+    OpType,
+    register,
+)
+from blade.graph.constants import kernel_object_path
 from blade.graph.capture.registry import _get_capture_context
-from pathlib import Path
 
 from sgl_npu_mega.operators.python import blockrt_ops
 
-# ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
-from blade.graph.constants import kernel_object_path
+MATMULROPE = OpType.register("MATMULROPE")
 
 
 def _cast_in_prev() -> bool:
     return os.getenv("MK_MATMUL_ROPE_CAST_IN_PREV", "0") != "0"
 
 
-_KERNEL_O = kernel_object_path("matmul_rope")
-_KERNEL_NAME = "mega_matmul_rope"
+@register("mk_ascendc", op_type=MATMULROPE, kernel_type=KernelType.AscendC_MIX)
+class MatmulRopeOp(AscendCOp):
+    schema = "matmul_rope(Tensor x, Tensor w, Tensor sin, Tensor cos) -> Tensor"
+    kernel = "mega_matmul_rope"
+    kernel_object = "matmul_rope"
 
-_kernel_bundle = KernelBundle(
-    kernel_fn=_KERNEL_O,
-    kernel_name=_KERNEL_NAME,
-    op_type=OpType.MATMULROPE,
-    kernel_type=KernelType.AscendC_MIX,
-)
+    def _preflight(self, X: Tensor) -> None:
+        use_fine = _cast_in_prev() and X.dtype == torch.bfloat16
+        if not use_fine and X.dtype != torch.float32:
+            shape = tuple(X.shape)
+            raise TypeError(
+                f"matmul_rope dual path expects fp32 X, got {X.dtype} "
+                f"(shape {shape}); set MK_MATMUL_ROPE_CAST_IN_PREV=1 and "
+                f"publish BF16 X from q_b_proj, or keep fp32 X"
+            )
 
-# Cast half: X (FP32) -> workSpace (BF16).
-_CAST_KERNEL_O = kernel_object_path("matmul_rope_cast")
-_cast_kernel_bundle = KernelBundle(
-    kernel_fn=_CAST_KERNEL_O,
-    kernel_name="matmul_rope_cast",
-    op_type=OpType.MATMULROPE,
-    kernel_type=KernelType.AscendC_VEC,
-)
-
-# Fine path: single MIX, X already BF16 (MK_MATMUL_ROPE_CAST_IN_PREV=1).
-_FINE_KERNEL_O = kernel_object_path("matmul_rope_fine")
-_fine_kernel_bundle = KernelBundle(
-    kernel_fn=_FINE_KERNEL_O,
-    kernel_name="matmul_rope_fine",
-    op_type=OpType.MATMULROPE,
-    kernel_type=KernelType.AscendC_MIX,
-)
-
-
-def _impl_matmul_rope(
-        X: Tensor, W: Tensor, Sin: Tensor, Cos: Tensor
-) -> Tensor:
-    """Capture-aware AscendC combine matmul and rope with different parts of input.
-
-    Returns ``out``.
-
-    - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records OpNode(s) and
-      returns the placeholder output. Fine path (``MK_MATMUL_ROPE_CAST_IN_PREV=1``
-      + BF16 X) records a single ``matmul_rope_fine``; dual path records
-      ``matmul_rope_cast`` then ``matmul_rope``.
-    - In eager mode: calls the C++ host wrapper directly via pybind11.
-    """
-    use_fine = _cast_in_prev() and X.dtype == torch.bfloat16
-    if not use_fine and X.dtype != torch.float32:
-        shape = tuple(X.shape)
-        raise TypeError(
-            f"matmul_rope dual path expects fp32 X, got {X.dtype} "
-            f"(shape {shape}); set MK_MATMUL_ROPE_CAST_IN_PREV=1 and "
-            f"publish BF16 X from q_b_proj, or keep fp32 X"
+    @property
+    def _cast_bundle(self) -> KernelBundle:
+        return KernelBundle(
+            kernel_fn=kernel_object_path("matmul_rope_cast"),
+            kernel_name="matmul_rope_cast",
+            op_type=MATMULROPE,
+            kernel_type=KernelType.AscendC_VEC,
         )
-    ctx = _get_capture_context()
-    if ctx is not None:
+
+    @property
+    def _fine_bundle(self) -> KernelBundle:
+        return KernelBundle(
+            kernel_fn=kernel_object_path("matmul_rope_fine"),
+            kernel_name="matmul_rope_fine",
+            op_type=MATMULROPE,
+            kernel_type=KernelType.AscendC_MIX,
+        )
+
+    def capture(self, X: Tensor, W: Tensor, Sin: Tensor, Cos: Tensor):
+        self._preflight(X)
+        use_fine = _cast_in_prev() and X.dtype == torch.bfloat16
         out = torch.empty(
             (X.shape[0], W.shape[0], W.shape[-1] + Sin.shape[1]),
             dtype=W.dtype, device=X.device,
         )
         if use_fine:
-            ctx.record(OpNode.from_capture(
-                op_name="matmul_rope_fine",
+            return CaptureResult(
                 inputs=[X, W, Sin, Cos],
                 outputs=[out],
-                kernel_bundle=_fine_kernel_bundle,
-            ))
-            return out
+                options={
+                    "op_name": "matmul_rope_fine",
+                    "kernel_bundle": self._fine_bundle,
+                },
+            )
         # Rank-3 [B*S, numHead, matmulK] — same contiguous bytes as the old
         # flat [B*S, numHead*matmulK], but tileDim "n" stays in head units so
         # cast and matmul share one (b, n) dependency grid.
@@ -107,18 +96,21 @@ def _impl_matmul_rope(
             (X.shape[0], W.shape[0], W.shape[1]),
             dtype=W.dtype, device=X.device,
         )
-        ctx.record(OpNode.from_capture(
+        _get_capture_context().record(OpNode.from_capture(
             op_name="matmul_rope_cast",
             inputs=[X, W],
             outputs=[workspace],
-            kernel_bundle=_cast_kernel_bundle,
+            kernel_bundle=self._cast_bundle,
         ))
-        ctx.record(OpNode.from_capture(
-            op_name="matmul_rope",
+        return CaptureResult(
             inputs=[X, W, Sin, Cos, workspace],
             outputs=[out],
-            kernel_bundle=_kernel_bundle,
-        ))
-        return out
+            options={
+                "op_name": "matmul_rope",
+                "kernel_bundle": self._bundle,
+            },
+        )
 
-    return blockrt_ops.matmul_rope(X, W, Sin, Cos)
+    def eager(self, X: Tensor, W: Tensor, Sin: Tensor, Cos: Tensor):
+        self._preflight(X)
+        return blockrt_ops.matmul_rope(X, W, Sin, Cos)

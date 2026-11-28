@@ -7,9 +7,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blade.graph.capture import OpNode
-from blade.graph.capture.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+RMSNorm = OpType.register("RMSNorm")
 
 
 def _rmsnorm_schema():
@@ -86,7 +88,7 @@ def mega_rmsnorm(
 @megakernel(
     mega_kernel=mega_rmsnorm,
     kernel_type=KernelType.TRITON_VEC,
-    op_type=OpType.RMSNorm,
+    op_type=RMSNorm,
     schema_fn=_rmsnorm_schema,
     tiling_fn=_rmsnorm_tiling,
 )
@@ -129,22 +131,35 @@ def _rmsnorm_triton(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
 
-def _impl_rmsnorm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
-    ctx = _get_capture_context()
-    out = _rmsnorm_triton(x, weight, eps)
-    if ctx is not None:
+@register("mk_triton")
+class RmsNormOp(TritonOp):
+    schema = "rms_norm(Tensor x, Tensor weight, float eps) -> Tensor"
+
+    def capture(self, x: torch.Tensor, weight: torch.Tensor, eps: float):
+        # Original implementation: also run eager once during capture, keeping behavior unchanged
+        _rmsnorm_triton(x, weight, eps)
         M = math.prod(x.shape[:-1])
         N = x.shape[-1]
         x_2d = x.reshape(M, N)
         out_2d = x_2d.new_empty(M, N)
-        opnode = OpNode.from_capture(
-            op_name="rmsnorm",
-            inputs=[x_2d, weight],
-            outputs=[out_2d],
-            kernel_bundle=_rmsnorm_kernel.kernelBundle,
-            is_triton=True,
-            constexprs=dict(_rmsnorm_kernel.constexprs)
+        return CaptureResult(
+            inputs=(x_2d, weight),
+            outputs=(out_2d,),
+            # Preserve the pre-migration OpNode name: the old impl recorded
+            # op_name="rmsnorm" (not the schema-derived "rms_norm"). Renaming
+            # would change op_reg_name/SessionOpDesc keys at runtime.
+            options={"op_name": "rmsnorm"},
+            meta=x.shape,
         )
-        result_2d = ctx.record(opnode)
-        return result_2d.reshape(x.shape)
-    return out
+
+    def constexprs(self, *args, **kwargs):
+        return dict(_rmsnorm_kernel.constexprs)
+
+    def reshape(self, recorded, meta):
+        return recorded.reshape(meta)
+
+    def eager(self, x: torch.Tensor, weight: torch.Tensor, eps: float):
+        return _rmsnorm_triton(x, weight, eps)
+
+
+RmsNormOp.bundle = _rmsnorm_kernel.kernelBundle

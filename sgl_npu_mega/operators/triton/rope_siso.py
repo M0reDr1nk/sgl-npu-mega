@@ -18,9 +18,11 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from blade.graph.capture import OpNode
-from blade.graph.capture.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+Rope = OpType.register("Rope")
 
 
 def _next_pow2(x: int) -> int:
@@ -158,7 +160,7 @@ def _rope_siso_prune(configs, named_args, **kwargs):
 @megakernel(
     mega_kernel=mega_rope_siso,
     kernel_type=KernelType.TRITON_VEC,
-    op_type=OpType.Rope,
+    op_type=Rope,
     schema_fn=_rope_siso_schema,
     tiling_fn=_rope_siso_tiling,
 )
@@ -230,39 +232,41 @@ def _rope_siso_triton(
 
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
-def _impl_rope_siso(
-        qk: Tensor,
-        cos_sin_cache: Tensor,
-        position: Tensor,
-        rope_dim: int = 0,
-        is_neox_style: bool = True,
-) -> Tensor:
-    ctx = _get_capture_context()
-    if ctx is not None:
+@register("mk_triton")
+class RopeSisoOp(TritonOp):
+    schema = ("rope_siso("
+              "Tensor qk, Tensor cos_sin_cache, Tensor position, "
+              "int rope_dim=0, bool is_neox_style=True"
+              ") -> Tensor")
+
+    def capture(self, qk, cos_sin_cache, position, rope_dim=0, is_neox_style=True):
         num_tokens, n_h, hd = qk.shape
         effective_rope_dim = rope_dim if rope_dim > 0 else hd
         qk_out = torch.empty_like(qk)
-        opnode = OpNode.from_capture(
-            op_name="rope_siso",
-            inputs=[qk, cos_sin_cache, position],
-            outputs=[qk_out],
-            kernel_bundle=_rope_siso_swizzle_kernel.kernelBundle,
-            is_triton=True,
-            # Capture must not launch the eager kernel: graph inputs may only be
-            # placeholders at this point.  Consequently there is no previous
-            # launch from which MegaWrapper can recover constexprs, so derive
-            # the complete mega-kernel configuration directly from the shapes.
-            constexprs={
-                "NUM_TOKENS": num_tokens,
-                "N_H": n_h,
-                "HD": hd,
-                "ROPE_DIM": effective_rope_dim,
-                "PAD_N_H": _next_pow2(n_h),
-                "PAD_HALF": _next_pow2(effective_rope_dim // 2),
-                "PAD_NOPE": _next_pow2(max(1, hd - effective_rope_dim)),
-                "BLOCK_H": min(16, n_h),
-                "IS_NEOX_STYLE": is_neox_style,
-            },
+        self._capture_constexprs = {
+            "NUM_TOKENS": num_tokens,
+            "N_H": n_h,
+            "HD": hd,
+            "ROPE_DIM": effective_rope_dim,
+            "PAD_N_H": _next_pow2(n_h),
+            "PAD_HALF": _next_pow2(effective_rope_dim // 2),
+            "PAD_NOPE": _next_pow2(max(1, hd - effective_rope_dim)),
+            "BLOCK_H": min(16, n_h),
+            "IS_NEOX_STYLE": is_neox_style,
+        }
+        return CaptureResult(
+            inputs=(qk, cos_sin_cache, position),
+            outputs=(qk_out,),
         )
-        return ctx.record(opnode)
-    return _rope_siso_triton(qk, cos_sin_cache, position, rope_dim, is_neox_style)
+
+    def constexprs(self, *args, **kwargs):
+        return getattr(self, "_capture_constexprs", {})
+
+    def reshape(self, recorded, meta):
+        return recorded
+
+    def eager(self, qk, cos_sin_cache, position, rope_dim=0, is_neox_style=True):
+        return _rope_siso_triton(qk, cos_sin_cache, position, rope_dim, is_neox_style)
+
+
+RopeSisoOp.bundle = _rope_siso_swizzle_kernel.kernelBundle
