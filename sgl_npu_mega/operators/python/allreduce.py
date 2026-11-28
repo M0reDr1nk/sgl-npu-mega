@@ -9,37 +9,48 @@ publish→consume edge stays all-to-all as an AIV FIFO-deadlock guard.
 """
 
 import os
+from typing import Tuple
 
 import torch
 import torch.distributed as dist
+from torch import Tensor
 
-from blade.graph.capture import OpNode
-from blade.graph.capture.kernel import KernelBundle
-from blade.graph.capture.types import KernelType, OpType
-from blade.graph.capture.registry import _get_capture_context
-from sgl_npu_mega.operators.python import blockrt_ops
+from blade.graph.ops import (
+    AscendCOp,
+    CaptureResult,
+    KernelBundle,
+    KernelType,
+    OpNode,
+    OpType,
+    register,
+)
 from blade.graph.constants import kernel_object_path
+from blade.graph.capture.registry import _get_capture_context
+
+from sgl_npu_mega.operators.python import blockrt_ops
+
+ALLREDUCE = OpType.register("UNKNOWN")
 
 _KERNEL_O = kernel_object_path("all_reduce")
 
 _onehot_bundle = KernelBundle(
     kernel_fn=_KERNEL_O,
     kernel_name="allreduce_kernel",
-    op_type=OpType.UNKNOWN,
+    op_type=ALLREDUCE,
     kernel_type=KernelType.AscendC_VEC,
 )
 
 _publish_bundle = KernelBundle(
     kernel_fn=_KERNEL_O,
     kernel_name="allreduce_publish_kernel",
-    op_type=OpType.UNKNOWN,
+    op_type=ALLREDUCE,
     kernel_type=KernelType.AscendC_VEC,
 )
 
 _consume_bundle = KernelBundle(
     kernel_fn=_KERNEL_O,
     kernel_name="allreduce_consume_kernel",
-    op_type=OpType.UNKNOWN,
+    op_type=ALLREDUCE,
     kernel_type=KernelType.AscendC_VEC,
 )
 
@@ -57,8 +68,12 @@ _SYNC_I32 = (2 * 8 * 8 + 8) * 16
 # Dispatch keys on this invocation's tensor geometry, so a process can cache
 # graphs of either variant side by side.
 _rsag_bundles = {
-    phase: KernelBundle(kernel_fn=_KERNEL_O, kernel_name=f"allreduce_rsag_{phase}_kernel",
-                        op_type=OpType.UNKNOWN, kernel_type=KernelType.AscendC_VEC)
+    phase: KernelBundle(
+        kernel_fn=_KERNEL_O,
+        kernel_name=f"allreduce_rsag_{phase}_kernel",
+        op_type=ALLREDUCE,
+        kernel_type=KernelType.AscendC_VEC,
+    )
     for phase in ("stage", "scatter", "publish", "gather")
 }
 
@@ -75,7 +90,7 @@ def _has_split_variant() -> bool:
     return has_operator("all_reduce_publish")
 
 
-def _rsag_geometry(x):
+def _rsag_geometry(x: torch.Tensor) -> int:
     """Token rows schedulable by RSAG, or 0 when it cannot take this input."""
     shape = tuple(x.shape)
     if len(shape) != 2 or shape[1] != 6144:
@@ -86,66 +101,96 @@ def _rsag_geometry(x):
     return rows if rows >= 64 and rows % 8 == 0 else 0
 
 
-def _impl_allreduce(x: torch.Tensor) -> torch.Tensor:
-    rank = dist.get_rank()
-    world_size = dist.get_world_size()
-    ctx = _get_capture_context()
-    if ctx is not None:
-        attrs = {'rank': rank, 'rank_size': world_size}
+@register("mk_ascendc", op_type=ALLREDUCE, kernel_type=KernelType.AscendC_VEC)
+class AllreduceOp(AscendCOp):
+    schema = "allreduce(Tensor x) -> Tensor"
+    kernel = "allreduce_kernel"
+    kernel_object = "all_reduce"
+
+    def _rank_info(self) -> Tuple[int, int]:
+        return dist.get_rank(), dist.get_world_size()
+
+    def capture(self, x: Tensor) -> CaptureResult:
+        rank, world_size = self._rank_info()
+        attrs = {"rank": rank, "rank_size": world_size}
         out = torch.empty_like(x)
+
         if not _has_split_variant():
-            return ctx.record(OpNode.from_capture(
-                op_name="all_reduce",
+            return CaptureResult(
                 inputs=[x],
                 outputs=[out],
-                kernel_bundle=_onehot_bundle,
-                attrs=attrs,
-            ))
+                options={
+                    "op_name": "all_reduce",
+                    "kernel_bundle": _onehot_bundle,
+                    "attrs": attrs,
+                },
+            )
+
         rsag_rows = 0
         if (os.getenv("MK_ALLREDUCE_RSAG", "1") != "0" and world_size == 8
                 and x.dtype == torch.bfloat16):
             rsag_rows = _rsag_geometry(x)
+
         if rsag_rows:
             stage = torch.empty_like(x)
             state = torch.empty((4 * 8 * 16,), dtype=torch.int32, device=x.device)
             owned = torch.empty((rsag_rows // 8, 6144), dtype=x.dtype, device=x.device)
             published = torch.empty((1,), dtype=torch.int32, device=x.device)
+            ctx = _get_capture_context()
             for phase, inputs, outputs in (
                 ("stage", [x], [stage, state]),
                 ("scatter", [stage, state], [owned]),
                 ("publish", [owned, state], [published]),
-                ("gather", [owned, state, published], [out]),
             ):
                 ctx.record(OpNode.from_capture(
-                    op_name=f"all_reduce_rsag_{phase}", inputs=inputs, outputs=outputs,
-                    kernel_bundle=_rsag_bundles[phase], attrs=attrs))
-            return out
+                    op_name=f"all_reduce_rsag_{phase}",
+                    inputs=inputs,
+                    outputs=outputs,
+                    kernel_bundle=_rsag_bundles[phase],
+                    attrs=attrs,
+                ))
+            return CaptureResult(
+                inputs=[owned, state, published],
+                outputs=[out],
+                options={
+                    "op_name": "all_reduce_rsag_gather",
+                    "kernel_bundle": _rsag_bundles["gather"],
+                    "attrs": attrs,
+                },
+            )
+
         if x.shape[0] <= 8 and os.getenv("MK_ALLREDUCE_ONEHOT", "1") != "0":
-            return ctx.record(OpNode.from_capture(
-                op_name="all_reduce_onehot",
+            return CaptureResult(
                 inputs=[x],
                 outputs=[out],
-                kernel_bundle=_onehot_bundle,
-                attrs=attrs,
-            ))
+                options={
+                    "op_name": "all_reduce_onehot",
+                    "kernel_bundle": _onehot_bundle,
+                    "attrs": attrs,
+                },
+            )
+
         # Placeholders only; Session keeps Shmem* pools from the schema once
         # these intermediate capture addresses are released.
         stage = torch.empty_like(x)
         sync = torch.empty((_SYNC_I32,), dtype=torch.int32, device=x.device)
-        ctx.record(OpNode.from_capture(
+        _get_capture_context().record(OpNode.from_capture(
             op_name="all_reduce_publish",
             inputs=[x],
             outputs=[stage, sync],
             kernel_bundle=_publish_bundle,
             attrs=attrs,
         ))
-        ctx.record(OpNode.from_capture(
-            op_name="all_reduce_consume",
+        return CaptureResult(
             inputs=[stage, sync],
             outputs=[out],
-            kernel_bundle=_consume_bundle,
-            attrs=attrs,
-        ))
-        return out
+            options={
+                "op_name": "all_reduce_consume",
+                "kernel_bundle": _consume_bundle,
+                "attrs": attrs,
+            },
+        )
 
-    return blockrt_ops.allreduce_shmem(x, rank, world_size)
+    def eager(self, x: Tensor):
+        rank, world_size = self._rank_info()
+        return blockrt_ops.allreduce_shmem(x, rank, world_size)

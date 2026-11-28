@@ -1,92 +1,84 @@
-"""AscendC ops — NPU kernels compiled via ccec.
+"""AscendC operators and their ``torch.ops.mk_ascendc`` registrations.
 
-The shared library (``blockrt_ops.so``) is built by CMake (ccec for kernel .o,
-GCC for host code).  We load it via ``importlib`` as a pybind11 module to
-expose the C++ functions directly (e.g. ``blockrt_ops.matmul``).
-
-The ``torch.ops.mk_ascendc.*`` namespace is registered here by a Python
-``Library("mk_ascendc", "DEF")`` wrapping the eager-mode pybind11 calls and the
-DAG-capture-aware ``OpNode`` recording.
+The shared ``blockrt_ops.so`` is loaded first so each module can use both the
+pybind11 eager entry points and the operator payload. Importing a module then
+runs its ``@register`` decorator; there is no central define/impl table.
 """
 
 import importlib.machinery
 import importlib.util
 import os
 
-import torch
-# import torch_npu
 from sgl_npu_mega.paths import blockrt_ops_so, ensure_operator_home
 
 ensure_operator_home()
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 _so_path = str(blockrt_ops_so())
-# Load the pybind11 module (calls PyInit_blockrt_ops)
 _loader = importlib.machinery.ExtensionFileLoader("blockrt_ops", _so_path)
 _spec = importlib.util.spec_from_loader("blockrt_ops", _loader)
 blockrt_ops = importlib.util.module_from_spec(_spec)
 _loader.exec_module(blockrt_ops)
 
-# ── Define ``torch.ops.mk_ascendc.*`` op signatures ───────────────────────────
-from torch.library import Library  # noqa: E402
+# ``all_reduce_v2`` intentionally has no implementation yet. Use the same
+# process-lifetime Library as @register so the declaration is not GC-unregistered
+# and does not collide with the modules' registrations.
+from blade.graph.ops.base import _get_library  # noqa: E402
 
-ascendc_lib = Library("mk_ascendc", "DEF")
-ascendc_lib.define("allreduce(Tensor x) -> Tensor")
-ascendc_lib.define("add_rms_norm(Tensor x1, Tensor x2, Tensor gamma, float epsilon=1e-5) -> (Tensor, Tensor, Tensor)")
-ascendc_lib.define("all_reduce_v2(Tensor x) -> Tensor")
-ascendc_lib.define("moe_metadata_exchange(Tensor local_cumsum, int rank, int rank_size) -> Tensor")
-ascendc_lib.define("moe_dispatch(Tensor expanded_x, Tensor expanded_scale, Tensor matrix, int rank, int rank_size) -> (Tensor, Tensor, Tensor, Tensor)")
-ascendc_lib.define("moe_combine(Tensor local_output, Tensor matrix, int rank, int rank_size) -> Tensor")
-ascendc_lib.define("matmul_rope(Tensor x, Tensor w, Tensor sin, Tensor cos) -> Tensor")
-ascendc_lib.define("kv_quant_sparse_flash_attention(Tensor query, Tensor key, Tensor value, Tensor sparse_indices, Tensor block_table, Tensor actual_seq_lengths_query, Tensor actual_seq_lengths_kv, float scale_value, int sparse_mode, int rope_head_dim, bool contiguous_indices=False) -> Tensor")
-ascendc_lib.define("grouped_matmul_w4a8(Tensor x, Tensor w, Tensor group_list, Tensor scale_a, Tensor scale_b, Tensor active_experts, Tensor expert_depend, int num_experts, int tile_n, bool gate_up = False) -> (Tensor, Tensor)")
-ascendc_lib.define("grouped_matmul_w4a8_swiglu_quant(Tensor x, Tensor w, Tensor group_list, Tensor scale_a, Tensor scale_b, Tensor active_experts, Tensor expert_depend, int num_experts, int tile_n) -> (Tensor, Tensor, Tensor, Tensor, Tensor)")
-ascendc_lib.define("grouped_matmul_w4a8_finalize(Tensor x, Tensor w, Tensor group_list, Tensor scale_a, Tensor scale_b, Tensor active_experts, Tensor expert_depend, Tensor row_map, Tensor expert_ids, Tensor routing_weights, Tensor? skip, int num_experts, float routed_scale) -> (Tensor, Tensor)")
-ascendc_lib.define("batchmatmul(Tensor x, Tensor w, Tensor x_scale, Tensor w_scale, int total_tiles=-1) -> Tensor")
-ascendc_lib.define("matmul_f32_bf16(Tensor a, Tensor b, int total_tiles=-1) -> Tensor")
-ascendc_lib.define("index(Tensor x, Tensor indices) -> (Tensor, Tensor)")
-ascendc_lib.define("index_3d(Tensor x, Tensor indices) -> (Tensor, Tensor)")
+_get_library("mk_ascendc").define("all_reduce_v2(Tensor x) -> Tensor")
 
-# ── Import per-op impls and register them ──────────────────────────────────
-from .allreduce import _impl_allreduce  # noqa: E402
-from .add_rms_norm import _impl_add_rms_norm  # noqa: E402
-from .moe_ep import _impl_moe_metadata_exchange, _impl_moe_dispatch, _impl_moe_combine
-from .matmul_rope import _impl_matmul_rope  # noqa: E402
-from .kv_quant_sparse_flash_attention import _impl_kv_quant_sparse_flash_attention  # noqa: E402
-from .grouped_matmul_w4a8 import _impl_grouped_matmul_w4a8  # noqa: E402
-from .grouped_matmul_w4a8_swiglu_quant import _impl_grouped_matmul_w4a8_swiglu_quant  # noqa: E402
-from .grouped_matmul_w4a8_finalize import _impl_grouped_matmul_w4a8_finalize  # noqa: E402
-from .batchmatmul import _impl_batchmatmul  # noqa: E402
-from .matmulA5_f32_bf16 import _impl_matmul_f32_bf16
-from .index import _impl_index, _impl_index_3d  # noqa: E402
+# Registration side effects. Keep these after blockrt_ops is assigned: modules
+# import it from this package during their own initialization.
+from . import abs as _abs  # noqa: E402,F401
+from . import add as _add  # noqa: E402,F401
+from . import add_rms_norm as _add_rms_norm  # noqa: E402,F401
+from . import all_gather as _all_gather  # noqa: E402,F401
+from . import allreduce as _allreduce  # noqa: E402,F401
+from . import argmax_v2 as _argmax_v2  # noqa: E402,F401
+from . import batchmatmul as _batchmatmul  # noqa: E402,F401
+from . import compact_active_experts as _compact_active_experts  # noqa: E402,F401
+from . import concat_D as _concat_D  # noqa: E402,F401
+from . import cumsum as _cumsum  # noqa: E402,F401
+from . import dynamic_mx_quant as _dynamic_mx_quant  # noqa: E402,F401
+from . import dynamic_quant_v2 as _dynamic_quant_v2  # noqa: E402,F401
+from . import equal as _equal  # noqa: E402,F401
+from . import fai as _fai  # noqa: E402,F401
+from . import gather_v2 as _gather_v2  # noqa: E402,F401
+from . import grouped_matmul as _grouped_matmul  # noqa: E402,F401
+from . import grouped_matmul_w4a8 as _grouped_matmul_w4a8  # noqa: E402,F401
+from . import grouped_matmul_w4a8_finalize as _grouped_matmul_w4a8_finalize  # noqa: E402,F401
+from . import grouped_matmul_w4a8_swiglu_quant as _grouped_matmul_w4a8_swiglu_quant  # noqa: E402,F401
+from . import index as _index  # noqa: E402,F401
+from . import indexer_rope as _indexer_rope  # noqa: E402,F401
+from . import kv_quant_sparse_flash_attention as _kv_quant_sparse_flash_attention  # noqa: E402,F401
+from . import layer_norm_v4 as _layer_norm_v4  # noqa: E402,F401
+from . import mask_embedding as _mask_embedding  # noqa: E402,F401
+from . import masked_fill as _masked_fill  # noqa: E402,F401
+from . import matmul as _matmul  # noqa: E402,F401
+from . import matmulA5_f32_bf16 as _matmulA5_f32_bf16  # noqa: E402,F401
+from . import matmul_colmajor as _matmul_colmajor  # noqa: E402,F401
+from . import matmul_mxfp8 as _matmul_mxfp8  # noqa: E402,F401
+from . import matmul_mxfp8_colmajor as _matmul_mxfp8_colmajor  # noqa: E402,F401
+from . import matmul_rope as _matmul_rope  # noqa: E402,F401
+from . import matmul_transpose as _matmul_transpose  # noqa: E402,F401
+from . import matmul_w4a8 as _matmul_w4a8  # noqa: E402,F401
+from . import moe_compute_expert_tokens as _moe_compute_expert_tokens  # noqa: E402,F401
+from . import moe_ep as _moe_ep  # noqa: E402,F401
+from . import moe_finalize_routing_v2 as _moe_finalize_routing_v2  # noqa: E402,F401
+from . import moe_gating_topk as _moe_gating_topk  # noqa: E402,F401
+from . import moe_gating_topk_softmax as _moe_gating_topk_softmax  # noqa: E402,F401
+from . import moe_init_routing as _moe_init_routing  # noqa: E402,F401
+from . import moe_sort_expertidx_and_token_count as _moe_sort_expertidx_and_token_count  # noqa: E402,F401
+from . import quant_lightning_indexer as _quant_lightning_indexer  # noqa: E402,F401
+from . import reshape_and_cache_nd as _reshape_and_cache_nd  # noqa: E402,F401
+from . import rms_norm as _rms_norm  # noqa: E402,F401
+from . import rms_norm_dynamic_mxfp8 as _rms_norm_dynamic_mxfp8  # noqa: E402,F401
+from . import rms_norm_rope_scatter as _rms_norm_rope_scatter  # noqa: E402,F401
+from . import rope as _rope  # noqa: E402,F401
+from . import scatter_update as _scatter_update  # noqa: E402,F401
+from . import scatter_update_scalar as _scatter_update_scalar  # noqa: E402,F401
+from . import select_v2 as _select_v2  # noqa: E402,F401
+from . import swiglu as _swiglu  # noqa: E402,F401
+from . import swiglu_group_quant as _swiglu_group_quant  # noqa: E402,F401
+from . import zeros_like as _zeros_like  # noqa: E402,F401
 
-ascendc_lib.impl("allreduce", _impl_allreduce, "PrivateUse1")
-ascendc_lib.impl("add_rms_norm", _impl_add_rms_norm, "PrivateUse1")
-ascendc_lib.impl("moe_metadata_exchange", _impl_moe_metadata_exchange, "PrivateUse1")
-ascendc_lib.impl("moe_dispatch", _impl_moe_dispatch, "PrivateUse1")
-ascendc_lib.impl("moe_combine", _impl_moe_combine, "PrivateUse1")
-ascendc_lib.impl("matmul_rope", _impl_matmul_rope, "PrivateUse1")
-ascendc_lib.impl("kv_quant_sparse_flash_attention", _impl_kv_quant_sparse_flash_attention, "PrivateUse1")
-ascendc_lib.impl("grouped_matmul_w4a8", _impl_grouped_matmul_w4a8, "PrivateUse1")
-ascendc_lib.impl("grouped_matmul_w4a8_swiglu_quant", _impl_grouped_matmul_w4a8_swiglu_quant, "PrivateUse1")
-ascendc_lib.impl("grouped_matmul_w4a8_finalize", _impl_grouped_matmul_w4a8_finalize, "PrivateUse1")
-ascendc_lib.impl("batchmatmul", _impl_batchmatmul, "PrivateUse1")
-ascendc_lib.impl("matmul_f32_bf16", _impl_matmul_f32_bf16, "PrivateUse1")
-ascendc_lib.impl("index", _impl_index, "PrivateUse1")
-ascendc_lib.impl("index_3d", _impl_index_3d, "PrivateUse1")
-
-__all__ = [
-    "blockrt_ops",
-    "add_rms_norm",
-    "allreduce",
-    "matmul_rope",
-    "kv_quant_sparse_flash_attention",
-    "grouped_matmul_w4a8",
-    "grouped_matmul_w4a8_swiglu_quant",
-    "grouped_matmul_w4a8_finalize",
-    "add",
-    "batchmatmul",
-    "matmul_f32_bf16",
-    "index",
-    "index_3d",
-    "masked_fill"
-]
+__all__ = ["blockrt_ops"]
