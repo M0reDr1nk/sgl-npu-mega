@@ -713,6 +713,8 @@ class Glm52MTPGraphRunner(nn.Module):
         return_step_logits: bool = False,
         warm_run: bool = True,
         capture_only: bool = False,
+        bind_serving_inputs: bool = False,
+        tune_serving_capture: bool = False,
     ) -> Glm52MTPDraftOutput | GraphUnit:
         from sgl_npu_mega.models.glm52.execute_only import execute_only_active
 
@@ -792,7 +794,9 @@ class Glm52MTPGraphRunner(nn.Module):
             # Prewarm builds (warm_run=False) are replayed later with real
             # requests, so they must keep copying into staging; direct binding is
             # only safe for graphs built from a real serving call.
-            bind_direct = not capture_only and bool(warm_run) and key_hash not in self._full_staging_keys
+            bind_direct = (capture_only and bind_serving_inputs) or (
+                not capture_only and bool(warm_run) and key_hash not in self._full_staging_keys
+            )
             staging = _MTPGraphStaging(
                 first_batch_info=first_batch_info,
                 input_ids=input_ids,
@@ -884,8 +888,12 @@ class Glm52MTPGraphRunner(nn.Module):
             def _update(**kwargs):
                 return staging.sync_inputs(**kwargs)
 
+            replay = (
+                graph._run_with_static_tuning
+                if capture_only and tune_serving_capture else graph.run
+            )
             unit = GraphUnit(
-                replay=graph.run,
+                replay=replay,
                 outputs=output,
                 update=_update,
                 runtime=graph,

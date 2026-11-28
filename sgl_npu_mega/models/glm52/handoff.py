@@ -505,6 +505,73 @@ class Glm52PackedMTPHandoff(Glm52PackedDecodeHandoff):
 
 
 class NextNHandoff(Glm52PackedMTPHandoff):
+    def _packed_suffix(self, batch, ids, positions, hidden, slots):
+        from .target_metadata import stage_target
+
+        steps = slots.shape[0]
+        pool = get_token_to_kv_pool()
+        cache = self._get_shared_cache(pool)
+        attention = self._get_first_attention()
+        stage = getattr(self, "_suffix_stage", None)
+        if stage is None or stage[0] != steps:
+            from .model_args import ForwardBatchInfo
+
+            def empty(shape, dtype):
+                return torch.empty(shape, dtype=dtype, device=ids.device)
+
+            buffers = _DecodeBuffers(
+                input_ids=empty((1,), torch.int32),
+                positions=empty((steps, 1), torch.int64),
+                block_tables=empty((steps, 1, 128), torch.int32),
+                slot_mapping=empty((steps, 1, 1), torch.int64),
+                kv_seq_len=empty((steps, 1), torch.int32),
+                q_seq_len=empty((steps, 1), torch.int32),
+                mla_cos_cache=empty((steps, 1, 64), torch.bfloat16),
+                mla_sin_cache=empty((steps, 1, 64), torch.bfloat16),
+                previous_hidden_states=torch.empty_like(hidden),
+            )
+            # Ordinary views collapse to the same tensor identity during BlockRT
+            # capture. Each step is a separate graph input at its own offset.
+            index_rope = self._indexer_rope_cache(attention)
+            prefix = [None] * self.model.config.num_hidden_layers
+            infos = tuple(
+                ForwardBatchInfo(
+                    sin_cos_cache=index_rope,
+                    index_cos_sin_cache=index_rope,
+                    k_cache=prefix + cache.k_cache,
+                    v_cache=prefix + [None],
+                    index_k_buffer=prefix + cache.index_k_buffer,
+                    index_k_scale_buffer=prefix + cache.index_k_scale_buffer,
+                    num_blocks=cache.k_cache[0].shape[0],
+                    block_tables=buffers.block_tables[step].detach(),
+                    slot_mapping=buffers.slot_mapping[step].detach(),
+                    kv_seq_len=buffers.kv_seq_len[step].detach(),
+                    q_seq_len=buffers.q_seq_len[step].detach(),
+                    num_tokens=1,
+                    mask=None,
+                    index_rope_positions=buffers.positions[step].detach(),
+                    mla_cos_cache=buffers.mla_cos_cache[step].detach(),
+                    mla_sin_cache=buffers.mla_sin_cache[step].detach(),
+                )
+                for step in range(steps)
+            )
+            # Authorize the capture to retain these fixed addresses.
+            infos[0]._packed_suffix_storage = True
+            seed = StepInputs(
+                infos[0], buffers.input_ids, infos[0].index_rope_positions,
+                buffers.previous_hidden_states,
+            )
+            stage = steps, buffers, seed, infos[1:]
+            self._suffix_stage = stage
+        _, buffers, seed, later = stage
+        stage_target(
+            buffers, ids, positions, slots.reshape(-1), batch.req_pool_indices,
+            get_req_to_token_pool().req_to_token,
+            attention.rotary_emb.cos_sin_cache, pool.page_size, steps=steps,
+        )
+        buffers.previous_hidden_states.copy_(hidden)
+        return seed, later
+
     def _one(self, batch, ids, positions, hidden, slots, key, first):
         row = copy.copy(batch)
         row.forward_mode = ForwardMode.DECODE
@@ -531,6 +598,11 @@ class NextNHandoff(Glm52PackedMTPHandoff):
             )
         if slots.ndim != 2 or slots.shape[1] != 1 or len(slots) < 1:
             raise ValueError("Expected one D-local physical slot per forward")
+        if (
+            os.getenv("MK_NIGHT_PACKED_SUFFIX", "0") == "1"
+            and getattr(batch.spec_info, "custom_mask", None) is None
+        ):
+            return self._packed_suffix(batch, ids, positions, hidden, slots)
         rows = [
             self._one(
                 batch,

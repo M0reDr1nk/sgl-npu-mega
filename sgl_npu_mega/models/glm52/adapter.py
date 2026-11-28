@@ -1,5 +1,7 @@
 """Serving ABI 2; capture and replay stay inside the GLM runtimes."""
 
+import os
+
 from sgl_npu_mega.models.glm52.glm5_2 import Glm52MTPMegaKernel, Glm52MegaKernel
 from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPProposer
 
@@ -19,7 +21,16 @@ class NextN(Glm52MTPMegaKernel):
     suffix_proposer = SuffixProposer
 
     def capture_suffix_graph(self, **inputs):
-        return self._mtp_graph_runner.forward(capture_only=True, warm_run=False, **inputs)
+        bind_direct = (
+            os.getenv("MK_NIGHT_DRAFT_DIRECT") == "1"
+            and getattr(inputs["first_batch_info"], "_packed_suffix_storage", False)
+        )
+        return self._mtp_graph_runner.forward(
+            capture_only=True, warm_run=False,
+            bind_serving_inputs=bind_direct,
+            tune_serving_capture=os.getenv("MK_NIGHT_DRAFT_TUNE") == "1",
+            **inputs,
+        )
 
     def build_open_draft_capture(self):
         return self._mtp_graph_runner.build_open_draft_capture()

@@ -323,6 +323,23 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def has_draft_graph(self):
         return "draft_decode" in self.units
 
+    def has_draft_graph_key(self, shape_key):
+        return shape_key in self._sessions
+
+    def prepare_draft_graph(self, io, shape_key):
+        # The TP gate already checked this shape on each rank. A binding
+        # mismatch is a configuration error and must stop the serving round.
+        unit = self._sessions[shape_key]
+        unit.update(**self._draft_inputs(io))
+        return unit
+
+    def replay_draft_graph(self, unit, shape_key):
+        _dbg_sync("before_draft_replay", shape=shape_key)
+        unit.replay()
+        _dbg_sync("after_draft_replay", shape=shape_key)
+        self.binding.hit("replay_draft_decode")
+        return unit.outputs.token_ids
+
     def execute_draft_graph(self, io, shape_key=None, *, admitted=True):
         # sglang's eagle runner calls this with its own local eligibility as
         # ``admitted`` (sglang/srt/kernel_plugins/npu/eagle.py). The parameter
@@ -348,11 +365,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         _dbg_sync("before_draft_update", shape=shape_key)
         if not self._bind_update(unit, shape_key, (), inputs):
             return None
-        _dbg_sync("before_draft_replay", shape=shape_key)
-        unit.replay()
-        _dbg_sync("after_draft_replay", shape=shape_key)
-        self.binding.hit("replay_draft_decode")
-        return unit.outputs.token_ids
+        return self.replay_draft_graph(unit, shape_key)
 
     def cleanup(self):
         for unit in self._sessions.values():

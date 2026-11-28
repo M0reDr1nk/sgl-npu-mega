@@ -15,16 +15,17 @@ def _stage_target(
     TABLE_WIDTH: tl.constexpr, PAGE_SIZE: tl.constexpr, PAGE_SHIFT: tl.constexpr,
     ROPE_ROW_STRIDE: tl.constexpr, ROPE_COL_STRIDE: tl.constexpr,
 ):
-    kv_len = tl.load(POS + (ROWS - 1) * POS_STRIDE) + 1
+    step = tl.program_id(0)
+    kv_len = tl.load(POS + (ROWS - 1) * POS_STRIDE) + step + 1
     row = tl.arange(0, BLOCK_ROWS)
-    pos = tl.load(POS + row * POS_STRIDE, row < ROWS, 0)
+    pos = tl.load(POS + row * POS_STRIDE, row < ROWS, 0) + step
     ids = tl.load(IDS + row * IDS_STRIDE, row < ROWS, 0)
-    slots = tl.load(SLOTS + row, row < ROWS, 0)
-    tl.store(OUT_IDS + row, ids, row < ROWS)
-    tl.store(OUT_POS + row, pos, row < ROWS)
-    tl.store(OUT_SLOTS + row, slots, row < ROWS)
-    tl.store(OUT_Q_LEN, ROWS)
-    tl.store(OUT_KV_LEN, kv_len)
+    slots = tl.load(SLOTS + step * ROWS + row, row < ROWS, 0)
+    tl.store(OUT_IDS + row, ids, (row < ROWS) & (step == 0))
+    tl.store(OUT_POS + step * ROWS + row, pos, row < ROWS)
+    tl.store(OUT_SLOTS + step * ROWS + row, slots, row < ROWS)
+    tl.store(OUT_Q_LEN + step, ROWS)
+    tl.store(OUT_KV_LEN + step, kv_len)
 
     pages = tl.arange(0, 128)
     offset = pages * PAGE_SIZE
@@ -34,7 +35,7 @@ def _stage_target(
         REQ_TABLE + request * TABLE_ROW_STRIDE + offset * TABLE_COL_STRIDE,
         active, 0,
     )
-    tl.store(OUT_PAGES + pages, tl.where(active, page_slots >> PAGE_SHIFT, -1))
+    tl.store(OUT_PAGES + step * 128 + pages, tl.where(active, page_slots >> PAGE_SHIFT, -1))
 
     channels = tl.arange(0, 64)
     cache_offset = (
@@ -43,7 +44,7 @@ def _stage_target(
     )
     cos = tl.load(ROPE + cache_offset, row[:, None] < ROWS, 0)
     sin = tl.load(ROPE + cache_offset + 32 * ROPE_COL_STRIDE, row[:, None] < ROWS, 0)
-    rope_offset = row[:, None] * 64 + channels[None, :]
+    rope_offset = (step * ROWS + row[:, None]) * 64 + channels[None, :]
     tl.store(OUT_COS + rope_offset, cos, row[:, None] < ROWS)
     tl.store(OUT_SIN + rope_offset, sin, row[:, None] < ROWS)
 
@@ -58,13 +59,15 @@ def _stage_target(
 
 
 def stage_target(
-    buffers, ids, positions, slots, request_indices, table, rope, page_size
+    buffers, ids, positions, slots, request_indices, table, rope, page_size, *, steps=1
 ):
     rows = ids.numel()
     if page_size <= 0 or page_size & (page_size - 1):
         raise ValueError("Fused target staging requires a power-of-two page size")
     indices = getattr(buffers, "short_context_indices", None)
-    _stage_target[(1,)](
+    if indices is not None and steps != 1:
+        raise ValueError("Short context indices are only staged for target verify")
+    _stage_target[(steps,)](
         ids, positions, slots, request_indices, table, rope,
         buffers.input_ids, buffers.positions, buffers.slot_mapping,
         buffers.block_tables, buffers.kv_seq_len, buffers.q_seq_len,
