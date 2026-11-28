@@ -19,11 +19,6 @@ from sglang.srt.model_executor.forward_context import (
 from sgl_npu_mega.integration.binding import TargetRoute
 
 logger = logging.getLogger(__name__)
-_NATIVE_FALLBACK = object()
-
-
-def _strict_update():
-    return os.getenv("SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE", "0") == "1"
 
 
 def _dbg_sync(stage, **fields):
@@ -160,12 +155,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         previous = sessions.get(shape_key)
         if previous is not None and previous is not unit:
             self._close_unit(previous)
-        # Keep the key even if this rank rejected the short capture. All ranks
-        # then share the same update-error policy for this shape.
+        if unit is None:
+            sessions.pop(shape_key, None)
+            return
         sessions[shape_key] = unit
-        if unit is not None:
-            self.units[role] = unit
-            self.binding.hit("capture_" + role)
+        self.units[role] = unit
+        self.binding.hit("capture_" + role)
 
     @staticmethod
     def _close_unit(unit):
@@ -261,27 +256,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             if route:
                 use_short = route == TargetRoute.SHORT
                 unit = short if use_short else generic
-                result = self._replay_target(shape_key, batch, unit, short=use_short)
-                if result is not _NATIVE_FALLBACK:
-                    return result
+                return self._replay_target(shape_key, batch, unit, short=use_short)
         _dbg_sync("before_native_replay", role=self.binding.role, shape=shape_key)
         out = super().replay(shape_key, static_forward_batch, **kwargs)
         _dbg_sync("after_native_replay", role=self.binding.role, shape=shape_key)
         return out
-
-    def _bind_update(self, unit, shape_key, args, kwargs, *, strict=False):
-        try:
-            unit.update(*args, **kwargs)
-        except RuntimeError as exc:
-            if strict or _strict_update():
-                raise
-            logger.warning(
-                "Ascend MK update failed for %s (%s); replaying the native graph",
-                shape_key,
-                exc,
-            )
-            return False
-        return True
 
     def _replay_target(self, shape_key, batch, unit, *, short):
         verify = batch.forward_mode.is_target_verify()
@@ -291,14 +270,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             )
             info, ids, positions = step.info, step.ids, step.positions
             _dbg_sync("before_target_update", verify=verify, shape=shape_key)
-            if not self._bind_update(
-                unit,
-                shape_key,
-                (info, ids, positions),
-                {},
-                strict=shape_key in self._short_verify_sessions,
-            ):
-                return _NATIVE_FALLBACK
+            # Admission already selected the graph on all ranks.
+            unit.update(info, ids, positions)
             _dbg_sync("before_target_replay", verify=verify, shape=shape_key)
             unit.replay()
             _dbg_sync("after_target_replay", verify=verify, shape=shape_key)
@@ -380,8 +353,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return None
         inputs = self._draft_inputs(io)
         _dbg_sync("before_draft_update", shape=shape_key)
-        if not self._bind_update(unit, shape_key, (), inputs):
-            return None
+        unit.update(**inputs)
         return self.replay_draft_graph(unit, shape_key)
 
     def cleanup(self):

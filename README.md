@@ -65,10 +65,6 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 开启 fused draft decode。只接受 `0` 或 `1` |
-| `MK_FUSED_DRAFT` | 未设置 | **已废弃**。只要出现在环境里，`draft_mode()` 直接报错 |
-| `SGLANG_ASCEND_DRAFT_MODE` | 未设置 | **已废弃**。只要出现在环境里，`draft_mode()` 直接报错 |
-| `MK_FUSED_DRAFT_STEP_OPT` | `0` | 融合 MTP proposer 还要它和 `MK_FUSED_DRAFT` 都是 `1` / `true` / `yes` / `on`。`MK_FUSED_DRAFT` 出现即报错，所以服务启动检查之后到不了这条 |
 | `MK_TRITON_SUPPORT_ENABLE` | `0` | `1` 时注册 Triton 算子，并让 GLM-5.2 attention 走 Triton indexer RoPE |
 | `MK_GLM52_FUSED_ROPE_QUANT` | `1` | `1` 开启 fused RoPE quant |
 | `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭。值为其他内容时，还要没有 expert parallel，且 routed expert 不是 MXFP8，融合才打开 |
@@ -103,7 +99,6 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 未设置时落在上面的 `host/worker_<pid>` | host profiling 输出目录 |
 | `SHMEM_HOME_PATH` | 未设置 | 编译期指向 shmem 源码仓（目录里有 `include/shmem.h`，或安装前缀下的 `shmem/include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量。不用 pip 包 `cann-shmem`：1.8.0 的 wheel 缺少 `src/host_device`，设备侧 `#include "shmem.h"` 会在算子代码之前失败。不要 source shmem 自己的 `scripts/set_env.sh`，它会改写这个变量 |
 | `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯：whl 用包内 `third_party/`，源码树用仓库 `3rdparty/` | 动态融合的 Catlass 根，下面应有 `catlass/include`。显式设置时优先于自动查找 |
-| `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
 | `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
 | `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |
 | `SGLANG_ASCEND_AUDIT_ROUNDS` | `4` | audit 轮数上限 |
@@ -122,11 +117,21 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 
 ## Dispatch
 
-Enable the target with `--enable-npu-megakernel`. Draft decode fusion is independently
-opt-in via `SGLANG_NPU_FUSE_DRAFT_DECODE=1`. Do not set `MK_FUSED_DRAFT` or
-`SGLANG_ASCEND_DRAFT_MODE`. `off_target` / `target` compare decode without NextN;
-`off` / `native` / `decode_loop` compare stock, MK target only, and MK target plus
-fused draft decode. All keep overlap; prefill and draft extend always use SGLang.
+Enable the provider with `--enable-npu-megakernel` on the companion SGLang
+branch. Supported target and draft decode batches use MegaKernel. Add
+`--disable-npu-megakernel-draft-decode` to keep draft decode on SGLang.
+The launch script defaults to `decode_loop`. Use `native` for MK target with
+SGLang draft, or `off` for the SGLang path. The `target` and `off_target`
+modes run decode without NextN. All modes keep overlap, and SGLang handles
+prefill and draft extend.
+
+Supported Q8 verify uses the short graph below the indexer limit of 2048
+visible keys and the generic MK graph otherwise. Fused metadata staging,
+single-column Q8 AllReduce double buffering and gate/up tail balancing
+apply to their supported shapes by default. The NextN suffix uses packed
+metadata with direct binding when available. The companion SGLang branch
+selects asynchronous draft admission and the NPU linear verify tree from
+backend capabilities and batch geometry.
 
 The plugin subclasses NPUCudaGraphBackend only for GLM target decode/verify
 and NextN draft-decode runners. The host capture loop builds native fallback graphs
@@ -137,7 +142,8 @@ Live eligibility is voted before MK replay. A miss uses the existing native grap
 or eager path; replay failures propagate. The backend owns sessions until cleanup.
 With N=7 the independent native extend provides d1 and hidden; one session computes
 six suffix steps and EAGLE verifies eight rows. No fused extend or cross-round
-candidate lease. Look for `capture_target_verify` / `replay_target_verify` and
-`capture_draft_decode` / `replay_draft_decode` on all eight ranks. Unsupported sampling
+candidate lease. Look for `replay_target_verify_short`,
+`replay_target_verify`, and `replay_draft_decode` on all eight ranks when
+the corresponding paths are exercised. Unsupported sampling
 should produce host_verify or host_decode and no draft replay on that request
 (the dispatch log records first occurrences, not a per-request trace).

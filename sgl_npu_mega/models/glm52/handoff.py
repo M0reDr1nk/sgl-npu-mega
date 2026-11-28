@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import os
 from dataclasses import dataclass
 
 import torch
@@ -121,12 +120,8 @@ class Glm52PackedDecodeHandoff:
         self._shared_pool_id = None
         self._buffers_by_signature = {}
         self.short_verify = (
-            os.getenv("MK_GLM52_SHORT_CONTEXT_INDEXER", "0") == "1"
-            and getattr(model.config, "index_topk", None) == 2048
+            getattr(model.config, "index_topk", None) == 2048
             and getattr(model.config, "num_attention_heads", None) == 64
-        )
-        self._fuse_target_metadata = (
-            os.getenv("MK_GLM52_FUSED_TARGET_METADATA", "0") == "1"
         )
 
     def _get_first_attention(self):
@@ -419,7 +414,7 @@ class Glm52PackedDecodeHandoff:
                 b.short_context_indices = torch.empty(
                     (1, 8, 1, 2048), dtype=torch.int32, device=ids.device
                 )
-        if (short_verify or self._fuse_target_metadata) and not mtp and copy_ids:
+        if not mtp and copy_ids and ids.device.type == "npu":
             from .target_metadata import stage_target
 
             slots = batch.out_cache_loc.reshape(-1)
@@ -602,7 +597,7 @@ class NextNHandoff(Glm52PackedMTPHandoff):
         if slots.ndim != 2 or slots.shape[1] != 1 or len(slots) < 1:
             raise ValueError("Expected one D-local physical slot per forward")
         if (
-            os.getenv("MK_NIGHT_PACKED_SUFFIX", "0") == "1"
+            ids.device.type == "npu"
             and getattr(batch.spec_info, "custom_mask", None) is None
         ):
             return self._packed_suffix(batch, ids, positions, hidden, slots)

@@ -1,18 +1,9 @@
-import os
-from functools import lru_cache
-
-
-@lru_cache(None)
-def draft_mode():
-    for name in ("MK_FUSED_DRAFT", "SGLANG_ASCEND_DRAFT_MODE"):
-        if name in os.environ:
-            raise ValueError(
-                f"{name} is retired; use SGLANG_NPU_FUSE_DRAFT_DECODE=0 or 1"
-            )
-    value = os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "0")
-    if value not in ("0", "1"):
-        raise ValueError("SGLANG_NPU_FUSE_DRAFT_DECODE must be 0 or 1")
-    return "decode_loop" if value == "1" else "native"
+def draft_mode(cfg):
+    return (
+        "native"
+        if getattr(cfg, "disable_npu_megakernel_draft_decode", False)
+        else "decode_loop"
+    )
 
 
 def linear_config_failures(args):

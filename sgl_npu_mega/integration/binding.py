@@ -181,7 +181,7 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
         logger.log(level, "Ascend MK declined %s: %s", role, reason)
         return Decline(f"{role}: {reason}", expected=expected)
 
-    mode = draft_mode()
+    mode = draft_mode(cfg)
     reasons = []
     # The host treats a missing graph config as the full backend.
     graph_config = getattr(cfg, "cuda_graph_config", None)
@@ -197,7 +197,7 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
         return decline("; ".join(reasons))
     if role == "nextn" and mode == "native":
         return decline(
-            "draft mode is native; set SGLANG_NPU_FUSE_DRAFT_DECODE=1 to fuse it",
+            "draft decode disabled by --disable-npu-megakernel-draft-decode",
             expected=True,
         )
     model_reasons, bridge = accept(
