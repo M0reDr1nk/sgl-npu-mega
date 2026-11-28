@@ -5,7 +5,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 struct MoeMetadataExchangeTilingData {
     uint32_t rank{0};
     uint32_t rankSize{1};

@@ -107,8 +107,8 @@ class InterfaceSurfaceTests(unittest.TestCase):
 class PackagingContractTests(unittest.TestCase):
     def test_pin_tracks_the_supported_blockrt_line(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        match = re.search(r'blockrt==([0-9][^"\s]*)', text)
-        self.assertIsNotNone(match, "blockrt pin missing")
+        match = re.search(r'blade==([0-9][^"\s]*)', text)
+        self.assertIsNotNone(match, "blade pin missing")
         self.assertEqual(match.group(1), "0.3.1")
 
 

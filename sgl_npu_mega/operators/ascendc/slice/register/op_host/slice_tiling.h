@@ -5,7 +5,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 struct SliceTilingData {
     uint32_t totalRows;         // 总行数 M
     uint32_t xColStride;        // 输入列数 N

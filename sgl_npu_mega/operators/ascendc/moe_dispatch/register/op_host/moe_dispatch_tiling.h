@@ -5,7 +5,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 // Host-computed, shape-level facts only. Kernel scheduling and synchronization
 // policy intentionally remain for the kernel implementation.
 struct MoeDispatchTilingData {

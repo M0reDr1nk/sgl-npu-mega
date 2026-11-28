@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "sgl-npu-mega"
 version = "0.3.1"
 requires-python = ">=3.10"
-dependencies = ["blockrt==0.3.1"]
+dependencies = ["blade==0.3.1"]
 
 [project.entry-points."sglang.srt.plugins"]
 npu_megakernel = "sgl_npu_mega.plugin:register"
