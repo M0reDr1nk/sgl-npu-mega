@@ -627,24 +627,32 @@ inline __aicore__ void allreduce_one(
     uint32_t rowSize,
     uint32_t rank,
     uint32_t rankSize,
-    uint32_t chunkId)
+    uint32_t chunkId,
+    bool useDoubleBank,
+    uint32_t columns)
 {
-    uint32_t totalRows = totalElements / rowSize;
     uint32_t chunkElementOffset = 0;
     uint32_t chunkElements = 0;
-    GetOneShotChunkInfo(
-        totalRows, rowSize, rankSize, chunkId, chunkElementOffset, chunkElements);
+    if (columns == 2) {
+        chunkElements = rowSize / columns;
+        chunkElementOffset = chunkId * chunkElements;
+    } else {
+        GetOneShotChunkInfo(totalElements / rowSize, rowSize, rankSize, chunkId,
+                            chunkElementOffset, chunkElements);
+    }
 
     __gm__ int32_t *stageReadyFlags = reinterpret_cast<__gm__ int32_t *>(syncShmem);
     __gm__ int32_t *localEpoch =
         stageReadyFlags + mk_collective::epochSlot(chunkId, rankSize) * ONE_SHOT_FLAG_STRIDE;
     dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
     const int32_t generation = *localEpoch + 1;
-    const int32_t previousGeneration = generation - 1;
-    if (previousGeneration > 0) {
+    GM_ADDR stageBank = stageShmem;
+    if (useDoubleBank) {
+        // Ready(g+1) proves a peer has consumed g, so g+2 can reuse its bank.
+        stageBank += static_cast<size_t>(generation & 1) * totalElements * sizeof(T);
+    } else if (generation > 1) {
         for (uint32_t consumer = 0; consumer < rankSize; ++consumer) {
-            waitChunkDoneGe(
-                stageReadyFlags, chunkId, consumer, rank, rankSize, previousGeneration);
+            waitChunkDoneGe(stageReadyFlags, chunkId, consumer, rank, rankSize, generation - 1);
         }
     }
 
@@ -660,7 +668,7 @@ inline __aicore__ void allreduce_one(
         AscendC::GlobalTensor<T> src;
         AscendC::GlobalTensor<T> dst;
         src.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(inData) + chunkElementOffset);
-        dst.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(stageShmem) + chunkElementOffset);
+        dst.SetGlobalBuffer(reinterpret_cast<__gm__ T *>(stageBank) + chunkElementOffset);
         CopyOneShotGMToGM(dst, src, static_cast<int32_t>(chunkElements),
             static_cast<int32_t>(chunkElements));
         shmem_quiet();
@@ -684,18 +692,20 @@ inline __aicore__ void allreduce_one(
         uint32_t blockElementOffset = chunkElementOffset + blockOffsetInChunk;
 
         ReduceBlockPrologue<T>(
-            stageShmem, stageReadyFlags, generation, blockElementOffset, blockElements,
+            stageBank, stageReadyFlags, generation, blockElementOffset, blockElements,
             rank, rankSize, chunkId);
         ReduceBlockMainloop<T>(
-            stageShmem, stageReadyFlags, generation, blockElementOffset, blockElements,
+            stageBank, stageReadyFlags, generation, blockElementOffset, blockElements,
             ubSlotElements, rank, rankSize, chunkId);
         ReduceBlockEpilogue<T>(outData, blockElementOffset, blockElements);
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
-    __gm__ int32_t *myChunkDone =
-        stageReadyFlags + mk_collective::doneSlot(chunkId, rank, rankSize) * ONE_SHOT_FLAG_STRIDE;
-    mk_collective::publishLocalFlag(myChunkDone, generation, rank);
+    if (!useDoubleBank) {
+        __gm__ int32_t *myChunkDone = stageReadyFlags
+            + mk_collective::doneSlot(chunkId, rank, rankSize) * ONE_SHOT_FLAG_STRIDE;
+        mk_collective::publishLocalFlag(myChunkDone, generation, rank);
+    }
     *localEpoch = generation;
     dcci(localEpoch, SINGLE_CACHE_LINE, CACHELINE_OUT);
 }

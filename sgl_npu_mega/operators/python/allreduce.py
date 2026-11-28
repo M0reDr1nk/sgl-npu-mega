@@ -120,7 +120,19 @@ def _impl_allreduce(x: torch.Tensor) -> torch.Tensor:
                     op_name=f"all_reduce_rsag_{phase}", inputs=inputs, outputs=outputs,
                     kernel_bundle=_rsag_bundles[phase], attrs=attrs))
             return out
-        if x.shape[0] <= 8 and os.getenv("MK_ALLREDUCE_ONEHOT", "1") != "0":
+        # The double-bank mode is validated on the fixed Q8 target geometry.
+        # Q1 and other geometries keep the separate publish/consume protocol.
+        q8_only = os.getenv("MK_NIGHT_DOUBLE_Q8_ONLY") == "1"
+        if (
+            x.shape[0] <= 8
+            and os.getenv("MK_ALLREDUCE_ONEHOT", "1") != "0"
+            and (not q8_only or (
+                world_size == 8 and x.dtype == torch.bfloat16 and tuple(x.shape) == (8, 6144)
+            ))
+        ):
+            attrs["double_bank"] = int(q8_only)
+            if q8_only and os.getenv("MK_NIGHT_ONEHOT_COLUMNS") == "2":
+                attrs["onehot_columns"] = 2
             return ctx.record(OpNode.from_capture(
                 op_name="all_reduce_onehot",
                 inputs=[x],

@@ -82,7 +82,8 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl_v2(__
     uint32_t rankSize = tiling_ptr->rankSize;
     (void)tileCnt;
 
-    if (tileI >= rankSize) {
+    const uint32_t columns = tiling_ptr->onehotColumns;
+    if (tileI >= rankSize * columns) {
         pk_runtime::OperatorWait(sysArgs);
         return;
     }
@@ -90,7 +91,7 @@ extern "C" __attribute__((noinline)) __aicore__ void allreduce_kernel_impl_v2(__
     pk_runtime::OperatorWait(sysArgs);
     allreduce_one<bfloat16_t>(
         inData, outData, stageShmem, syncShmem,
-        len, rowSize, rank, rankSize, tileI);
+        len, rowSize, rank, rankSize, tileI, tiling_ptr->useDoubleBank != 0, columns);
 }
 
 extern "C" __global__ __aicore__ void allreduce_kernel(){
