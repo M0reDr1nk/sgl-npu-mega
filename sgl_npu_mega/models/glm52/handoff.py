@@ -126,8 +126,7 @@ class Glm52PackedDecodeHandoff:
             and getattr(model.config, "num_attention_heads", None) == 64
         )
         self._fuse_target_metadata = (
-            self.short_verify
-            or os.getenv("MK_GLM52_FUSED_TARGET_METADATA", "0") == "1"
+            os.getenv("MK_GLM52_FUSED_TARGET_METADATA", "0") == "1"
         )
 
     def _get_first_attention(self):
@@ -414,12 +413,13 @@ class Glm52PackedDecodeHandoff:
             device=ids.device,
         )
         attn = self._get_first_attention()
-        if self.short_verify and phase == "verify" and rows == 8:
+        short_verify = phase == "verify_short"
+        if short_verify:
             if b.short_context_indices is None:
                 b.short_context_indices = torch.empty(
                     (1, 8, 1, 2048), dtype=torch.int32, device=ids.device
                 )
-        if self._fuse_target_metadata and not mtp and copy_ids:
+        if (short_verify or self._fuse_target_metadata) and not mtp and copy_ids:
             from .target_metadata import stage_target
 
             slots = batch.out_cache_loc.reshape(-1)
@@ -467,8 +467,11 @@ class Glm52PackedDecodeHandoff:
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
-    def build_target_verify(self, forward_batch, input_ids, positions):
-        info, buffers = self._prepare(forward_batch, input_ids, positions, "verify")
+    def build_target_verify(self, forward_batch, input_ids, positions, *, short=False):
+        if short and (not self.short_verify or input_ids.numel() != 8):
+            raise ValueError("Short target verify requires an enabled Q8 handoff")
+        phase = "verify_short" if short else "verify"
+        info, buffers = self._prepare(forward_batch, input_ids, positions, phase)
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
 

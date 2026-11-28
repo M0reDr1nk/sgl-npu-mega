@@ -9,6 +9,8 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.kernel_plugins.npu.admission import all_admit
 
+from sgl_npu_mega.integration.binding import TargetRoute, agree_target_route
+
 
 def vote(rank, path):
     dist.init_process_group(
@@ -21,6 +23,11 @@ def vote(rank, path):
             assert not all_admit(rank == 0)
             with torch.device("meta"):
                 assert all_admit(True)
+                assert agree_target_route(TargetRoute.SHORT) == TargetRoute.SHORT
+                local = TargetRoute.SHORT if rank == 0 else TargetRoute.GENERIC
+                assert agree_target_route(local) == TargetRoute.GENERIC
+                local = TargetRoute.GENERIC if rank == 0 else TargetRoute.HOST
+                assert agree_target_route(local) == TargetRoute.HOST
     finally:
         dist.destroy_process_group()
 

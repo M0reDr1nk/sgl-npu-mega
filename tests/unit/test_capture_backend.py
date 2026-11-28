@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import torch
 
 from sgl_npu_mega.integration import graph_backend as graph
+from sgl_npu_mega.integration.binding import Binding, TargetRoute
 from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 
 
@@ -31,6 +32,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
         backend.units = {}
         backend._sessions = {}
+        backend._short_verify_sessions = {}
         backend._graphs = {}
         backend._outputs = {}
         backend._tp_group = Mock()
@@ -132,9 +134,11 @@ class CaptureBackendTests(unittest.TestCase):
         backend._tp_group = Mock()
         backend.units = {}
         backend._sessions = {}
+        backend._short_verify_sessions = {}
         backend._graphs = {}
         backend._outputs = {}
         binding = backend.binding = Mock(role="target", steps=7)
+        binding.target_route.return_value = TargetRoute.GENERIC
         mode = NS(is_target_verify=lambda: True, is_decode=lambda: False)
         batch = NS(
             batch_size=1,
@@ -171,10 +175,10 @@ class CaptureBackendTests(unittest.TestCase):
             native.assert_called_once()
             self.assertIn(shape_key, backend._graphs)
             unit.replay.assert_not_called()
-            binding.target_supported.return_value = False
+            binding.target_route.return_value = TargetRoute.HOST
             self.assertEqual(backend.replay(shape_key, batch), "npu")
             unit.replay.assert_not_called()
-            binding.target_supported.return_value = True
+            binding.target_route.return_value = TargetRoute.GENERIC
             first = backend.replay(shape_key, batch)
             second = backend.replay(shape_key, batch)
             unit.outputs[0].zero_()
@@ -197,6 +201,85 @@ class CaptureBackendTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "address changed"):
                     backend.replay(shape_key, batch)
             binding.runtime.capture_target_graph.assert_called_once()
+
+    def test_verify_switches_between_megakernel_variants_before_replay(self):
+        backend = object.__new__(graph.MegaGraphBackend)
+        backend._device_module = Mock()
+        backend.units = {}
+        backend._sessions = {}
+        backend._short_verify_sessions = {}
+        bridge = Mock(short_verify=True)
+        binding = backend.binding = Binding(
+            "target", "native", 7, bridge, shape_ok=lambda batch, steps: True
+        )
+        binding.hit = Mock()
+        binding.runtime = Mock()
+        batch = NS(
+            batch_size=1,
+            forward_mode=NS(is_target_verify=lambda: True, is_decode=lambda: False),
+            seq_lens_cpu=[2039],
+            input_ids=torch.arange(8),
+            positions=torch.arange(8),
+            out_cache_loc=torch.arange(8),
+            req_pool_indices=torch.tensor([0]),
+            sampling_info=NS(is_all_greedy=True),
+            return_logprob=False,
+        )
+        generic_info = NS(block_tables=torch.ones(1, 128))
+        short_info = NS(block_tables=torch.ones(1, 128))
+
+        def prepare(batch, ids, positions, *, short=False):
+            return NS(
+                info=short_info if short else generic_info, ids=ids, positions=positions
+            )
+
+        bridge.build_target_verify.side_effect = prepare
+        generic = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
+        short = Mock(outputs=(torch.zeros(8, 2), torch.zeros(8, 3)))
+        binding.runtime.capture_target_graph.side_effect = [[generic], [short]]
+        key = object()
+        identity_vote = Mock(side_effect=lambda route: route)
+
+        with (
+            patch("sgl_npu_mega.integration.binding.agree_target_route", identity_vote),
+            patch.object(graph.NPUCudaGraphBackend, "capture_one") as capture,
+            patch.object(graph.NPUCudaGraphBackend, "replay", return_value="host") as host,
+            patch.object(graph, "get_forward_context"),
+            patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch.object(
+                backend, "_capture_target_session", side_effect=lambda build, role: build()
+            ),
+        ):
+            backend.capture_one(key, Mock(), batch)
+            capture.assert_called_once()
+            generic.replay.assert_not_called()
+            short.replay.assert_not_called()
+
+            self.assertEqual(backend.replay(key, batch).next_token_logits.sum().item(), 0)
+            short.update.assert_called_once_with(
+                short_info, batch.input_ids, batch.positions
+            )
+            short.replay.assert_called_once()
+            generic.replay.assert_not_called()
+
+            batch.seq_lens_cpu = [2040]
+            self.assertEqual(backend.replay(key, batch).next_token_logits.sum().item(), 16)
+            generic.update.assert_called_once_with(
+                generic_info, batch.input_ids, batch.positions
+            )
+            generic.replay.assert_called_once()
+            host.assert_not_called()
+
+            batch.seq_lens_cpu = [2039]
+            identity_vote.side_effect = lambda route: TargetRoute.GENERIC
+            backend.replay(key, batch)
+            self.assertEqual(generic.replay.call_count, 2)
+            short.replay.assert_called_once()
+
+            generic.update.side_effect = RuntimeError("address changed")
+            with self.assertRaisesRegex(RuntimeError, "address changed"):
+                backend.replay(key, batch)
+            host.assert_not_called()
 
     def test_linear_config_names_every_failed_gate(self):
         cfg = _accepted_cfg()
