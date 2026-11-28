@@ -88,4 +88,7 @@ class MatmulOp(AscendCOp):
     def eager(self, A: Tensor, B: Tensor, total_tiles: int = -1):
         # ``total_tiles`` is a capture-time hint; eager keeps the old call shape.
         self._preflight(A, B)
+        # Variant selection used to run before the capture-context check, so
+        # eager mode must retain its BF16×BF16 dtype guard as well.
+        self._select_matmul_variant(A, B)
         return blockrt_ops.matmul(A, B)

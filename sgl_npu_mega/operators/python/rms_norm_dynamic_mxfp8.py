@@ -21,6 +21,7 @@ class RmsNormDynamicMxfpOp(AscendCOp):
     kernel_object = "rms_norm_dynamic_mxfp8"
 
     def capture(self, X: Tensor, Gamma: Tensor, epsilon: float = 1e-5):
+        MXFP8_BLOCK_SIZE = 32
         y = torch.empty(X.shape, dtype=torch.float8_e4m3fn, device=X.device)
         y_scale = torch.empty((*X.shape[:-1], (X.shape[-1] + MXFP8_BLOCK_SIZE - 1) // MXFP8_BLOCK_SIZE),
                               dtype=torch.float8_e8m0fnu, device=X.device)
