@@ -24,7 +24,7 @@ from sgl_npu_mega.models.glm52.prewarm import (
 )
 from blockrt.runtime.graph_unit import GraphUnit
 from blockrt.runtime.model_cache import ModelCache
-from blockrt.runtime.tracer import DAGCapture
+from blockrt.runtime.registry import CaptureMode, MegaCapture
 from blockrt.scheduling import moe_callback_options
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
@@ -693,7 +693,7 @@ class Glm52MTPGraphRunner(nn.Module):
         if active is not None and not build:
             return None, fill(active)
         if active is None:
-            with DAGCapture() as capture:
+            with MegaCapture(CaptureMode.DAG) as capture:
                 output = fill(capture)
         else:
             output = fill(active)
