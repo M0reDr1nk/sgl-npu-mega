@@ -40,9 +40,9 @@ def _dbg_sync(stage, **fields):
 class MegaGraphBackend(NPUCudaGraphBackend):
     uses_capture_batch = True
 
-    def __init__(self, runner, binding):
+    def __init__(self, runner, npu_binding):
         super().__init__(runner)
-        self.binding = binding
+        self.npu_binding = npu_binding
         self._sessions = {}
         self._short_verify_sessions = {}
 
@@ -52,8 +52,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         batch = capture_inputs
         route = TargetRoute.HOST
         if batch is not None:
-            if self.binding.role == "target":
-                route = self.binding.target_route(
+            if self.npu_binding.role == "target":
+                route = self.npu_binding.target_route(
                     batch,
                     generic_ready=True,
                     short_ready=True,
@@ -77,7 +77,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             self._capture_session(shape_key, batch, short=True)
 
     def _build_target_step(self, batch, ids, positions, *, short):
-        bridge = self.binding.bridge
+        bridge = self.npu_binding.bridge
         if short:
             return bridge.build_target_verify(batch, ids, positions, short=True)
         if batch.forward_mode.is_target_verify():
@@ -97,8 +97,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             batch.positions.numel(), device=batch.positions.device
         )
         batch.out_cache_loc = torch.zeros_like(batch.out_cache_loc)
-        if self.binding.role == "target":
-            runtime = self.binding.runtime
+        if self.npu_binding.role == "target":
+            runtime = self.npu_binding.runtime
             # Each shape builds its own step. A previous capture's
             # _capture_inputs must not become this shape's metadata.
             # Staging copies stay outside MegaCapture. Inside the capture
@@ -120,7 +120,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             unit = self._capture_unit(build_target, role)
         else:
             seed = batch.spec_info
-            steps = self.binding.steps - 1
+            steps = self.npu_binding.steps - 1
             attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
             attention_backends = getattr(attention_backend, "attn_backends", None)
             if not attention_backends:
@@ -138,7 +138,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 info.block_tables.zero_()
 
             def build_draft():
-                return self.binding.runtime.capture_suffix_graph(
+                return self.npu_binding.runtime.capture_suffix_graph(
                     num_spec_steps=steps, **inputs
                 )
 
@@ -154,7 +154,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             sessions.pop(shape_key, None)
             return
         sessions[shape_key] = unit
-        self.binding.hit("capture_" + role)
+        self.npu_binding.hit("capture_" + role)
 
     @staticmethod
     def _close_unit(unit):
@@ -198,7 +198,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return self._session_or_none(capture, build(), role)
 
     def _capture_role(self, batch):
-        if self.binding.role == "target":
+        if self.npu_binding.role == "target":
             if batch.forward_mode.is_target_verify():
                 return "target_verify"
             return "target_decode"
@@ -207,11 +207,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def replay(self, shape_key, static_forward_batch, **kwargs):
         # Draft sessions are selected in execute_draft_graph. replay is the
         # per-step NPU graph, or the target Session for this shape_key.
-        if self.binding.role == "target" and static_forward_batch is not None:
+        if self.npu_binding.role == "target" and static_forward_batch is not None:
             batch = static_forward_batch
             generic = self._sessions.get(shape_key)
             short = self._short_verify_sessions.get(shape_key)
-            route = self.binding.target_route(
+            route = self.npu_binding.target_route(
                 batch,
                 generic_ready=generic is not None,
                 short_ready=short is not None,
@@ -220,9 +220,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 use_short = route == TargetRoute.SHORT
                 unit = short if use_short else generic
                 return self._replay_target(shape_key, batch, unit, short=use_short)
-        _dbg_sync("before_native_replay", role=self.binding.role, shape=shape_key)
+        _dbg_sync("before_native_replay", role=self.npu_binding.role, shape=shape_key)
         out = super().replay(shape_key, static_forward_batch, **kwargs)
-        _dbg_sync("after_native_replay", role=self.binding.role, shape=shape_key)
+        _dbg_sync("after_native_replay", role=self.npu_binding.role, shape=shape_key)
         return out
 
     def _replay_target(self, shape_key, batch, unit, *, short):
@@ -242,7 +242,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             role = "target_verify" if verify else "target_decode"
             if short:
                 role += "_short"
-            self.binding.hit("replay_" + role)
+            self.npu_binding.hit("replay_" + role)
             return LogitsProcessorOutput(
                 next_token_logits=logits.clone(),
                 hidden_states=hidden.clone() if verify else None,
@@ -250,9 +250,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def _draft_inputs(self, batch, ids, hidden):
         # Only the first N-1 locations are written by the recurrent graph.
-        steps = self.binding.steps
+        steps = self.npu_binding.steps
         slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps], 1, 1, steps)
-        first, later = self.binding.bridge.suffix(
+        first, later = self.npu_binding.bridge.suffix(
             batch, ids, batch.positions, hidden, slots[:-1]
         )
         info, ids, positions, hidden = (
@@ -286,7 +286,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         _dbg_sync("before_draft_replay", shape=shape_key)
         unit.replay()
         _dbg_sync("after_draft_replay", shape=shape_key)
-        self.binding.hit("replay_draft_decode")
+        self.npu_binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
 
     def cleanup(self):

@@ -37,7 +37,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._outputs = {}
         backend._tp_group = Mock()
         backend._device_module = Mock()
-        binding = backend.binding = Mock(role="nextn", steps=7)
+        npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
         batch = NS(
             batch_size=1,
@@ -53,11 +53,11 @@ class CaptureBackendTests(unittest.TestCase):
                 infos[1:]
             )
 
-        binding.bridge.suffix.side_effect = suffix
+        npu_binding.bridge.suffix.side_effect = suffix
         first_key, second_key = object(), object()
         first = Mock(outputs=NS(token_ids=torch.tensor([[1]])))
         second = Mock(outputs=NS(token_ids=torch.arange(7).reshape(1, 7)))
-        binding.runtime.capture_suffix_graph.side_effect = [first, second]
+        npu_binding.runtime.capture_suffix_graph.side_effect = [first, second]
         with (
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
             patch.object(graph, "forward_context", return_value=nullcontext()),
@@ -76,8 +76,8 @@ class CaptureBackendTests(unittest.TestCase):
             backend.execute_draft_graph(second, batch, second_key),
             second.outputs.token_ids,
         )
-        binding.runtime.capture_suffix_graph.assert_called()
-        self.assertEqual(binding.runtime.capture_suffix_graph.call_count, 2)
+        npu_binding.runtime.capture_suffix_graph.assert_called()
+        self.assertEqual(npu_binding.runtime.capture_suffix_graph.call_count, 2)
         self.assertEqual(second.update.call_args.kwargs["input_ids"].item(), 19)
         first.replay.assert_called_once()
         second.replay.assert_called_once()
@@ -131,8 +131,8 @@ class CaptureBackendTests(unittest.TestCase):
         backend._short_verify_sessions = {}
         backend._graphs = {}
         backend._outputs = {}
-        binding = backend.binding = Mock(role="target", steps=7)
-        binding.target_route.return_value = TargetRoute.GENERIC
+        npu_binding = backend.npu_binding = Mock(role="target", steps=7)
+        npu_binding.target_route.return_value = TargetRoute.GENERIC
         mode = NS(is_target_verify=lambda: True, is_decode=lambda: False)
         batch = NS(
             batch_size=1,
@@ -144,13 +144,13 @@ class CaptureBackendTests(unittest.TestCase):
             input_embeds=None,
         )
         info = NS(block_tables=torch.ones(1, 128))
-        binding.bridge.build_target_verify.return_value = NS(
+        npu_binding.bridge.build_target_verify.return_value = NS(
             info=info,
             ids=batch.input_ids,
             positions=batch.positions,
         )
         unit = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
-        binding.runtime.capture_target_graph.return_value = [unit]
+        npu_binding.runtime.capture_target_graph.return_value = [unit]
         forward = Mock()
         shape_key = object()
 
@@ -169,10 +169,10 @@ class CaptureBackendTests(unittest.TestCase):
             native.assert_called_once()
             self.assertIn(shape_key, backend._graphs)
             unit.replay.assert_not_called()
-            binding.target_route.return_value = TargetRoute.HOST
+            npu_binding.target_route.return_value = TargetRoute.HOST
             self.assertEqual(backend.replay(shape_key, batch), "npu")
             unit.replay.assert_not_called()
-            binding.target_route.return_value = TargetRoute.GENERIC
+            npu_binding.target_route.return_value = TargetRoute.GENERIC
             first = backend.replay(shape_key, batch)
             second = backend.replay(shape_key, batch)
             unit.outputs[0].zero_()
@@ -189,7 +189,7 @@ class CaptureBackendTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "address changed"):
                 backend.replay(shape_key, batch)
             self.assertEqual(npu.call_count, 1)
-            binding.runtime.capture_target_graph.assert_called_once()
+            npu_binding.runtime.capture_target_graph.assert_called_once()
 
     def test_verify_switches_between_megakernel_variants_before_replay(self):
         backend = object.__new__(graph.MegaGraphBackend)
@@ -197,11 +197,11 @@ class CaptureBackendTests(unittest.TestCase):
         backend._sessions = {}
         backend._short_verify_sessions = {}
         bridge = Mock(short_verify=True)
-        binding = backend.binding = Binding(
+        npu_binding = backend.npu_binding = Binding(
             "target", "native", 7, bridge, shape_ok=lambda batch, steps: True
         )
-        binding.hit = Mock()
-        binding.runtime = Mock()
+        npu_binding.hit = Mock()
+        npu_binding.runtime = Mock()
         batch = NS(
             batch_size=1,
             forward_mode=NS(is_target_verify=lambda: True, is_decode=lambda: False),
@@ -224,7 +224,7 @@ class CaptureBackendTests(unittest.TestCase):
         bridge.build_target_verify.side_effect = prepare
         generic = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
         short = Mock(outputs=(torch.zeros(8, 2), torch.zeros(8, 3)))
-        binding.runtime.capture_target_graph.side_effect = [[generic], [short]]
+        npu_binding.runtime.capture_target_graph.side_effect = [[generic], [short]]
         key = object()
         identity_vote = Mock(side_effect=lambda route: route)
 

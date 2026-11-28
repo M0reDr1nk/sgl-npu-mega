@@ -6,19 +6,19 @@ from pathlib import Path
 import torch
 
 
-def directory(binding):
+def directory(npu_binding):
     from sglang.srt.runtime_context import get_parallel
 
-    dest = Path(binding.audit) / f"tp{get_parallel().tp_rank}"
+    dest = Path(npu_binding.audit) / f"tp{get_parallel().tp_rank}"
     dest.mkdir(exist_ok=True, parents=True)
     return dest
 
 
-def write_metadata(binding, route, infos, select):
-    number = binding.counters.get(route, 0)
+def write_metadata(npu_binding, route, infos, select):
+    number = npu_binding.counters.get(route, 0)
     if number >= int(os.getenv("SGLANG_ASCEND_AUDIT_ROUNDS", "4")):
         return
-    binding.counters[route] = number + 1
+    npu_binding.counters[route] = number + 1
     fields = (
         "index_rope_positions",
         "slot_mapping",
@@ -31,11 +31,11 @@ def write_metadata(binding, route, infos, select):
     ]
     torch.save(
         (rows, None if select is None else select.detach().cpu()),
-        directory(binding) / f"{route}-{number:05}.pt",
+        directory(npu_binding) / f"{route}-{number:05}.pt",
     )
 
 
-def write_binding(binding, model):
+def write_binding(npu_binding, model):
     import json
 
     def layout(tensor):
@@ -46,12 +46,12 @@ def write_binding(binding, model):
             str(tensor.dtype),
         ]
 
-    cache = binding.bridge._shared_cache
+    cache = npu_binding.bridge._shared_cache
     report = {
         field: [layout(tensor) for tensor in getattr(cache, field)]
         for field in ("k_cache", "index_k_buffer", "index_k_scale_buffer")
     }
-    for key, obj in (("host", model), ("blockrt", binding.runtime.model)):
+    for key, obj in (("host", model), ("blockrt", npu_binding.runtime.model)):
         report[key] = {
             name: layout(tensor)
             for name, tensor in obj.named_parameters()
@@ -61,6 +61,6 @@ def write_binding(binding, model):
                 or name.endswith(("embed_tokens.weight", "lm_head.weight"))
             )
         }
-    (directory(binding) / f"bind-{binding.role}.json").write_text(
+    (directory(npu_binding) / f"bind-{npu_binding.role}.json").write_text(
         json.dumps(report, indent=2)
     )

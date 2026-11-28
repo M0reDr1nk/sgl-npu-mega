@@ -115,17 +115,17 @@ class TestDecode(unittest.TestCase):
         bridge = SimpleNamespace(
             model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
         )
-        binding = Binding("nextn", "decode_loop", 7, bridge)
+        npu_binding = Binding("nextn", "decode_loop", 7, bridge)
         session = object()
         runner = SimpleNamespace(
             backend=SimpleNamespace(
-                binding=binding,
+                npu_binding=npu_binding,
                 get_draft_graph={"captured": session}.get,
                 execute_draft_graph=execute,
             ),
             draft_attn_backend=worker.draft_attn_backend,
         )
-        runtime = draft.NpuEagleDraftRuntime(worker, binding)
+        runtime = draft.NpuEagleDraftRuntime(worker, npu_binding)
 
         def replay(key="captured"):
             return runtime.replay_draft_graph(
@@ -151,7 +151,7 @@ class TestDecode(unittest.TestCase):
             self.assertEqual(calls, list(range(17, 23)))
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(17, 24))])
-            binding.pd_decode = True
+            npu_binding.pd_decode = True
             self.assertIsNone(replay())
             self.assertEqual(entries, ["captured"])
             request.npu_draft_kv_generation = request.retraction_count
