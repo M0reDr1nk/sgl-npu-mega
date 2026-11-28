@@ -37,6 +37,9 @@ elif [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
     esac
 fi
 
+# blockrt reads this once at import. Unset stays static for serving.
+export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
+
 # megakernel's set_env.sh prepends its python/ tree. That tree imports as
 # blockrt but has no blade/cmake payload, so it hides the installed wheel
 # from CMake and from ``python -m blockrt.env``. Drop those entries; the two

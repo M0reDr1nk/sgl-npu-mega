@@ -12,12 +12,21 @@ from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_co
 
 
 class CaptureBackendTests(unittest.TestCase):
-    def test_fused_draft_is_default_and_cli_can_disable_it(self):
-        cfg = _accepted_cfg()
-        with patch.dict(os.environ, {"SGLANG_NPU_FUSE_DRAFT_DECODE": "0"}):
-            self.assertEqual(draft_mode(cfg), "decode_loop")
-            cfg.disable_npu_megakernel_draft_decode = True
-            self.assertEqual(draft_mode(cfg), "native")
+    def test_switch_is_independent_and_legacy_values_fail(self):
+        self.addCleanup(draft_mode.cache_clear)
+        for env, expected in (
+            ({}, "native"),
+            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "0"}, "native"),
+            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "1"}, "decode_loop"),
+            ({"MK_FUSED_DRAFT": "0"}, None),
+        ):
+            with patch.dict(os.environ, env, clear=True):
+                draft_mode.cache_clear()
+                if expected:
+                    self.assertEqual(draft_mode(), expected)
+                else:
+                    with self.assertRaises(ValueError):
+                        draft_mode()
 
     def test_draft_captures_once_and_replays_with_fresh_inputs(self):
         backend = object.__new__(graph.MegaGraphBackend)
@@ -294,10 +303,12 @@ class CaptureBackendTests(unittest.TestCase):
     def test_prepare_records_why_it_declined(self):
         from sgl_npu_mega.models.glm52.spec import prepare_target
 
+        self.addCleanup(draft_mode.cache_clear)
         runner = NS(physical_slots=False)
         cfg = _accepted_cfg()
         cfg.cuda_graph_config.decode.backend = "disabled"
         with patch.dict(os.environ, {}, clear=True):
+            draft_mode.cache_clear()
             with self.assertLogs(
                 "sgl_npu_mega.integration.binding", level="WARNING"
             ) as logs:
@@ -311,10 +322,12 @@ class CaptureBackendTests(unittest.TestCase):
     def test_missing_graph_config_uses_the_host_full_default(self):
         from sgl_npu_mega.models.glm52.spec import prepare_target
 
+        self.addCleanup(draft_mode.cache_clear)
         runner = NS(physical_slots=False)
         cfg = _accepted_cfg()
         cfg.cuda_graph_config = None
         with patch.dict(os.environ, {}, clear=True):
+            draft_mode.cache_clear()
             declined = prepare_target(runner, cfg)
         self.assertFalse(declined.expected)
         self.assertNotIn("decode.backend", declined.reason)
@@ -323,16 +336,17 @@ class CaptureBackendTests(unittest.TestCase):
     def test_native_draft_decline_is_expected(self):
         from sgl_npu_mega.models.glm52.spec import prepare_nextn
 
+        self.addCleanup(draft_mode.cache_clear)
         runner = NS(physical_slots=True)
         cfg = _accepted_cfg()
-        cfg.disable_npu_megakernel_draft_decode = True
         with patch.dict(os.environ, {}, clear=True):
+            draft_mode.cache_clear()
             with self.assertLogs(
                 "sgl_npu_mega.integration.binding", level="INFO"
             ) as logs:
                 declined = prepare_nextn(runner, cfg)
         self.assertTrue(declined.expected)
-        self.assertIn("--disable-npu-megakernel-draft-decode", declined.reason)
+        self.assertIn("draft mode is native", declined.reason)
         self.assertEqual(logs.records[0].levelname, "INFO")
 
     def test_missing_draft_shape_warns_once(self):
@@ -380,7 +394,6 @@ def _accepted_cfg():
         speculative_use_rejection_sampling=False,
         speculative_algorithm=None,
         cuda_graph_config=NS(decode=NS(backend="full")),
-        disable_npu_megakernel_draft_decode=False,
     )
 
 

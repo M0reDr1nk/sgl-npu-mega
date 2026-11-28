@@ -170,6 +170,7 @@ site-packages/sgl_npu_mega/
 | --- | --- | --- |
 | `SHMEM_HOME_PATH` | 未设置 | 编译通信算子，以及 `dynamic` 融合，都从这里取头文件。源码仓根（`include/shmem.h`）或安装前缀（`shmem/include/shmem.h`）。不用 pip 包 `cann-shmem`：1.8.0 的 wheel 缺少 `src/host_device`，设备侧 `#include "shmem.h"` 会在算子代码之前失败。不要 source shmem 自己的 `scripts/set_env.sh`，它会改写这个变量 |
 | `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯，whl 用 `third_party/`，源码树用 `3rdparty/` | 显式设置时优先。whl 内已有 `third_party/catlass/include` 且路径不同时，import 发 `RuntimeWarning` |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 开启 fused draft decode |
 | `MK_TRITON_SUPPORT_ENABLE` | `0` | `1` 时注册 Triton 算子 |
 | `MK_GLM52_FUSED_ROPE_QUANT` | `1` | `1` 开启 fused RoPE quant |
 | `MK_GLM52_FUSED_GATEUP_SWIGLU` | `1` | `0` / `false` / `off` 关闭。值为其他内容时，还要没有 expert parallel，且 routed expert 不是 MXFP8，融合才打开 |
@@ -202,12 +203,13 @@ site-packages/sgl_npu_mega/
 | `PROFILE_FILTER_LEVEL` | 未设置 | profiling 过滤级别 |
 | `MEGA_PROFILE_OUTPUT_DIR` | `mega_profile/` | profiling 输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 上一项下的 `host/worker_<pid>` | host profiling 目录 |
+| `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
 | `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
 | `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |
 | `SGLANG_ASCEND_AUDIT_ROUNDS` | `4` | audit 轮数上限 |
 | `GLM52_WEIGHT_DEBUG` | `0` | `1` 打印权重加载调试信息 |
 
-使用配套 SGLang 分支时，`--enable-npu-megakernel` 默认启用受支持的 target 和 draft decode 路径。使用 `--disable-npu-megakernel-draft-decode` 或 `launch.sh native` 保留 SGLang draft decode。短索引双图、单列 Q8 双缓冲、MoE 尾部调度和 draft 图优化按能力与形状启用。图更新错误会在所选路径直接报出。
+`MK_FUSED_DRAFT` 和 `SGLANG_ASCEND_DRAFT_MODE` 只要出现在环境里，`draft_mode()` 就报错，应改用 `SGLANG_NPU_FUSE_DRAFT_DECODE`。`MK_FUSED_DRAFT_STEP_OPT` 默认 `0`；融合 MTP proposer 只在它和 `MK_FUSED_DRAFT` 都是 `1` / `true` / `yes` / `on` 时改 DAG。由于前一个变量出现即报错，这条开关在服务启动检查之后到不了。
 
 ### 4.5 部署不要设置
 

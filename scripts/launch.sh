@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${MODEL:?Set MODEL to the GLM-5.2 ModelSlim checkpoint}"
-mode=${1:-decode_loop}
+mode=${1:-native}
 if (( $# )); then shift; fi
-unset SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN
+export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
+export SGLANG_NPU_FUSE_DRAFT_DECODE=0
+export SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN=0
 export SGLANG_ENABLE_EMBED_REPLICATION=1 SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0
 plugin=()
 spec=()
 case "$mode" in
   off|off_target) ;;
   target) plugin+=(--enable-npu-megakernel) ;;
-  native) plugin+=(--enable-npu-megakernel --disable-npu-megakernel-draft-decode) ;;
-  decode_loop) plugin+=(--enable-npu-megakernel) ;;
+  native|decode_loop)
+    plugin+=(--enable-npu-megakernel)
+    if [[ "$mode" == decode_loop ]]; then export SGLANG_NPU_FUSE_DRAFT_DECODE=1; fi ;;
   *) echo "Expected off, off_target, target, native or decode_loop" >&2; exit 2 ;;
 esac
 if [[ "$mode" != target && "$mode" != off_target ]]; then
