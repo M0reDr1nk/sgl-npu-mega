@@ -2,9 +2,8 @@
 
 Two things are pinned here:
 
-* the ``blockrt`` modules this package is allowed to import (the 12 categories
-  agreed with megakernel), so a stray import of an implementation module fails
-  here instead of in a device run;
+* the ``blade`` modules this package is allowed to import, so a stray import
+  of an implementation module fails here instead of in a device run;
 * no access to private (underscore) capture fields, which are megakernel L3 and
   may change without notice — the public ``nodes`` / ``node_groups()`` surface
   exists for exactly that use.
@@ -24,20 +23,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "sgl_npu_mega"
 
-#: ``blockrt`` modules this package may import (agreed interface surface).
+#: ``blade`` modules this package may import.
 ALLOWED = {
-    "blockrt",
-    "blockrt.artifacts",
-    "blockrt.constants",
-    "blockrt.dist.utils",
-    "blockrt.opnode",
-    "blockrt.opnode.kernel",
-    "blockrt.opnode.types",
-    "blockrt.runtime.graph_unit",
-    "blockrt.runtime.model_cache",
-    "blockrt.runtime.registry",
-    "blockrt.runtime.tracer",
-    "blockrt.scheduling",
+    "blade",
+    "blade.cann",
+    "blade.graph.native",
+    "blade.graph.artifacts",
+    "blade.graph.constants",
+    "blade.graph.compile.shmem",
+    "blade.graph.compile.graph_unit",
+    "blade.graph.compile.scheduling",
+    "blade.graph.capture",
+    "blade.graph.capture.kernel",
+    "blade.graph.capture.types",
+    "blade.graph.capture.registry",
+    "blade.graph.capture.dag",
+    "blade.graph.cache.model",
+    "blade.graph.ops",
 }
 
 #: Missing runtime dependency vs. a genuinely broken interface.
@@ -64,10 +66,13 @@ def _modules_imported() -> dict[str, set[str]]:
                 module = node.module
             elif isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name.startswith("blockrt"):
+                    if alias.name == "blockrt" or alias.name.startswith("blockrt."):
+                        found.setdefault(alias.name, set()).add(str(path.relative_to(ROOT)))
+                    elif alias.name == "blade" or alias.name.startswith("blade."):
                         found.setdefault(alias.name, set()).add(str(path.relative_to(ROOT)))
                 continue
-            if module and module.startswith("blockrt"):
+            if module and (module == "blockrt" or module.startswith("blockrt.")
+                           or module == "blade" or module.startswith("blade.")):
                 found.setdefault(module, set()).add(str(path.relative_to(ROOT)))
     return found
 
@@ -75,7 +80,12 @@ def _modules_imported() -> dict[str, set[str]]:
 class InterfaceSurfaceTests(unittest.TestCase):
     def test_only_declared_blockrt_modules_are_imported(self):
         imported = set(_modules_imported())
-        self.assertEqual(sorted(imported - ALLOWED), [], "undeclared blockrt import")
+        self.assertEqual(
+            sorted(name for name in imported if name == "blockrt" or name.startswith("blockrt.")),
+            [],
+            "the blockrt package is gone; import blade",
+        )
+        self.assertEqual(sorted(imported - ALLOWED), [], "undeclared blade import")
 
     def test_every_declared_module_still_imports(self):
         """Import each module; skip on a missing runtime dependency only."""

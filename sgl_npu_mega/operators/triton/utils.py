@@ -3,8 +3,8 @@ import inspect
 import triton
 import triton.language as tl
 
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
+from blade.graph.capture.kernel import KernelBundle
+from blade.graph.capture.types import KernelType, OpType
 
 
 @triton.jit

@@ -4,14 +4,14 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch_npu
-from blockrt.constants import operator_home
+from blade.graph.constants import operator_home
 import torch.distributed as dist
-from blockrt.scheduling import moe_callback_options
+from blade.graph.compile.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.glm5_2_model import Embedding, Glm52MegaModel
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.models.glm52.parallel import ParallelTopology
-from blockrt.runtime.model_cache import compute_graph_cache_key, ModelCache
+from blade.graph.cache.model import compute_graph_cache_key, ModelCache
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
     Glm52MTPModel,
@@ -19,7 +19,7 @@ from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52FusedMTPProposer,
 )
 from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
-from blockrt.runtime.registry import _reset_layer_id, _set_layer_id
+from blade.graph.capture.registry import _reset_layer_id, _set_layer_id
 
 def _tensor_to_numpy(t: torch.Tensor):
     """Copy a device tensor to host as a numpy array, casting non-numpy dtypes
@@ -540,7 +540,7 @@ class Glm52MegaKernel:
         self.last_hidden_states = hidden_states
 
     def capture_target_graph(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
-        from blockrt.runtime.graph_unit import capture_units
+        from blade.graph.compile.graph_unit import capture_units
 
         self._prepare_runtime_weights()
 
@@ -606,7 +606,7 @@ class Glm52MegaKernel:
     def build_graph_for(self, forward_batch_info: ForwardBatchInfo, input_ids,
                         positions, intermediate_tensors=None, inputs_embeds=None):
         """Capture one shape and insert ``list[GraphUnit]`` into the transitional cache."""
-        from blockrt.runtime.graph_unit import GraphUnit, noop_update
+        from blade.graph.compile.graph_unit import GraphUnit, noop_update
 
         captured = self.capture_target_graph(forward_batch_info, input_ids, positions,
                                   intermediate_tensors, inputs_embeds)
@@ -688,7 +688,7 @@ class Glm52MegaKernel:
                   flush=True)
 
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
-        from blockrt.runtime.registry import _get_capture_context
+        from blade.graph.capture.registry import _get_capture_context
 
         self._last_forward_batch_info = forward_batch_info
         from sgl_npu_mega.models.glm52.execute_only import execute_only_active
@@ -2384,7 +2384,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         )]
         independent = ("block_tables", "slot_mapping", "kv_seq_len", "q_seq_len",
                        "index_rope_positions", "mla_cos_cache", "mla_sin_cache")
-        from blockrt.opnode import _resolve_tensor_id
+        from blade.graph.capture import _resolve_tensor_id
 
         for field in independent:
             tensors = [getattr(info, field) for info in infos]

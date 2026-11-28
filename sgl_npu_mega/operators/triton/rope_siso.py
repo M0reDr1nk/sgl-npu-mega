@@ -18,8 +18,8 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.capture import OpNode
+from blade.graph.capture.registry import _get_capture_context
 from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
 
 

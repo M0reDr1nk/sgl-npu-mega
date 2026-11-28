@@ -18,16 +18,16 @@ from typing import List, Tuple
 import torch
 from torch import Tensor
 
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.capture import OpNode
+from blade.graph.capture.kernel import KernelBundle
+from blade.graph.capture.types import KernelType, OpType
+from blade.graph.capture.registry import _get_capture_context
 from pathlib import Path
 
 from sgl_npu_mega.operators.python import blockrt_ops
 
 # ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
-from blockrt.constants import kernel_object_path
+from blade.graph.constants import kernel_object_path
 _KERNEL_O = kernel_object_path("index")
 _KERNEL_NAME = "index"
 

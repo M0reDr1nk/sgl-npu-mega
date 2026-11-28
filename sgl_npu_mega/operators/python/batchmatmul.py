@@ -19,12 +19,12 @@ Eager mode is **not** supported (stub-only until the real kernel is ready).
 import torch
 from torch import Tensor
 
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.capture import OpNode
+from blade.graph.capture.kernel import KernelBundle
+from blade.graph.capture.types import KernelType, OpType
+from blade.graph.capture.registry import _get_capture_context
 
-from blockrt.constants import kernel_object_path
+from blade.graph.constants import kernel_object_path
 
 # ── Real kernel: reuse matmulA5_w4a8 (A8W4 MX batched matmul) ──────────────
 _KERNEL_O = kernel_object_path("matmulA5_w4a8")

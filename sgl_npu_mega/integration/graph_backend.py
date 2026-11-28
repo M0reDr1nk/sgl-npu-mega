@@ -202,7 +202,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         build callback stays next to its caller.
         """
         try:
-            from blockrt.runtime.registry import CaptureMode, MegaCapture
+            from blade.graph.capture.registry import CaptureMode, MegaCapture
         except ImportError:
             return build_draft()
         # The host forward is not the MK step. Record only the model build,
@@ -222,7 +222,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         warning and build callback.
         """
         try:
-            from blockrt.runtime.registry import CaptureMode, MegaCapture
+            from blade.graph.capture.registry import CaptureMode, MegaCapture
         except ImportError:
             return build_target()
         # The host forward is not the MK step. Record only the model build,

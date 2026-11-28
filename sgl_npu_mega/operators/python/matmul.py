@@ -10,7 +10,7 @@ import torch
 from torch import Tensor
 
 from blade.graph.ops import AscendCOp, CaptureResult, KernelBundle, KernelType, OpType, register
-from blockrt.constants import kernel_object_path
+from blade.graph.constants import kernel_object_path
 
 from sgl_npu_mega.operators.python import blockrt_ops
 

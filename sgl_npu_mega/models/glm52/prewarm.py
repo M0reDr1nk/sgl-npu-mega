@@ -50,7 +50,7 @@ from typing import Any, Dict, List, Tuple
 import torch
 
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
-from blockrt.runtime.model_cache import GraphCacheKey, compute_graph_cache_key
+from blade.graph.cache.model import GraphCacheKey, compute_graph_cache_key
 
 __all__ = [
     "PrewarmEntry",

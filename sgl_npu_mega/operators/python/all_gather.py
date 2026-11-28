@@ -20,9 +20,9 @@ from blade.graph.ops import (
     OpType,
     register,
 )
-from blockrt.constants import kernel_object_path
-from blockrt.opnode import OpNode as _OpNode  # noqa: F401  (kept for shim parity)
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.constants import kernel_object_path
+from blade.graph.capture import OpNode as _OpNode  # noqa: F401  (kept for shim parity)
+from blade.graph.capture.registry import _get_capture_context
 
 from sgl_npu_mega.operators.python import blockrt_ops
 

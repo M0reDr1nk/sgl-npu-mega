@@ -6,11 +6,11 @@ from typing import Tuple
 import torch
 from torch import Tensor
 
-from blockrt.constants import kernel_object_path
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.constants import kernel_object_path
+from blade.graph.capture import OpNode
+from blade.graph.capture.kernel import KernelBundle
+from blade.graph.capture.types import KernelType, OpType
+from blade.graph.capture.registry import _get_capture_context
 
 from .moe_tiling import expert_tile_count
 

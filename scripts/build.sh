@@ -64,7 +64,7 @@ env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
 # Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
 (cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
-from blockrt import load_native
+from blade.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
 assert paths.packaged_ascendc_root(), "wheel missing sgl_npu_mega/operators/runtime"
