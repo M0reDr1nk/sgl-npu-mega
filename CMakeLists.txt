@@ -198,6 +198,7 @@ set(Torch_DIR "${TORCH_DIR}/share/cmake/Torch" CACHE PATH "" FORCE)
 find_package(Torch CONFIG REQUIRED)
 
 # Blade headers and libraries come from the installed wheel; the runtime itself
-# is not built here any more.
-include_directories(${MK_DEVICE_INCLUDES} ${MK_HOST_INCLUDES})
+# is not built here any more. BEFORE: "graph/graph.h" and "common/types.h" must
+# resolve in the wheel, not in a toolkit directory added later.
+include_directories(BEFORE ${MK_HOST_INCLUDES} ${MK_DEVICE_INCLUDES})
 add_subdirectory(sgl_npu_mega/operators/ascendc examples/operators)

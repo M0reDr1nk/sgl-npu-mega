@@ -35,7 +35,7 @@ if [[ "$clean" -eq 1 ]]; then
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-# The Blade runtime comes from an installed blockrt wheel; only catlass stays a
+# The Blade runtime comes from an installed blade wheel; only catlass stays a
 # submodule of this repo.
 git -C "$root" submodule update --init --recursive 3rdparty/catlass 3rdparty/catlass_a5
 for module in catlass catlass_a5; do
@@ -49,7 +49,7 @@ cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
 cmake --build "$root/build" --parallel "${JOBS:-8}"
 cmake --install "$root/build"
-# libmega / libaicpu_manager now come from the blockrt wheel, not from this build.
+# libmega / libaicpu_manager now come from the blade wheel, not from this build.
 for path in blockrt_ops.so kernels/add_rms_norm.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
@@ -72,3 +72,6 @@ from sgl_npu_mega import operators
 from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
 from sgl_npu_mega.models.glm52.adapter import Target, NextN
 ')
+mkdir -p "$root/dist"
+rm -f "$root"/dist/sgl_npu_mega-*.whl "$root"/dist/sgl-npu-mega-*.whl
+cp -f "$wheels"/*.whl "$root/dist/"

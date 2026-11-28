@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineIndexSchema() {
     using namespace blade;
     // aclnnIndex_IndexAiCore_Index (对 x 第 0 维做 index_select)

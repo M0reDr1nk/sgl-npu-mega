@@ -6,6 +6,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineScatterUpdateScalarSchema() {
     using namespace blade;
     // 标量索引模式（indices 为一个数，attr 传标量，不传 tensor）：

@@ -10,7 +10,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 // MatmulQ runs a tile's whole token axis as one mma problem, so tBs is
 // bounded by on-chip capacity (not just core count):
 //   L0C (binding): Align(tBs,16) * baseN(128) * 4B <= 64KB ping -> tBs <= 128

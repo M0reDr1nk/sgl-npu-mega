@@ -159,6 +159,7 @@ __attribute__((weak)) void *__dso_handle = nullptr;
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineDynamicMxQuantSchema() {
     using namespace blade;
     auto k = dim("x", 1);

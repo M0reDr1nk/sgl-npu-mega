@@ -6,6 +6,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineRainFusionAttentionSchema() {
     using namespace blade;
     auto op = schemaBuilder("rain_fusion_attention").inputs("q", "k", "v",  "select_idx", "select_num_idx", "block_shape",

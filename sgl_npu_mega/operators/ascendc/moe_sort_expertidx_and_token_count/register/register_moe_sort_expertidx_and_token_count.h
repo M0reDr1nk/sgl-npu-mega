@@ -6,7 +6,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 #pragma pack(1)
 struct VBSComputeTilingData {
     int64_t needCoreNum = 0;

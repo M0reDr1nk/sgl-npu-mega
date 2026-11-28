@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineEqualSchema() {
     using namespace blade;
     // aclnnGeScalar (== 分支)

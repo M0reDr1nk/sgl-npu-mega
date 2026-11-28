@@ -7,6 +7,7 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 namespace mk::operators {
 
 using namespace blade;
+
 // ── 常量 (与 host SetMatMulTiling 对齐) ─────────────────────────────────────
 constexpr uint64_t GMM_BASE_M = 256;
 constexpr uint64_t GMM_BASE_N = 256;

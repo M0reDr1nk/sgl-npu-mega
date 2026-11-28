@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineCumsumSchema() {
     using namespace blade;
     auto op = schemaBuilder("cumsum")

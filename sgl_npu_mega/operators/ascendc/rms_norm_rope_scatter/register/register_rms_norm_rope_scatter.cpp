@@ -2,6 +2,7 @@
 #include "op_host/rms_norm_rope_scatter_tiling.h"
 
 namespace mk::operators {
+
 using namespace blade;
 namespace {
 constexpr int64_t MXFP8_BLOCK_SIZE = 32;

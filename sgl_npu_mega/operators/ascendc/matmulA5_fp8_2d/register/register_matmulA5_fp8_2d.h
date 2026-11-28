@@ -4,14 +4,13 @@
 
 namespace mk::operators {
 
-using namespace blade;
 struct MatmulOpArgs {
     uint64_t M, N, K; // the shape of io tensor
     uint64_t TM, TN; // the shape of o tile
 };
 
 static blade::SchemaBuilder defineMatmulSchema();
-static std::vector<blade::TileSize> MatmulTilingFunc(const OpTilingContext &ctx, MatmulOpArgs &tilingData);
+static std::vector<blade::TileSize> MatmulTilingFunc(const blade::OpTilingContext &ctx, MatmulOpArgs &tilingData);
 
 } // namespace mk::operators
 

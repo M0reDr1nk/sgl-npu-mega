@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineZerosLikeSchema() {
     using namespace blade;
     // aclnnInplaceZero_ZerosLikeAiCore_ZerosLike

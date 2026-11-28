@@ -5,6 +5,7 @@
 #include "blade.h"
 
 namespace mk::operators {
+
 using namespace blade;
 blade::SchemaBuilder defineGatherV2Schema()
 {

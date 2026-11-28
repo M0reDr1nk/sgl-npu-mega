@@ -47,7 +47,10 @@ class WeightLoader:
     dramatically reducing I/O for partial-layer testing.
     """
 
-    INDEX_FILE = "model.safetensors.index.json"
+    INDEX_CANDIDATES = (
+        "model.safetensors.index.json",
+        "quant_model_weights.safetensors.index.json",
+    )
 
     def __init__(
         self,
@@ -153,8 +156,13 @@ class WeightLoader:
         partition: ExpertPartition | None = None,
     ) -> Dict[str, torch.Tensor]:
         """Load needed tensors, pre-sharding MoE data directly from files."""
-        index_path = os.path.join(self.model_dir, self.INDEX_FILE)
-        if not os.path.exists(index_path):
+        index_path = ""
+        for name in self.INDEX_CANDIDATES:
+            candidate = os.path.join(self.model_dir, name)
+            if os.path.exists(candidate):
+                index_path = candidate
+                break
+        if not index_path:
             return {}
 
         with open(index_path, "r") as f:
@@ -209,10 +217,12 @@ class WeightLoader:
         """Read only needed keys from shards without a checkpoint index."""
         shard_files = sorted(
             glob(os.path.join(self.model_dir, "model-*.safetensors"))
+            + glob(os.path.join(self.model_dir, "quant_model_weights-*.safetensors"))
         )
-        single_file = os.path.join(self.model_dir, "model.safetensors")
-        if os.path.exists(single_file) and single_file not in shard_files:
-            shard_files.append(single_file)
+        for single_name in ("model.safetensors", "quant_model_weights.safetensors"):
+            single_file = os.path.join(self.model_dir, single_name)
+            if os.path.exists(single_file) and single_file not in shard_files:
+                shard_files.append(single_file)
 
         n_layers = self.model_args.num_hidden_layers
         needed_prefixes = {f"model.layers.{i}." for i in range(n_layers)}
@@ -254,7 +264,8 @@ class WeightLoader:
         if not weight_dict:
             raise RuntimeError(
                 f"No safetensors weights found in {self.model_dir}. "
-                f"Expected `model.safetensors` or `model-*.safetensors` shards."
+                "Expected `model.safetensors`, `model-*.safetensors`, "
+                "or ModelSlim `quant_model_weights*.safetensors`."
             )
 
         n_layers = self.model_args.num_hidden_layers

@@ -17,6 +17,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMoeTokenUnpermuteSchema() {
     using namespace blade;
     // 3 inputs: permuted_tokens (2D), sorted_indices (1D), probs (2D, optional via attr)

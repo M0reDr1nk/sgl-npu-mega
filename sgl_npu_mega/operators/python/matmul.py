@@ -69,21 +69,20 @@ class MatmulOp(AscendCOp):
         if K != B.shape[0]:
             raise RuntimeError(f"matmul inner dim mismatch: {K} vs {B.shape[0]}")
         out = torch.empty((M, B.shape[1]), dtype=A.dtype, device=A.device)
-        A_2d = A.view(M, K)
+        shape_overrides = (
+            {0: [int(M), int(K)]} if tuple(A.shape) != (int(M), int(K)) else None
+        )
         attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
         return CaptureResult(
-            inputs=[A_2d, B],
+            inputs=[A, B],
             outputs=[out],
-            options={"op_name": op_name, "kernel_bundle": kernel_bundle, "attrs": attrs},
-            meta=(M, N),
+            options={
+                "op_name": op_name,
+                "kernel_bundle": kernel_bundle,
+                "attrs": attrs,
+                "input_shape_overrides": shape_overrides,
+            },
         )
-
-    def reshape(self, recorded, meta):
-        """The graph sees a 2-D input; callers expect the original rank."""
-        if meta is None:
-            return recorded
-        M, N = meta
-        return recorded.view(M, N)
 
     def eager(self, A: Tensor, B: Tensor, total_tiles: int = -1):
         # ``total_tiles`` is a capture-time hint; eager keeps the old call shape.

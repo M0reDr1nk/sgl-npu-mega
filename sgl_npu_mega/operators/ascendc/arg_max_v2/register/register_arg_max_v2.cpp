@@ -14,6 +14,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 static uint32_t MapDTypeToArgMaxV2(blade::DType dtype) {
     switch (dtype) {
         case DType::FP16: return ARG_MAX_V2_DTYPE_FP16;

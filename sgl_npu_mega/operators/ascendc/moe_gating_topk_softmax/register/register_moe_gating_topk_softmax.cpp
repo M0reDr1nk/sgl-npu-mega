@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMoeGatingTopKSchema() {
     using namespace blade;
     const int topk = 8;

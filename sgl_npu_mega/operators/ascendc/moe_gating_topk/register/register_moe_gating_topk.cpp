@@ -8,6 +8,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineMoeGatingTopKSchema() {
     using namespace blade;
     auto op = schemaBuilder("moe_gating_topk")

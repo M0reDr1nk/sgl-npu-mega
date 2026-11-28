@@ -30,12 +30,26 @@ class MatmulColmajorOp(AscendCOp):
             M, K = math.prod(A.shape[:-1]), A.shape[-1]
         N = B.shape[0]
         out = torch.empty((M, B.shape[0]), dtype=A.dtype, device=A.device)
-        if K!=  B.shape:
-            # print(f"{A.shape=} {B.shape=}", flush=True)
-            assert(K == B.shape[1])
-        A_2d = A.view(M, K)
+        if K != B.shape:
+            assert K == B.shape[1]
+        if not A.is_contiguous():
+            raise RuntimeError(
+                "matmul capture requires a contiguous A: the kernel reads it as "
+                f"[{M}, {K}], got shape={tuple(A.shape)} strides={tuple(A.stride())}"
+            )
+        shape_overrides = (
+            {0: [int(M), int(K)]} if tuple(A.shape) != (int(M), int(K)) else None
+        )
         attrs = {"tile_count": total_tiles} if total_tiles >= 0 else {}
-        return CaptureResult(inputs=[A_2d, B], outputs=[out], options={"op_name": 'matmul_lmheadA5', "attrs": attrs})
+        return CaptureResult(
+            inputs=[A, B],
+            outputs=[out],
+            options={
+                "op_name": "matmul_lmheadA5",
+                "attrs": attrs,
+                "input_shape_overrides": shape_overrides,
+            },
+        )
 
     def eager(self, A: torch.Tensor, B: torch.Tensor, rankSize: int, total_tiles: int = -1):
         return blockrt_ops.matmul(A, B)

@@ -20,7 +20,7 @@ import re
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "sgl_npu_mega"
 
 #: ``blade`` modules this package may import.
@@ -101,7 +101,7 @@ class InterfaceSurfaceTests(unittest.TestCase):
                     gated.append(name)
                 else:
                     broken[name] = message
-        self.assertEqual(broken, {}, "blockrt interface regressions")
+        self.assertEqual(broken, {}, "blade interface regressions")
         if gated:
             print(f"\n[blockrt-interface] environment-gated: {gated}")
 

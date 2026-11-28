@@ -7,6 +7,7 @@ extern "C" {__attribute__((weak)) void *__dso_handle = nullptr;}
 namespace mk::operators {
 
 using namespace blade;
+
 static blade::SchemaBuilder defineMatmulSchema() {
     using namespace blade;
     auto op = schemaBuilder("Matmul").inputs("A", "B").outputs("C");

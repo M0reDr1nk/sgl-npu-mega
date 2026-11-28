@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 /**
  * X: format:ND, shape:(B * S, numHead * (qcHeadSize + qrHeadSize)), dtype:bfloat16
  * W: format:ND, shape:(numHead, qcHeadSize, qnHeadSize), dtype:bfloat16

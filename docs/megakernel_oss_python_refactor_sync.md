@@ -197,7 +197,7 @@ cmake -S . -B build && cmake --build build -j8
 | `pyproject.toml` | `blockrt==0.2.0` → `blockrt==0.3.0` |
 | `sgl_npu_mega/models/glm52/glm5_2.py` | 3 处：`:549` 判空改 `cap.nodes or cap.node_groups()`；`:558`/`:570` 改 `cap.nodes` |
 | `sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py` | 1 处：`:607` 改 `capture.nodes` |
-| `tests/test_blockrt_interface.py`（新增） | 接口门禁 4 项：声明的 12 类模块、逐模块 import（env gate 不判失败）、禁止私有字段、pin 校验 |
+| `tests/unit/test_blockrt_interface.py`（新增） | 接口门禁 4 项：声明的 12 类模块、逐模块 import（env gate 不判失败）、禁止私有字段、pin 校验 |
 
 ### 7.2 验证
 

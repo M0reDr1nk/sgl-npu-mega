@@ -845,7 +845,7 @@ bool RunCase(const TestCase &testCase, aclrtStream stream, uint32_t aiCoreNum)
     CompileOptions compileOptions;
     const char *megaKernelHome = std::getenv("MEGA_KERNEL_HOME");
     compileOptions.mega_kernel_home = megaKernelHome == nullptr ? "" : megaKernelHome;
-    auto plan = planner.buildLaunchPlan<callbacks::PrintCtx>(graph, compileOptions);
+    auto plan = planner.buildLaunchPlan<pk_runtime::callbacks::PrintCtx>(graph, compileOptions);
 
     BufferManager bufferManager(plan);
     bufferManager.allocate();

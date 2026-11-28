@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace mk::operators {
+
 using namespace blade;
 namespace {
 using namespace moe_ep;

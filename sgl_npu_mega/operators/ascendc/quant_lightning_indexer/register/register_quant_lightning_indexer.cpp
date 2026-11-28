@@ -11,6 +11,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineQuantLightningIndexerSchema()
 {
     using namespace blade;

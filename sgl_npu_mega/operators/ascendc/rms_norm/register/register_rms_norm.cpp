@@ -5,6 +5,7 @@
 namespace mk::operators {
 
 using namespace blade;
+
 blade::SchemaBuilder defineRmsNormSchema() {
     using namespace blade;
     auto op = schemaBuilder("rms_norm").inputs("x", "gamma").outputs("y");
