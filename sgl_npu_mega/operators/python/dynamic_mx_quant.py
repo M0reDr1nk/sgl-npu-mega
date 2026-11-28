@@ -1,50 +1,26 @@
-"""``dynamic_mx_quant`` — AscendC dynamic MX (microscaling) quantisation.
+"""dynamic_mx_quant — AscendC op (BaseOp + ``@register`` paradigm).
 
-Under DAG capture records an ``OpNode`` with the pre-compiled kernel bundle.
-In eager mode calls the C++ host wrapper directly via pybind11.
+Under capture it records an ``OpNode`` with the pre-compiled kernel; in
+eager mode it calls the C++ host wrapper directly via pybind11.
 """
-
-from typing import Tuple
 
 import torch
 from torch import Tensor
 
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
 
 from sgl_npu_mega.operators.python import blockrt_ops
 
-from blockrt.constants import kernel_object_path
-
-# ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
-_KERNEL_O = kernel_object_path("dynamic_mx_quant")
-_KERNEL_NAME = "tiled_dynamic_mx_quant_mk"
-
-_kernel_bundle = KernelBundle(
-    kernel_fn=_KERNEL_O,
-    kernel_name=_KERNEL_NAME,
-    op_type=OpType.DYNAMICMXQUANT,
-    kernel_type=KernelType.AscendC_VEC,
-)
+DYNAMICMXQUANT = OpType.register("DYNAMICMXQUANT")
 
 
-def _impl_dynamic_mx_quant(x: Tensor) -> Tuple[Tensor, Tensor]:
-    """Capture-aware AscendC dynamic_mx_quant.
+@register("mk_ascendc", op_type=DYNAMICMXQUANT, kernel_type=KernelType.AscendC_VEC)
+class DynamicMxQuantOp(AscendCOp):
+    schema = "dynamic_mx_quant(Tensor x) -> (Tensor, Tensor)"
+    kernel = "tiled_dynamic_mx_quant_mk"
+    kernel_object = "dynamic_mx_quant"
 
-    Quantises BF16/FP32 input to FP8_E4M3 with MX-block (32-element) scales.
-
-    Args:
-        x: Input tensor, shape ``(..., D)``.
-
-    Returns:
-        ``(y, scale)``:
-        - y: Quantised output, dtype FP8_E4M3, shape same as ``x``.
-        - scale: MX-block scales, dtype FP8_E8M0.
-    """
-    ctx = _get_capture_context()
-    if ctx is not None:
+    def capture(self, x: Tensor):
         *batch_dims, D = x.shape
         y = torch.empty(*batch_dims, D, dtype=torch.float8_e4m3fn, device=x.device)
         blocks_per_row = (D + 31) // 32
@@ -53,12 +29,7 @@ def _impl_dynamic_mx_quant(x: Tensor) -> Tuple[Tensor, Tensor]:
             *batch_dims, scale_dim, 2,
             dtype=torch.float8_e8m0fnu, device=x.device,
         )
-        opnode = OpNode.from_capture(
-            op_name="dynamic_mx_quant",
-            inputs=[x],
-            outputs=[y, scale],
-            kernel_bundle=_kernel_bundle,
-        )
-        return ctx.record(opnode)
+        return CaptureResult(inputs=[x], outputs=[y, scale])
 
-    return blockrt_ops.dynamic_mx_quant(x)
+    def eager(self, x: Tensor):
+        return blockrt_ops.dynamic_mx_quant(x)
