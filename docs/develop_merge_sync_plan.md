@@ -1,6 +1,6 @@
 # 将 `develop` 回合到 `sync/megakernel-oss-20261128`（sgl-npu-mega）
 
-> 状态：**方案（待独立检视）**
+> 状态：**已实施并提交（merge `bfc9e9b`）**
 > 仓：`sgl-npu-mega`
 > 当前分支：`sync/megakernel-oss-20261128`（`9aba2e7`）
 > 目标来源分支：`develop`（`9e05b0c`）
@@ -215,3 +215,54 @@ python3 tools/check_operator_parity.py  # 基线 35eb50d，E1/E2/E3
 3. `git merge develop`，解决 §2 两个冲突，执行 §3 适配；
 4. 运行 §4 验证并修复回归；
 5. 生成 merge commit，记录 SHA 与验证结果；不推送（用户确认后推送）。
+
+
+---
+
+## 8. 执行记录
+
+### 8.1 合并
+
+| 项 | 值 |
+| --- | --- |
+| merge commit | `bfc9e9bb55aaa955265d60ef125388a40dd3567f` |
+| parents | `4b487399`（方案）+ `9e05b0c`（develop） |
+| 文件变化 | 143 files, +2207 / −181（相对第一父） |
+| 冲突 | 2 个：`matmul.py`、`matmul_colmajor.py` |
+
+### 8.2 实际冲突解决
+
+| 文件 | 处置 |
+| --- | --- |
+| `matmul.py` | 保留 `AscendCOp`；`inputs=[A, B]`，`options` 增加 `input_shape_overrides`；删除 `meta`/`reshape()`，避免输出再 view；eager 守卫不变 |
+| `matmul_colmajor.py` | 保留 `AscendCOp`；补 `A.is_contiguous()` 校验、`input_shape_overrides`；用原始 `A` 记录 |
+
+### 8.3 适配与额外修复
+
+- **CRLF 归一化**：develop 的 `c1f61cb` 改写的 163 个 register 文件中，有 40 个在 HEAD 原本是 LF，merge 后整文件变 CRLF；按 HEAD 的 LF 归一化，避免 11k 行纯换行 diff。其余 4 个 HEAD 原本就是 CRLF 的文件保持原样。
+- CI 新脚本 `scripts/ci/env.sh`、`scripts/build_tests.sh`：`import blockrt` → `blade`、`python -m blockrt.env` → `python -m blade.env`、`blockrt.paths` → `blade.graph.paths`。
+- `tests/models/**`：`init_shemm` → `init_shmem`、`blockrt.scheduling` → `blade.graph.compile.scheduling`、logger → `blade.graph.cache.model`。
+- `tests/test_blockrt_interface.py` → `tests/unit/test_blockrt_interface.py`，`ROOT` 改 `parents[2]`，文档路径同步。
+- README / `docs/packaging_and_wheel_build.md`：依赖版本改 `blade==0.3.1`，命令改 `python -m blade.env`，模块路径改 blade canonical；保留 `blockrt_ops` 原生库名与 `blockrt-runtime` 历史包名。
+- `scripts/build.sh` 保留 develop 的 `dist/` 复制逻辑，同时保留当前 blade wheel 命名。
+- 测试迁移后旧 `tests/*.py` 路径删除，`tests/unit/**` 由 develop 的 8 个 + 当前新增 1 个组成。
+
+### 8.4 验证结果
+
+| 项 | 结果 |
+| --- | --- |
+| `compileall`（sgl_npu_mega/tests/tools） | 通过 |
+| `bash -n scripts/build.sh scripts/build_tests.sh scripts/ci/*.sh` | 通过 |
+| `tests/unit` torch-free（interface / operator_home / resolve_backend） | **15 项通过** |
+| `tools/check_operator_parity.py`（基线 35eb50d） | **E1 65/65、E2 63/63（+RSAG 1/1）、E3 31/31** |
+| `git diff --check` | 通过 |
+| 冲突标记 | 无 |
+| `python/blockrt` tracked | 0 |
+
+### 8.5 未执行（上机项）
+
+- `pytest tests/unit` 全量：本机无 pytest，且 `test_capture_backend`、`test_decode_loop`、`test_glm52_handoff`、`test_rank_admission`、`test_weights` 模块级 `import torch`，收集阶段即失败，不能当作 skip；
+- `tests/models/**` 的 GLM-5.2 forward/MTP：需要 NPU/CANN 和 checkpoint/构造权重；
+- `tests/operators/**` 单算子：需要 NPU/CANN；
+- CMake 编译、163 个 register 头文件与 Blade include 顺序：本机无 CANN，只做文本/编译检查；
+- `scripts/ci/run_both.sh`、`mr.sh` 等端到端 CI。
