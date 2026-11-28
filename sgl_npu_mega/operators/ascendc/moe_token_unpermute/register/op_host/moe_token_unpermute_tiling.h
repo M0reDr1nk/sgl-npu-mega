@@ -24,7 +24,7 @@
 // NOT need to include common/types.h.  Host-side TUs (op_host tiling.cpp,
 // register .cpp) include common/types.h themselves to get the full definition
 // and blade::dtype_size().
-namespace mk { enum class DType : uint8_t; }
+namespace blade { enum class DType : uint8_t; }
 
 namespace TileOps {
 

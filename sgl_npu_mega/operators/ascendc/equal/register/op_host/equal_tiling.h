@@ -5,7 +5,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 // Equal: out[i] = (x[i] == scalar) ? 1 : 0   (BOOL 输出，用 uint8 表示)
 // 输入: x(INT32, [N]) + scalar_value(attr, INT32)   输出: y(U8/BOOL, [N])
 struct EqualTilingData {

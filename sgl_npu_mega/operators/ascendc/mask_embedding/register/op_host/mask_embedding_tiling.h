@@ -5,7 +5,6 @@
 
 namespace mk::operators {
 
-using namespace blade;
 // MaskEmbedding: 词表掩码算子
 // 对每个词元(行)的 token id(idx, 列)计算:
 //   in_org(idx)   = (idx >= org_vocab_start_index) && (idx < org_vocab_end_index)
