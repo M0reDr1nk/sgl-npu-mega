@@ -109,7 +109,7 @@ class PackagingContractTests(unittest.TestCase):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         match = re.search(r'blockrt==([0-9][^"\s]*)', text)
         self.assertIsNotNone(match, "blockrt pin missing")
-        self.assertEqual(match.group(1), "0.3.0")
+        self.assertEqual(match.group(1), "0.3.1")
 
 
 if __name__ == "__main__":
