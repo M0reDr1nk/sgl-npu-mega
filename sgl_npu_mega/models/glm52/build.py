@@ -59,6 +59,10 @@ def _rank_local_weights(model):
 
 
 def build_runtime(model, *, draft):
+    from sgl_npu_mega.paths import ensure_operator_home
+
+    ensure_operator_home()
+
     from blockrt import load_native
     from sglang.srt.runtime_context import get_parallel
 

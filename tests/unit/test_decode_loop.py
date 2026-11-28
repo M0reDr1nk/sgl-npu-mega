@@ -9,8 +9,7 @@ from unittest.mock import patch
 
 import torch
 from sgl_npu_mega.integration.binding import Binding
-from sglang.srt.kernel_plugins.npu import eagle
-
+from sgl_npu_mega.integration import draft
 
 ModelStub = torch.nn.Module
 
@@ -96,17 +95,16 @@ class TestDecode(unittest.TestCase):
         graph_output = torch.empty((7, 1), dtype=torch.int32)
         entries = []
 
-        def execute(io, shape_key=None):
-            kw = vars(io) | {"num_forward_steps": len(io.per_step_out_cache_loc)}
-            entries.append(kw["num_forward_steps"])
-            self.assertEqual(
-                kw["per_step_out_cache_loc"].flatten().tolist(), list(range(256, 262))
-            )
+        def execute(unit, forward_batch, key):
+            self.assertIs(unit, session)
+            self.assertIs(forward_batch, forward)
+            self.assertEqual(key, "captured")
+            entries.append(key)
             return proposer(
                 infos[0],
-                kw["input_ids"].int(),
-                kw["positions"],
-                kw["previous_hidden_states"],
+                seed.topk_index.reshape(-1).int(),
+                forward.positions,
+                seed.hidden_states,
                 torch.tensor([0]),
                 6,
                 next_batch_infos=infos[1:],
@@ -118,35 +116,53 @@ class TestDecode(unittest.TestCase):
             model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
         )
         binding = Binding("nextn", "decode_loop", 7, bridge)
-        worker.cuda_graph_runner = SimpleNamespace(
+        session = object()
+        runner = SimpleNamespace(
             backend=SimpleNamespace(
-                has_draft_graph=lambda: True, execute_draft_graph=execute
-            )
+                binding=binding,
+                get_draft_graph={"captured": session}.get,
+                execute_draft_graph=execute,
+            ),
+            draft_attn_backend=worker.draft_attn_backend,
         )
-        runtime = eagle.NpuEagleDraftRuntime(worker, binding)
+        runtime = draft.NpuEagleDraftRuntime(worker, binding)
+
+        def replay(key="captured"):
+            return runtime.replay_draft_graph(
+                runner=runner, batch=batch, forward_batch=forward, shape_key=key
+            )
+
         with (
             patch.object(torch.ops, "mk_ascendc", ops),
             patch.object(mtp, "ops", ops),
-            patch.object(eagle, "forward_context", return_value=nullcontext()),
-            patch.object(eagle, "all_admit", side_effect=bool),
+            patch.object(draft, "forward_context", return_value=nullcontext()),
+            patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):
-            out = runtime.propose_chain(batch, forward)
-            self.assertEqual(entries, [6])
+            self.assertIsNone(replay("uncaptured"))
+            vote.assert_called_with(False)
+            self.assertIsNone(replay(None))
+            vote.assert_called_with(False)
+            with patch.object(draft, "all_admit", return_value=False) as peer_decline:
+                self.assertIsNone(replay())
+                peer_decline.assert_called_once_with(True)
+            self.assertEqual(entries, [])
+            out = replay()
+            self.assertEqual(entries, ["captured"])
             self.assertEqual(calls, list(range(17, 23)))
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(17, 24))])
             binding.pd_decode = True
-            self.assertIsNone(runtime.propose_chain(batch, forward))
-            self.assertEqual(entries, [6])
+            self.assertIsNone(replay())
+            self.assertEqual(entries, ["captured"])
             request.npu_draft_kv_generation = request.retraction_count
-            remote_seed = runtime.propose_chain(batch, forward)
+            remote_seed = replay()
             self.assertEqual(remote_seed.tolist(), [list(range(17, 24))])
             request.retraction_count += 1
-            self.assertIsNone(runtime.propose_chain(batch, forward))
+            self.assertIsNone(replay())
             request.npu_draft_kv_generation = request.retraction_count
             batch.sampling_info.is_all_greedy = False
-            self.assertIsNone(runtime.propose_chain(batch, forward))
-            self.assertEqual(entries, [6, 6])
+            self.assertIsNone(replay())
+            self.assertEqual(entries, ["captured", "captured"])
 
 
 if __name__ == "__main__":

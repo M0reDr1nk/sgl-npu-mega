@@ -17,7 +17,7 @@ class TargetRoute(IntEnum):
     SHORT = 2
 
 
-def agree_target_route(local):
+def _minimum_tp_vote(local):
     import torch
     import torch.distributed as dist
 
@@ -25,7 +25,15 @@ def agree_target_route(local):
 
     vote = torch.tensor(int(local), dtype=torch.int32, device="cpu")
     dist.all_reduce(vote, op=dist.ReduceOp.MIN, group=get_parallel().tp_group.cpu_group)
-    return TargetRoute(vote.item())
+    return vote.item()
+
+
+def agree_target_route(local):
+    return TargetRoute(_minimum_tp_vote(local))
+
+
+def all_admit(local):
+    return bool(_minimum_tp_vote(local))
 
 
 def _weight_storages(model):
@@ -110,10 +118,14 @@ class Binding:
 
             write_binding(self, model)
 
-    def supports_decode(self, batch, forward_batch, hot_token_id):
-        from .draft import can_decode
+    def draft_runtime(self, worker):
+        from .draft import NpuEagleDraftRuntime
 
-        return can_decode(self, batch, forward_batch, hot_token_id)
+        if self.pd_decode:
+            from .pd_decode import install_handoff_hook
+
+            install_handoff_hook()
+        return NpuEagleDraftRuntime(worker, self)
 
     def graph_backend(self, runner, enable_memory_saver):
         from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
@@ -134,9 +146,7 @@ class Binding:
 
         return MegaGraphBackend(runner, self)
 
-    def target_route(
-        self, batch, embeds, proxy, *, generic_ready, short_ready, capture=False
-    ):
+    def target_route(self, batch, *, generic_ready, short_ready, capture=False):
         """Select the same available target graph on every TP rank."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
@@ -147,8 +157,7 @@ class Binding:
         local = TargetRoute.HOST
         if (
             generic_ready
-            and embeds is None
-            and proxy is None
+            and getattr(batch, "input_embeds", None) is None
             and (capture or greedy(batch))
             and batch.batch_size == 1
             and batch.out_cache_loc is not None
@@ -177,8 +186,6 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
     from sglang.srt.environ import envs
 
     def decline(reason, *, expected=False):
-        level = logging.INFO if expected else logging.WARNING
-        logger.log(level, "Ascend MK declined %s: %s", role, reason)
         return Decline(f"{role}: {reason}", expected=expected)
 
     mode = draft_mode()

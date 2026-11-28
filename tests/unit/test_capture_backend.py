@@ -31,7 +31,6 @@ class CaptureBackendTests(unittest.TestCase):
     def test_draft_captures_once_and_replays_with_fresh_inputs(self):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
-        backend.units = {}
         backend._sessions = {}
         backend._short_verify_sessions = {}
         backend._graphs = {}
@@ -67,20 +66,15 @@ class CaptureBackendTests(unittest.TestCase):
             backend.capture_one(second_key, Mock(), batch)
         self.assertEqual(native.call_count, 2)
         second.replay.assert_not_called()
-        self.assertTrue(backend.has_draft_graph())
-        io = graph.DraftLoopIO(
-            batch,
-            seed.topk_index.flatten(),
-            batch.positions,
-            seed.hidden_states,
-            batch.out_cache_loc[:6, None],
-        )
-        self.assertIsNone(backend.execute_draft_graph(io))
+        self.assertIsNone(backend.get_draft_graph("uncaptured"))
+        self.assertIs(backend.get_draft_graph(first_key), first)
+        self.assertIs(backend.get_draft_graph(second_key), second)
         self.assertIs(
-            backend.execute_draft_graph(io, first_key), first.outputs.token_ids
+            backend.execute_draft_graph(first, batch, first_key), first.outputs.token_ids
         )
         self.assertIs(
-            backend.execute_draft_graph(io, second_key), second.outputs.token_ids
+            backend.execute_draft_graph(second, batch, second_key),
+            second.outputs.token_ids,
         )
         binding.runtime.capture_suffix_graph.assert_called()
         self.assertEqual(binding.runtime.capture_suffix_graph.call_count, 2)
@@ -89,7 +83,7 @@ class CaptureBackendTests(unittest.TestCase):
         second.replay.assert_called_once()
         with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True):
             backend.cleanup()
-        self.assertFalse(backend.has_draft_graph())
+        self.assertIsNone(backend.get_draft_graph(first_key))
 
     def test_bind_captured_update_copies_into_capture_buffers(self):
         from types import SimpleNamespace as NS
@@ -133,7 +127,6 @@ class CaptureBackendTests(unittest.TestCase):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._device_module = Mock()
         backend._tp_group = Mock()
-        backend.units = {}
         backend._sessions = {}
         backend._short_verify_sessions = {}
         backend._graphs = {}
@@ -201,7 +194,6 @@ class CaptureBackendTests(unittest.TestCase):
     def test_verify_switches_between_megakernel_variants_before_replay(self):
         backend = object.__new__(graph.MegaGraphBackend)
         backend._device_module = Mock()
-        backend.units = {}
         backend._sessions = {}
         backend._short_verify_sessions = {}
         bridge = Mock(short_verify=True)
@@ -243,7 +235,7 @@ class CaptureBackendTests(unittest.TestCase):
             patch.object(graph, "get_forward_context"),
             patch.object(graph, "forward_context", return_value=nullcontext()),
             patch.object(
-                backend, "_capture_target_session", side_effect=lambda build, role: build()
+                backend, "_capture_unit", side_effect=lambda build, role: build()
             ),
         ):
             backend.capture_one(key, Mock(), batch)
@@ -309,14 +301,10 @@ class CaptureBackendTests(unittest.TestCase):
         cfg.cuda_graph_config.decode.backend = "disabled"
         with patch.dict(os.environ, {}, clear=True):
             draft_mode.cache_clear()
-            with self.assertLogs(
-                "sgl_npu_mega.integration.binding", level="WARNING"
-            ) as logs:
-                declined = prepare_target(runner, cfg)
+            declined = prepare_target(runner, cfg)
         self.assertFalse(declined.expected)
         self.assertIn("decode.backend='disabled'", declined.reason)
         self.assertIn("request ids are virtual", declined.reason)
-        self.assertIn("decode.backend='disabled'", logs.output[0])
         self.assertFalse(hasattr(prepare_target, "decline_reason"))
 
     def test_missing_graph_config_uses_the_host_full_default(self):
@@ -341,26 +329,9 @@ class CaptureBackendTests(unittest.TestCase):
         cfg = _accepted_cfg()
         with patch.dict(os.environ, {}, clear=True):
             draft_mode.cache_clear()
-            with self.assertLogs(
-                "sgl_npu_mega.integration.binding", level="INFO"
-            ) as logs:
-                declined = prepare_nextn(runner, cfg)
+            declined = prepare_nextn(runner, cfg)
         self.assertTrue(declined.expected)
         self.assertIn("draft mode is native", declined.reason)
-        self.assertEqual(logs.records[0].levelname, "INFO")
-
-    def test_missing_draft_shape_warns_once(self):
-        backend = object.__new__(graph.MegaGraphBackend)
-        backend._sessions = {}
-        io = NS()
-        with self.assertLogs(
-            "sgl_npu_mega.integration.graph_backend", level="WARNING"
-        ) as logs:
-            self.assertIsNone(backend.execute_draft_graph(io, "missing"))
-            self.assertIsNone(backend.execute_draft_graph(io, "missing"))
-        self.assertEqual(len(logs.records), 1)
-        self.assertIn("missing", logs.output[0])
-        self.assertIsNone(backend.execute_draft_graph(io))
 
 
 def _accepted_cfg():

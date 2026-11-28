@@ -1,8 +1,47 @@
 """Local model and layout checks, evaluated before a TP admission vote."""
 
 import torch
+from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
+from .binding import all_admit
 from .policy import greedy, window_fits
+
+
+class NpuEagleDraftRuntime(EagleDraftRuntime):
+    def __init__(self, worker, binding):
+        self.worker = worker
+        self.binding = binding
+
+    def replay_draft_graph(self, *, runner, batch, forward_batch, shape_key):
+        backend = getattr(runner, "backend", None)
+        if getattr(backend, "binding", None) is not self.binding:
+            return None
+
+        graph = None
+        if (
+            shape_key is not None
+            and not forward_batch.forward_mode.is_idle()
+            and can_decode(self.binding, batch, forward_batch, self.worker.hot_token_id)
+        ):
+            req = batch.reqs[0]
+            if not self.binding.pd_decode or (
+                getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
+            ):
+                graph = backend.get_draft_graph(shape_key)
+
+        # Every rank votes before the selected graph stages inputs or writes KV.
+        if not all_admit(graph is not None):
+            return None
+
+        attention = runner.draft_attn_backend.attn_backends[0]
+        with forward_context(
+            ForwardContext(attn_backend=attention), forward_batch=forward_batch
+        ):
+            tokens = backend.execute_draft_graph(graph, forward_batch, shape_key)
+        if tokens.shape != (1, self.binding.steps):
+            raise RuntimeError("Invalid NextN suffix width")
+        return tokens.to(dtype=forward_batch.spec_info.topk_index.dtype, copy=True)
 
 
 def forward_ready(forward_batch):
@@ -18,12 +57,13 @@ def forward_ready(forward_batch):
 
 
 def can_decode(binding, batch, forward_batch, hot_token_id):
+    if not forward_ready(forward_batch):
+        return False
     seed = forward_batch.spec_info
     count = binding.steps - 1
     hidden = seed.hidden_states
     return (
-        forward_ready(forward_batch)
-        and len(batch.reqs) == 1
+        len(batch.reqs) == 1
         and greedy(batch)
         and hot_token_id is None
         and seed.topk_index is not None

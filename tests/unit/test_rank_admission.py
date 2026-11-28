@@ -7,9 +7,12 @@ from unittest.mock import patch
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
-from sglang.srt.kernel_plugins.npu.admission import all_admit
 
-from sgl_npu_mega.integration.binding import TargetRoute, agree_target_route
+from sgl_npu_mega.integration.binding import (
+    TargetRoute,
+    agree_target_route,
+    all_admit,
+)
 
 
 def vote(rank, path):

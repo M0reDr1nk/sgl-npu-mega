@@ -5,7 +5,6 @@ import os
 from copy import copy
 
 import torch
-from sglang.kernels.plugin_kernels.npu.spec import DraftLoopIO
 from sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend import (
     NPUCudaGraphBackend,
 )
@@ -15,6 +14,7 @@ from sglang.srt.model_executor.forward_context import (
     forward_context,
     get_forward_context,
 )
+from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
 from sgl_npu_mega.integration.binding import TargetRoute
 
@@ -43,7 +43,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def __init__(self, runner, binding):
         super().__init__(runner)
         self.binding = binding
-        self.units = {}
         self._sessions = {}
         self._short_verify_sessions = {}
 
@@ -56,8 +55,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             if self.binding.role == "target":
                 route = self.binding.target_route(
                     batch,
-                    getattr(batch, "input_embeds", None),
-                    None,
                     generic_ready=True,
                     short_ready=True,
                     capture=True,
@@ -120,17 +117,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     info, ids, positions, None
                 )[0]
 
-            unit = self._capture_target_session(build_target, role)
+            unit = self._capture_unit(build_target, role)
         else:
             seed = batch.spec_info
             steps = self.binding.steps - 1
-            io = DraftLoopIO(
-                batch,
-                torch.zeros_like(seed.topk_index.reshape(-1)),
-                batch.positions,
-                torch.zeros_like(seed.hidden_states),
-                batch.out_cache_loc[:steps].reshape(steps, 1),
-            )
             attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
             attention_backends = getattr(attention_backend, "attn_backends", None)
             if not attention_backends:
@@ -139,27 +129,31 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             with forward_context(
                 ForwardContext(attn_backend=attention), forward_batch=batch
             ):
-                inputs = self._draft_inputs(io)
+                inputs = self._draft_inputs(
+                    batch,
+                    torch.zeros_like(seed.topk_index.reshape(-1)),
+                    torch.zeros_like(seed.hidden_states),
+                )
             for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
                 info.block_tables.zero_()
+
             def build_draft():
                 return self.binding.runtime.capture_suffix_graph(
                     num_spec_steps=steps, **inputs
                 )
 
-            unit = self._capture_draft_session(build_draft)
-        if unit is None and not short:
-            return
-        self._device_module.synchronize()
+            unit = self._capture_unit(build_draft, role)
         sessions = self._short_verify_sessions if short else self._sessions
         previous = sessions.get(shape_key)
+        if previous is None and unit is None:
+            return
+        self._device_module.synchronize()
         if previous is not None and previous is not unit:
             self._close_unit(previous)
         if unit is None:
             sessions.pop(shape_key, None)
             return
         sessions[shape_key] = unit
-        self.units[role] = unit
         self.binding.hit("capture_" + role)
 
     @staticmethod
@@ -191,46 +185,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         )
         return None
 
-    def _capture_draft_session(self, build_draft):
-        """Build the draft Session for a shape the native capture just took.
-
-        The control flow matches ``_capture_target_session``. The two
-        functions stay separate so the warning names this role and the
-        build callback stays next to its caller.
-        """
+    def _capture_unit(self, build, role):
+        """Record the model step separately from the native graph."""
         try:
             from blockrt.runtime.registry import MegaCapture
         except ImportError:
-            return build_draft()
-        # The host forward is not the MK step. Record only the model build,
-        # then drop the Session if that record split or was rejected.
+            return build()
+        # Drop the Session if the record split or was rejected.
         # LowerCopies turns aten.copy_ into a Triton node whose kernel is
         # not a BlockRT JITFunction, so the serving capture does not use it.
-        # ``capture_one`` already walked ``forward_fn`` three times (two
-        # warmups and the recorded pass); a fourth eager walk only churns
-        # the allocator and the KV slots between two graph captures.
         with MegaCapture("DAGGraph") as capture:
-            return self._session_or_none(capture, build_draft(), "draft")
-
-    def _capture_target_session(self, build_target, role):
-        """Build this shape's target Session. A split walk keeps no Session.
-
-        Same control flow as ``_capture_draft_session``, with this role's
-        warning and build callback.
-        """
-        try:
-            from blockrt.runtime.registry import MegaCapture
-        except ImportError:
-            return build_target()
-        # The host forward is not the MK step. Record only the model build,
-        # then drop the Session if that record split or was rejected.
-        # LowerCopies turns aten.copy_ into a Triton node whose kernel is
-        # not a BlockRT JITFunction, so the serving capture does not use it.
-        # ``capture_one`` already walked ``forward_fn`` three times (two
-        # warmups and the recorded pass); a fourth eager walk only churns
-        # the allocator and the KV slots between two graph captures.
-        with MegaCapture("DAGGraph") as capture:
-            return self._session_or_none(capture, build_target(), role)
+            return self._session_or_none(capture, build(), role)
 
     def _capture_role(self, batch):
         if self.binding.role == "target":
@@ -248,8 +213,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             short = self._short_verify_sessions.get(shape_key)
             route = self.binding.target_route(
                 batch,
-                getattr(batch, "input_embeds", None),
-                kwargs.get("pp_proxy_tensors"),
                 generic_ready=generic is not None,
                 short_ready=short is not None,
             )
@@ -285,13 +248,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 hidden_states=hidden.clone() if verify else None,
             )
 
-    def _draft_inputs(self, io):
+    def _draft_inputs(self, batch, ids, hidden):
+        # Only the first N-1 locations are written by the recurrent graph.
+        steps = self.binding.steps
+        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps], 1, 1, steps)
         first, later = self.binding.bridge.suffix(
-            io.forward_batch,
-            io.input_ids,
-            io.positions,
-            io.previous_hidden_states,
-            io.per_step_out_cache_loc,
+            batch, ids, batch.positions, hidden, slots[:-1]
         )
         info, ids, positions, hidden = (
             first.info,
@@ -310,58 +272,28 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             next_batch_infos=later,
         )
 
-    def has_draft_graph(self):
-        return "draft_decode" in self.units
+    def get_draft_graph(self, shape_key):
+        return self._sessions.get(shape_key)
 
-    def has_draft_graph_key(self, shape_key):
-        return shape_key in self._sessions
-
-    def prepare_draft_graph(self, io, shape_key):
-        # The TP gate already checked this shape on each rank. A binding
-        # mismatch is a configuration error and must stop the serving round.
-        unit = self._sessions[shape_key]
-        unit.update(**self._draft_inputs(io))
-        return unit
-
-    def replay_draft_graph(self, unit, shape_key):
+    def execute_draft_graph(self, unit, batch, shape_key):
+        # The caller has already agreed to this Session across TP ranks.
+        seed = batch.spec_info
+        inputs = self._draft_inputs(
+            batch, seed.topk_index.reshape(-1), seed.hidden_states
+        )
+        _dbg_sync("before_draft_update", shape=shape_key)
+        unit.update(**inputs)
         _dbg_sync("before_draft_replay", shape=shape_key)
         unit.replay()
         _dbg_sync("after_draft_replay", shape=shape_key)
         self.binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
 
-    def execute_draft_graph(self, io, shape_key=None, *, admitted=True):
-        # sglang's eagle runner calls this with its own local eligibility as
-        # ``admitted`` (sglang/srt/kernel_plugins/npu/eagle.py). The parameter
-        # was dropped from this signature while the caller kept passing it, so
-        # every fused-draft run raised TypeError before replaying.
-        if not admitted or io is None:
-            return None
-        unit = None if shape_key is None else self._sessions.get(shape_key)
-        if unit is None:
-            if shape_key is not None:
-                seen = getattr(self, "_missing_draft_shapes", None)
-                if seen is None:
-                    seen = set()
-                    self._missing_draft_shapes = seen
-                if shape_key not in seen:
-                    seen.add(shape_key)
-                    logger.warning(
-                        "Ascend MK draft session missing for shape %s; replaying the native graph",
-                        shape_key,
-                    )
-            return None
-        inputs = self._draft_inputs(io)
-        _dbg_sync("before_draft_update", shape=shape_key)
-        unit.update(**inputs)
-        return self.replay_draft_graph(unit, shape_key)
-
     def cleanup(self):
-        if self.units or self._sessions or self._short_verify_sessions:
+        if self._sessions or self._short_verify_sessions:
             self._device_module.synchronize()
             for sessions in (self._sessions, self._short_verify_sessions):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
-            self.units.clear()
         super().cleanup()
