@@ -8,4 +8,5 @@ struct GroupedMatmulFusedArgs {
     float routedScale;
     uint32_t pipelineDepth;
     uint32_t tileN;
+    uint32_t balanceGateTail;
 };

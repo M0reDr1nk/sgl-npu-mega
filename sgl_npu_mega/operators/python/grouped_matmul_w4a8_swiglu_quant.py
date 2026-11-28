@@ -119,6 +119,10 @@ def _impl_grouped_matmul_w4a8_swiglu_quant(
             "num_experts": num_experts,
             "fused_tile_count": min(32, int(x.shape[0]) * ((output_n + 255) // 256)),
             "dump_intermediates": int(TENSOR_DUMP_ENABLED),
+            "balance_gate_tail": (
+                int(os.getenv("MK_NIGHT_EXPERT_TAIL") == "1")
+                | (int(os.getenv("MK_NIGHT_EXPERT_SMALL_GATING") == "1") << 1)
+            ),
         }
     opnode = OpNode.from_capture(
         op_name=("tiled_grouped_matmul_gateup_swiglu_ub_w4a8" if ub_fusion

@@ -178,6 +178,9 @@ std::vector<blade::TileSize> GroupedMatmulUbTilingFunc(
     args.dumpIntermediates = ctx.attrs.get<int64_t>("dump_intermediates", 0) != 0;
     args.routedScale = static_cast<float>(ctx.attrs.get<double>("routed_scale", 1.0));
     args.pipelineDepth = ctx.attrs.get<int64_t>("pipeline_depth", 2);
+    args.balanceGateTail = gateUp
+        ? static_cast<uint32_t>(ctx.attrs.get<int64_t>("balance_gate_tail", 0))
+        : 0;
     args.tileN = ctx.attrs.get<int64_t>("fused_tile_n", 256);
     if ((args.pipelineDepth != 1 && args.pipelineDepth != 2) ||
         (args.tileN != 128 && args.tileN != 256 && (gateUp || args.tileN != 512))) {
