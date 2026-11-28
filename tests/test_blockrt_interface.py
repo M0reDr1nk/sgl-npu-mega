@@ -40,6 +40,8 @@ ALLOWED = {
     "blade.graph.capture.dag",
     "blade.graph.cache.model",
     "blade.graph.ops",
+    # Declaration-only ops share the process-lifetime Library with @register.
+    "blade.graph.ops.base",
 }
 
 #: Missing runtime dependency vs. a genuinely broken interface.
