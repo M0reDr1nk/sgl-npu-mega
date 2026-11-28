@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from dataclasses import dataclass
 
 import torch
@@ -110,6 +111,7 @@ class _DecodeBuffers:
     mla_sin_cache: torch.Tensor
     previous_hidden_states: torch.Tensor | None = None
     prev_dsa_topk_indices: torch.Tensor | None = None
+    short_context_indices: torch.Tensor | None = None
 
 
 class Glm52PackedDecodeHandoff:
@@ -118,6 +120,15 @@ class Glm52PackedDecodeHandoff:
         self._shared_cache = None
         self._shared_pool_id = None
         self._buffers_by_signature = {}
+        self.short_verify = (
+            os.getenv("MK_GLM52_SHORT_CONTEXT_INDEXER", "0") == "1"
+            and getattr(model.config, "index_topk", None) == 2048
+            and getattr(model.config, "num_attention_heads", None) == 64
+        )
+        self._fuse_target_metadata = (
+            self.short_verify
+            or os.getenv("MK_GLM52_FUSED_TARGET_METADATA", "0") == "1"
+        )
 
     def _get_first_attention(self):
         inner_model = self.model.model
@@ -402,17 +413,32 @@ class Glm52PackedDecodeHandoff:
             block_table_width=128,
             device=ids.device,
         )
-        if copy_ids:
-            b.input_ids.copy_(ids)
-        b.positions.copy_(positions)
-        b.q_seq_len.fill_(rows)
-        b.kv_seq_len.copy_(positions[-1:] + 1)
-        b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
-        self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
         attn = self._get_first_attention()
-        cos, sin = self._expanded_cos_sin(attn.rotary_emb, b.positions)
-        b.mla_cos_cache.copy_(cos)
-        b.mla_sin_cache.copy_(sin)
+        if self.short_verify and phase == "verify" and rows == 8:
+            if b.short_context_indices is None:
+                b.short_context_indices = torch.empty(
+                    (1, 8, 1, 2048), dtype=torch.int32, device=ids.device
+                )
+        if self._fuse_target_metadata and not mtp and copy_ids:
+            from .target_metadata import stage_target
+
+            slots = batch.out_cache_loc.reshape(-1)
+            stage_target(
+                b, ids, positions, slots, batch.req_pool_indices,
+                get_req_to_token_pool().req_to_token,
+                attn.rotary_emb.cos_sin_cache, pool.page_size,
+            )
+        else:
+            if copy_ids:
+                b.input_ids.copy_(ids)
+            b.positions.copy_(positions)
+            b.q_seq_len.fill_(rows)
+            b.kv_seq_len.copy_(positions[-1:] + 1)
+            b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
+            self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
+            cos, sin = self._expanded_cos_sin(attn.rotary_emb, b.positions)
+            b.mla_cos_cache.copy_(cos)
+            b.mla_sin_cache.copy_(sin)
         index_rope = self._indexer_rope_cache(attn)
         # BlockRT addresses the single NextN layer by its checkpoint layer ID.
         prefix = [None] * self.model.config.num_hidden_layers if mtp else []
@@ -433,6 +459,7 @@ class Glm52PackedDecodeHandoff:
             index_rope_positions=b.positions,
             mla_cos_cache=b.mla_cos_cache,
             mla_sin_cache=b.mla_sin_cache,
+            short_context_indices=b.short_context_indices,
         )
         return info, b
 

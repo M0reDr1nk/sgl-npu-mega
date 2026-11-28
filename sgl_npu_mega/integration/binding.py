@@ -130,6 +130,18 @@ class Binding:
             return False
         if self.shape_ok is None:
             raise RuntimeError("NPU megakernel binding has no shape check")
+        rows = batch.input_ids.numel()
+        lengths = batch.seq_lens_cpu
+        short_verify = (
+            mode.is_target_verify()
+            and rows == 8
+            and getattr(self.bridge, "short_verify", False)
+        )
+        short_window = not short_verify or capture or (
+            lengths is not None
+            and len(lengths) == 1
+            and int(lengths[0]) + rows < 2048
+        )
         supported = all_admit(
             embeds is None
             and proxy is None
@@ -138,7 +150,8 @@ class Binding:
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == batch.input_ids.numel()
             and self.shape_ok(batch, self.steps)
-            and window_fits(batch, batch.input_ids.numel())
+            and short_window
+            and window_fits(batch, rows)
         )
         if record:
             if supported:
