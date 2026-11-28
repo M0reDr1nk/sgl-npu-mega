@@ -216,7 +216,7 @@ flowchart TB
         L4b["session/<br/>MegakernelRuntime<br/>→ Session"]
         L4c["compiler/<br/>GlobalKernelCache"]
         L4d["capture/opnode<br/>OpNode / KernelBundle"]
-        L4e["dist/<br/>init_shemm<br/>collective_clear"]
+        L4e["dist/<br/>init_shmem<br/>collective_clear"]
         L4f["cache/（仅方案 1 兜底）<br/>GraphCache + GraphCacheEngine<br/>PrewarmDriver（方案 3 不用）"]
         L4g["kv/<br/>KV 视图抽象"]
         L4h["_C/ + C++<br/>ascendmk_rt / Session<br/>launch plan"]
@@ -1010,7 +1010,7 @@ mega-runtime/                        ← L4 独立单包
     ├── session/                     MegakernelRuntime / SessionDesc
     ├── compiler/                    GlobalKernelCache / KernelCompiler
     ├── cache/                       （仅方案 1 兜底）GraphCache / GraphCacheEngine / GraphKey / PrewarmDriver
-    ├── dist/                        init_shemm / collective_clear / _hccl
+    ├── dist/                        init_shmem / collective_clear / _hccl
     ├── kv/                          KV 视图抽象（pool 无关）
     └── _C/                          ascendmk_rt 绑定 + C++ 产物
 ```
@@ -2024,7 +2024,7 @@ def prepare_step(self, forward_batch, step):
 
 | 模块 | 内容 | 对应 GAP |
 |---|---|---|
-| `dist.py` | `init_shemm(rank, world_size)` 惰性初始化（进程级去重）；`_agree(value)` 跨 rank 一致性（`all_gather_object` + 比较） | C1 / C3 |
+| `dist.py` | `init_shmem(rank, world_size)` 惰性初始化（进程级去重）；`_agree(value)` 跨 rank 一致性（`all_gather_object` + 比较） | C1 / C3 |
 | `debug.py` | `TensorDumper`（逐层 dump）；`Numerics` 分路径 bounds；覆盖率报告接入 `summary()` | A1 / A2 / A3 |
 
 ### 3.10 L2 内部时序
@@ -2479,7 +2479,7 @@ flowchart TB
             P3b["PrewarmDriver<br/>预热骨架<br/>+ 地址绑定（下沉）"]
             P4["OpNode / KernelBundle<br/>算子描述"]
             P5["GlobalKernelCache<br/>Triton 二进制缓存"]
-            P6["init_shemm<br/>collective_clear<br/>分布式原语"]
+            P6["init_shmem<br/>collective_clear<br/>分布式原语"]
             P7["megakernel 核心<br/>_direct / _fixed<br/>_hccl / kv_cache"]
         end
         subgraph Cpp["C++ 执行原语"]
@@ -2506,7 +2506,7 @@ flowchart TB
 
 ### 5.2 组成清单
 
-> **方案 3 主路径只使用前 10 行（`DAGCapture` → `init_shemm`）；从 `GraphCache` 开始的行是方案 1 兜底，方案 3 不实现、不启用（见 §5.0）。**
+> **方案 3 主路径只使用前 10 行（`DAGCapture` → `init_shmem`）；从 `GraphCache` 开始的行是方案 1 兜底，方案 3 不实现、不启用（见 §5.0）。**
 
 | 模块 | 现路径 | 新位置（`mega_runtime/`） | 职责 | 行数 |
 |---|---|---|---|---|
@@ -2518,7 +2518,7 @@ flowchart TB
 | `runtime/utils` | `blockrt/runtime/utils.py` | `session/utils.py` | stream 获取 + 设备映射 | 41 |
 | `OpNode` / `KernelBundle` | `blockrt/opnode/` | `capture/opnode/` | 算子描述 + 哈希 | 398 |
 | `ops/registry` | `blockrt/ops/registry.py` | `capture/registry.py` | 捕获上下文 + layer_id | 55 |
-| `init_shemm` / `collective_clear` | `blockrt/dist/` | `dist/` | SHMEM 引导 + collective 清理 | 213 |
+| `init_shmem` / `collective_clear` | `blockrt/dist/` | `dist/` | SHMEM 引导 + collective 清理 | 213 |
 | **`GraphCache`**（原 `ModelCache`，**仅方案 1**） | `blockrt/models/model_cache.py` | `cache/graph_cache.py` | **低层整图容器（L4）**：`key_hash → CacheEntry`、TinyLFU-like 淘汰执行 + evict callback；**不造 entry、不算 key、不分配 staging** | 299（容器部分） |
 | **`GraphCacheEngine`**（**仅方案 1**） | 新增 | `cache/engine.py` | **entry 生命周期唯一所有者**：`get_or_build` / `replay` / `evict` / `rebuild` / `clear` / `stats`；预热薄委托 | ~250（新） |
 | **`CacheEntry`**（**仅方案 1**） | 新增（替代 `PrewarmEntry` + 模型旁账） | `cache/entry.py` | 单账：`{key, graph, outputs, staging, persistent_refs, extra}` | ~40（新） |
@@ -2625,7 +2625,7 @@ class PrewarmDriver:             # 见 §5.6；原 PrewarmManager
     def __init__(self, engine: GraphCacheEngine, spec: PrewarmSpec, template: Any): ...
     def prewarm(self, sizes, *, warm_run=False, min_free_mb=0) -> PrewarmReport: ...
 
-def init_shemm(rank: int, world_size: int) -> None: ...
+def init_shmem(rank: int, world_size: int) -> None: ...
 def clear_collective_persistent(*args, **kwargs) -> None: ...  # 签名示意
 ```
 
@@ -2952,7 +2952,7 @@ flowchart TB
 | 图 key（方案 1 兜底） | — | — | `key()` 回调返回 `GraphKey`（可用 `BaseGraphKey` 子类） | 只做 `hash()` 与存储 |
 | 预热（方案 1 兜底） | 提供 `decode.bs` | 注入 bucket | 实现 `PrewarmSpec` 的 4 个回调 | `PrewarmDriver`（下沉） |
 | 地址绑定（方案 1 兜底） | — | 声明 persistent 分类 | 提供 `field_classification()` 白名单 | `PrewarmDriver` 的校验 + staging |
-| collective | 提供 `dist` | 提供 `_agree` / SHMEM | 使用 | `_hccl` / `init_shemm` |
+| collective | 提供 `dist` | 提供 `_agree` / SHMEM | 使用 | `_hccl` / `init_shmem` |
 | 精度 | 提供 `Numerics` 类型 | `TensorDumper` | 提供 override 钩子 | — |
 | 执行原语 | — | — | 调用 | `Session` / `ascendmk_rt` |
 
@@ -3031,8 +3031,8 @@ G、D、L、C、A 分别核对结构、数据、生命周期、通信和精度�
 
 | # | 项 | 本设计的解决位置 | 状态 |
 |---|---|---|---|
-| C1 | SHMEM | §3.9 `dist.py` 的 `init_shemm` 惰性初始化 | ✅ |
-| C2 | TP collective | §5.4 `_hccl` / `init_shemm`（L4） | ✅ |
+| C1 | SHMEM | §3.9 `dist.py` 的 `init_shmem` 惰性初始化 | ✅ |
+| C2 | TP collective | §5.4 `_hccl` / `init_shmem`（L4） | ✅ |
 | C3 | 跨 rank 一致性 | §3.9 `_agree`（widths / entries / graph_variants） | ✅ |
 | C4 | DP attention、EP、PP 或 CP | 本次只支持 TP；启动期按实际分组拒绝超范围配置 | 部署边界 |
 

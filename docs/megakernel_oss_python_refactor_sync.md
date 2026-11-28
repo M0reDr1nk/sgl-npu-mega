@@ -27,7 +27,7 @@
 | `blockrt` | `load_native` | `blade.graph.native` | ✅ shim 直通 |
 | `blockrt.artifacts` | 模块本身、`operator_blockrt_so` | `blade.graph.artifacts` | ✅ |
 | `blockrt.constants` | `kernel_object_path`、`operator_home` | `blade.graph.constants` | ✅ |
-| `blockrt.dist.utils` | `init_shemm` | `blade.graph.compile.shmem`（`init_shemm = init_shmem`） | ✅（原本就是别名需求） |
+| `blockrt.dist.utils` | `init_shmem`（原 `init_shemm`，第 5 轮统一拼写） | `blade.graph.compile.shmem` | ✅ |
 | `blockrt.opnode` | `OpNode`、`_resolve_tensor_id` | `blade.graph.capture` | ✅ |
 | `blockrt.opnode.kernel` | `KernelBundle` | `blade.graph.capture.kernel` | ✅ |
 | `blockrt.opnode.types` | `KernelType`、`OpType`（**31 个具名成员 0–30 + `UNKNOWN=31`，共 32 个**） | `blade.graph.capture.types` | ✅ legacy 值域已恢复 |

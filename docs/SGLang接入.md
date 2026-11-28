@@ -978,7 +978,7 @@ NV 方案是**为 CUDA + SGLang 主仓契约量身定制**的。把它直接搬�
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | I1 | S1 参数解析 | ServerArgs 默认值 | `SRTPlatform.apply_server_args_defaults` | **改默认值**：设 `model_execution_backend` 默认；图开关按 `graph_ownership`：方案 3 保留 SGLang 图（backend 交插件），方案 1 兜底才置 `"disabled"` | ✅ 无条件调用 | 无差异 | 直接复用 |
 | I2 | S1 参数解析 | 参数校验 / fail-fast | 自建 `config_disable_reasons` | **新增校验函数**：返回 `Requirements` / `Feature` / 模型级拒绝原因，一次列全 | ⚠️ NPU 路径没有对应契约 | **NPU 路径缺失**（NV 的 `handle_nvidia_megakernel` 不认 NPU） | **本方案新增** NPU 版校验入口（形态参考 NV `handle_nvidia_megakernel` / AMD `amd/spec.py`，NPU 独有） |
-| I3 | S2 模型加载 | 后端初始化 | `SRTPlatform.init_backend` | **一次性初始化**：`init_shemm`、加载 `native_torch_rt*.so`、初始化 nvidia-mega 运行时；不重写 NPU 后端 | ❌ 不可达（`if _is_npu: ... elif OOT`） | **平台检查门控 · A 类**（`model_runner.py:266-275`） | 见 §1.6.5-B：改为「NPU 初始化后无条件调 `init_backend()`」，或惰性初始化；**只删检查是 no-op** |
+| I3 | S2 模型加载 | 后端初始化 | `SRTPlatform.init_backend` | **一次性初始化**：`init_shmem`、加载 `native_torch_rt*.so`、初始化 nvidia-mega 运行时；不重写 NPU 后端 | ❌ 不可达（`if _is_npu: ... elif OOT`） | **平台检查门控 · A 类**（`model_runner.py:266-275`） | 见 §1.6.5-B：改为「NPU 初始化后无条件调 `init_backend()`」，或惰性初始化；**只删检查是 no-op** |
 | I4 | S2 模型加载 | 模型加载后 | `SRTPlatform.post_load_model` | **挂载对象**：调用 nvidia-mega 的 `runtime/build()` 构造 executor / plan / state，做权重 handoff、装 forward hook；不重写模型加载流程 | ✅ 无条件调用 | 无差异 | 直接复用 |
 | I5 | S2 安装 / S5 运行 | 模型 forward | `HookRegistry` REPLACE / 自建 `_Dispatch` | **单 step 分派**：`plan()` 决定接管或回退；命中时 `forward()` 执行 nvidia-mega 的整 step，未命中回原生 forward | ✅ general plugin 可用 | 无差异 | 直接复用 |
 | I6 | S3 KV 分配 | KV pool 类（工厂） | `get_kv_pool_cls(kind=...)` | **返回薄子类/包装类**：基类 `NPUMLATokenToKVPool` 在 in-tree `hardware_backend/npu/memory_pool_npu.py`，插件在 `sgl_npu_mega/kv_pool.py` 只包一层 MK KV 视图；不重写 pool 主体 | ✅ 无条件调用 | 无差异（布局需适配） | 直接复用 + 基类 in-tree / MK 视图在插件 |
@@ -1026,7 +1026,7 @@ flowchart LR
         N0["plugin.py<br/>register()<br/>登记 8 个 arch -> path"]
         N1["&lt;model&gt;/spec.py<br/>SPEC / Requirements<br/>Feature / Numerics"]
         N2["&lt;model&gt;/runtime/build()<br/>executor / plan / state<br/>-> BuiltMegakernel"]
-        N2b["init_shemm<br/>native_torch_rt*.so"]
+        N2b["init_shmem<br/>native_torch_rt*.so"]
         N3["无 pool 改动<br/>forward 内读<br/>SGLang KV 视图"]
         N4["BuiltMegakernel.plan()<br/>按 bs 产出 Step<br/>forward() 执行融合 step"]
         N5["plan() -> Step | None<br/>Step：forward(step, original)<br/>None：回原生 forward"]
@@ -1060,7 +1060,7 @@ flowchart LR
   - I16 → `plugin.py register()`：登记 8 个 `architecture -> path`；
   - I1/I2 → `<model>/spec.py`：提供 `SPEC / Requirements / Feature / Numerics`，由 SGLang 的 `handle_nvidia_megakernel` 读取校验；
   - I4 → `<model>/runtime/build()`：构造 executor / plan / state，返回 `BuiltMegakernel`；SGLang 的 `install_megakernel` 挂载；
-  - I3 → `init_shemm` + 加载 `native_torch_rt*.so`（当前被平台检查门控）；
+  - I3 → `init_shmem` + 加载 `native_torch_rt*.so`（当前被平台检查门控）；
   - I6/I7/I8 → nvidia-mega **不改 pool / allocator**：forward 内直接读 SGLang 已建好的 KV 视图；
   - I5/I9/I10 → `BuiltMegakernel.plan()` / `forward()`：捕获期产出 `Step`，运行期按 `Step | None` 分派；SGLang 侧由 `_Dispatch` / `_CaptureCheck` 调用；
   - I11/I12 → `draft_loop` / `draft_extend` / `run_draft_*`；SGLang 侧由 `bind_speculative_runtime_hooks` 接入；

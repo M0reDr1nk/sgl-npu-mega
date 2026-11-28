@@ -4,10 +4,10 @@ from functools import cache
 
 
 @cache
-def _init_shemm(rank, size):
-    from blockrt.dist.utils import init_shemm
+def _init_shmem(rank, size):
+    from blockrt.dist.utils import init_shmem
 
-    init_shemm(rank=rank, world_size=size)
+    init_shmem(rank=rank, world_size=size)
 
 
 def _rank_local_weights(model):
@@ -71,7 +71,7 @@ def build_runtime(model, *, draft):
 
     factory = NextN if draft else Target
     parallel = get_parallel()
-    _init_shemm(parallel.tp_rank, parallel.tp_size)
+    _init_shmem(parallel.tp_rank, parallel.tp_size)
     aliases = {
         "ffn_hidden_size": "intermediate_size",
         "max_seq_len": "max_position_embeddings",
