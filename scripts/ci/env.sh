@@ -58,6 +58,8 @@ ci_resolve_shmem_home() {
         /usr/local/Ascend/shmem/latest \
         "${root}/../shmem/install" \
         "${root}/../shmem" \
+        "${root}/../../shmem/install" \
+        "${root}/../../shmem" \
         "${HOME}/shmem/install" \
         "${HOME}/shmem"; do
         [[ -d "$d" ]] || continue

@@ -29,7 +29,9 @@ if [[ -z "${SHMEM_HOME_PATH:-}" ]]; then
     for _shmem_candidate in \
         /usr/local/Ascend/shmem/latest \
         "${_plugin_root}/../shmem/install" \
-        "${_plugin_root}/../shmem"; do
+        "${_plugin_root}/../shmem" \
+        "${_plugin_root}/../../shmem/install" \
+        "${_plugin_root}/../../shmem"; do
         if [[ -f "${_shmem_candidate}/include/shmem.h" || -f "${_shmem_candidate}/shmem/include/shmem.h" ]]; then
             export SHMEM_HOME_PATH="$_shmem_candidate"
             break
