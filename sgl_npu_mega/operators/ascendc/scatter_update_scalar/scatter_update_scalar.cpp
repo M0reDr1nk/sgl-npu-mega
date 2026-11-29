@@ -179,7 +179,7 @@ int main() {
 
     // ========== 6. 读取结果 ==========
     std::vector<DataType> hostResult(M * N);
-    bufferManager.copyFromTensor(hostResult.data(), dataOut.id());
+    bufferManager.copyFromTensor(hostResult.data(), result.id());
 
     // ========== 7. 验证 ==========
     int err = 0;
