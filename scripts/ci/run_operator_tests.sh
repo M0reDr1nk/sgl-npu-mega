@@ -76,12 +76,14 @@ stamp=$(date +%Y%m%d_%H%M%S)
 report_md="${OP_TEST_REPORT_MD:-${report_dir}/operator_tests_${stamp}.md}"
 report_tsv="${OUT:-${report_dir}/operator_tests_${stamp}.tsv}"
 
-# Example binaries with no caller on the GLM-5.2 graph. They stay in the
-# tree, but the default CI set does not run them.
+# Example binaries the default CI set does not run. layer_norm_v4 is the
+# non-A5 capture variant (layer_norm_v4.py dispatches capture to
+# mega_layer_norm_v4_a5, covered by layer_norm_v4_a5_exe); its eager host
+# wrapper therefore has no default-CI example, which is a known coverage gap.
+# matmulA5_fp8 have no GLM-5.2 caller at all.
 GLM52_UNUSED_OPS=(
     layer_norm_v4
     matmulA5_fp8
-    moe_token_unpermute
 )
 if [[ ${#OPS[@]} -eq 0 ]]; then
     shopt -s nullglob
