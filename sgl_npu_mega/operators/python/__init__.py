@@ -9,6 +9,8 @@ import importlib.machinery
 import importlib.util
 import os
 
+import torch
+
 from sgl_npu_mega.paths import blockrt_ops_so, ensure_operator_home
 
 ensure_operator_home()
