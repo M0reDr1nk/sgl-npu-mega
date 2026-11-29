@@ -23,7 +23,7 @@ TEST_SCRIPT="$REPO_ROOT/tests/models/test_glm52_mtp.py"
 if [[ -f "$SCRIPT_DIR/env.sh" ]]; then
     # shellcheck disable=SC1091
     source "$SCRIPT_DIR/env.sh"
-    ci_bootstrap_operator_test_env || exit 1
+    ci_bootstrap_wheel_test_env || exit 1
 fi
 
 export HCCL_SOCKET_IFNAME="${HCCL_SOCKET_IFNAME:-lo}"
@@ -35,9 +35,15 @@ if [[ ! -f "$TEST_SCRIPT" ]]; then
     exit 1
 fi
 
-if [[ $# -gt 0 ]]; then
-    DEVS=("$@")
-else
+preflight=1
+DEVS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-preflight) preflight=0; shift ;;
+        *) DEVS+=("$1"); shift ;;
+    esac
+done
+if [[ ${#DEVS[@]} -eq 0 ]]; then
     DEVS=(0 1)
 fi
 
@@ -63,17 +69,22 @@ terminate_children() {
 }
 trap terminate_children INT TERM
 
-ci_wait_devices_idle
+if (( preflight == 1 )); then
+    ci_wait_devices_idle
+else
+    echo "[run_mtp_tp] preflight skipped (--no-preflight); devices: ${DEVS[*]}"
+fi
 echo "[run_mtp_tp] launching TP${TP_SIZE} on devices: ${DEVS[*]}"
 echo "[run_mtp_tp] logs: $LOG_DIR"
 echo "[run_mtp_tp] stall=${STALL_SEC}s wall=${WALL_SEC}s"
 
+# Run from LOG_DIR so Python imports the installed sgl_npu_mega wheel, not the repo root.
+cd "$LOG_DIR"
 for rank in "${!DEVS[@]}"; do
     device_id=${DEVS[$rank]}
     log="$LOG_DIR/rank${rank}.log"
     echo "[run_mtp_tp] starting rank $rank on npu:$device_id"
     ci_spawn_watched "$log" "$STALL_SEC" "$WALL_SEC" -- \
-        env PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" \
         "$PYTHON_BIN" -u "$TEST_SCRIPT" \
         --tp_size "$TP_SIZE" \
         --rank "$rank" \
@@ -82,6 +93,7 @@ for rank in "${!DEVS[@]}"; do
     PIDS[$rank]=$CI_SPAWN_PID
     LOGS[$rank]="$log"
 done
+cd "$REPO_ROOT"
 
 echo "[run_mtp_tp] pids: ${PIDS[*]}"
 echo "[run_mtp_tp] waiting for all ranks..."

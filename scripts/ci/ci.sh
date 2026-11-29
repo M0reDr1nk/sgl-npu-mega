@@ -9,6 +9,7 @@
 #   bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1       # whole-model forward + MTP only
 #   bash scripts/ci/ci.sh forward weights=synthetic            # constructed weights, no checkpoint
 #   bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1
+#   bash scripts/ci/ci.sh --devices 3,4 ops forward   # pin cards, skip the idle wait
 #
 # With no stage name, build, ops, and forward all run.
 # weights=real (the default when MODEL is set) requires model= or exported MODEL.
@@ -18,6 +19,7 @@
 # Other extra arguments are passed to scripts/ci/run_operator_tests.sh.
 # Device and model arguments are passed to scripts/ci/run_glm52.sh.
 set -euo pipefail
+export PIP_DISABLE_PIP_VERSION_CHECK=${PIP_DISABLE_PIP_VERSION_CHECK:-1}
 
 ci_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$ci_dir/../.." && pwd)
@@ -32,6 +34,7 @@ run_build=0
 run_ops=0
 run_forward=0
 saw_stage=0
+pinned_devices=""
 build_args=()
 ops_args=()
 fwd_args=()
@@ -67,6 +70,14 @@ while [[ $# -gt 0 ]]; do
         -c|--clean)
             build_args+=(--clean)
             shift
+            ;;
+        --devices)
+            if [[ -z "${2:-}" ]]; then
+                echo "--devices requires a comma separated list, e.g. --devices 3,4" >&2
+                exit 2
+            fi
+            pinned_devices=$2
+            shift 2
             ;;
         model=*|--model-path=*|tp=*|deviceid=*|weights=*|--weights=*)
             fwd_args+=("$1")
@@ -140,7 +151,13 @@ fi
 
 if [[ "$rc" -eq 0 && ( "$run_ops" -eq 1 || "$run_forward" -eq 1 ) ]]; then
     ci_bootstrap_operator_test_env
-    ci_wait_devices_idle
+    if [[ -n "$pinned_devices" ]]; then
+        # --devices pins the cards; the idle wait (which needs every NPU free)
+        # is skipped on purpose.
+        ci_pin_devices "$pinned_devices" || rc=1
+    else
+        ci_wait_devices_idle
+    fi
 fi
 
 if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
@@ -158,10 +175,19 @@ fi
 
 if [[ "$rc" -eq 0 && "$run_forward" -eq 1 ]]; then
     echo "=== forward ==="
+    ci_bootstrap_wheel_test_env
+    pin_args=()
+    if [[ -n "$pinned_devices" ]]; then
+        pin_args+=(--no-preflight)
+        case " ${fwd_args[*]-} " in
+            *" deviceid="*) ;;
+            *) pin_args+=("deviceid=${CI_DEVICE_IDS:-$pinned_devices}") ;;
+        esac
+    fi
     if [[ ${#fwd_args[@]} -eq 0 ]]; then
-        bash "$ci_dir/run_glm52.sh" || rc=1
+        bash "$ci_dir/run_glm52.sh" ${pin_args[@]+"${pin_args[@]}"} || rc=1
     else
-        bash "$ci_dir/run_glm52.sh" "${fwd_args[@]}" || rc=1
+        bash "$ci_dir/run_glm52.sh" "${fwd_args[@]}" ${pin_args[@]+"${pin_args[@]}"} || rc=1
     fi
 elif [[ "$rc" -ne 0 && "$run_forward" -eq 1 ]]; then
     echo "earlier CI stage failed; skipping forward" >&2
