@@ -546,7 +546,7 @@ class Glm52MegaKernel:
 
         def record(cap):
             # The run_once walk may already have filled this capture.
-            if cap.nodes or cap.node_groups():
+            if any(cap.node_groups()):
                 return
             self._record_target(
                 cap, forward_batch_info, input_ids, positions,
