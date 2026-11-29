@@ -19,6 +19,14 @@ MEGA_HOME = Path(os.environ.get("MEGA_KERNEL_HOME", ROOT / "output" / "ascendc")
 STALL_SEC = int(os.environ.get("OP_TEST_STALL_SEC", "120"))
 WALL_SEC = int(os.environ.get("OP_TEST_WALL_SEC", "600"))
 
+# Devices pinned by scripts/ci/ci.sh --devices. Multi-rank cases map rank N to
+# this list, so they never touch card 0/1 just because they are the first ids.
+MULTI_DEVICES = [
+    int(item)
+    for item in os.environ.get("CI_DEVICE_IDS", "").split(",")
+    if item.strip().isdigit()
+]
+
 MULTI_RANK_OPS = frozenset(
     {
         "all_gather",
@@ -172,7 +180,10 @@ def run_multi_rank(op: str, exe: Path, env: dict[str, str], rank_size: int) -> R
     t0 = time.monotonic()
     try:
         for rank in range(rank_size):
-            dev = device if rank_size == 1 else str(rank)
+            if rank < len(MULTI_DEVICES):
+                dev = str(MULTI_DEVICES[rank])
+            else:
+                dev = device if rank_size == 1 else str(rank)
             p = subprocess.Popen(
                 [str(exe), dev, str(rank), str(rank_size)],
                 env=env,
@@ -222,6 +233,8 @@ def run_filtered(ops: list[str] | None) -> int:
 
     rows: list[Row] = []
     rank_size = 2 if int(os.environ.get("OP_TEST_MULTI_RANK", "2")) >= 2 else 1
+    if MULTI_DEVICES:
+        rank_size = min(rank_size, len(MULTI_DEVICES))
     for exe in exes:
         op = exe.name[: -len("_exe")]
         if op in MULTI_RANK_OPS:

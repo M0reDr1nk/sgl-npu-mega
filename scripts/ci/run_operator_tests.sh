@@ -76,6 +76,33 @@ stamp=$(date +%Y%m%d_%H%M%S)
 report_md="${OP_TEST_REPORT_MD:-${report_dir}/operator_tests_${stamp}.md}"
 report_tsv="${OUT:-${report_dir}/operator_tests_${stamp}.tsv}"
 
+# Example binaries with no caller on the GLM-5.2 graph. They stay in the
+# tree, but the default CI set does not run them.
+GLM52_UNUSED_OPS=(
+    layer_norm_v4
+    matmulA5_fp8
+    moe_token_unpermute
+)
+if [[ ${#OPS[@]} -eq 0 ]]; then
+    shopt -s nullglob
+    for exe in "$root"/build/examples/operators/*_exe; do
+        name=$(basename "$exe" _exe)
+        skip=0
+        for unused in "${GLM52_UNUSED_OPS[@]}"; do
+            if [[ "$name" == "$unused" ]]; then
+                skip=1
+                break
+            fi
+        done
+        if [[ "$skip" -eq 0 ]]; then
+            OPS+=("$name")
+        else
+            echo "skip $name (not used by the GLM-5.2 graph)"
+        fi
+    done
+    shopt -u nullglob
+fi
+
 set +e
 if [[ ${#OPS[@]} -eq 0 ]]; then
     "$PYTHON" "$root/tests/operators/operator_tests.py" | tee "$report_md"
