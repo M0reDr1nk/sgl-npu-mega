@@ -66,6 +66,21 @@ bool ReadFile(const string &filePath, void *buffer, size_t bufferSize)
     return true;
 }
 
+// NaN matches NaN, and infinities match only when the sign is the same.
+// A finite value does not match NaN or Inf.
+bool values_match(float got, float exp, float tol) {
+    if (std::isnan(got) && std::isnan(exp)) {
+        return true;
+    }
+    if (std::isinf(got) && std::isinf(exp) && std::signbit(got) == std::signbit(exp)) {
+        return true;
+    }
+    if (!std::isfinite(got) || !std::isfinite(exp)) {
+        return false;
+    }
+    return std::fabs(got - exp) <= tol;
+}
+
 // float8_e4m3fn -> float
 // 1 sign, 4 exponent, 3 mantissa, bias=7, NaN=0b11111111 (所有e和m全1)
 float fp8_e4m3_to_float(fp8_e4m3fn_t v) {
@@ -241,7 +256,7 @@ int main() {
         float got = fp8_e4m3_to_float(hostY[i]) * fp8_e8m0_to_float(hostYScale[blk]);
         float exp = fp8_e4m3_to_float(hostYGolden[i]) * fp8_e8m0_to_float(hostYScaleGolden[blk]);
         float tol = 1e-2f + 0.125f * std::fabs(exp);
-        if (std::isnan(got) || std::fabs(got - exp) > tol) {
+        if (!values_match(got, exp, tol)) {
             if (err_cnt < 10) {
                 std::cout << "y err: " << i << ", got=" << got << " exp=" << exp << std::endl;
             }
@@ -284,7 +299,7 @@ int main() {
         float got = static_cast<float>(hostYOrigin[i]);
         float exp = static_cast<float>(hostYOriginGolden[i]);
         float tol = 1e-2f + 1e-2f * std::fabs(exp);
-        if(std::isnan(got) || std::fabs(got - exp) > tol) {
+        if (!values_match(got, exp, tol)) {
             if(err_cnt < 10) {
                 std::cout << "yOrigin err: " << i << ", "
                           << got << ", " << exp

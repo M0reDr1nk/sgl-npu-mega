@@ -39,18 +39,18 @@ static float fp4_e2m1_lut[16] = {
 static float fp8_e4m3_to_float(uint8_t v) {
     if (v == 0x00) return 0.0f;
     if (v == 0x80) return -0.0f;
-    
+
     int sign = (v & 0x80) ? -1 : 1;
     int exp = (v >> 3) & 0x0F;
     int mant = v & 0x07;
-    
+
     float value;
     if (exp == 0) {
-        value = (mant / 8.0f) * std::pow(2.0f, -6.0f);
+        value = std::ldexp(static_cast<float>(mant) / 8.0f, -6);
     } else if (exp == 15) {
         value = (mant == 0) ? INFINITY : NAN;
     } else {
-        value = (1.0f + mant / 8.0f) * std::pow(2.0f, exp - 7.0f);
+        value = std::ldexp(1.0f + mant / 8.0f, exp - 7);
     }
     return sign * value;
 }
@@ -61,8 +61,8 @@ static float fp8_e4m3_to_float(uint8_t v) {
 static float e8m0_to_float(uint8_t v) {
     if (v == 0) return 1.0f;
     int exp = static_cast<int>(v) - 127;
-    float scale = std::pow(2.0f, exp);
-    if (std::isnan(scale) || std::isinf(scale) || scale < 1e-20f) {
+    float scale = std::ldexp(1.0f, exp);
+    if (!(scale >= 1e-20f)) {
         scale = 1.0f;
     }
     return scale;
@@ -72,31 +72,53 @@ static float e8m0_to_float(uint8_t v) {
 // 量化函数
 // ============================================================================
 static uint8_t quantize_to_fp4(float value) {
-    float best_dist = INFINITY;
-    uint8_t best_idx = 0;
-    for (uint8_t i = 0; i < 16; i++) {
-        float dist = std::fabs(value - fp4_e2m1_lut[i]);
-        if (dist < best_dist) {
-            best_dist = dist;
-            best_idx = i;
-        }
-    }
-    return best_idx;
+    // Positive codes 0..7 are 0, 0.5, 1, 1.5, 2, 3, 4, 6. Negatives are +8.
+    float mag = std::fabs(value);
+    uint8_t idx;
+    if (mag < 0.25f) idx = 0;
+    else if (mag < 0.75f) idx = 1;
+    else if (mag < 1.25f) idx = 2;
+    else if (mag < 1.75f) idx = 3;
+    else if (mag < 2.5f) idx = 4;
+    else if (mag < 3.5f) idx = 5;
+    else if (mag < 5.0f) idx = 6;
+    else idx = 7;
+    if (std::signbit(value)) idx = static_cast<uint8_t>(idx + 8);
+    return idx;
 }
 
 static uint8_t quantize_to_fp8_e4m3(float value) {
-    float best_dist = INFINITY;
-    uint8_t best_code = 0;
-    for (int i = 0; i < 256; i++) {
-        if ((i & 0x7F) == 0x7F) continue;
-        float fp8_val = fp8_e4m3_to_float(i);
-        float dist = std::fabs(value - fp8_val);
-        if (dist < best_dist) {
-            best_dist = dist;
-            best_code = i;
+    // Nearest finite E4M3 code. exp=15 (NaN) is excluded, matching the old search.
+    struct Table {
+        float pos[128];
+        uint8_t code[128];
+        int n = 0;
+        Table() {
+            for (int i = 0; i < 128; i++) {
+                if ((i & 0x7F) == 0x7F) continue;
+                pos[n] = fp8_e4m3_to_float(static_cast<uint8_t>(i));
+                code[n] = static_cast<uint8_t>(i);
+                n++;
+            }
         }
+    };
+    static const Table table;
+    float mag = std::fabs(value);
+    int lo = 0;
+    int hi = table.n;
+    while (lo + 1 < hi) {
+        int mid = (lo + hi) / 2;
+        if (table.pos[mid] <= mag) lo = mid;
+        else hi = mid;
     }
-    return best_code;
+    int best = lo;
+    if (lo + 1 < table.n &&
+        std::fabs(table.pos[lo + 1] - mag) < std::fabs(table.pos[lo] - mag)) {
+        best = lo + 1;
+    }
+    uint8_t code = table.code[best];
+    if (std::signbit(value)) code = static_cast<uint8_t>(code | 0x80);
+    return code;
 }
 
 static uint8_t encode_e8m0_scale(int exp_val) {
@@ -222,9 +244,6 @@ static std::vector<float> computeQuantizedGolden(
 // 测试数据结构
 // ============================================================================
 struct TestData {
-    std::vector<float> a_fp32;
-    std::vector<float> b_fp32;
-    
     std::vector<uint8_t> a_quant;
     std::vector<uint8_t> b_quant;
     std::vector<uint8_t> a_scale;
@@ -264,22 +283,12 @@ static TestData generateTestData(int M, int K, int N, int numGroups,
     
     std::mt19937 rng(42);
     std::normal_distribution<float> dist(0.0f, 0.3f);
-    
-    // ========================================================================
-    // 1. 生成 FP32 原始数据
-    // ========================================================================
-    data.a_fp32.resize(M * K);
-    for (size_t i = 0; i < data.a_fp32.size(); i++) {
-        data.a_fp32[i] = dist(rng);
-    }
-    
-    data.b_fp32.resize(numGroups * K * N);
-    for (int g = 0; g < numGroups; g++) {
-        for (int n_idx = 0; n_idx < N; n_idx++) {
-            for (int k_idx = 0; k_idx < K; k_idx++) {
-                data.b_fp32[g * K * N + n_idx * K + k_idx] = dist(rng);
-            }
-        }
+
+    // A is small (M*K). B is generated per group below so the host test does
+    // not serially fill numGroups*K*N floats before it can print again.
+    std::vector<float> a_fp32(M * K);
+    for (size_t i = 0; i < a_fp32.size(); i++) {
+        a_fp32[i] = dist(rng);
     }
     
     // ========================================================================
@@ -295,7 +304,7 @@ static TestData generateTestData(int M, int K, int N, int numGroups,
             for (int kk = 0; kk < data.K_blk; kk++) {
                 int k_idx = k_blk * data.K_blk + kk;
                 if (k_idx < K) {
-                    float val = std::fabs(data.a_fp32[m * K + k_idx]);
+                    float val = std::fabs(a_fp32[m * K + k_idx]);
                     if (val > max_abs) max_abs = val;
                 }
             }
@@ -315,7 +324,7 @@ static TestData generateTestData(int M, int K, int N, int numGroups,
             for (int kk = 0; kk < data.K_blk; kk++) {
                 int k_idx = k_blk * data.K_blk + kk;
                 if (k_idx < K) {
-                    float scaled = data.a_fp32[m * K + k_idx] / scale;
+                    float scaled = a_fp32[m * K + k_idx] / scale;
                     data.a_quant[m * K + k_idx] = quantize_to_fp8_e4m3(scaled);
                 } else {
                     data.a_quant[m * K + k_idx] = 0;
@@ -334,74 +343,64 @@ static TestData generateTestData(int M, int K, int N, int numGroups,
     
     data.b_scale.resize(numGroups * data.N_pad * data.K_blocks);
     
-    for (int g = 0; g < numGroups; g++) {
-        for (int n_idx = 0; n_idx < N; n_idx++) {
-            int n_blk = n_idx / data.N_blk;
-            int n_inner = n_idx % data.N_blk;
-            
-            for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
-                float max_abs = 0.0f;
-                for (int kk = 0; kk < data.K_blk; kk++) {
-                    int k_idx = k_blk * data.K_blk + kk;
-                    if (k_idx < K) {
-                        float val = std::fabs(data.b_fp32[g * K * N + n_idx * K + k_idx]);
-                        if (val > max_abs) max_abs = val;
+    parallelForGroups(numGroups, [&](int g_begin, int g_end) {
+        std::vector<float> b_group(static_cast<size_t>(N) * K);
+        for (int g = g_begin; g < g_end; g++) {
+            std::mt19937 g_rng(42 + static_cast<uint32_t>(g));
+            std::normal_distribution<float> g_dist(0.0f, 0.3f);
+            for (size_t i = 0; i < b_group.size(); i++) b_group[i] = g_dist(g_rng);
+
+            for (int n_idx = 0; n_idx < N; n_idx++) {
+                int n_blk = n_idx / data.N_blk;
+                int n_inner = n_idx % data.N_blk;
+                const float* b_row = &b_group[static_cast<size_t>(n_idx) * K];
+
+                for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
+                    float max_abs = 0.0f;
+                    for (int kk = 0; kk < data.K_blk; kk++) {
+                        int k_idx = k_blk * data.K_blk + kk;
+                        if (k_idx < K) {
+                            max_abs = std::max(max_abs, std::fabs(b_row[k_idx]));
+                        }
                     }
-                }
-                
-                int exp = 0;
-                if (max_abs > 1e-12f) {
-                    exp = (int)std::floor(std::log2(max_abs)) - 2;
-                    exp = std::max(-127, std::min(127, exp));
-                }
-                float scale = std::pow(2.0f, exp);
-                if (std::isnan(scale) || std::isinf(scale) || scale < 1e-20f) {
-                    scale = 1.0f;
-                    exp = 0;
-                }
-                // ✅ ScaleB 布局: [numGroups, N_pad, K_blocks/2, 2]
-                data.b_scale[g * data.N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 
-                    encode_e8m0_scale(exp);
-                
-                for (int kk = 0; kk < data.K_blk; kk++) {
-                    int k_idx = k_blk * data.K_blk + kk;
-                    int k_inner = kk;
-                    
-                    float val = 0.0f;
-                    if (k_idx < K) {
-                        val = data.b_fp32[g * K * N + n_idx * K + k_idx] / scale;
+
+                    int exp = 0;
+                    if (max_abs > 1e-12f) {
+                        exp = (int)std::floor(std::log2(max_abs)) - 2;
+                        exp = std::max(-127, std::min(127, exp));
                     }
-                    uint8_t fp4_idx = quantize_to_fp4(val);
-                    
-                    int row_in_block = n_inner;
-                    int col_in_block = k_inner;
-                    
-                    int global_row = g * data.K_blocks * data.N_blocks * 16 + 
-                                    k_blk * data.N_blocks * 16 + 
-                                    n_blk * 16 + 
-                                    row_in_block;
-                    int global_col = col_in_block;
-                    
-                    int byte_col = global_col / 2;
-                    int nibble_pos = global_col % 2;
-                    
-                    uint8_t& byte_val = data.b_quant[global_row * nz_flat_cols + byte_col];
-                    if (nibble_pos == 0) {
-                        byte_val = (byte_val & 0xF0) | (fp4_idx & 0x0F);
-                    } else {
-                        byte_val = (byte_val & 0x0F) | ((fp4_idx & 0x0F) << 4);
+                    float scale = std::ldexp(1.0f, exp);
+                    if (!(scale >= 1e-20f)) {
+                        scale = 1.0f;
+                        exp = 0;
+                    }
+                    data.b_scale[g * data.N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] =
+                        encode_e8m0_scale(exp);
+
+                    int global_row = g * data.K_blocks * data.N_blocks * 16 +
+                                     k_blk * data.N_blocks * 16 +
+                                     n_blk * 16 +
+                                     n_inner;
+                    for (int kk = 0; kk < data.K_blk; kk += 2) {
+                        int k0 = k_blk * data.K_blk + kk;
+                        int k1 = k0 + 1;
+                        float v0 = (k0 < K) ? (b_row[k0] / scale) : 0.0f;
+                        float v1 = (k1 < K) ? (b_row[k1] / scale) : 0.0f;
+                        uint8_t lo = quantize_to_fp4(v0);
+                        uint8_t hi = quantize_to_fp4(v1);
+                        data.b_quant[global_row * nz_flat_cols + kk / 2] =
+                            static_cast<uint8_t>((lo & 0x0F) | ((hi & 0x0F) << 4));
                     }
                 }
             }
-        }
-        
-        // Padding N 的 scale
-        for (int n_idx = N; n_idx < data.N_pad; n_idx++) {
-            for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
-                data.b_scale[g * data.N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 0;
+
+            for (int n_idx = N; n_idx < data.N_pad; n_idx++) {
+                for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
+                    data.b_scale[g * data.N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 0;
+                }
             }
         }
-    }
+    });
     
     // ========================================================================
     // 4. 计算量化后的 Golden
@@ -481,13 +480,15 @@ static int runGroupedMatmulTest(
     size_t sizeMxScaleB = numGroups * testData.N_pad * K_blocks;
     size_t sizeC = M * N * 2;  // BF16 输出
     size_t sizeGroupList = numGroups * sizeof(int64_t);
-    size_t sizeExpertDepend = numGroups * sizeof(int64_t);  // 新增
+    size_t sizeExpertDepend = numGroups * sizeof(int64_t);
+    // active_experts is int32: [count, expertId0, expertId1, ...].
+    size_t sizeActiveExperts = (numGroups + 1) * sizeof(int32_t);
     
     std::cout << "Data sizes: A=" << sizeA << " B=" << sizeB 
               << " sA=" << sizeMxScaleA << " sB=" << sizeMxScaleB 
               << " C=" << sizeC << std::endl;
 
-    uint8_t *dGroupList, *dA, *dB, *dScaleA, *dScaleB, *dC, *dExpertDepend;
+    uint8_t *dGroupList, *dA, *dB, *dScaleA, *dScaleB, *dC, *dExpertDepend, *dActiveExperts;
     ACL_CHECK(aclrtMalloc((void**)&dGroupList, sizeGroupList, ACL_MEM_MALLOC_HUGE_FIRST));
     ACL_CHECK(aclrtMalloc((void**)&dA, sizeA, ACL_MEM_MALLOC_HUGE_FIRST));
     ACL_CHECK(aclrtMalloc((void**)&dB, sizeB, ACL_MEM_MALLOC_HUGE_FIRST));
@@ -495,6 +496,7 @@ static int runGroupedMatmulTest(
     ACL_CHECK(aclrtMalloc((void**)&dScaleB, sizeMxScaleB, ACL_MEM_MALLOC_HUGE_FIRST));
     ACL_CHECK(aclrtMalloc((void**)&dC, sizeC, ACL_MEM_MALLOC_HUGE_FIRST));
     ACL_CHECK(aclrtMalloc((void**)&dExpertDepend, sizeExpertDepend, ACL_MEM_MALLOC_HUGE_FIRST));
+    ACL_CHECK(aclrtMalloc((void**)&dActiveExperts, sizeActiveExperts, ACL_MEM_MALLOC_HUGE_FIRST));
 
     ACL_CHECK(aclrtMemcpy(dA, sizeA, testData.a_quant.data(), sizeA, ACL_MEMCPY_HOST_TO_DEVICE));
     ACL_CHECK(aclrtMemcpy(dB, sizeB, testData.b_quant.data(), sizeB, ACL_MEMCPY_HOST_TO_DEVICE));
@@ -502,12 +504,14 @@ static int runGroupedMatmulTest(
     ACL_CHECK(aclrtMemcpy(dScaleB, sizeMxScaleB, testData.b_scale.data(), sizeMxScaleB, ACL_MEMCPY_HOST_TO_DEVICE));
     ACL_CHECK(aclrtMemcpy(dGroupList, sizeGroupList, groupListSizes.data(), sizeGroupList, ACL_MEMCPY_HOST_TO_DEVICE));
     
-    // 初始化 expert_depend
-    std::vector<int64_t> expertDepend(numGroups);
-    for (int i = 0; i < numGroups; i++) {
-        expertDepend[i] = i;  // 或者其他合适的值
-    }
+    std::vector<int64_t> expertDepend(numGroups, 1);
     ACL_CHECK(aclrtMemcpy(dExpertDepend, sizeExpertDepend, expertDepend.data(), sizeExpertDepend, ACL_MEMCPY_HOST_TO_DEVICE));
+    std::vector<int32_t> activeExperts(numGroups + 1);
+    activeExperts[0] = numGroups;
+    for (int i = 0; i < numGroups; i++) {
+        activeExperts[i + 1] = i;
+    }
+    ACL_CHECK(aclrtMemcpy(dActiveExperts, sizeActiveExperts, activeExperts.data(), sizeActiveExperts, ACL_MEMCPY_HOST_TO_DEVICE));
 
     GraphBuilder gb;
     
@@ -531,16 +535,18 @@ static int runGroupedMatmulTest(
     GraphTensor scaleBTensor = gb.tensor("scaleB", {numGroups, testData.N_pad, K_blocks/2, 2}, DType::FP8_E8M0)
         .pool(MemoryPool::External).addr(dScaleB);
     
-    // expert_depend: [numGroups] I64
+    // active_experts: int32 [count, id...]. expert_depend is only a graph signal.
+    GraphTensor activeExpertsTensor = gb.tensor("active_experts", {numGroups + 1}, DType::I32)
+        .pool(MemoryPool::External).addr(dActiveExperts);
     GraphTensor expertDependTensor = gb.tensor("expert_depend", {numGroups}, DType::I64)
         .pool(MemoryPool::External).addr(dExpertDepend);
 
     OpAttributes gmmAttrs;
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
 
-    // 传入 7 个输入：X, W, groupList, scaleA, scaleB, active_experts, expert_depend
     auto grouped_mm = blade::ops::tiled_grouped_matmul_gateup_w4a8(
-        gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor, expertDependTensor, expertDependTensor);
+        gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor,
+        activeExpertsTensor, expertDependTensor);
     grouped_mm.output(0).pool(MemoryPool::External).addr(dC);
     grouped_mm.output(1).pool(MemoryPool::External);  // expert 输出
 
@@ -569,6 +575,7 @@ static int runGroupedMatmulTest(
     bufferManager.updateTensorAddress("groupList", dGroupList);
     bufferManager.updateTensorAddress("scaleA", dScaleA);
     bufferManager.updateTensorAddress("scaleB", dScaleB);
+    bufferManager.updateTensorAddress("active_experts", dActiveExperts);
     bufferManager.updateTensorAddress("expert_depend", dExpertDepend);
     bufferManager.bindOpHandles();
 
@@ -586,6 +593,7 @@ static int runGroupedMatmulTest(
         ACL_CHECK(aclrtFree(dScaleB));
         ACL_CHECK(aclrtFree(dGroupList));
         ACL_CHECK(aclrtFree(dExpertDepend));
+        ACL_CHECK(aclrtFree(dActiveExperts));
         return 1;
     }
 
@@ -636,7 +644,8 @@ static int runGroupedMatmulTest(
     ACL_CHECK(aclrtFree(dScaleB));
     ACL_CHECK(aclrtFree(dGroupList));
     ACL_CHECK(aclrtFree(dExpertDepend));
-    
+    ACL_CHECK(aclrtFree(dActiveExperts));
+
     return errorIndices.empty() ? 0 : 1;
 }
 
