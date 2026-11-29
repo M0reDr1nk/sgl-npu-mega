@@ -13,6 +13,9 @@ using bfloat16 = op::bfloat16;
 #include <string>
 #include <cstdio>
 #include <random>
+#include <thread>
+#include <atomic>
+#include <algorithm>
 
 #define ACL_CHECK(x)                                                                        \
     do {                                                                                    \
@@ -125,6 +128,29 @@ static float dequantize_fp4(uint8_t idx, float scale) {
 // 生成量化后的 Golden (在 CPU 上模拟量化矩阵乘法)
 // ScaleB 布局: [numGroups, N_pad, K_blocks/2, 2]
 // ============================================================================
+template <typename Fn>
+static void parallelForGroups(int numGroups, Fn&& fn) {
+    unsigned hw = std::thread::hardware_concurrency();
+    int numThreads = std::min(numGroups, static_cast<int>(hw > 0 ? hw : 8));
+    if (numThreads <= 1) {
+        fn(0, numGroups);
+        return;
+    }
+    std::atomic<int> nextGroup{0};
+    std::vector<std::thread> workers;
+    workers.reserve(numThreads);
+    for (int t = 0; t < numThreads; t++) {
+        workers.emplace_back([&]() {
+            while (true) {
+                int g = nextGroup.fetch_add(1, std::memory_order_relaxed);
+                if (g >= numGroups) break;
+                fn(g, g + 1);
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+}
+
 static std::vector<float> computeQuantizedGolden(
     const std::vector<uint8_t>& a_quant,
     const std::vector<uint8_t>& a_scale,
@@ -146,66 +172,48 @@ static std::vector<float> computeQuantizedGolden(
         }
     }
     
-    // 2. 反量化 B: b_quant (FP4) × b_scale → FP32
-    // ScaleB 布局: [numGroups, N_pad, K_blocks/2, 2]
-    std::vector<float> b_dequant(numGroups * K * N);
-    
-    for (int g = 0; g < numGroups; g++) {
-        for (int n = 0; n < N; n++) {
-            int n_blk = n / N_blk;
-            int n_inner = n % N_blk;
-            
-            for (int k = 0; k < K; k++) {
-                int k_blk = k / K_blk;
-                int k_inner = k % K_blk;
-                
-                int byte_col = k_inner / 2;
-                int nibble_pos = k_inner % 2;
-                
-                int global_row = g * K_blocks * N_blocks * N_blk +
-                                k_blk * N_blocks * N_blk +
-                                n_blk * N_blk +
-                                n_inner;
-                int global_col = byte_col;
-                
-                uint8_t byte_val = b_quant[global_row * 16 + global_col];
-                uint8_t fp4_idx;
-                if (nibble_pos == 0) {
-                    fp4_idx = byte_val & 0x0F;
-                } else {
-                    fp4_idx = (byte_val >> 4) & 0x0F;
+    // 2. 按 group 并行反量化 B (FP4 → 局部 [N, K]) 并计算矩阵乘法
+    parallelForGroups(numGroups, [&](int g_begin, int g_end) {
+        std::vector<float> b_group(static_cast<size_t>(N) * K);
+        for (int g = g_begin; g < g_end; g++) {
+            for (int n = 0; n < N; n++) {
+                int n_blk = n / N_blk;
+                int n_inner = n % N_blk;
+                float* b_row = &b_group[static_cast<size_t>(n) * K];
+                for (int k = 0; k < K; k++) {
+                    int k_blk = k / K_blk;
+                    int k_inner = k % K_blk;
+                    int byte_col = k_inner / 2;
+                    int nibble_pos = k_inner % 2;
+
+                    int global_row = g * K_blocks * N_blocks * N_blk +
+                                     k_blk * N_blocks * N_blk +
+                                     n_blk * N_blk +
+                                     n_inner;
+                    uint8_t byte_val = b_quant[global_row * 16 + byte_col];
+                    uint8_t fp4_idx = (nibble_pos == 0) ? (byte_val & 0x0F) : ((byte_val >> 4) & 0x0F);
+
+                    float scale = e8m0_to_float(b_scale[g * N * K_blocks + n * K_blocks + k_blk]);
+                    b_row[k] = dequantize_fp4(fp4_idx, scale);
                 }
-                
-                // ✅ ScaleB 布局: [numGroups, N_pad, K_blocks/2, 2]
-                // 注意: K_blocks/2 是因为 E8M0 的 scale 是按 64 个 K 元素分组的
-                int k_blk_scale_idx = k_blk / 2;  // 每 2 个 K_blk 共用一个 scale
-                float scale = e8m0_to_float(b_scale[g * N * K_blocks + n * K_blocks + k_blk]);
-                b_dequant[g * K * N + n * K + k] = dequantize_fp4(fp4_idx, scale);
+            }
+
+            int prev = (g == 0) ? 0 : groupListCumsum[g - 1];
+            int current_m = groupListCumsum[g] - prev;
+            for (int i = 0; i < current_m; i++) {
+                const float* a_row = &a_dequant[static_cast<size_t>(prev + i) * K];
+                float* c_row = &golden[static_cast<size_t>(prev + i) * N];
+                for (int j = 0; j < N; j++) {
+                    const float* b_row = &b_group[static_cast<size_t>(j) * K];
+                    float sum = 0.0f;
+                    for (int kk = 0; kk < K; kk++) {
+                        sum += a_row[kk] * b_row[kk];
+                    }
+                    c_row[j] = sum;
+                }
             }
         }
-    }
-    
-    // 3. 用量化反量化后的 A、B 做矩阵乘法
-    int a_offset = 0;
-    int c_offset = 0;
-    
-    for (int g = 0; g < numGroups; g++) {
-        int prev = (g == 0) ? 0 : groupListCumsum[g - 1];
-        int current_m = groupListCumsum[g] - prev;
-        
-        for (int i = 0; i < current_m; i++) {
-            for (int j = 0; j < N; j++) {
-                float sum = 0.0f;
-                for (int kk = 0; kk < K; kk++) {
-                    sum += a_dequant[a_offset + i * K + kk] *
-                           b_dequant[g * K * N + j * K + kk];
-                }
-                golden[c_offset + i * N + j] = sum;
-            }
-        }
-        a_offset += current_m * K;
-        c_offset += current_m * N;
-    }
+    });
     
     return golden;
 }
@@ -530,9 +538,9 @@ static int runGroupedMatmulTest(
     OpAttributes gmmAttrs;
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
 
-    // 现在传入 6 个输入
+    // 传入 7 个输入：X, W, groupList, scaleA, scaleB, active_experts, expert_depend
     auto grouped_mm = blade::ops::tiled_grouped_matmul_gateup_w4a8(
-        gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor, expertDependTensor);
+        gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor, expertDependTensor, expertDependTensor);
     grouped_mm.output(0).pool(MemoryPool::External).addr(dC);
     grouped_mm.output(1).pool(MemoryPool::External);  // expert 输出
 

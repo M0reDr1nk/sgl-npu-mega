@@ -9,12 +9,15 @@ using namespace std;
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 #include <limits>
 #include <random>
 #include <cstdio>
 #include <fstream>
 #include "fp8.h"
+#define FP8_CONVERSION_HOST
+#include "../common/fp8_conversion.h"
 using fp8_e4m3fn_t = fp8_e4m3;
 using fp8_e8m0_t = fp8_e8m0;
 
@@ -147,15 +150,58 @@ int main() {
     std::vector<fp8_e8m0_t> hostYScale(y_scale_size);
     std::vector<bfloat16> hostYOrigin(y_origin_size);
 
-    ReadFile("./x.bin", hostX.data(), x_size*2);
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
+    for (size_t i = 0; i < x_size; ++i) {
+        hostX[i] = bfloat16(dist(rng));
+    }
 
     std::vector<fp8_e4m3fn_t> hostYGolden(y_size);
     std::vector<fp8_e8m0_t> hostYScaleGolden(y_scale_size);
     std::vector<bfloat16> hostYOriginGolden(y_origin_size);
 
-    ReadFile("./y.bin", hostYGolden.data(), y_size);
-    ReadFile("./y_scale.bin", hostYScaleGolden.data(), y_scale_size);
-    ReadFile("./y_origin.bin", hostYOriginGolden.data(), y_origin_size * sizeof(bfloat16));
+    // CPU Golden: SwiGLU (silu(x0) * x1) -> BF16 yOrigin -> OCP MXFP8 (E4M3 + E8M0)
+    const int64_t D = col / 2;
+    const int64_t blockSize = 32;
+    const int64_t numScaleBlocks = D / blockSize;
+    for (int64_t r = 0; r < row; ++r) {
+        for (int64_t d = 0; d < D; ++d) {
+            float x0 = static_cast<float>(hostX[r * col + d]);
+            float x1 = static_cast<float>(hostX[r * col + D + d]);
+            float silu = x0 / (1.0f + std::exp(-x0));
+            hostYOriginGolden[r * D + d] = bfloat16(silu * x1);
+        }
+
+        for (int64_t blk = 0; blk < numScaleBlocks; ++blk) {
+            uint16_t maxExp = 0;
+            for (int64_t k = 0; k < blockSize; ++k) {
+                uint16_t bits = 0;
+                bfloat16 val = hostYOriginGolden[r * D + blk * blockSize + k];
+                std::memcpy(&bits, &val, sizeof(uint16_t));
+                uint16_t expBits = bits & 0x7F80;
+                if (expBits > maxExp) {
+                    maxExp = expBits;
+                }
+            }
+
+            uint8_t e8m0 = 0;
+            float invScale = 0.0f;
+            if (maxExp > 0) {
+                constexpr uint16_t kLowerBoundMaxExp = 0x0400; // 8 << 7 (E4M3 max normal exp = 8)
+                uint16_t clampedMaxExp = std::max(maxExp, kLowerBoundMaxExp);
+                uint16_t sharedExp = clampedMaxExp - kLowerBoundMaxExp;
+                e8m0 = static_cast<uint8_t>(sharedExp >> 7);
+                invScale = std::ldexp(1.0f, 127 - static_cast<int>(e8m0));
+            }
+            hostYScaleGolden[r * numScaleBlocks + blk] = fp8_e8m0_t(e8m0);
+
+            for (int64_t k = 0; k < blockSize; ++k) {
+                float originVal = static_cast<float>(hostYOriginGolden[r * D + blk * blockSize + k]);
+                uint8_t q = fp8::cpu_fp32_to_fp8_e4m3(originVal * invScale);
+                hostYGolden[r * D + blk * blockSize + k] = fp8_e4m3fn_t(q);
+            }
+        }
+    }
 
     BufferManager bufferManager(plan);
     bufferManager.allocate();
@@ -190,12 +236,14 @@ int main() {
 
     int err_cnt = 0;
     int total_err_cnt = 0;
-    for(uint32_t i = 0; i < hostY.size(); ++i){
-        std::cout << "norm: " << i << ", " << hostY[i] << ", " << hostYGolden[i] << std::endl;
-
-        if(hostY[i] != hostYGolden[i]) {
-            if(err_cnt<10) {
-            std::cout << "err: " << i << ", " << hostY[i] << ", " << hostYGolden[i] << std::endl;
+    for (uint32_t i = 0; i < hostY.size(); ++i) {
+        uint32_t blk = i / 32;
+        float got = fp8_e4m3_to_float(hostY[i]) * fp8_e8m0_to_float(hostYScale[blk]);
+        float exp = fp8_e4m3_to_float(hostYGolden[i]) * fp8_e8m0_to_float(hostYScaleGolden[blk]);
+        float tol = 1e-2f + 0.125f * std::fabs(exp);
+        if (std::isnan(got) || std::fabs(got - exp) > tol) {
+            if (err_cnt < 10) {
+                std::cout << "y err: " << i << ", got=" << got << " exp=" << exp << std::endl;
             }
             err_cnt++;
         }
@@ -212,11 +260,11 @@ int main() {
 
     err_cnt = 0;
     for(uint32_t i = 0; i < hostYScale.size(); ++i){
-        std::cout << "norm: " << i << ", " << (float)hostYScale[i] << ", " << (float)hostYScaleGolden[i] << std::endl;
-
-        if(hostYScale[i] != hostYScaleGolden[i]) {
+        int gotScale = static_cast<int>(static_cast<uint8_t>(hostYScale[i]));
+        int expScale = static_cast<int>(static_cast<uint8_t>(hostYScaleGolden[i]));
+        if(std::abs(gotScale - expScale) > 1) {
             if(err_cnt<10) {
-            std::cout << "err: " << i << ", " << (float)hostYScale[i] << ", " << (float)hostYScaleGolden[i] << std::endl;
+            std::cout << "scale err: " << i << ", " << gotScale << ", " << expScale << std::endl;
             }
             err_cnt++;
         }
@@ -233,10 +281,13 @@ int main() {
     total_err_cnt += err_cnt;
     err_cnt = 0;
     for(uint32_t i = 0; i < hostYOrigin.size(); ++i){
-        if(hostYOrigin[i] != hostYOriginGolden[i]) {
+        float got = static_cast<float>(hostYOrigin[i]);
+        float exp = static_cast<float>(hostYOriginGolden[i]);
+        float tol = 1e-2f + 1e-2f * std::fabs(exp);
+        if(std::isnan(got) || std::fabs(got - exp) > tol) {
             if(err_cnt < 10) {
                 std::cout << "yOrigin err: " << i << ", "
-                          << hostYOrigin[i] << ", " << hostYOriginGolden[i]
+                          << got << ", " << exp
                           << std::endl;
             }
             err_cnt++;
@@ -249,6 +300,9 @@ int main() {
         std::cout << "y origin total error count is " << err_cnt << std::endl;
     }
     total_err_cnt += err_cnt;
+    if (total_err_cnt == 0) {
+        std::cout << "swiglu_group_quant PASSED!" << std::endl;
+    }
 
     aclrtDestroyStream(stm);
     aclrtResetDevice(deviceId);

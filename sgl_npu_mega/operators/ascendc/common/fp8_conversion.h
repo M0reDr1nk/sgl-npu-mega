@@ -50,8 +50,10 @@ inline uint8_t cpu_fp32_to_fp8_e4m3(float val) {
     int32_t unbiasedExp = static_cast<int32_t>((absBits.u >> 23) & 0xFF) - 127;
     uint32_t mant = absBits.u & 0x7FFFFF;
 
-    // Below subnormal range -> flush to zero
-    if (unbiasedExp < -9)
+    // Below half of the smallest E4M3 subnormal (2^-10) -> flush to zero.
+    // unbiasedExp == -10 is still above the rounding threshold and must be
+    // rounded through the subnormal path (2^-10 ties to +0 under RNE).
+    if (unbiasedExp < -10)
         return sign ? 0x80 : 0x00;
 
     int32_t fp8Exp;

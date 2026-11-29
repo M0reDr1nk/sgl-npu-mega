@@ -3,6 +3,9 @@
 #include <vector>
 #include <cmath>
 #include <random>
+#include <thread>
+#include <atomic>
+#include <algorithm>
 
 #include "blade.h"
 #include "pk_launch.h"
@@ -91,6 +94,29 @@ static float dequantize_fp8_e4m3(uint8_t code, float scale) {
 // ============================================================================
 // Golden 计算
 // ============================================================================
+template <typename Fn>
+static void parallelForGroups(int numGroups, Fn&& fn) {
+    unsigned hw = std::thread::hardware_concurrency();
+    int numThreads = std::min(numGroups, static_cast<int>(hw > 0 ? hw : 8));
+    if (numThreads <= 1) {
+        fn(0, numGroups);
+        return;
+    }
+    std::atomic<int> nextGroup{0};
+    std::vector<std::thread> workers;
+    workers.reserve(numThreads);
+    for (int t = 0; t < numThreads; t++) {
+        workers.emplace_back([&]() {
+            while (true) {
+                int g = nextGroup.fetch_add(1, std::memory_order_relaxed);
+                if (g >= numGroups) break;
+                fn(g, g + 1);
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+}
+
 static std::vector<float> computeGolden(
     const std::vector<uint8_t>& a_quant,
     const std::vector<uint8_t>& a_scale,
@@ -115,54 +141,43 @@ static std::vector<float> computeGolden(
         }
     }
     
-    // 反量化 B: [numGroups, K, N]（NZ 布局，和 w4a8 一致）
-    std::vector<float> b_dequant(numGroups * K * N);
-    
-    for (int g = 0; g < numGroups; g++) {
-        for (int n = 0; n < N; n++) {
-            int n_blk = n / N_blk;
-            int n_inner = n % N_blk;
-            
-            for (int k = 0; k < K; k++) {
-                int k_blk = k / K_blk;
-                int k_inner = k % K_blk;
-                
-                // NZ 布局偏移（和 w4a8 一致）
-                int global_row = g * K_blocks * N_blocks * N_blk + 
-                                k_blk * N_blocks * N_blk + 
-                                n_blk * N_blk + 
-                                n_inner;
-                int global_col = k_inner;
-                
-                int offset = global_row * K_blk + global_col;
-                
-                float scale = e8m0_to_float(b_scale[g * N * K_blocks + n * K_blocks + k_blk]);
-                b_dequant[g * K * N + k * N + n] = dequantize_fp8_e4m3(b_quant[offset], scale);
-            }
-        }
-    }
-    
-    // 矩阵乘法
-    int a_offset = 0;
-    int c_offset = 0;
-    
-    for (int g = 0; g < numGroups; g++) {
-        int prev = (g == 0) ? 0 : groupListCumsum[g - 1];
-        int current_m = groupListCumsum[g] - prev;
-        
-        for (int i = 0; i < current_m; i++) {
-            for (int j = 0; j < N; j++) {
-                float sum = 0.0f;
-                for (int kk = 0; kk < K; kk++) {
-                    sum += a_dequant[(a_offset + i) * K + kk] *
-                           b_dequant[g * K * N + kk * N + j];
+    // 按 group 并行反量化 B（局部 [N, K] 布局以保证内层 kk 连续访存）并计算矩阵乘法
+    parallelForGroups(numGroups, [&](int g_begin, int g_end) {
+        std::vector<float> b_group(static_cast<size_t>(N) * K);
+        for (int g = g_begin; g < g_end; g++) {
+            for (int n = 0; n < N; n++) {
+                int n_blk = n / N_blk;
+                int n_inner = n % N_blk;
+                float* b_row = &b_group[static_cast<size_t>(n) * K];
+                for (int k = 0; k < K; k++) {
+                    int k_blk = k / K_blk;
+                    int k_inner = k % K_blk;
+                    int global_row = g * K_blocks * N_blocks * N_blk +
+                                     k_blk * N_blocks * N_blk +
+                                     n_blk * N_blk +
+                                     n_inner;
+                    int offset = global_row * K_blk + k_inner;
+                    float scale = e8m0_to_float(b_scale[g * N * K_blocks + n * K_blocks + k_blk]);
+                    b_row[k] = dequantize_fp8_e4m3(b_quant[offset], scale);
                 }
-                golden[(c_offset + i) * N + j] = sum;
+            }
+
+            int prev = (g == 0) ? 0 : groupListCumsum[g - 1];
+            int current_m = groupListCumsum[g] - prev;
+            for (int i = 0; i < current_m; i++) {
+                const float* a_row = &a_dequant[static_cast<size_t>(prev + i) * K];
+                float* c_row = &golden[static_cast<size_t>(prev + i) * N];
+                for (int j = 0; j < N; j++) {
+                    const float* b_row = &b_group[static_cast<size_t>(j) * K];
+                    float sum = 0.0f;
+                    for (int kk = 0; kk < K; kk++) {
+                        sum += a_row[kk] * b_row[kk];
+                    }
+                    c_row[j] = sum;
+                }
             }
         }
-        a_offset += current_m;
-        c_offset += current_m;
-    }
+    });
     
     return golden;
 }
@@ -204,9 +219,6 @@ static TestData generateTestData(int M, int K, int N, int numGroups,
     std::vector<float> a_fp32(M * K);
     for (size_t i = 0; i < a_fp32.size(); i++) a_fp32[i] = dist(rng);
     
-    std::vector<float> b_fp32(numGroups * K * N);
-    for (size_t i = 0; i < b_fp32.size(); i++) b_fp32[i] = dist(rng);
-    
     // ========================================================================
     // 量化 A: [M, K]，scale 是 [M, K/32]
     // ========================================================================
@@ -241,62 +253,62 @@ static TestData generateTestData(int M, int K, int N, int numGroups,
     }
     
     // ========================================================================
-    // 量化 B: [numGroups, K, N]
+    // 按 group 并行生成并量化 B: [numGroups, K, N]
     // scale 是 [numGroups, N_pad, K/32]
     // NZ 布局: K_blk=32, N_blk=16
     // ========================================================================
     data.b_quant.resize(numGroups * data.K_blocks * data.N_blocks * data.N_blk * data.K_blk, 0);
     data.b_scale.resize(numGroups * N_pad * data.K_blocks);
     
-    for (int g = 0; g < numGroups; g++) {
-        for (int n_idx = 0; n_idx < N; n_idx++) {
-            int n_blk = n_idx / data.N_blk;
-            int n_inner = n_idx % data.N_blk;
-            
-            for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
-                float max_abs = 0.0f;
-                for (int kk = 0; kk < data.K_blk; kk++) {
-                    int k_idx = k_blk * data.K_blk + kk;
-                    if (k_idx < K) {
-                        max_abs = std::max(max_abs, std::fabs(b_fp32[g * K * N + k_idx * N + n_idx]));
-                    }
-                }
-                int exp = (max_abs > 1e-12f) ? (int)std::floor(std::log2(max_abs)) - 8 : 0;
-                exp = std::max(-127, std::min(127, exp));
-                data.b_scale[g * N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 
-                    encode_e8m0_scale(exp);
+    parallelForGroups(numGroups, [&](int g_begin, int g_end) {
+        std::vector<float> b_group(static_cast<size_t>(N) * K);
+        for (int g = g_begin; g < g_end; g++) {
+            std::mt19937 g_rng(42 + static_cast<uint32_t>(g));
+            std::normal_distribution<float> g_dist(0.0f, 0.3f);
+            for (size_t i = 0; i < b_group.size(); i++) b_group[i] = g_dist(g_rng);
+
+            for (int n_idx = 0; n_idx < N; n_idx++) {
+                int n_blk = n_idx / data.N_blk;
+                int n_inner = n_idx % data.N_blk;
+                const float* b_row = &b_group[static_cast<size_t>(n_idx) * K];
                 
-                float scale = std::pow(2.0f, exp);
-                if (scale < 1e-20f) scale = 1.0f;
-                
-                for (int kk = 0; kk < data.K_blk; kk++) {
-                    int k_idx = k_blk * data.K_blk + kk;
-                    float val = 0.0f;
-                    if (k_idx < K) {
-                        val = b_fp32[g * K * N + k_idx * N + n_idx] / scale;
+                for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
+                    float max_abs = 0.0f;
+                    for (int kk = 0; kk < data.K_blk; kk++) {
+                        int k_idx = k_blk * data.K_blk + kk;
+                        if (k_idx < K) {
+                            max_abs = std::max(max_abs, std::fabs(b_row[k_idx]));
+                        }
                     }
-                    uint8_t fp8_code = quantize_to_fp8_e4m3(val);
+                    int exp = (max_abs > 1e-12f) ? (int)std::floor(std::log2(max_abs)) - 8 : 0;
+                    exp = std::max(-127, std::min(127, exp));
+                    data.b_scale[g * N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 
+                        encode_e8m0_scale(exp);
                     
-                    // ✅ 和 w4a8 一致的 NZ 布局偏移
+                    float scale = std::pow(2.0f, exp);
+                    if (scale < 1e-20f) scale = 1.0f;
+                    
                     int global_row = g * data.K_blocks * data.N_blocks * data.N_blk + 
-                                    k_blk * data.N_blocks * data.N_blk + 
-                                    n_blk * data.N_blk + 
-                                    n_inner;
-                    int global_col = kk;  // k_inner (0-31)
-                    
-                    int offset = global_row * data.K_blk + global_col;
-                    data.b_quant[offset] = fp8_code;
+                                     k_blk * data.N_blocks * data.N_blk + 
+                                     n_blk * data.N_blk + 
+                                     n_inner;
+                    int row_offset = global_row * data.K_blk;
+                    for (int kk = 0; kk < data.K_blk; kk++) {
+                        int k_idx = k_blk * data.K_blk + kk;
+                        float val = (k_idx < K) ? (b_row[k_idx] / scale) : 0.0f;
+                        data.b_quant[row_offset + kk] = quantize_to_fp8_e4m3(val);
+                    }
+                }
+            }
+            
+            // Padding N 的 scale
+            for (int n_idx = N; n_idx < N_pad; n_idx++) {
+                for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
+                    data.b_scale[g * N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 0;
                 }
             }
         }
-        
-        // Padding N 的 scale
-        for (int n_idx = N; n_idx < N_pad; n_idx++) {
-            for (int k_blk = 0; k_blk < data.K_blocks; k_blk++) {
-                data.b_scale[g * N_pad * data.K_blocks + n_idx * data.K_blocks + k_blk] = 0;
-            }
-        }
-    }
+    });
     
     // Golden
     data.golden = computeGolden(data.a_quant, data.a_scale, data.b_quant, data.b_scale,
