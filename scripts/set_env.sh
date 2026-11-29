@@ -25,6 +25,18 @@ export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
 # source tree (include/shmem.h) or an install prefix (shmem/include/shmem.h).
 # Do not source shmem's own scripts/set_env.sh: that script rewrites
 # SHMEM_HOME_PATH to the scripts directory.
+if [[ -z "${SHMEM_HOME_PATH:-}" ]]; then
+    for _shmem_candidate in \
+        /usr/local/Ascend/shmem/latest \
+        "${_plugin_root}/../shmem/install" \
+        "${_plugin_root}/../shmem"; do
+        if [[ -f "${_shmem_candidate}/include/shmem.h" || -f "${_shmem_candidate}/shmem/include/shmem.h" ]]; then
+            export SHMEM_HOME_PATH="$_shmem_candidate"
+            break
+        fi
+    done
+    unset _shmem_candidate
+fi
 if [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/install/shmem/lib" ]]; then
     case ":${LD_LIBRARY_PATH:-}:" in
         *":${SHMEM_HOME_PATH}/install/shmem/lib:"*) ;;
