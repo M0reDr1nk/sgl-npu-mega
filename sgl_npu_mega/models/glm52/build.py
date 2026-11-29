@@ -4,10 +4,10 @@ from functools import cache
 
 
 @cache
-def _init_shemm(rank, size):
-    from blockrt.dist.utils import init_shemm
+def _init_shmem(rank, size):
+    from blade.graph.compile.shmem import init_shmem
 
-    init_shemm(rank=rank, world_size=size)
+    init_shmem(rank=rank, world_size=size)
 
 
 def _rank_local_weights(model):
@@ -59,15 +59,13 @@ def _rank_local_weights(model):
 
 
 def build_runtime(model, *, draft):
-    from sgl_npu_mega.paths import ensure_operator_home
-
-    ensure_operator_home()
-
-    from blockrt import load_native
+    from blade.graph.native import load_native
     from sglang.srt.runtime_context import get_parallel
 
     from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+    from sgl_npu_mega.paths import ensure_operator_home
 
+    ensure_operator_home()
     load_native()
     from sgl_npu_mega import operators  # noqa: F401 (register torch/BlockRT operators)
 
@@ -75,7 +73,7 @@ def build_runtime(model, *, draft):
 
     factory = NextN if draft else Target
     parallel = get_parallel()
-    _init_shemm(parallel.tp_rank, parallel.tp_size)
+    _init_shmem(parallel.tp_rank, parallel.tp_size)
     aliases = {
         "ffn_hidden_size": "intermediate_size",
         "max_seq_len": "max_position_embeddings",

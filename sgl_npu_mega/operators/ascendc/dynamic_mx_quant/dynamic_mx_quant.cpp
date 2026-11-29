@@ -207,11 +207,11 @@ static bool runTest(aclrtStream stm, const blade::CompileOptions &opts,
     buf.allocate();
     buf.copyToTensor("x", reinterpret_cast<const bfloat16 *>(hostX.data()));
     buf.bindOpHandles();
-    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
+    PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
         plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
         opts.mega_kernel_home + "/libprint_callback.so",
         plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), refreshCtx));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     std::vector<uint8_t> hostY(numel);
     std::vector<uint8_t> hostScale(M * numBlocks);
@@ -276,11 +276,11 @@ static bool runTest3D(aclrtStream stm, const blade::CompileOptions &opts,
     buf.allocate();
     buf.copyToTensor("x", reinterpret_cast<const bfloat16 *>(hostX.data()));
     buf.bindOpHandles();
-    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
+    PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
         plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
         opts.mega_kernel_home + "/libprint_callback.so",
         plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), refreshCtx));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     std::vector<uint8_t> hostY(numel);
     std::vector<uint8_t> hostScale(totalRows * numBlocks);
@@ -319,9 +319,9 @@ int main() {
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     blade::CompileOptions opts;
     opts.mega_kernel_home = std::getenv("MEGA_KERNEL_HOME") ?: "";
@@ -355,9 +355,9 @@ int main() {
         allPass = allPass && runTest3D(stm, opts, sh.E, sh.M, sh.K, true);
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     std::cout << "\n" << (allPass ? "All tests PASSED" : "Some tests FAILED") << std::endl;
     return allPass ? 0 : 1;

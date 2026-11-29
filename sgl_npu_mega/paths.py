@@ -71,7 +71,7 @@ def resolve_operator_home() -> Path:
 
 
 def blockrt_ops_so() -> Path:
-    from blockrt.artifacts import operator_blockrt_so
+    from blade.graph.artifacts import operator_blockrt_so
 
     ensure_operator_home()
     path = operator_blockrt_so()
@@ -142,7 +142,7 @@ def declare_operator_objects(home: Path) -> None:
             objects.setdefault(obj.stem, str(obj.resolve()))
     if not objects:
         return
-    import blockrt.artifacts as artifacts
+    import blade.graph.artifacts as artifacts
 
     declare = getattr(artifacts, "declare", None)
     if declare is None:

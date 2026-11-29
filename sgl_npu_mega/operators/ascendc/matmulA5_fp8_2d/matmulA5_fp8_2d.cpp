@@ -277,9 +277,9 @@ int main(int argc, char* argv[]) {
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     // Usage: matmulA5_fp8_2d_exe [M] [N] [K] [tile_count] [use_all_reduce] [ar_force_tiles] [use_quant]
     // Defaults reproduce the historical M=4, N=4096, K=2048 case.

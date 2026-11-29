@@ -40,32 +40,31 @@ if(NOT SHMEM_INCLUDE_DIRS)
 endif()
 message(STATUS "SHMEM_HOME_PATH = ${SHMEM_HOME_PATH}")
 message(STATUS "SHMEM includes  = ${SHMEM_INCLUDE_DIRS}")
-# Walk sys.path instead of importing the first ``blockrt``. A megakernel source
-# checkout is often on PYTHONPATH (its set_env.sh puts python/ there) and
-# imports as blockrt, but the blade/cmake payload exists only in the installed
-# wheel. The two trees are meant to be used together, so the payload-bearing
-# install must win.
+# The installed blade wheel carries cmake/ next to blade/__init__.py. A source
+# checkout also has blade/cmake but no blade/lib, so prefer a tree that has
+# the native library.
 execute_process(
     COMMAND ${Python3_EXECUTABLE} -c [=[
 import os, sys
 
-def _payload(root):
-    cfg = os.path.join(root, "blade", "cmake", "megakernelConfig.cmake")
-    return cfg if os.path.isfile(cfg) else ""
+def _ready(root):
+    cfg = os.path.join(root, "cmake", "megakernelConfig.cmake")
+    lib = os.path.join(root, "lib", "libpkruntime.so")
+    return os.path.isfile(cfg) and os.path.isfile(lib)
 
 chosen = ""
 for entry in sys.path:
     if not entry:
         continue
-    root = os.path.join(entry, "blockrt")
-    if os.path.isfile(os.path.join(root, "__init__.py")) and _payload(root):
+    root = os.path.join(entry, "blade")
+    if os.path.isfile(os.path.join(root, "__init__.py")) and _ready(root):
         chosen = root
         break
 if not chosen:
-    import blockrt
-    chosen = os.path.dirname(os.path.abspath(blockrt.__file__))
+    import blade
+    chosen = os.path.dirname(os.path.abspath(blade.__file__))
 print(chosen)
-print(os.path.join(chosen, "blade", "cmake"))
+print(os.path.join(chosen, "cmake"))
 ]=]
     OUTPUT_VARIABLE _blockrt_paths
     OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -73,8 +72,8 @@ print(os.path.join(chosen, "blade", "cmake"))
 )
 if(NOT _blockrt_query EQUAL 0)
     message(FATAL_ERROR
-        "blockrt is not importable. Install the runtime wheel first, e.g.\n"
-        "  pip install blockrt-<version>-<platform>.whl")
+        "blade is not importable. Install the runtime wheel first, e.g.\n"
+        "  pip install blade-<version>-<platform>.whl")
 endif()
 string(REPLACE "\n" ";" _blockrt_lines "${_blockrt_paths}")
 list(GET _blockrt_lines 0 _blockrt_pkg)
@@ -85,10 +84,10 @@ list(GET _blockrt_lines 1 _blockrt_cmake)
 set(_blockrt_cmake_config "${_blockrt_cmake}/megakernelConfig.cmake")
 if(NOT EXISTS "${_blockrt_cmake_config}")
     message(FATAL_ERROR
-        "blockrt imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
+        "blade imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
         "  ${_blockrt_cmake_config}\n"
-        "Install the blockrt wheel into ${Python3_EXECUTABLE}. A megakernel "
-        "source tree on PYTHONPATH shadows that wheel and has no blade/cmake payload.")
+        "Install the blade wheel into ${Python3_EXECUTABLE}. A source checkout "
+        "has the headers but not blade/lib/libpkruntime.so.")
 endif()
 set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
     "Directory containing megakernelConfig.cmake" FORCE)

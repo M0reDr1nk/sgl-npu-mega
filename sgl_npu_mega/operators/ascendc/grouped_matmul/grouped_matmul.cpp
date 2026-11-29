@@ -439,10 +439,10 @@ int main() {
 
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
     aclrtStream stm = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     int failures = 0;
 
@@ -592,8 +592,8 @@ int main() {
     }
     std::cout << "============================================" << std::endl;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
     return failures;
 }

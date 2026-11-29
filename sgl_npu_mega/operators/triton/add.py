@@ -7,9 +7,9 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import megakernel, restore_ptr_from_b64, KernelType, OpType, CaptureResult, TritonOp, register
+
+ELEMENTWISE = OpType.register("ELEMENTWISE")
 
 
 def _add_schema():
@@ -103,22 +103,31 @@ def _add_triton(lhs: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
 
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
-def _impl_add(lhs: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
-    ctx = _get_capture_context()
-    out = _add_triton(lhs, rhs)
-    if ctx is not None:
-        orig_shape = lhs.shape
+@register("mk_triton")
+class AddOp(TritonOp):
+    schema = "add(Tensor x, Tensor y) -> Tensor"
+
+    def capture(self, lhs: torch.Tensor, rhs: torch.Tensor):
+        # Original implementation: also run eager once during capture, keeping behavior unchanged
+        _add_triton(lhs, rhs)
         N = lhs.numel()
         lhs_1d = lhs.reshape(N)
         rhs_1d = rhs.reshape(N)
         out_1d = lhs_1d.new_empty(N)
-        opnode = OpNode.from_capture(
-            op_name="add",
-            inputs=[lhs_1d, rhs_1d],
-            outputs=[out_1d],
-            kernel_bundle=_add_kernel.kernelBundle,
-            is_triton=True,
+        return CaptureResult(
+            inputs=(lhs_1d, rhs_1d),
+            outputs=(out_1d,),
+            meta=lhs.shape,
         )
-        result_1d = ctx.record(opnode)
-        return result_1d.reshape(orig_shape)
-    return out
+
+    def constexprs(self, *args, **kwargs):
+        return dict(_add_kernel.constexprs)
+
+    def reshape(self, recorded, meta):
+        return recorded.reshape(meta)
+
+    def eager(self, lhs: torch.Tensor, rhs: torch.Tensor):
+        return _add_triton(lhs, rhs)
+
+
+AddOp.bundle = _add_kernel.kernelBundle

@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sgl-npu-mega"
-version = "0.3.0"
+version = "0.3.1"
 requires-python = ">=3.10"
-dependencies = ["blockrt==0.2.0"]
+dependencies = ["blade==0.3.1"]
 
 [project.entry-points."sglang.srt.npu_megakernels"]
 GlmMoeDsaForCausalLM = "sgl_npu_mega.models.glm52.spec:TARGET"

@@ -37,30 +37,28 @@ elif [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
     esac
 fi
 
-# blockrt reads this once at import. Unset stays static for serving.
+# blade reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
-# megakernel's set_env.sh prepends its python/ tree. That tree imports as
-# blockrt but has no blade/cmake payload, so it hides the installed wheel
-# from CMake and from ``python -m blockrt.env``. Drop those entries; the two
-# repositories are meant to be used together.
-_drop_shadowing_blockrt() {
-    local cleaned="" entry init cfg
+# A megakernel source checkout imports as blade but has no blade/lib payload,
+# so it hides the installed wheel. Drop those entries.
+_drop_shadowing_blade() {
+    local cleaned="" entry init lib
     local IFS=':'
     for entry in ${PYTHONPATH:-}; do
         [[ -n "$entry" ]] || continue
-        init="${entry%/}/blockrt/__init__.py"
-        cfg="${entry%/}/blockrt/blade/cmake/megakernelConfig.cmake"
-        if [[ -f "$init" && ! -f "$cfg" ]]; then
-            echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed blockrt wheel" >&2
+        init="${entry%/}/blade/__init__.py"
+        lib="${entry%/}/blade/lib/libpkruntime.so"
+        if [[ -f "$init" && ! -f "$lib" ]]; then
+            echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed blade wheel" >&2
             continue
         fi
         cleaned="${cleaned:+${cleaned}:}${entry}"
     done
     export PYTHONPATH="${cleaned}"
 }
-_drop_shadowing_blockrt
-unset -f _drop_shadowing_blockrt
+_drop_shadowing_blade
+unset -f _drop_shadowing_blade
 
 if [[ -z "${ARCH_PREFIX:-}" ]]; then
     case "$(uname -m)" in
@@ -69,13 +67,13 @@ if [[ -z "${ARCH_PREFIX:-}" ]]; then
     esac
 fi
 
-# Blade runtime comes from the installed blockrt wheel. mk-env prepends
+# Blade runtime comes from the installed blade wheel. mk-env prepends
 # blade/lib onto LD_LIBRARY_PATH. MK_SOURCE_DIR is not exported: the builder
 # resolves the package root from libmk_system_builder.so.
-if "$(command -v python3 || command -v python)" -c "import blockrt" >/dev/null 2>&1; then
-    eval "$("$(command -v python3 || command -v python)" -m blockrt.env)"
+if "$(command -v python3 || command -v python)" -c "import blade" >/dev/null 2>&1; then
+    eval "$("$(command -v python3 || command -v python)" -m blade.env)"
 else
-    echo "warning: blockrt is not importable; install the runtime wheel" >&2
+    echo "warning: blade is not importable; install the runtime wheel" >&2
 fi
 
 # sgl_npu_mega itself is imported from this source tree during development.

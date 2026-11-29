@@ -34,9 +34,9 @@ int main(int argc, char *argv[]) {
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     // Config
     int32_t batch = 1;
@@ -70,18 +70,18 @@ int main(int argc, char *argv[]) {
     void *qSeqDevice, *kvSeqDevice;
     void *sDevice, *pDevice, *oTempDevice, *oUpdateDevice, *tilingDevice;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&qDevice, qoSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&kDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&vDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&maskDevice, maskSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&blockTableDevice, blockTableSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&qSeqDevice, batch * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&kvSeqDevice, batch * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&sDevice, mm1OutSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&pDevice, smOnlineOutSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&oTempDevice, mm2OutSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&oUpdateDevice, UpdateSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&tilingDevice, tilingSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&qDevice, qoSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&kDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&vDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&maskDevice, maskSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&blockTableDevice, blockTableSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&qSeqDevice, batch * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&kvSeqDevice, batch * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&sDevice, mm1OutSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&pDevice, smOnlineOutSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&oTempDevice, mm2OutSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&oUpdateDevice, UpdateSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&tilingDevice, tilingSize, ACL_MEM_MALLOC_HUGE_FIRST));
 
     // Generate random host data
     std::mt19937 rng(42);
@@ -107,13 +107,13 @@ int main(int argc, char *argv[]) {
         hostBlockTable[i] = (int32_t)i; // sequential block mapping
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(qDevice, qoSize, hostQ.data(), qoSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(kDevice, kvSize, hostK.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(vDevice, kvSize, hostV.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(maskDevice, maskSize, hostMask.data(), maskSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(blockTableDevice, blockTableSize, hostBlockTable.data(), blockTableSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(qSeqDevice, batch * sizeof(int32_t), hostQSeq.data(), batch * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(kvSeqDevice, batch * sizeof(int32_t), hostKvSeq.data(), batch * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(qDevice, qoSize, hostQ.data(), qoSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(kDevice, kvSize, hostK.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(vDevice, kvSize, hostV.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(maskDevice, maskSize, hostMask.data(), maskSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(blockTableDevice, blockTableSize, hostBlockTable.data(), blockTableSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(qSeqDevice, batch * sizeof(int32_t), hostQSeq.data(), batch * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(kvSeqDevice, batch * sizeof(int32_t), hostKvSeq.data(), batch * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE));
 
     // Build the graph
     GraphBuilder gb;
@@ -164,7 +164,7 @@ int main(int argc, char *argv[]) {
         FAInferTiling::GetFATilingParam(faInfo, AICORE_NUM, faTilingData, maxKvSeqlen);
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(tilingDevice, tilingSize, &faTilingData, tilingSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(tilingDevice, tilingSize, &faTilingData, tilingSize, ACL_MEMCPY_HOST_TO_DEVICE));
 
     // Call the op
     blade::OpAttributes attrs;
@@ -212,11 +212,11 @@ int main(int argc, char *argv[]) {
 
     bufferManager.bindOpHandles();
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
+    PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
         plan.serializedCbCtx.data(), plan.serializedCbCtx.size()));
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     // Get output
     std::vector<fp16_t> hostOutput(qoSize / sizeof(fp16_t));
@@ -242,8 +242,8 @@ int main(int argc, char *argv[]) {
         cerr << "FAI forward FAILED: has NaN/Inf in output" << endl;
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
     return (nanCnt == 0 && infCnt == 0) ? 0 : 1;
 }

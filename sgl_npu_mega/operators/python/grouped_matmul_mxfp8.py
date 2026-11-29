@@ -2,11 +2,11 @@
 
 import torch
 
-from blockrt.constants import kernel_object_path
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.constants import kernel_object_path
+from blade.graph.capture import OpNode
+from blade.graph.capture.kernel import KernelBundle
+from blade.graph.capture.types import KernelType, OpType
+from blade.graph.capture.registry import _get_capture_context
 
 
 _KERNEL_NAME = "tiled_grouped_matmul_w8a8_nd"

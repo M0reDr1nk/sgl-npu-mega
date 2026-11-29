@@ -53,8 +53,8 @@ static std::vector<blade::TileSize> MatmulTilingFunc(
     if (ctx.inputs[1].shape.size() == 4) {
         tilingData.N = ctx.inputs[1].shape[1] * ctx.inputs[1].shape[2];
         tilingData.K = ctx.inputs[1].shape[0] * ctx.inputs[1].shape[3];
-        //mk_err("ctx.inputs[1] shape[%d %d %d %d]\n", ctx.inputs[1].shape[0],ctx.inputs[1].shape[1],ctx.inputs[1].shape[2],ctx.inputs[1].shape[3]);
-        //mk_err("tilingData.N:%d tilingData.K:%d\n",tilingData.N, tilingData.K);
+        //PK_ERR("ctx.inputs[1] shape[%d %d %d %d]\n", ctx.inputs[1].shape[0],ctx.inputs[1].shape[1],ctx.inputs[1].shape[2],ctx.inputs[1].shape[3]);
+        //PK_ERR("tilingData.N:%d tilingData.K:%d\n",tilingData.N, tilingData.K);
     } else {
         tilingData.N = ctx.inputs[1].shape[0];
         tilingData.K = ctx.inputs[0].shape[1];
@@ -108,6 +108,6 @@ MK_DEFINE_OP(matmulA5_w4a8,
         "tiled_matmulA5_w4a8",
         "matmulA5_w4a8",
         "./operators/matmulA5_w4a8/kernel/matmulA5_w4a8.cpp",
-        MK_KernelType::MIX,
+        PkKernelType::MIX,
     }
 );

@@ -44,16 +44,16 @@ int main() {
     void* keyCacheDevPtr = nullptr;
     void* valueCacheDevPtr = nullptr;
     void* slotMappingDevPtr = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&keyCacheDevPtr, cacheBytes, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&valueCacheDevPtr, cacheBytes, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&slotMappingDevPtr, numTokens * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&keyCacheDevPtr, cacheBytes, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&valueCacheDevPtr, cacheBytes, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&slotMappingDevPtr, numTokens * sizeof(int32_t), ACL_MEM_MALLOC_HUGE_FIRST));
     // Zero out KV cache
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemset(keyCacheDevPtr, cacheBytes, 0, cacheBytes));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemset(valueCacheDevPtr, cacheBytes, 0, cacheBytes));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemset(keyCacheDevPtr, cacheBytes, 0, cacheBytes));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemset(valueCacheDevPtr, cacheBytes, 0, cacheBytes));
     // Copy slot_mapping to device
     std::vector<int32_t> hostSlotMapping(numTokens);
     hostSlotMapping[0] = 0;
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(slotMappingDevPtr, numTokens * sizeof(int32_t),
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(slotMappingDevPtr, numTokens * sizeof(int32_t),
                           hostSlotMapping.data(), numTokens * sizeof(int32_t), ACL_MEMCPY_HOST_TO_DEVICE));
 
     // keyIn = K after RoPE [numTokens, kvDim] (only K data)
@@ -153,8 +153,8 @@ int main() {
     // 9. Read KV cache from device
     std::vector<op::bfloat16> hostKeyCacheOut(numSlots * kvDim);
     std::vector<op::bfloat16> hostValueCacheOut(numSlots * kvDim);
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(hostKeyCacheOut.data(), cacheBytes, keyCacheDevPtr, cacheBytes, ACL_MEMCPY_DEVICE_TO_HOST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(hostValueCacheOut.data(), cacheBytes, valueCacheDevPtr, cacheBytes, ACL_MEMCPY_DEVICE_TO_HOST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(hostKeyCacheOut.data(), cacheBytes, keyCacheDevPtr, cacheBytes, ACL_MEMCPY_DEVICE_TO_HOST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(hostValueCacheOut.data(), cacheBytes, valueCacheDevPtr, cacheBytes, ACL_MEMCPY_DEVICE_TO_HOST));
 
     // 10. Verify - slot 0 should have the key/value data
     std::cout << "=== Verification ===" << std::endl;
@@ -193,9 +193,9 @@ int main() {
         std::cout << "FAILED: " << err_cnt << " errors" << std::endl;
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtFree(keyCacheDevPtr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtFree(valueCacheDevPtr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtFree(slotMappingDevPtr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtFree(keyCacheDevPtr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtFree(valueCacheDevPtr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtFree(slotMappingDevPtr));
     aclrtDestroyStream(stm);
     aclrtResetDevice(deviceId);
     aclFinalize();

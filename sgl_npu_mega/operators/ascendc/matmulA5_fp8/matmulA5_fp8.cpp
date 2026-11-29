@@ -21,9 +21,9 @@ int main() {
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     int64_t m = 4;
     int64_t n = 2048;
@@ -66,10 +66,10 @@ int main() {
     bufferManager.bindOpHandles();
 
     // 运行一次
-    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
+    PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
                                     compileOpts.mega_kernel_home + "/libprint_callback.so",
                                     plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     std::vector<float> hostResult(m * n);
     bufferManager.copyFromTensor(hostResult.data(), mm.id());
@@ -93,8 +93,8 @@ int main() {
         std::cout << "\nTotal error count is " << err_cnt << std::endl;
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
     return (err_cnt == 0) ? 0 : 1;
 }

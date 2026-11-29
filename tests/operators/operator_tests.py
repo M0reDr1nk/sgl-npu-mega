@@ -90,10 +90,10 @@ def classify_output(text: str, exit_code: int | None) -> tuple[str, str]:
         if re.search(r"\bfailed!\b", low) or re.search(r"\bfailed\b", low):
             if "0 failed" not in low:
                 return "FAIL", "explicit failed"
-        if "[mk_assert]" in low:
-            return "FAIL", "MK_ASSERT"
+        if "[pk_assert]" in low:
+            return "FAIL", "PK_ASSERT"
         return "PASS", ""
-    if re.search(r"\bfail(ed)?\b", low) or "[mk_assert]" in low:
+    if re.search(r"\bfail(ed)?\b", low) or "[pk_assert]" in low:
         return "FAIL", ""
     if exit_code == 0:
         return "PASS", "exit 0, no explicit PASS"

@@ -160,7 +160,7 @@ static std::vector<blade::TileSize> MatmulF32Bf16TilingFunc(
         tilingData.TN, kF32Bf16SupportedTN, sizeof(kF32Bf16SupportedTN) / sizeof(kF32Bf16SupportedTN[0]));
     tilingData.TN = std::min(tilingData.TN, tilingData.N);
     tilingData.TM = std::min(tilingData.TM, tilingData.M);
-    // mk_err("[MatmulLmHeadTilingFunc]M:%d N:%d K:%d TM:%d TN:%d \n",
+    // PK_ERR("[MatmulLmHeadTilingFunc]M:%d N:%d K:%d TM:%d TN:%d \n",
     //     tilingData.M, tilingData.N, tilingData.K,
     //     tilingData.TM, tilingData.TN
     // );
@@ -232,7 +232,7 @@ static std::vector<blade::TileSize> MatmulLmHeadTilingFunc(
         tilingData.TN, kColumnMajorSupportedTN, sizeof(kColumnMajorSupportedTN) / sizeof(kColumnMajorSupportedTN[0]));
     tilingData.TN = std::min(tilingData.TN, tilingData.N);
     tilingData.TM = std::min(tilingData.TM, tilingData.M);
-    // mk_err("[MatmulLmHeadTilingFunc]M:%d N:%d K:%d TM:%d TN:%d \n",
+    // PK_ERR("[MatmulLmHeadTilingFunc]M:%d N:%d K:%d TM:%d TN:%d \n",
     //     tilingData.M, tilingData.N, tilingData.K,
     //     tilingData.TM, tilingData.TN
     // );
@@ -285,7 +285,7 @@ MK_DEFINE_OP(matmulA5,
         "tiled_matmulA5",
         "matmulA5",
         "./operators/matmulA5/kernel/matmulA5.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );
 
@@ -297,7 +297,7 @@ MK_DEFINE_OP(matmul_lmheadA5,
         "tiled_matmul_columnmajorA5",
         "matmulA5",
         "./operators/matmul/kernel/matmulA5.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );
 
@@ -309,6 +309,6 @@ MK_DEFINE_OP(matmulA5_f32_bf16,
         "tiled_matmulA5_f32_bf16",
         "matmulA5",
         "./operators/matmulA5/kernel/matmulA5.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );

@@ -21,9 +21,9 @@ import torch.distributed as dist
 from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
 from sgl_npu_mega.models.glm52.weight_loader import load_glm5_2_weights
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
-from blockrt.dist.utils import init_shemm
+from blade.graph.compile.shmem import init_shmem
 from sgl_npu_mega.models.glm52.parallel import ParallelTopology
-from blockrt.scheduling import SCHEDULING_MODE
+from blade.graph.compile.scheduling import SCHEDULING_MODE
 import numpy as np
 import time
 import json
@@ -105,7 +105,7 @@ def main():
             parser.error("Benchmark requires ENABLE_PROFILE=OFF")
         if args.print_output or args.report_memory:
             parser.error("Benchmark cannot print tensors or collect per-iteration memory reports")
-        logging.getLogger("blockrt.models.model_cache").setLevel(logging.WARNING)
+        logging.getLogger("blade.graph.cache.model").setLevel(logging.WARNING)
     if (args.check_output or args.output_dir or args.reference_dir) and args.iterations < 1:
         parser.error("Output validation requires at least one forward iteration")
 
@@ -133,7 +133,7 @@ def main():
         rank=rank,
         world_size=world_size,
     )
-    init_shemm(rank, world_size)
+    init_shmem(rank, world_size)
 
     # ── Load weights (TP2 splits weights by rank) ───────────────────────
     modle_args = ModelArgsGLM5()

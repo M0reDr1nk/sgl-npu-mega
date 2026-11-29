@@ -21,7 +21,7 @@ uint32_t SwiGluForwardTiling(std::vector<int64_t> inShape, void* inData, void* o
     uint32_t ubSize = 192 * 1024;
 
     if (totalCore >= MAX_CORE_NUMBER || ubSize <= UB_RESERVED_BUFF) {
-        mk_err("Error: too many cores!");
+        PK_ERR("Error: too many cores!");
         return ge::GRAPH_FAILED;
     }
     int32_t inDim = dim;

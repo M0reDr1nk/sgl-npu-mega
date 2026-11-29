@@ -91,7 +91,7 @@ std::vector<blade::TileSize> MoeTokenUnpermuteTilingFunc(
         topK);
 
     if (status != ::TileOps::GraphStatus::GRAPH_SUCCESS) {
-        mk_err("Call Tiling4MoeTokenUnpermute fail:%d", status);
+        PK_ERR("Call Tiling4MoeTokenUnpermute fail:%d", status);
         return {};
     }
 

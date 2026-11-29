@@ -11,9 +11,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+SWIGLU = OpType.register("SWIGLU")
 
 
 def _fused_swiglu_schema():
@@ -144,7 +146,7 @@ def mega_fused_swiglu_kernel(
 @megakernel(
     mega_kernel=mega_fused_swiglu_kernel,
     kernel_type=KernelType.TRITON_MIX,
-    op_type=OpType.SWIGLU,
+    op_type=SWIGLU,
     schema_fn=_fused_swiglu_schema,
     tiling_fn=_fused_swiglu_tiling,
 )
@@ -203,25 +205,34 @@ def _fused_swiglu_triton(
 
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
-def _impl_fused_swiglu(
-    x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor,
-) -> torch.Tensor:
-    ctx = _get_capture_context()
-    out = _fused_swiglu_triton(x, w_gate, w_up)
-    if ctx is not None:
+@register("mk_triton")
+class FusedSwigluOp(TritonOp):
+    schema = "fused_swiglu(Tensor x, Tensor w_gate, Tensor w_up) -> Tensor"
+
+    def capture(self, x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor):
+        # Original implementation: also run eager once during capture, keeping behavior unchanged
+        _fused_swiglu_triton(x, w_gate, w_up)
         M = math.prod(x.shape[:-1])
         K = x.shape[-1]
         N = w_gate.shape[0]
         x_2d = x.reshape(M, K)
         out_2d = x_2d.new_empty(M, N)
-        opnode = OpNode.from_capture(
-            op_name="fused_swiglu",
-            inputs=[x_2d, w_gate, w_up],
-            outputs=[out_2d],
-            kernel_bundle=fused_swiglu_kernel.kernelBundle,
-            is_triton=True,
-            constexprs=dict(_fused_swiglu_triton.constexprs)
+        return CaptureResult(
+            inputs=(x_2d, w_gate, w_up),
+            outputs=(out_2d,),
+            meta=(*x.shape[:-1], N),
         )
-        result_2d = ctx.record(opnode)
-        return result_2d.reshape(*x.shape[:-1], N)
-    return out
+
+    def constexprs(self, *args, **kwargs):
+        # The constexprs belong to the @megakernel-wrapped kernel, not the
+        # plain Python host wrapper (which has no such attribute).
+        return dict(fused_swiglu_kernel.constexprs)
+
+    def reshape(self, recorded, meta):
+        return recorded.reshape(meta)
+
+    def eager(self, x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor):
+        return _fused_swiglu_triton(x, w_gate, w_up)
+
+
+FusedSwigluOp.bundle = fused_swiglu_kernel.kernelBundle

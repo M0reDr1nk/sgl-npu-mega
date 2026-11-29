@@ -188,13 +188,13 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def _capture_unit(self, build, role):
         """Record the model step separately from the native graph."""
         try:
-            from blockrt.runtime.registry import MegaCapture
+            from blade.graph.capture.registry import CaptureMode, MegaCapture
         except ImportError:
             return build()
         # Drop the Session if the record split or was rejected.
         # LowerCopies turns aten.copy_ into a Triton node whose kernel is
-        # not a BlockRT JITFunction, so the serving capture does not use it.
-        with MegaCapture("DAGGraph") as capture:
+        # not a Blade JITFunction, so the serving capture does not use it.
+        with MegaCapture(CaptureMode.DAG) as capture:
             return self._session_or_none(capture, build(), role)
 
     def _capture_role(self, batch):

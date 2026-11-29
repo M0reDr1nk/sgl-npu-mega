@@ -36,7 +36,7 @@ from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.linear import ParallelLinear
 from sgl_npu_mega.layers.communicator import AllReduce
-from blockrt.runtime.registry import _set_layer_id, _reset_layer_id
+from blade.graph.capture.registry import _set_layer_id, _reset_layer_id
 
 
 # ============================================================================

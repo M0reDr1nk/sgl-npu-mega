@@ -35,7 +35,7 @@ if [[ "$clean" -eq 1 ]]; then
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-# The Blade runtime comes from an installed blockrt wheel; only catlass stays a
+# The Blade runtime comes from an installed blade wheel; only catlass stays a
 # submodule of this repo.
 git -C "$root" submodule update --init --recursive 3rdparty/catlass 3rdparty/catlass_a5
 for module in catlass catlass_a5; do
@@ -49,7 +49,7 @@ cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
 cmake --build "$root/build" --parallel "${JOBS:-8}"
 cmake --install "$root/build"
-# libmega / libaicpu_manager now come from the blockrt wheel, not from this build.
+# libmega / libaicpu_manager now come from the blade wheel, not from this build.
 for path in blockrt_ops.so kernels/add_rms_norm.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
@@ -64,7 +64,7 @@ env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
 # Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
 (cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
-from blockrt import load_native
+from blade.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
 assert paths.packaged_ascendc_root(), "wheel missing sgl_npu_mega/operators/runtime"

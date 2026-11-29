@@ -383,10 +383,10 @@ Python 日志继续用 `logging.getLogger(__name__)`，名字保持 `sgl_npu_meg
 
 - 预检：`install_megakernels` 继续负责 TP 汇总和向 sglang 抛 `RuntimeError`。各 rank 在收成字符串之前先 `logger.exception`，并把 `traceback.format_exc()` 放进 gather 的 error 字段。sglang 收到的 `RuntimeError` 里就有原始类型、消息和栈，同时本 rank 的 sglang 日志里也有一份。
 - forward / replay：`sgl_npu_mega` 和 megakernel 的 Python 不捕获执行异常。让它回到 SGLang 的模型调用方，由 sglang 记日志并走它自己的失败处理。
-- C++ 保持现在的分层，不把内层改成抛异常。设备调用和 runtime 内部函数继续 `return` ACL / runtime 错误码，并用 `mk_err` 写下文件、行号和返回码。需要释放资源的外层，像 `prepareStaticState` 那样接住错误、清理，再把同一个 `int` 返回出去。跨进 Python 的 pybind 函数是唯一抛 `std::runtime_error` 的地方：它判断返回码，非 0 才抛，消息里带返回码。pybind11 会把它变成 Python 异常。`throw` 裸整数不再穿过 pybind。
+- C++ 保持现在的分层，不把内层改成抛异常。设备调用和 runtime 内部函数继续 `return` ACL / runtime 错误码，并用 `PK_ERR` 写下文件、行号和返回码。需要释放资源的外层，像 `prepareStaticState` 那样接住错误、清理，再把同一个 `int` 返回出去。跨进 Python 的 pybind 函数是唯一抛 `std::runtime_error` 的地方：它判断返回码，非 0 才抛，消息里带返回码。pybind11 会把它变成 Python 异常。`throw` 裸整数不再穿过 pybind。
 - profile 文件写入维持现在的约定：失败不抛，避免诊断把请求打成失败。这条要继续写在函数说明里，不推广到执行路径。
 
-不在 megakernel 里注册一套新的日志回调。Python 侧已经能冒泡。C++ 的请求失败只在 pybind 边界变成异常，栈由该边界上的 Python `logger.exception` 或 sglang 未捕获异常日志补上。`mk_err` 仍写 megakernel 自己的日志文件或 stderr，供对照返回码；它不代替交给 sglang 的异常。设备上的 `printf` 仍只用于单算子调试。
+不在 megakernel 里注册一套新的日志回调。Python 侧已经能冒泡。C++ 的请求失败只在 pybind 边界变成异常，栈由该边界上的 Python `logger.exception` 或 sglang 未捕获异常日志补上。`PK_ERR` 仍写 megakernel 自己的日志文件或 stderr，供对照返回码；它不代替交给 sglang 的异常。设备上的 `printf` 仍只用于单算子调试。
 
 ### 内部错误怎么抛出去
 
@@ -401,7 +401,7 @@ int map_core(uint32_t core)          // 内层
 {
     const int ret = hal_map(core);
     if (ret != 0) {
-        mk_err("hal_map failed: core=%u ret=%d\n", core, ret);
+        PK_ERR("hal_map failed: core=%u ret=%d\n", core, ret);
         return ret;
     }
     return 0;
@@ -436,9 +436,9 @@ def forward(binding, batch):
 
 内层不要改成异常。ACL、HAL 和现在的 `prepareStaticState` 都是返回 `int`，资源清理也靠 `catch` 之后 `return ret`。把这些函数改成抛异常，会和现有的错误码返回、`catch (int)` 清理叠在一起，而且设备侧代码不能靠宿主异常穿回去。
 
-`mk_err` 和 `MK_ERR_RETURN` 已经把文件、行号、返回码写进 megakernel 日志，但 pybind 抛出的 `Native static launch failed: <ret>` 里没有这段说明。不要为此做一套回调钩子，也不要回头去读 `g_logfp` 或 stderr。那是一条持续追加的日志流，外层无法知道哪一段属于这一次失败。
+`PK_ERR` 和 `MK_ERR_RETURN` 已经把文件、行号、返回码写进 megakernel 日志，但 pybind 抛出的 `Native static launch failed: <ret>` 里没有这段说明。不要为此做一套回调钩子，也不要回头去读 `g_logfp` 或 stderr。那是一条持续追加的日志流，外层无法知道哪一段属于这一次失败。
 
-失败时在写日志的同一处，向线程上的 `std::vector` 追加一帧，然后再 `return` 错误码。数字沿返回值穿出去，说明沿这个 vector 穿出去。vector 不是日志 buffer：一次 pybind 调用一份，按返回顺序从内到外追加。第 0 帧是根因，后面的帧是这条失败经过了哪个分支。外层把整段拼进 `what()`，然后清空。日志本身仍由 `mk_err` 照常写出。
+失败时在写日志的同一处，向线程上的 `std::vector` 追加一帧，然后再 `return` 错误码。数字沿返回值穿出去，说明沿这个 vector 穿出去。vector 不是日志 buffer：一次 pybind 调用一份，按返回顺序从内到外追加。第 0 帧是根因，后面的帧是这条失败经过了哪个分支。外层把整段拼进 `what()`，然后清空。日志本身仍由 `PK_ERR` 照常写出。
 
 只 `return ret`、不调用 `mk_fail` 的那一层不会出现在这个 vector 里。分支处要把路径留住，就在返回前 `mk_fail` 一次。控制流仍然是返回码。成功路径不构造字符串。
 
@@ -460,7 +460,7 @@ inline int mk_fail(int code, const char *file, int line, const std::string &deta
 {
     mk_frames().push_back(
         {std::string(file) + ":" + std::to_string(line), detail});
-    mk_err("%s:%d ret=%d %s\n", file, line, code, detail.c_str());
+    PK_ERR("%s:%d ret=%d %s\n", file, line, code, detail.c_str());
     return code;
 }
 
@@ -517,7 +517,7 @@ vector 的范围人为定死：
 
 这一层直接调用 ACL 或 HAL，例如 `get_register_base_addr_dav3510` 里的 `halResMap`。调用方是上一层的 host 函数，比如准备 static runtime 的 `prepare_static`。HAL 失败时给一个 `int`，不是 C++ 异常。
 
-这一层要做两件事，然后把同一个数字交回去。第一件是 `mk_err`，把文件、行号和返回码写进 megakernel 自己的日志。第二件是 `mk_fail`，把「这次为什么失败」追加进当前线程的 vector，再 `return` 这个错误码。成功则 `return 0`，不写 vector。
+这一层要做两件事，然后把同一个数字交回去。第一件是 `PK_ERR`，把文件、行号和返回码写进 megakernel 自己的日志。第二件是 `mk_fail`，把「这次为什么失败」追加进当前线程的 vector，再 `return` 这个错误码。成功则 `return 0`，不写 vector。
 
 它不释放别的层申请的资源，也不抛异常。调用方只根据返回值判断要不要继续。如果这里只 `return ret` 而没有 `mk_fail`，外层最后仍能抛出这个数字，但异常文本里没有这一层的原因。
 
@@ -538,7 +538,7 @@ int map_core(uint32_t core)
 
 这一层是 `prepareStaticState`，调用方是 `prepareStaticRevision`。它下面的 `StaticStateBuilder` 会申请设备内存；中途失败时，这些申请不能留着。
 
-今天的写法是内层用 `throw` 裸 `int` 把错误码扔出来，`prepareStaticState` 用 `catch (int ret)` 接住，调用 `releaseStaticState`，然后 `return ret`。`std::exception` 也在这里接住，记一条 `mk_err`，再返回一个 ACL 错误码。无论哪种，这一层结束时调用方拿到的仍是 `int`，异常不会继续往 pybind 飞。
+今天的写法是内层用 `throw` 裸 `int` 把错误码扔出来，`prepareStaticState` 用 `catch (int ret)` 接住，调用 `releaseStaticState`，然后 `return ret`。`std::exception` 也在这里接住，记一条 `PK_ERR`，再返回一个 ACL 错误码。无论哪种，这一层结束时调用方拿到的仍是 `int`，异常不会继续往 pybind 飞。
 
 接到非 0 之后，这一层同样要 `mk_fail` 一次再返回。这样 vector 里除了内层的根因，还有「是准备 static state 这条分支失败的」。清理本身又失败时，不要把根因那一帧盖掉，只再追加清理这一帧。
 

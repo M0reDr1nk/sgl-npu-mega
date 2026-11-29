@@ -1,35 +1,35 @@
 # 双 whl 出包构建方案
 
-本文是 **megakernel**（PyPI 名 `blockrt`，当前 `0.2.0`）和 **sgl-npu-mega**（PyPI 名 `sgl-npu-mega`，导入名 `sgl_npu_mega`，当前 `0.3.0`）的出包、包边界、环境变量和加载约定。以当前代码为准。
+本文是 **megakernel**（PyPI 名 `blade`，当前 `0.2.0`）和 **sgl-npu-mega**（PyPI 名 `sgl-npu-mega`，导入名 `sgl_npu_mega`，当前 `0.3.0`）的出包、包边界、环境变量和加载约定。以当前代码为准。
 
-两仓各打一个平台 whl。`blockrt` 装 Blade 运行时、图构建和 AICPU 载荷。`sgl_npu_mega` 装 SGLang 插件、算子源码、算子二进制和动态融合用的 Catlass 头文件。部署机安装这两个 whl。进程启动前 source CANN 的 `set_env.sh`，并执行 `eval "$(python -m blockrt.env)"`。SHMEM 只在编译通信算子时需要，不随 whl 部署。不要 source 两个仓库自己的 `set_env.sh` 来启动服务。
+两仓各打一个平台 whl。`blade` 装 Blade 运行时、图构建和 AICPU 载荷。`sgl_npu_mega` 装 SGLang 插件、算子源码、算子二进制和动态融合用的 Catlass 头文件。部署机安装这两个 whl。进程启动前 source CANN 的 `set_env.sh`，并执行 `eval "$(python -m blade.env)"`。SHMEM 只在编译通信算子时需要，不随 whl 部署。不要 source 两个仓库自己的 `set_env.sh` 来启动服务。
 
 ---
 
 ## 1. 包边界
 
-| | `blockrt` | `sgl_npu_mega` |
+| | `blade` | `sgl_npu_mega` |
 | --- | --- | --- |
 | 仓库 | `megakernel` | `sgl-npu-mega` |
 | 拥有 | 图构建、`libmega.so`、`libmk_system_builder.so`、`ascendmk_rt` / `ascendmk_dp`、callback、AICPU tar、头文件、`megakernelConfig.cmake` | 插件入口、模型、算子源码、`blockrt_ops.so`、`kernels/*.o`、`artifacts.json`、Catlass 头文件 |
 | 不拥有 | 算子 `.o`、`blockrt_ops.so`、SGLang 模型 | Blade 运行库、CANN、SHMEM 源码、Catlass 以外的第三方运行库 |
-| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 已安装的 `blockrt` whl、CANN、`SHMEM_HOME_PATH` 源码仓、Catlass 子模块 |
-| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前的搜索路径里 | `blockrt==0.2.0`，以及进程启动前能找到 `blade/lib` |
+| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 已安装的 `blade` whl、CANN、`SHMEM_HOME_PATH` 源码仓、Catlass 子模块 |
+| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前的搜索路径里 | `blade==0.3.1`，以及进程启动前能找到 `blade/lib` |
 
 交叉点只有这些：
 
-- 编译插件时，`sgl-npu-mega/CMakeLists.txt` import 已安装的 `blockrt`，用其中的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。源码树 `python/` 没有这份 cmake，不能当构建用的 blockrt。
-- `import sgl_npu_mega` 把算子目录写成 `MK_OPERATOR_HOME`，把算子源码目录写成 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blockrt.artifacts.declare()`。
-- `blockrt_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`。这个库在 `blockrt` 的 `blade/lib`，不在算子目录。所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`。
-- `SCHEDULING_MODE` 由 blockrt 在 `import blockrt.scheduling` 时读一次。两边默认都是 `static`。
+- 编译插件时，`sgl-npu-mega/CMakeLists.txt` import 已安装的 `blade`，用其中的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。源码树 `python/` 没有这份 cmake，不能当构建用的 blade。
+- `import sgl_npu_mega` 把算子目录写成 `MK_OPERATOR_HOME`，把算子源码目录写成 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`。
+- `blockrt_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`。这个库在 `blade` 包的 `blade/lib`，不在算子目录。所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`。
+- `SCHEDULING_MODE` 由 blade 在 `import blade.graph.compile.scheduling` 时读一次。两边默认都是 `static`。
 
 ---
 
 ## 2. 出包
 
-发版顺序固定：先构建并安装 `blockrt`，再在同一台、同一 CANN、同一 `AICORE_ARCH` 上构建 `sgl_npu_mega`。只升级其中一个，cmake 包、`declare()` 或 `artifacts.json` 可能对不上。
+发版顺序固定：先构建并安装 `blade`，再在同一台、同一 CANN、同一 `AICORE_ARCH` 上构建 `sgl_npu_mega`。只升级其中一个，cmake 包、`declare()` 或 `artifacts.json` 可能对不上。
 
-### 2.1 blockrt
+### 2.1 blade
 
 入口是 `megakernel/scripts/build.sh`。它调用根目录 `build.sh` 做 CMake 安装，再 `setup.py bdist_wheel`。
 
@@ -53,13 +53,13 @@ bash scripts/build.sh -p A5 -c --install
 
 | 来源 | whl 内 |
 | --- | --- |
-| `output/lib/*.so` | `blockrt/blade/lib/` |
-| `output/*_callback.so` | `blockrt/blade/lib/` |
+| `output/lib/*.so` | `blade/lib/` |
+| `output/*_callback.so` | `blade/lib/` |
 | `blade/builder/include`、`blade/runtime/include`、`blade/callbacks` | 同名相对路径 |
-| `blade/cmake`、`blade/cann` | `blockrt/blade/cmake`、`blockrt/blade/cann` |
-| `output/share/Ascend-aicpu_pk.tar.gz` | `blockrt/blade/cann/` |
+| `blade/cmake`、`blade/cann` | `blade/cmake`、`blade/cann` |
+| `output/share/Ascend-aicpu_pk.tar.gz` | `blade/cann/` |
 
-控制台入口：`mk-env`（`python -m blockrt.env`）、`mk-install-cann`。`python_requires` 是 `>=3.8`。
+控制台入口：`mk-env`（`python -m blade.env`）、`mk-install-cann`。`python_requires` 是 `>=3.8`。
 
 `blade/lib` 里的库带 `$ORIGIN` RUNPATH，只解析同目录的兄弟库。`libmega.so` 由自定义链接命令生成；`$ORIGIN` 必须经 CMake `VERBATIM` 传给链接器，否则二进制里会变成字面量 `RIGIN`。
 
@@ -73,7 +73,7 @@ export SHMEM_HOME_PATH=/path/to/shmem    # 含 include/shmem.h 的源码仓
 bash scripts/build.sh                    # -c 会清 build/、output/、dist/
 ```
 
-CMake 固定 `ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`、`BUILD_OPERATOR_EXAMPLES=OFF`。产物在 `<repo>/output/ascendc/`（`blockrt_ops.so` 和 `kernels/*.o`）。`pyproject.toml` 依赖 `blockrt==0.2.0`，`python_requires` 是 `>=3.10`。
+CMake 固定 `ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`、`BUILD_OPERATOR_EXAMPLES=OFF`。产物在 `<repo>/output/ascendc/`（`blockrt_ops.so` 和 `kernels/*.o`）。`pyproject.toml` 依赖 `blade==0.3.1`，`python_requires` 是 `>=3.10`。
 
 `setup.py` 打进 whl 的内容：
 
@@ -89,19 +89,19 @@ CMake 固定 `ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`、`BUILD_OPERATOR_EXAM
 
 ```bash
 source "$CANN_DIR/set_env.sh"
-pip install blockrt-0.2.0-*.whl sgl_npu_mega-0.3.0-*-linux_aarch64.whl
-eval "$(python -m blockrt.env)"
-# 然后启动服务。import blockrt 会在 ASCEND_HOME_PATH 已设置时注册 AICPU。
+pip install blade-0.3.1-*.whl sgl_npu_mega-0.3.0-*-linux_aarch64.whl
+eval "$(python -m blade.env)"
+# 然后启动服务。import blade 会在 ASCEND_HOME_PATH 已设置时注册 AICPU。
 ```
 
-`import blockrt` 注册失败只打警告。需要补装时再跑 `mk-install-cann`。不要 source `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`。
+`import blade` 注册失败只打警告。需要补装时再跑 `mk-install-cann`。不要 source `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`。
 
 ---
 
 ## 3. 安装后的目录
 
 ```text
-site-packages/blockrt/
+site-packages/blade/
 ├── env.py cann.py native.py artifacts.py constants.py scheduling.py
 └── blade/
     ├── lib/          # libmega.so libmk_system_builder.so libbuildGraph.so
@@ -128,7 +128,7 @@ site-packages/sgl_npu_mega/
 
 ## 4. 环境变量
 
-分四段。后一段不会改前一段已经生效的动态链接器搜索路径。`LD_LIBRARY_PATH` 只在进程启动前有效。`SCHEDULING_MODE` 在 `import blockrt.scheduling` 时读一次。`MK_KERNEL_MANIFEST` 在 C++ 第一次解析算子对象时读一次。
+分四段。后一段不会改前一段已经生效的动态链接器搜索路径。`LD_LIBRARY_PATH` 只在进程启动前有效。`SCHEDULING_MODE` 在 `import blade.graph.compile.scheduling` 时读一次。`MK_KERNEL_MANIFEST` 在 C++ 第一次解析算子对象时读一次。
 
 ### 4.1 进程启动前必须已有
 
@@ -137,9 +137,9 @@ site-packages/sgl_npu_mega/
 | 变量 | 谁读 | 未设置时 |
 | --- | --- | --- |
 | `LD_LIBRARY_PATH` 中的 CANN `lib64` | 动态链接器 | `libascendcl.so` 找不到 |
-| `LD_LIBRARY_PATH` 中的 `blockrt/blade/lib` | 动态链接器加载 `blockrt_ops.so` 的 `DT_NEEDED` | `libmk_system_builder.so` 找不到。`python -m blockrt.env` 负责把这段接到前面。已在本机验证：去掉之后 `import sgl_npu_mega.operators` 失败，加回去通过 |
-| `ASCEND_HOME_PATH` | `import blockrt` 的 AICPU 注册；torch_npu | 跳过自动注册 |
-| `ASCEND_TOOLKIT_HOME` | 构建期必需。`SCHEDULING_MODE=dynamic` 的融合编译按这个顺序找本机目录：该变量、`ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest`，最后才用编译 blockrt 时的路径（仅当该目录仍存在） | 都没有时动态融合报错。默认 `static` 不走融合 |
+| `LD_LIBRARY_PATH` 中的 `blade/lib` | 动态链接器加载 `blockrt_ops.so` 的 `DT_NEEDED` | `libmk_system_builder.so` 找不到。`python -m blade.env` 负责把这段接到前面。已在本机验证：去掉之后 `import sgl_npu_mega.operators` 失败，加回去通过 |
+| `ASCEND_HOME_PATH` | `import blade` 的 AICPU 注册；torch_npu | 跳过自动注册 |
+| `ASCEND_TOOLKIT_HOME` | 构建期必需。`SCHEDULING_MODE=dynamic` 的融合编译按这个顺序找本机目录：该变量、`ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest`，最后才用编译 blade 时的路径（仅当该目录仍存在） | 都没有时动态融合报错。默认 `static` 不走融合 |
 | `ASCEND_RT_VISIBLE_DEVICES` | CANN runtime | 未设置时使用全部可见设备 |
 
 `blockrt_ops.so` 还 `DT_NEEDED` `libtorch_cpu.so`、`libtorch_npu.so`、`libtorch_python.so`、`libc10.so`。`operators/python/__init__.py` 在 `dlopen` 之前会 `import torch`。已验证的加载命令额外把 torch 与 torch_npu 的 `lib` 放进了 `LD_LIBRARY_PATH`。
@@ -148,19 +148,19 @@ site-packages/sgl_npu_mega/
 
 | 变量 | 默认 | 谁写 | 覆盖 |
 | --- | --- | --- | --- |
-| `SCHEDULING_MODE` | `static` | 不写。`blockrt/scheduling.py` 在 import 时读 | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期融合 |
-| `MK_SOURCE_DIR` | `import blockrt` 且包内有 `blade/` 时 `setdefault` 为包根。C++ 未设置时用 `dladdr` 从 `libmk_system_builder.so` 上溯（`blade/lib` → 包根，`output/lib` → 仓库根） | `blockrt/__init__.py` | 显式 export 优先。与 whl 路径不同时发 `RuntimeWarning` |
+| `SCHEDULING_MODE` | `static` | 不写。`blade/graph/compile/scheduling.py` 在 import 时读 | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期融合 |
+| `MK_SOURCE_DIR` | `import blade` 且包内有 `blade/` 时 `setdefault` 为包根。C++ 未设置时用 `dladdr` 从 `libmk_system_builder.so` 上溯（`blade/lib` → 包根，`output/lib` → 仓库根） | `blade/__init__.py` | 显式 export 优先。与 whl 路径不同时发 `RuntimeWarning` |
 | `MK_OPERATOR_HOME` | `import sgl_npu_mega` 解析后**写入** `operators/runtime` | `paths.ensure_operator_home()` | 仅当 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME` 指向的目录，或其 `lib/`，已经有 `blockrt_ops.so` 时采用该目录，并在与 whl 路径不同时发 `RuntimeWarning` |
 | `MK_OPERATOR_SOURCE_DIR` | `setdefault` 为包内 `operators/ascendc` | 同上 | 显式 export 优先，给动态融合找算子源码。与 whl 内目录不同时发 `RuntimeWarning` |
-| `MK_KERNEL_MANIFEST` | `declare()` 写一个临时文件 `名字<TAB>绝对路径` | `blockrt.artifacts.declare()` | 用户不设。C++ 第一次构图前必须已经 declare |
+| `MK_KERNEL_MANIFEST` | `declare()` 写一个临时文件 `名字<TAB>绝对路径` | `blade.graph.artifacts.declare()` | 用户不设。C++ 第一次构图前必须已经 declare |
 
-`paths.resolve_operator_home()` 的顺序：目录或 `lib/` 里已有 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blockrt.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
+`paths.resolve_operator_home()` 的顺序：目录或 `lib/` 里已有 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blade.graph.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
 
-`import blockrt` 不加载设备扩展。`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
+`import blade` 不加载设备扩展。`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
 
 ### 4.3 显式加载
 
-`blockrt.load_native()` 按绝对路径打开 `blade/lib` 里的 `lib*.so`（`RTLD_GLOBAL`），再加载 `ascendmk_rt`。同目录兄弟库靠 `$ORIGIN`。这一步**不会**先于 `import sgl_npu_mega.operators` 发生。算子模块自己用绝对路径打开 `blockrt_ops.so`。
+`blade.load_native()` 按绝对路径打开 `blade/lib` 里的 `lib*.so`（`RTLD_GLOBAL`），再加载 `ascendmk_rt`。同目录兄弟库靠 `$ORIGIN`。这一步**不会**先于 `import sgl_npu_mega.operators` 发生。算子模块自己用绝对路径打开 `blockrt_ops.so`。
 
 ### 4.4 运行期可选
 
@@ -215,7 +215,7 @@ site-packages/sgl_npu_mega/
 
 | 变量 | 原因 |
 | --- | --- |
-| `MEGA_KERNEL_HOME` | megakernel 的构建输出目录，给 `install.sh` 和开发机的库搜索路径用。blockrt 不再把它当成算子根。插件 `paths.py` 仅在该目录里已经有 `blockrt_ops.so` 时仍会把它当作覆盖，并告警 |
+| `MEGA_KERNEL_HOME` | megakernel 的构建输出目录，给 `install.sh` 和开发机的库搜索路径用。blade 不再把它当成算子根。插件 `paths.py` 仅在该目录里已经有 `blockrt_ops.so` 时仍会把它当作覆盖，并告警 |
 | `MEGA_KERNEL_DIR` | 已弃用。未设 `MK_PROFILE_DIR` 时使用 `$MEGA_KERNEL_DIR/tools/profile`。这个变量也没有时，改用算子目录下的 `tools/profile` |
 
 开发脚本才会读、服务进程不读的变量：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`megakernel/set_env.sh` 不再写死设备和口令；需要时在 source 之前自行 export。`ci/run_profile.sh` 在口令未设置时直接退出。
@@ -227,10 +227,10 @@ site-packages/sgl_npu_mega/
 ```text
 进程启动前
   source CANN set_env.sh          → LD_LIBRARY_PATH、ASCEND_HOME_PATH、ASCEND_TOOLKIT_HOME
-  eval "$(python -m blockrt.env)" → LD_LIBRARY_PATH 前插 blade/lib
+  eval "$(python -m blade.env)" → LD_LIBRARY_PATH 前插 blade/lib
   不设置 MK_OPERATOR_HOME / MEGA_KERNEL_HOME / MK_SOURCE_DIR / SCHEDULING_MODE
 
-import blockrt
+import blade
   setdefault MK_SOURCE_DIR
   条件满足则注册 AICPU
 
@@ -270,30 +270,30 @@ import sgl_npu_mega.operators
 | P4 | `ensure_operator_home()` 在进程内改 `LD_LIBRARY_PATH` | **已修复**。函数不再写它。`launch.sh` 只把 `MK_OPERATOR_HOME` 交给下一个进程 |
 | P5 | `mk-env` 把 `blade/lib` 接到 `LD_LIBRARY_PATH` | **已验证，必须保留**。`blockrt_ops.so` 的 `$ORIGIN` 找不到另一个 whl 里的 `libmk_system_builder.so` |
 | P6 | 部署必须 source CANN 的 `set_env.sh` | **保持，与 SGLang 一致**。两个 whl 都不带 `libascendcl.so` |
-| P7 | `megakernel/set_env.sh` 把源码 `python/` 插到 `PYTHONPATH` 最前，并把 `MEGA_KERNEL_HOME` 当算子根 | **已修复**。`set_env.sh` 不再把 `python/` 放进 `PYTHONPATH`。`MEGA_KERNEL_HOME` 仍是构建输出。`operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。CMake 编 blockrt 和插件都不依赖那条 `PYTHONPATH` |
+| P7 | `megakernel/set_env.sh` 把源码 `python/` 插到 `PYTHONPATH` 最前，并把 `MEGA_KERNEL_HOME` 当算子根 | **已修复**。`set_env.sh` 不再把 `python/` 放进 `PYTHONPATH`。`MEGA_KERNEL_HOME` 仍是构建输出。`operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。CMake 编 blade 和插件都不依赖那条 `PYTHONPATH` |
 | P8 | `set_env.sh` 写死设备和口令 | **已修复**。不指定设备，口令无默认值，汇总不打印口令 |
 | P9 | 插件 `scripts/set_env.sh` 把 `MK_OPERATOR_HOME` 固定成源码树 `output/ascendc` | **已修复**。`set_env.sh` 不再设置它，也不再把它接到 `LD_LIBRARY_PATH`。`build.sh` 只用局部变量检查 `output/ascendc`，不 export。`setup.py` 在变量未设置时本来就用这个目录 |
 | P10 | `blockrt_ops` 把构建机 CANN/libtorch 绝对路径写进 RPATH | **已修复**。只留 `$ORIGIN`，关掉 `INSTALL_RPATH_USE_LINK_PATH`。旧 whl 要重编才丢掉构建机路径 |
-| P11 | 动态融合把 CANN 和 Catlass 路径烧进 `libmk_system_builder.so` | **已修复**。按执行机和 whl 解析。SHMEM 仍是 `SHMEM_HOME_PATH`。要重装 blockrt 后才在运行时生效 |
+| P11 | 动态融合把 CANN 和 Catlass 路径烧进 `libmk_system_builder.so` | **已修复**。按执行机和 whl 解析。SHMEM 仍是 `SHMEM_HOME_PATH`。要重装 blade 后才在运行时生效 |
 | P12 | 预先 export 的算子目录会盖住 whl | **保留覆盖，已加 warning**。目录里有 `blockrt_ops.so` 且与 whl 不同时，`RuntimeWarning` 写出被盖住的路径 |
-| P13 | 换 CANN 或换 blockrt 后要手跑 `mk-install-cann` | **已修复**。`import blockrt` 自动注册；已登记且归档大小一致则跳过。失败只警告 |
-| P14 | 算子 `.o` 布局写死在 blockrt | **已修复**。上层 `declare()` 绝对路径。未声明的名字仍回退 `kernels/` 和 `examples/operators/` |
+| P13 | 换 CANN 或换 blade 后要手跑 `mk-install-cann` | **已修复**。`import blade` 自动注册；已登记且归档大小一致则跳过。失败只警告 |
+| P14 | 算子 `.o` 布局写死在 blade | **已修复**。上层 `declare()` 绝对路径。未声明的名字仍回退 `kernels/` 和 `examples/operators/` |
 
 ---
 
 ## 8. 与代码对照后的审核
 
-这一轮对照的是 `scripts/build.sh`、两个 `setup.py`、`paths.py`、`blockrt/__init__.py`、`env.py`、`cann.py`、`constants.py`、`native.py`、`operators/python/__init__.py` 和 `blockrt_ops` 的 CMake RPATH。
+这一轮对照的是 `scripts/build.sh`、两个 `setup.py`、`paths.py`、`blade/__init__.py`、`env.py`、`cann.py`、`constants.py`、`native.py`、`operators/python/__init__.py` 和 `blockrt_ops` 的 CMake RPATH。
 
-和代码一致、设计也成立的部分：双 whl 分工、先装 blockrt 再编插件、`mk-env` 只导出 `blade/lib`、`MK_SOURCE_DIR` 自定位、算子路径由插件 `declare`、SHMEM 用源码仓、CANN 搜索路径留在进程启动前、P5 保留 `blade/lib`。
+和代码一致、设计也成立的部分：双 whl 分工、先装 blade 再编插件、`mk-env` 只导出 `blade/lib`、`MK_SOURCE_DIR` 自定位、算子路径由插件 `declare`、SHMEM 用源码仓、CANN 搜索路径留在进程启动前、P5 保留 `blade/lib`。
 
 还没对齐或仍然别扭的地方：
 
 | 项 | 代码事实 | 判断 |
 | --- | --- | --- |
-| P7 | 已按上面的方式改完。编译不读这条 `PYTHONPATH`：megakernel 的 CMake 直接编源码，插件 CMake 只接受带 `blade/cmake` 的已安装 blockrt | 保留。要跑源码树里的 blockrt 时，调用方自己把 `python/` 加到 `PYTHONPATH` |
+| P7 | 已按上面的方式改完。编译不读这条 `PYTHONPATH`：megakernel 的 CMake 直接编源码，插件 CMake 只接受带 `blade/cmake` 的已安装 blade | 保留。要跑源码树里的 blade 时，调用方自己把 `python/` 加到 `PYTHONPATH` |
 | P9 | 已从 `set_env.sh` 去掉。source 它不再选择算子目录。要用刚编出来的 `output/ascendc`，自己 export `MK_OPERATOR_HOME`，import 时 P12 仍会告警 | 保留 |
-| 两套算子根 | `paths.resolve_operator_home()` 在 `MEGA_KERNEL_HOME` 目录里已有 `blockrt_ops.so` 时仍会采用它并告警。blockrt 自己的 `operator_home()` 和 `graph.cpp` 已经不读这个变量 | 插件这条覆盖是 P12。blockrt 侧已经不再把构建输出当成算子目录 |
+| 两套算子根 | `paths.resolve_operator_home()` 在 `MEGA_KERNEL_HOME` 目录里已有 `blockrt_ops.so` 时仍会采用它并告警。blade 自己的 `operator_home()` 和 `graph.cpp` 已经不读这个变量 | 插件这条覆盖是 P12。blade 侧已经不再把构建输出当成算子目录 |
 | `megakernel/set_env.sh` 与 SHMEM | 插件脚本明确不要 source shmem 自己的 `set_env.sh`。megakernel 的脚本在 `SHMEM_HOME_PATH/set_env.sh` 存在时仍会 source，那个脚本会改写 `SHMEM_HOME_PATH` | 两个开发脚本行为不一致。megakernel 侧也应只追加 `shmem/lib`，不 source 那段脚本 |
 | 未声明的 `.o` | C++ 和 Python 对未 `declare` 的名字仍回退 `kernels/` 和 `examples/operators/` | 旧 whl 还能跑。新调用方都应 declare。回退可以留到旧布局消失再删 |
 | `MK_KERNEL_MANIFEST` | C++ 第一次解析时读入，之后 `declare()` 不再更新 | `import sgl_npu_mega` 必须发生在第一次构图之前。当前插件 import 顺序满足这一点 |
