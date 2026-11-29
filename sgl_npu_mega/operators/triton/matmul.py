@@ -6,9 +6,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+MATMUL = OpType.register("MATMUL")
 
 
 def _matmul_schema():
@@ -109,9 +111,9 @@ def mega_matmul_kernel(
                          BLOCK_M, BLOCK_N, BLOCK_K)
 
 
-# ── Triton kernel (autotune + jit 正确顺序) ─────────────────────────────────
+# ── Triton kernel (autotune + jit, in the correct order) ──────────────────
 def decode_matmul_prune(configs, named_args, **kwargs):  
-    # 从 named_args 中获取运行时参数 M 的值
+    # Read the runtime parameter M from named_args
     M = kwargs['M']
     pruned_configs = []
     for config in configs:
@@ -119,14 +121,14 @@ def decode_matmul_prune(configs, named_args, **kwargs):
         if block_m > M:
             continue
         pruned_configs.append(config)
-    # 确保至少返回一个配置，否则会出错
+    # Always return at least one config, otherwise autotune errors out
     return pruned_configs if pruned_configs else configs
 
 
 @megakernel(
     mega_kernel=mega_matmul_kernel,
     kernel_type=KernelType.TRITON_CUBE,
-    op_type=OpType.MATMUL,
+    op_type=MATMUL,
     schema_fn=_matmul_schema,
     tiling_fn=_matmul_tiling,
 )
@@ -170,7 +172,7 @@ def _matmul_swizzle_kernel(
             M, N, K,
             BLOCK_M, BLOCK_N, BLOCK_K)
 
-# ── Host wrapper (grid 大小固定为 24) ───────────────────────────────────────
+# ── Host wrapper (grid fixed at 24) ────────────────────────────────────────
 
 def _matmul_triton(x: torch.Tensor, weight: torch.Tensor, out: torch.Tensor|None = None) -> torch.Tensor:
     K = x.shape[-1]
@@ -180,8 +182,8 @@ def _matmul_triton(x: torch.Tensor, weight: torch.Tensor, out: torch.Tensor|None
     if out is None:
         out = torch.empty(*x.shape[:-1], N, dtype=x.dtype, device=x.device)
 
-    NCORE = 24               # AI Core 数量固定
-    grid = (NCORE,)          # 一维 grid
+    NCORE = 24               # fixed AI-core count
+    grid = (NCORE,)          # 1-D grid
 
     _matmul_swizzle_kernel[grid](
         x, weight, out,
@@ -190,28 +192,32 @@ def _matmul_triton(x: torch.Tensor, weight: torch.Tensor, out: torch.Tensor|None
     return out
 
 
-# ── Capture-aware impl (保持不变) ──────────────────────────────────────────
-def _impl_matmul(x: torch.Tensor, weight: torch.Tensor, out: torch.Tensor|None = None) -> torch.Tensor:
-    K = x.shape[-1]
-    M = math.prod(x.shape[:-1])
-    N = weight.shape[0]
-    assert weight.shape == (N, K)
-    #! capture下必须执行一次获取编译常量
-    out = _matmul_triton(x, weight, out)
+# ── Capture-aware impl (unchanged) ─────────────────────────────────────────
+@register("mk_triton")
+class MatmulOp(TritonOp):
+    schema = "matmul(Tensor x, Tensor weight,  Tensor? out=None) -> Tensor"
 
-    ctx = _get_capture_context()
-    if ctx is not None:
-        x_2d = x.reshape(M, K)
+    def capture(self, x: torch.Tensor, weight: torch.Tensor, out: torch.Tensor | None = None):
+        # Original implementation: also run eager once during capture (recording constexprs for MegaWrapper)
+        _matmul_triton(x, weight, out)
+        M = math.prod(x.shape[:-1])
+        N = weight.shape[0]
+        x_2d = x.reshape(M, x.shape[-1])
         out_2d = x_2d.new_empty(M, N)
-        opnode = OpNode.from_capture(
-            op_name="matmul",
-            inputs=[x_2d, weight],
-            outputs=[out_2d],
-            kernel_bundle=_matmul_swizzle_kernel.kernelBundle,
-            is_triton=True,
-            constexprs=dict(_matmul_swizzle_kernel.constexprs)
+        return CaptureResult(
+            inputs=(x_2d, weight),
+            outputs=(out_2d,),
+            meta=(*x.shape[:-1], N),
         )
-        result_2d = ctx.record(opnode)
-        return result_2d.reshape(*x.shape[:-1], N)
 
-    return out
+    def constexprs(self, *args, **kwargs):
+        return dict(_matmul_swizzle_kernel.constexprs)
+
+    def reshape(self, recorded, meta):
+        return recorded.reshape(meta)
+
+    def eager(self, x: torch.Tensor, weight: torch.Tensor, out: torch.Tensor | None = None):
+        return _matmul_triton(x, weight, out)
+
+
+MatmulOp.bundle = _matmul_swizzle_kernel.kernelBundle

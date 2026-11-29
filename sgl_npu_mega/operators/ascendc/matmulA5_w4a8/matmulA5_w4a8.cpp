@@ -308,9 +308,9 @@ int main() {
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     const int M = 4, K = 6144, N = 512;
     const int K_blk = 32, N_blk = 16;

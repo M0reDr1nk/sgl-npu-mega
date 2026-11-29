@@ -9,9 +9,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import KernelType, OpType, megakernel, restore_ptr_from_b64
+from blade.graph.ops import TritonOp, register, CaptureResult, KernelType, OpType, megakernel, restore_ptr_from_b64
+
+
+# Op types registered locally — the core OpType is an open enum.
+Rope = OpType.register("Rope")
 
 
 def _rope_dynamic_quant_schema():
@@ -180,7 +182,7 @@ def mega_rope_dynamic_quant(
 @megakernel(
     mega_kernel=mega_rope_dynamic_quant,
     kernel_type=KernelType.TRITON_VEC,
-    op_type=OpType.Rope,
+    op_type=Rope,
     schema_fn=_rope_dynamic_quant_schema,
     tiling_fn=_rope_dynamic_quant_tiling,
 )
@@ -199,7 +201,8 @@ def _rope_dynamic_quant_kernel(
         )
 
 
-def _impl_rope_dynamic_quant(qk, cos_sin_cache, position, rope_dim=0, is_neox_style=True, native_c8=False):
+def _rope_dynamic_quant_prepare(qk, cos_sin_cache, position, rope_dim, is_neox_style, native_c8):
+    """Shared validation + output allocation + constexpr derivation."""
     if qk.ndim != 3 or not qk.is_contiguous() or qk.dtype != torch.bfloat16:
         raise ValueError("rope_dynamic_quant expects contiguous BF16 [tokens, heads, head_dim]")
     tokens, heads, hd = qk.shape
@@ -215,12 +218,9 @@ def _impl_rope_dynamic_quant(qk, cos_sin_cache, position, rope_dim=0, is_neox_st
         raise ValueError("position must be contiguous INT64 [tokens]")
     if qk.device != cos_sin_cache.device or qk.device != position.device:
         raise ValueError("rope_dynamic_quant inputs must be on the same device")
-
     rows = tokens * heads
     quant = torch.empty(qk.shape, dtype=torch.float8_e4m3fn, device=qk.device)
     scale = torch.empty((tokens, heads), dtype=torch.float32, device=qk.device)
-    if rows == 0:
-        return quant, scale
     # These short row reductions are dispatch-bound. Group heads instead of
     # filling every vector lane: one tile per eight lanes, capped at 16 heads
     # to bound the vector working set. On 64 lanes this selects 4 heads for
@@ -240,15 +240,55 @@ def _impl_rope_dynamic_quant(qk, cos_sin_cache, position, rope_dim=0, is_neox_st
         PAD_NOPE=triton.next_power_of_2(max(1, hd - rope_dim)),
         IS_NEOX_STYLE=is_neox_style, NATIVE_C8=native_c8,
     )
-    ctx = _get_capture_context()
-    if ctx is not None:
-        quant, scale = ctx.record(OpNode.from_capture(
-            op_name="rope_dynamic_quant",
-            inputs=[qk, cos_sin_cache, position], outputs=[quant, scale],
-            kernel_bundle=_rope_dynamic_quant_kernel.kernelBundle,
-            is_triton=True, constexprs=constexprs,
-        ))
-    else:
+    return quant, scale, constexprs, cores, block_h
+
+
+@register("mk_triton")
+class RopeDynamicQuantOp(TritonOp):
+    schema = ("rope_dynamic_quant(Tensor qk, Tensor cos_sin_cache, Tensor position, "
+              "int rope_dim=0, bool is_neox_style=True, bool native_c8=False) -> (Tensor, Tensor)")
+
+    def __call__(self, qk, cos_sin_cache, position, rope_dim=0, is_neox_style=True, native_c8=False):
+        # Empty batches return allocated empty outputs without launching or
+        # recording a degenerate node (BaseOp.__call__ would always record).
+        if qk.shape[0] * qk.shape[1] == 0:
+            return self.eager(
+                qk, cos_sin_cache, position, rope_dim, is_neox_style, native_c8
+            )
+        return super().__call__(
+            qk, cos_sin_cache, position, rope_dim, is_neox_style, native_c8
+        )
+
+    def capture(self, qk, cos_sin_cache, position, rope_dim=0, is_neox_style=True, native_c8=False):
+        # Capture must not launch the eager kernel: graph inputs may only be
+        # placeholders at this point.  Consequently there is no previous launch
+        # from which MegaWrapper can recover constexprs, so derive the complete
+        # mega-kernel configuration directly from the shapes.
+        quant, scale, constexprs, cores, block_h = _rope_dynamic_quant_prepare(
+            qk, cos_sin_cache, position, rope_dim, is_neox_style, native_c8)
+        self._capture_constexprs = constexprs
+        return CaptureResult(
+            inputs=(qk, cos_sin_cache, position),
+            outputs=(quant, scale),
+        )
+
+    def constexprs(self, *args, **kwargs):
+        return getattr(self, "_capture_constexprs", {})
+
+    def reshape(self, recorded, meta):
+        return recorded
+
+    def eager(self, qk, cos_sin_cache, position, rope_dim=0, is_neox_style=True, native_c8=False):
+        quant, scale, constexprs, cores, block_h = _rope_dynamic_quant_prepare(
+            qk, cos_sin_cache, position, rope_dim, is_neox_style, native_c8)
+        tokens, heads = qk.shape[0], qk.shape[1]
+        if tokens * heads == 0:
+            # Old behavior: empty inputs return the allocated outputs without
+            # launching a (degenerate) grid.
+            return quant, scale
         grid = (min(cores, tokens * triton.cdiv(heads, block_h)),)
         _rope_dynamic_quant_kernel[grid](qk, cos_sin_cache, position, quant, scale, **constexprs)
-    return quant, scale
+        return quant, scale
+
+
+RopeDynamicQuantOp.bundle = _rope_dynamic_quant_kernel.kernelBundle

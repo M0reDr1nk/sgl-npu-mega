@@ -7,9 +7,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+FlashAttention = OpType.register("FlashAttention")
 
 
 def _paged_gqa_schema():
@@ -84,10 +86,10 @@ def tile_paged_gqa_decode_kernel(
     # ---- Process pages ----
     for page_idx in range(num_pages):
         phys_block_id = tl.load(block_table_ptr + b_idx * MAX_BLOCKS_PER_SEQ + page_idx).to(tl.int64)
-        # 当前页的起始 K/V 基址偏移（全局）
+        # Base K/V offset of the current page (global)
         page_base_offset = phys_block_id * block_stride + \
             (page_idx * PAGE_SIZE) * page_stride + kv_head * head_stride
-        # 创建覆盖整个页的 K 和 V block pointers（形状 (PAGE_SIZE, HEAD_DIM)）
+        # Create K and V block pointers covering the whole page (shape (PAGE_SIZE, HEAD_DIM))
         k_page_ptr = tl.make_block_ptr(
             base=k_cache_ptr + page_base_offset,
             shape=(PAGE_SIZE, HEAD_DIM),
@@ -201,7 +203,7 @@ def mega_paged_gqa_kernel(
 @megakernel(
     mega_kernel=mega_paged_gqa_kernel,
     kernel_type=KernelType.TRITON_MIX,
-    op_type=OpType.FlashAttention,
+    op_type=FlashAttention,
     schema_fn=_paged_gqa_schema,
     tiling_fn=_paged_gqa_tiling,
 )
@@ -292,27 +294,31 @@ def _paged_gqa_triton(
     return out
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
-def _impl_paged_gqa(
-    q: torch.Tensor,
-    key_cache: torch.Tensor,
-    value_cache: torch.Tensor,
-    block_tables: torch.Tensor,
-    kv_lens: torch.Tensor,
-    sm_scale: float,
-    soft_cap: float = 0.0,
-) -> torch.Tensor:
-    out = _paged_gqa_triton(
-        q, key_cache, value_cache, block_tables, kv_lens, sm_scale
-    )
-    ctx = _get_capture_context()
-    if ctx is not None:
-        opnode = OpNode.from_capture(
-            op_name="paged_gqa",
-            inputs=[q],
-            outputs=[out],
-            kernel_bundle=_paged_gqa_decode_kernel.kernelBundle,
-            is_triton=True,
-            constexprs=dict(_paged_gqa_decode_kernel.constexprs)
+@register("mk_triton")
+class PagedGqaOp(TritonOp):
+    schema = ("paged_gqa(Tensor q, Tensor key_cache, Tensor value_cache, "
+              "Tensor block_tables, Tensor kv_lens, "
+              "float sm_scale, float soft_cap=0.0) -> Tensor")
+
+    def capture(self, q, key_cache, value_cache, block_tables, kv_lens, sm_scale, soft_cap=0.0):
+        out = _paged_gqa_triton(
+            q, key_cache, value_cache, block_tables, kv_lens, sm_scale
         )
-        return ctx.record(opnode)
-    return out
+        return CaptureResult(
+            inputs=(q,),
+            outputs=(out,),
+        )
+
+    def constexprs(self, *args, **kwargs):
+        return dict(_paged_gqa_decode_kernel.constexprs)
+
+    def reshape(self, recorded, meta):
+        return recorded
+
+    def eager(self, q, key_cache, value_cache, block_tables, kv_lens, sm_scale, soft_cap=0.0):
+        return _paged_gqa_triton(
+            q, key_cache, value_cache, block_tables, kv_lens, sm_scale
+        )
+
+
+PagedGqaOp.bundle = _paged_gqa_decode_kernel.kernelBundle

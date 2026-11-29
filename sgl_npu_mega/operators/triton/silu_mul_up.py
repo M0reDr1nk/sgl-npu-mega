@@ -8,9 +8,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+SWIGLU = OpType.register("SWIGLU")
 
 
 def _silu_mul_up_schema():
@@ -53,7 +55,7 @@ def tile_silu_mul_up(
     pid_n = tile_id % num_n_blocks
     offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-    # 边界掩码
+    # Boundary mask
     mask_m = offs_m < M
     mask_n = offs_n < N
     mask = mask_m[:, None] & mask_n[None, :]
@@ -92,7 +94,7 @@ def mega_silu_mul_up(
     pid_n = tile_id % num_n_blocks
     offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-    # 边界掩码
+    # Boundary mask
     mask_m = offs_m < M
     mask_n = offs_n < N
     mask = mask_m[:, None] & mask_n[None, :]
@@ -110,7 +112,7 @@ def mega_silu_mul_up(
 
 # ── Triton kernel (autotune + jit) ─────────────────────────────────────────────
 def decode_mul_prune(configs, named_args, **kwargs):  
-    # 从 named_args 中获取运行时参数 M 的值
+    # Read the runtime parameter M from named_args
     M = kwargs['M']
     pruned_configs = []
     for config in configs:
@@ -118,14 +120,14 @@ def decode_mul_prune(configs, named_args, **kwargs):
         if block_m > M:
             continue
         pruned_configs.append(config)
-    # 确保至少返回一个配置，否则会出错
+    # Always return at least one config, otherwise autotune errors out
     return pruned_configs if pruned_configs else configs
 
 
 @megakernel(
     mega_kernel=mega_silu_mul_up,
     kernel_type=KernelType.TRITON_VEC,
-    op_type=OpType.SWIGLU,
+    op_type=SWIGLU,
     schema_fn=_silu_mul_up_schema,
     tiling_fn=_silu_mul_up_tiling,
 )
@@ -162,7 +164,7 @@ def _silu_mul_up_kernel(
         pid_n = tile_id % num_n_blocks
         offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
-        # 边界掩码
+        # Boundary mask
         mask_m = offs_m < M
         mask_n = offs_n < N
         mask = mask_m[:, None] & mask_n[None, :]
@@ -190,24 +192,32 @@ def _silu_mul_up_triton(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
 
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
-def _impl_silu_mul_up(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
-    ctx = _get_capture_context()
-    out = _silu_mul_up_triton(gate, up)
-    if ctx is not None:
-        # print(f"[DEBUG] {_silu_mul_up_kernel.constexprs=}")
+@register("mk_triton")
+class SiluMulUpOp(TritonOp):
+    schema = "silu_mul_up(Tensor gate, Tensor up) -> Tensor"
+
+    def capture(self, gate: torch.Tensor, up: torch.Tensor):
+        # Original implementation: also run eager once during capture, keeping behavior unchanged
+        _silu_mul_up_triton(gate, up)
         M = math.prod(gate.shape[:-1])
         N = gate.shape[-1]
         gate_2d = gate.reshape(M, N)
         up_2d = up.reshape(M, N)
         out_2d = gate_2d.new_empty(M, N)
-        opnode = OpNode.from_capture(
-            op_name="silu_mul_up",
-            inputs=[gate_2d, up_2d],
-            outputs=[out_2d],
-            kernel_bundle=_silu_mul_up_kernel.kernelBundle,
-            is_triton=True,
-            constexprs=dict(_silu_mul_up_kernel.constexprs)
+        return CaptureResult(
+            inputs=(gate_2d, up_2d),
+            outputs=(out_2d,),
+            meta=gate.shape,
         )
-        result_2d = ctx.record(opnode)
-        return result_2d.reshape(gate.shape)
-    return out
+
+    def constexprs(self, *args, **kwargs):
+        return dict(_silu_mul_up_kernel.constexprs)
+
+    def reshape(self, recorded, meta):
+        return recorded.reshape(meta)
+
+    def eager(self, gate: torch.Tensor, up: torch.Tensor):
+        return _silu_mul_up_triton(gate, up)
+
+
+SiluMulUpOp.bundle = _silu_mul_up_kernel.kernelBundle

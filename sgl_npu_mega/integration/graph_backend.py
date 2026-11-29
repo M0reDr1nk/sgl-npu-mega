@@ -202,7 +202,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         build callback stays next to its caller.
         """
         try:
-            from blockrt.runtime.registry import MegaCapture
+            from blade.graph.capture.registry import CaptureMode, MegaCapture
         except ImportError:
             return build_draft()
         # The host forward is not the MK step. Record only the model build,
@@ -212,7 +212,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # ``capture_one`` already walked ``forward_fn`` three times (two
         # warmups and the recorded pass); a fourth eager walk only churns
         # the allocator and the KV slots between two graph captures.
-        with MegaCapture("DAGGraph") as capture:
+        with MegaCapture(CaptureMode.DAG) as capture:
             return self._session_or_none(capture, build_draft(), "draft")
 
     def _capture_target_session(self, build_target):
@@ -222,7 +222,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         warning and build callback.
         """
         try:
-            from blockrt.runtime.registry import MegaCapture
+            from blade.graph.capture.registry import CaptureMode, MegaCapture
         except ImportError:
             return build_target()
         # The host forward is not the MK step. Record only the model build,
@@ -232,7 +232,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # ``capture_one`` already walked ``forward_fn`` three times (two
         # warmups and the recorded pass); a fourth eager walk only churns
         # the allocator and the KV slots between two graph captures.
-        with MegaCapture("DAGGraph") as capture:
+        with MegaCapture(CaptureMode.DAG) as capture:
             return self._session_or_none(capture, build_target(), "target")
 
     def _capture_role(self, batch):

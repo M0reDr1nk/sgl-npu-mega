@@ -42,7 +42,7 @@ int main() {
 
     // ---- 1. Runtime init ----
     // Match reference (moe_finalize_routing_v2) pattern: do NOT wrap init/sync
-    // calls in MK_ASSERT. If the kernel has a runtime issue, the accuracy check
+    // calls in PK_ASSERT. If the kernel has a runtime issue, the accuracy check
     // at the end will catch it — crashing on sync error masks the real problem.
     const char* devIdEnv = std::getenv("DEVICE_ID");
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
@@ -195,9 +195,9 @@ int main() {
     }
 
     // ---- 11. Cleanup ----
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     return (nan_inf_cnt || err_cnt) ? 1 : 0;
 }

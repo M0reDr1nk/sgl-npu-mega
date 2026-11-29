@@ -1,62 +1,41 @@
-"""``matmul_mxfp8`` — AscendC matmul with mxfp8 inputs.
+"""matmul_w4a8 — AscendC op (BaseOp + ``@register`` paradigm).
 
-Under DAG capture records an ``OpNode`` with the pre-compiled kernel bundle.
-In eager mode calls the C++ host wrapper directly via pybind11.
+Under capture it records an ``OpNode`` with the pre-compiled kernel; in
+eager mode it calls the C++ host wrapper directly via pybind11.
 """
-
-from typing import List, Tuple
 
 import torch
 from torch import Tensor
 
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
-from pathlib import Path
+from blade.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
 
 from sgl_npu_mega.operators.python import blockrt_ops
 
-# ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
-from blockrt.constants import kernel_object_path
-_KERNEL_O = kernel_object_path("matmulA5_w4a8")
-_KERNEL_NAME = "matmul_w4a8"
-
-_kernel_bundle = KernelBundle(
-    kernel_fn=_KERNEL_O,
-    kernel_name=_KERNEL_NAME,
-    op_type=OpType.MATMULW4A8,
-    kernel_type=KernelType.AscendC_CUBE,
-)
+MATMULW4A8 = OpType.register("MATMULW4A8")
 
 
-def _impl_matmul_w4a8(
-        A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor, upGate:bool = False
-) -> Tensor:
-    """Capture-aware AscendC matmul (mxfp8 inputs).
+@register("mk_ascendc", op_type=MATMULW4A8, kernel_type=KernelType.AscendC_CUBE)
+class MatmulWAOp(AscendCOp):
+    schema = "matmul_w4a8(Tensor a, Tensor b, Tensor dequantScaleA, Tensor dequantScaleB, bool upGate=False) -> Tensor"
+    kernel = "matmul_w4a8"
+    kernel_object = "matmulA5_w4a8"
 
-    Returns ``out``.
-
-    - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
-      and returns placeholder outputs.
-    - In eager mode: calls the C++ host wrapper via pybind11.
-    """
-    ctx = _get_capture_context()
-    if ctx is not None:
+    def capture(self, A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor, upGate:bool = False):
         if A.ndim != 2 or B.ndim != 4:
             raise ValueError("A must be 2D and B must be 4D(nz).")
-        print(f"_impl_matmul_w4a8 {A.shape}", flush=True)
-        print(f"_impl_matmul_w4a8 {B.shape}", flush=True)
         if upGate:
-            out = torch.empty((A.shape[0], B.shape[1] * B.shape[2] * 2), dtype=torch.bfloat16, device=A.device)
+            out = torch.empty(
+                (A.shape[0], B.shape[1] * B.shape[2] * 2),
+                dtype=torch.bfloat16,
+                device=A.device,
+            )
         else:
-            out = torch.empty((A.shape[0], B.shape[1] * B.shape[2]), dtype=torch.bfloat16, device=A.device)
-        opnode = OpNode.from_capture(
-            op_name="matmulA5_w4a8",
-            inputs=[A, B, dequantScaleA, dequantScaleB],
-            outputs=[out],
-            kernel_bundle=_kernel_bundle,
-        )
-        return ctx.record(opnode)
+            out = torch.empty(
+                (A.shape[0], B.shape[1] * B.shape[2]),
+                dtype=torch.bfloat16,
+                device=A.device,
+            )
+        return CaptureResult(inputs=[A, B, dequantScaleA, dequantScaleB], outputs=[out], options={"op_name": 'matmulA5_w4a8'})
 
-    return blockrt_ops.matmul_w4a8(A, B, dequantScaleA, dequantScaleB)
+    def eager(self, A: Tensor, B: Tensor, dequantScaleA: Tensor, dequantScaleB: Tensor, upGate:bool = False):
+        return blockrt_ops.matmul_w4a8(A, B, dequantScaleA, dequantScaleB)

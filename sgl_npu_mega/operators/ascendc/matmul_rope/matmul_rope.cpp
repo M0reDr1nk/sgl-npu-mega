@@ -83,10 +83,10 @@ int64_t runCase(int64_t bs, bool xIsBf16, aclrtStream stm) {
         bufferManager.copyToTensor("Sin", hostSin.data()); // 提供输入
         bufferManager.copyToTensor("Cos", hostCos.data()); // 提供输入
         bufferManager.bindOpHandles();
-        MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
+        PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
                                         compileOpts.mega_kernel_home + "/libprint_callback.so",
                                         plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true));
-        MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+        PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
     }
 
     std::vector<bfloat16> hostResult(hostY.size());
@@ -113,14 +113,14 @@ int main() {
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     // Route BF16 X to matmul_rope_fine. The F32 cases below still take the
     // dual-op path (the wrapper checks X's dtype), so one executable covers
     // both routes deterministically, independent of the runner's env.
-    MK_ASSERT(0 == setenv("MK_MATMUL_ROPE_CAST_IN_PREV", "1", 1));
+    PK_ASSERT(0 == setenv("MK_MATMUL_ROPE_CAST_IN_PREV", "1", 1));
 
     // Case set rationale (regression guards for the AIV lane split and the
     // 16-aligned Mmad m):
@@ -162,8 +162,8 @@ int main() {
         }
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
     return allOk ? 0 : 1;
 }

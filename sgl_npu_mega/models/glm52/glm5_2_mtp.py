@@ -7,7 +7,7 @@ from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
 from sgl_npu_mega.layers.linear import Linear, ParallelLinear
-from blockrt.runtime.registry import _get_capture_context
+from blade.graph.capture.registry import _get_capture_context
 ops = torch.ops.mk_ascendc
 
 @dataclass

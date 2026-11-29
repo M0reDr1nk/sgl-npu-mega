@@ -81,17 +81,17 @@ T AlignUp(T value, T alignment)
 
 void MallocDevice(void **ptr, size_t size)
 {
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(ptr, size, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(ptr, size, ACL_MEM_MALLOC_HUGE_FIRST));
 }
 
 void CopyToDevice(void *dst, const void *src, size_t size)
 {
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(dst, size, src, size, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(dst, size, src, size, ACL_MEMCPY_HOST_TO_DEVICE));
 }
 
 void CopyFromDevice(void *dst, const void *src, size_t size)
 {
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(dst, size, src, size, ACL_MEMCPY_DEVICE_TO_HOST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(dst, size, src, size, ACL_MEMCPY_DEVICE_TO_HOST));
 }
 
 template <typename T>
@@ -861,7 +861,7 @@ bool RunCase(const TestCase &testCase, aclrtStream stream, uint32_t aiCoreNum)
     bufferManager.bindOpHandles();
 
     std::string callbackPath = compileOptions.mega_kernel_home + "/libprint_callback.so";
-    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
+    PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
         plan.opHandles.data(),
         plan.opHandles.size(),
         aiCoreNum,
@@ -870,7 +870,7 @@ bool RunCase(const TestCase &testCase, aclrtStream stream, uint32_t aiCoreNum)
         callbackPath.c_str(),
         plan.serializedCbCtx.data(),
         plan.serializedCbCtx.size()));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stream));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stream));
 
     std::vector<int32_t> hostOutput(outputElements, -2);
     bufferManager.copyFromTensor(hostOutput.data(), result.id());
@@ -960,17 +960,17 @@ int main()
     int32_t deviceId = deviceIdEnv == nullptr ? 0 : std::stoi(deviceIdEnv);
 
     aclrtStream stream = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stream));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stream));
     uint32_t aiCoreNum = GetAiCoreNum();
     std::cout << "QuantLightningIndexer test AIC worker count: " << aiCoreNum << std::endl;
     std::cout << "Running exactly one test case: " << testCase.name << std::endl;
     bool pass = RunCase(testCase, stream, aiCoreNum);
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stream));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stream));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     std::cout << "\nQuantLightningIndexer A5 test [" << testCase.name << "]: "
               << (pass ? "PASS" : "FAIL") << std::endl;

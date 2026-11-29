@@ -21,7 +21,7 @@ uint32_t SwiGluForwardTiling(std::vector<int64_t> inShape, void* inData, void* o
     uint32_t ubSize = 192 * 1024;
 
     if (totalCore >= MAX_CORE_NUMBER || ubSize <= UB_RESERVED_BUFF) {
-        mk_err("Error: too many cores!");
+        PK_ERR("Error: too many cores!");
         return ge::GRAPH_FAILED;
     }
     int32_t inDim = dim;
@@ -32,7 +32,7 @@ uint32_t SwiGluForwardTiling(std::vector<int64_t> inShape, void* inData, void* o
     // 將shape轉化為二維
     // 仅仅需要这个函数计算得到rowLen和colLen
     if (!SetTotalShape<SwiGluForwardTilingData*>(inShape, inDim, &tilingData)) {
-        mk_err("Error: SetTotalShape!");
+        PK_ERR("Error: SetTotalShape!");
         return ge::GRAPH_FAILED;
     }
 
@@ -49,7 +49,7 @@ uint32_t SwiGluForwardTiling(std::vector<int64_t> inShape, void* inData, void* o
     // 针对basicRowLen按照UB的大小进行计算，而非rowLenPerTile和UB大小的最小值
     bool isSuccess = CalDataPerLoop<SwiGluForwardTilingData*>(ubSize, dataType, &tilingData, isGrad);
     if (!isSuccess) {
-        mk_err("Error: CalDataPerLoop!");
+        PK_ERR("Error: CalDataPerLoop!");
         return ge::GRAPH_FAILED;
     }
     tilingData.dataType = dataType;

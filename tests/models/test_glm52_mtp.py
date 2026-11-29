@@ -13,7 +13,7 @@ import torch
 import torch_npu
 import torch.distributed as dist
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
-from blockrt.dist.utils import init_shemm
+from blade.graph.compile.shmem import init_shmem
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPModel,
     Glm52MTPProposer,
@@ -71,13 +71,13 @@ def main():
         rank=rank,
         world_size=tp_size,
     )
-    init_shemm(rank, tp_size)
+    init_shmem(rank, tp_size)
 
     modle_args = ModelArgsGLM5()
     mtp_layers = modle_args.num_nextn_predict_layers
 
     # ── Create model ─────────────────────────────────────────────────────
-    with torch.device(torch.npu.current_stream().device):  
+    with torch.device(torch.npu.current_stream().device):
         mtp_model = Glm52MTPModel(modle_args, tp_size, rank)
         embed_tokens = _MTPTestTP1Embedding(modle_args.vocab_size, modle_args.hidden_size, 1, 0,)
         proposer = Glm52MTPProposer(mtp_model, embed_tokens)

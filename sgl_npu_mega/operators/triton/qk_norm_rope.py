@@ -1,6 +1,5 @@
 """``torch.ops.mk_triton.qk_norm_rope_update_kvcache`` — Fused Q/K RMSNorm + RoPE + KV cache write."""
 
-import math
 from typing import List, Dict
 
 from torch import Tensor
@@ -8,9 +7,11 @@ import torch
 import triton
 import triton.language as tl
 
-from blockrt.opnode import OpNode
-from blockrt.runtime.registry import _get_capture_context
-from .utils import megakernel, restore_ptr_from_b64, KernelType, OpType
+from blade.graph.ops import TritonOp, register, CaptureResult, megakernel, restore_ptr_from_b64, KernelType, OpType
+
+
+# Op types registered locally — the core OpType is an open enum.
+RMSNorm = OpType.register("RMSNorm")
 
 
 def _qk_norm_rope_schema():
@@ -88,10 +89,10 @@ def tile_qk_norm_rope_kv(
     head_start = head_block_idx * BLOCK_H
     half: tl.constexpr = HEAD_DIM // 2
 
-    # 区间边界
+    # Interval boundaries
     kv_start = NUM_Q_HEADS
 
-    # ---------- 使用 make_block_ptr 加载当前 token 的 head 块 ----------
+    # ---------- Load the token head block via make_block_ptr ----------
     token_base = qkv_ptr + token_idx * TOTAL_HEADS * HEAD_DIM
     data_block_ptr = tl.make_block_ptr(
         base=token_base,
@@ -117,7 +118,7 @@ def tile_qk_norm_rope_kv(
         sin_row = tl.load(sin_ptr + global_seq_id * half + tl.arange(0, half))
         new0 = y0 * cos_row[None, :] - y1 * sin_row[None, :]
         new1 = y1 * cos_row[None, :] + y0 * sin_row[None, :]
-        # 存储 Q
+        # Store Q
         out_base = q_out_ptr + token_idx * NUM_Q_HEADS * HEAD_DIM
 
         out_block_ptr0 = tl.make_block_ptr(
@@ -140,7 +141,7 @@ def tile_qk_norm_rope_kv(
         tl.store(out_block_ptr1, new1.to(tl.bfloat16))
     else:
         kv_head_start = head_start - NUM_Q_HEADS
-        # ---- K 处理 ----
+        # ---- K processing ----
         w = tl.load(k_norm_w_ptr + tl.arange(0, HEAD_DIM))
         x2 = x * x
         sq = tl.sum(x2, axis=1) / HEAD_DIM
@@ -153,7 +154,7 @@ def tile_qk_norm_rope_kv(
         new0 = y0 * cos_row[None, :] - y1 * sin_row[None, :]
         new1 = y1 * cos_row[None, :] + y0 * sin_row[None, :]
 
-        # 存储 K 到 cache
+        # Store K into the cache
         page_base = (phys_block_id * PAGE_SIZE + page_offset) * NUM_KV_HEADS * HEAD_DIM
         kv_head_ids = kv_head_start + tl.arange(0, BLOCK_H)
         base_offsets = page_base + kv_head_ids[:, None] * HEAD_DIM
@@ -161,7 +162,7 @@ def tile_qk_norm_rope_kv(
         ptrs1 = k_cache_ptr + base_offsets + (half + tl.arange(0, half))[None, :]
         tl.store(ptrs0, new0.to(ptrs0.dtype.element_ty))
         tl.store(ptrs1, new1.to(ptrs1.dtype.element_ty))
-        # ---------- V 分支：无 Norm，无 RoPE，直接存储 ----------
+        # ---------- V branch: no norm, no RoPE, store directly ----------
         v_head_start = kv_head_start + NUM_KV_HEADS
         v_base = qkv_ptr + token_idx * TOTAL_HEADS * HEAD_DIM
         v_block_ptr = tl.make_block_ptr(
@@ -173,7 +174,7 @@ def tile_qk_norm_rope_kv(
             order=(1, 0)
         )
         v_vals = tl.load(v_block_ptr, boundary_check=(0, 1))
-        # 存储 V 到 cache
+        # Store V into the cache
         v_base_offsets = page_base + kv_head_ids[:, None] * HEAD_DIM
         v_ptrs = v_cache_ptr + v_base_offsets + tl.arange(0, HEAD_DIM)[None, :]
         tl.store(v_ptrs, v_vals)
@@ -217,7 +218,7 @@ def mega_decode_qk_norm_rope(
 
 # ── Triton kernel (eager mode, no autotune) ──────────────────────────────────
 def qwen3_qk_norm_prune(configs, named_args, **kwargs):  
-    # 从 named_args 中获取运行时参数 M 的值
+    # Read the runtime parameter M from named_args
     kv_heads = kwargs['NUM_KV_HEADS']
     pruned_configs = []
     for config in configs:
@@ -225,14 +226,14 @@ def qwen3_qk_norm_prune(configs, named_args, **kwargs):
         if kv_heads % block_h != 0:
             continue
         pruned_configs.append(config)
-    # 确保至少返回一个配置，否则会出错
+    # Always return at least one config, otherwise autotune errors out
     return pruned_configs if pruned_configs else configs
 
 
 @megakernel(
     mega_kernel=mega_decode_qk_norm_rope,
     kernel_type=KernelType.TRITON_VEC,
-    op_type=OpType.RMSNorm,
+    op_type=RMSNorm,
     schema_fn=_qk_norm_rope_schema,
     tiling_fn=_qk_norm_rope_tiling,
 )
@@ -309,30 +310,43 @@ def _qk_norm_rope_kv_triton(
 
 
 # ── Capture-aware impl ──────────────────────────────────────────────────────
-def _impl_qk_norm_rope_update_kvcache(
-    qkv: torch.Tensor,
-    key_cache: torch.Tensor,
-    value_cache: torch.Tensor,
-    block_tables: torch.Tensor,
-    kv_lens: torch.Tensor,
-    q_norm_weight: torch.Tensor,
-    k_norm_weight: torch.Tensor,
-    cos: torch.Tensor,
-    sin: torch.Tensor,
-    eps: float = 1e-6,
-) -> torch.Tensor:
-    out = _qk_norm_rope_kv_triton(
-        qkv, key_cache, value_cache, block_tables, kv_lens,
-        q_norm_weight, k_norm_weight, cos, sin, eps,
-    )
-    ctx = _get_capture_context()
-    if ctx is not None:
-        opnode = OpNode.from_capture(
-            op_name="qk_norm_rope_kv",
-            inputs=[qkv],
-            outputs=[out],
-            kernel_bundle=_qk_norm_rope_kv_kernel.kernelBundle,
-            is_triton=True,
+@register("mk_triton")
+class QkNormRopeUpdateKvCacheOp(TritonOp):
+    schema = ("qk_norm_rope_update_kvcache("
+              "Tensor qkv, Tensor key_cache, Tensor value_cache, "
+              "Tensor block_tables, Tensor kv_lens, "
+              "Tensor q_norm_weight, Tensor k_norm_weight, "
+              "Tensor cos, Tensor sin, "
+              "float q_norm_eps=0.000001, float k_norm_eps=0.000001"
+              ") -> Tensor")
+
+    def capture(self, qkv, key_cache, value_cache, block_tables, kv_lens,
+                q_norm_weight, k_norm_weight, cos, sin,
+                q_norm_eps=1e-6, k_norm_eps=1e-6):
+        out = _qk_norm_rope_kv_triton(
+            qkv, key_cache, value_cache, block_tables, kv_lens,
+            q_norm_weight, k_norm_weight, cos, sin, q_norm_eps,
         )
-        return ctx.record(opnode)
-    return out
+        return CaptureResult(
+            inputs=(qkv,),
+            outputs=(out,),
+            # Preserve the pre-migration OpNode name: the old impl recorded
+            # op_name="qk_norm_rope_kv" (not the schema-derived
+            # "qk_norm_rope_update_kvcache"). Renaming would change
+            # op_reg_name/SessionOpDesc keys at runtime.
+            options={"op_name": "qk_norm_rope_kv"},
+        )
+
+    def reshape(self, recorded, meta):
+        return recorded
+
+    def eager(self, qkv, key_cache, value_cache, block_tables, kv_lens,
+              q_norm_weight, k_norm_weight, cos, sin,
+              q_norm_eps=1e-6, k_norm_eps=1e-6):
+        return _qk_norm_rope_kv_triton(
+            qkv, key_cache, value_cache, block_tables, kv_lens,
+            q_norm_weight, k_norm_weight, cos, sin, q_norm_eps,
+        )
+
+
+QkNormRopeUpdateKvCacheOp.bundle = _qk_norm_rope_kv_kernel.kernelBundle

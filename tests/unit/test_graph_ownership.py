@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 import torch
-from blockrt.runtime.model_cache import ModelCache, compute_graph_cache_key
+from blade.graph.cache.model import ModelCache, compute_graph_cache_key
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 
 

@@ -388,9 +388,9 @@ int main(int argc, char* argv[]) {
     total_err += check("mean", hostMean, hostMean_expected, hostMean.size());
     total_err += check("rstd", hostRstd, hostRstd_expected, hostRstd.size());
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     return total_err > 0 ? 1 : 0;
 }

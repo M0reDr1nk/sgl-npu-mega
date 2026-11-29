@@ -68,7 +68,7 @@ static std::vector<blade::TileSize> MatmulTilingFunc(
     // TM/TN from the requested total tile count.
     int64_t attrTileCount = ctx.attrs.get<int64_t>("tile_count", -1);
     if (attrTileCount >= 1) {
-        mk_err("[MatmulF32Bf16TilingFunc]attrTileCount is not used!");
+        PK_ERR("[MatmulF32Bf16TilingFunc]attrTileCount is not used!");
     }
     DefaultTilingStrategy(tilingData.M,tilingData.N,tilingData.K, 64, 256, 256, tilingData.TM,tilingData.TN);
     std::vector<int64_t> sizes = {static_cast<int64_t>(tilingData.TM), static_cast<int64_t>(tilingData.TN)};
@@ -152,7 +152,7 @@ MK_DEFINE_OP(Matmul,
         "tiled_matmul",
         "matmul",
         "./operators/matmul/kernel/matmul.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );
 
@@ -166,7 +166,7 @@ MK_DEFINE_OP(matmul_qkv,
         "tiled_matmul_qkv_mk",
         "matmul",
         "./operators/matmul/kernel/matmul.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );
 
@@ -180,7 +180,7 @@ MK_DEFINE_OP(matmul_gate,
         "tiled_matmul_gate_mk",
         "matmul",
         "./operators/matmul/kernel/matmul.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );
 
@@ -192,6 +192,6 @@ MK_DEFINE_OP(matmul_lmhead,
         "tiled_matmul_columnmajor",
         "matmul",
         "./operators/matmul/kernel/matmul.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );

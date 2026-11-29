@@ -128,13 +128,13 @@ int main() {
     size_t indicesSize = K * sizeof(int32_t);
 
     void *dataDevice = nullptr, *indicesDevice = nullptr, *updatesDevice = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&dataDevice, dataSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&indicesDevice, indicesSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&updatesDevice, updatesSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&dataDevice, dataSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&indicesDevice, indicesSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&updatesDevice, updatesSize, ACL_MEM_MALLOC_HUGE_FIRST));
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(dataDevice, dataSize, hostX.data(), dataSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(indicesDevice, indicesSize, hostIndices.data(), indicesSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(updatesDevice, updatesSize, hostUpdates.data(), updatesSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(dataDevice, dataSize, hostX.data(), dataSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(indicesDevice, indicesSize, hostIndices.data(), indicesSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(updatesDevice, updatesSize, hostUpdates.data(), updatesSize, ACL_MEMCPY_HOST_TO_DEVICE));
 
     std::cout << "dataSize: " << dataSize << " bytes" << std::endl;
 

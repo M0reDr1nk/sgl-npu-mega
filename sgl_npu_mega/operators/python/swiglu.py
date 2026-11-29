@@ -1,65 +1,37 @@
-"""``swiglu`` — AscendC SwiGLU activation.
+"""swiglu — AscendC op (BaseOp + ``@register`` paradigm).
 
-Under DAG capture records an ``OpNode`` with the pre-compiled kernel bundle.
-In eager mode calls the C++ host wrapper directly via pybind11.
+Under capture it records an ``OpNode`` with the pre-compiled kernel; in
+eager mode it calls the C++ host wrapper directly via pybind11.
 """
-
-from typing import List
 
 import torch
 from torch import Tensor
 
-from blockrt.opnode import OpNode
-from blockrt.opnode.kernel import KernelBundle
-from blockrt.opnode.types import KernelType, OpType
-from blockrt.runtime.registry import _get_capture_context
-from pathlib import Path
+from blade.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
 
 from sgl_npu_mega.operators.python import blockrt_ops
 
-# ── Pre-compiled AscendC kernel .o (CMake → ccec) ────────────────────────────
-from blockrt.constants import kernel_object_path
-_KERNEL_O = kernel_object_path("swiglu")
-_KERNEL_NAME = "swiglu_forward"
-
-_kernel_bundle = KernelBundle(
-    kernel_fn=_KERNEL_O,
-    kernel_name=_KERNEL_NAME,
-    op_type=OpType.SWIGLU,
-    kernel_type=KernelType.AscendC_VEC,
-)
+SWIGLU = OpType.register("SWIGLU")
 
 
-def _impl_swiglu(x: Tensor, dim: int = -1) -> Tensor:
-    """Capture-aware AscendC swiglu.
+@register("mk_ascendc", op_type=SWIGLU, kernel_type=KernelType.AscendC_VEC)
+class SwigluOp(AscendCOp):
+    schema = "swiglu(Tensor x, int dim=-1) -> Tensor"
+    kernel = "swiglu_forward"
+    kernel_object = "swiglu"
 
-    - Under :class:`~blockrt.runtime.tracer.DAGCapture`: records an ``OpNode``
-      carrying the exported ``swiglu_forward`` kernel and returns a
-      placeholder output.
-    - In eager mode: calls the C++ host wrapper via pybind11.
-    """
-    ctx = _get_capture_context()
-    if ctx is not None:
+    def capture(self, x: Tensor, dim: int = -1):
         out = torch.empty(*x.shape[:-1], x.shape[-1] // 2,
                           dtype=x.dtype, device=x.device)
-        print(f"{out.shape=}")
-        # swiglu_forward_2d treats every input row as one group and reads
-        # groupList as cumulative int32 row boundaries.  An uninitialized
-        # tensor (and Python ``int``/int64 dtype) makes the kernel derive
-        # arbitrary row ranges, leaving output rows unwritten or corrupt.
+        # swiglu_forward_2d reads cumulative int32 row boundaries. An
+        # uninitialized tensor or int64 dtype can produce corrupt row ranges.
         groupList = torch.arange(
             1,
             x.shape[0] + 1,
             dtype=torch.int32,
             device=x.device,
         )
-        opnode = OpNode.from_capture(
-            op_name="swiglu_forward_2d",
-            inputs=[x, groupList],
-            outputs=[out],
-            kernel_bundle=_kernel_bundle,
-        )
-        ctx.record(opnode)
-        return out
+        return CaptureResult(inputs=[x, groupList], outputs=[out], options={"op_name": 'swiglu_forward_2d'})
 
-    return blockrt_ops.swiglu(x, dim)
+    def eager(self, x: Tensor, dim: int = -1):
+        return blockrt_ops.swiglu(x, dim)

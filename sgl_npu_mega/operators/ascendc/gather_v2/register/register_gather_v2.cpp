@@ -95,7 +95,7 @@ std::vector<blade::TileSize> GatherV2TilingFunc(
     tilingData.dtypeSize = dtypeSize;
     tilingData.supportOutOfBoundIndex = 0;
     
-    mk_info("[gather_v2_tiling] needCoreNum=%ld, batchSize=%ld, outerSize=%ld, gatherDimSize=%ld, gatherSize=%ld, innerSize=%ld, blockFactor=%ld, tailBlockFactor=%ld, ySize=%ld, indicesDtypeSize=%ld\n",
+    PK_INFO("[gather_v2_tiling] needCoreNum=%ld, batchSize=%ld, outerSize=%ld, gatherDimSize=%ld, gatherSize=%ld, innerSize=%ld, blockFactor=%ld, tailBlockFactor=%ld, ySize=%ld, indicesDtypeSize=%ld\n",
         tilingData.needCoreNum,
         tilingData.batchSize,
         tilingData.outerSize,

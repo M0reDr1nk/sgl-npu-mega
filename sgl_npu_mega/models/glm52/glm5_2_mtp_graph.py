@@ -11,7 +11,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from blockrt.constants import operator_home
+from blade.graph.constants import operator_home
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
@@ -22,10 +22,10 @@ from sgl_npu_mega.models.glm52.prewarm import (
     _copy_into,
     _ptr_snapshot,
 )
-from blockrt.runtime.graph_unit import GraphUnit
-from blockrt.runtime.model_cache import ModelCache
-from blockrt.runtime.tracer import DAGCapture
-from blockrt.scheduling import moe_callback_options
+from blade.graph.compile.graph_unit import GraphUnit
+from blade.graph.cache.model import ModelCache
+from blade.graph.capture.registry import CaptureMode, MegaCapture
+from blade.graph.compile.scheduling import moe_callback_options
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 _GOLDEN = 0x9E3779B97F4A7C15
@@ -604,7 +604,7 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         if self.proposer.mtp_model.tp_rank == 0:
             fused_names = graph.op_names
-            dump_nodes = fused_names if fused_names else capture._nodes
+            dump_nodes = fused_names if fused_names else capture.nodes
             print("\n===== MTP DAG NODES (post-fusion) =====", flush=True)
             for op_id, item in enumerate(dump_nodes):
                 op_name = item if isinstance(item, str) else item.op_name
@@ -621,7 +621,7 @@ class Glm52MTPGraphRunner(nn.Module):
 
     def build_open_draft_capture(self):
         """Build the Session recorded by the surrounding run_once walk."""
-        from blockrt.runtime.registry import _get_capture_context
+        from blade.graph.capture.registry import _get_capture_context
 
         pending = getattr(self, "_pending_draft", None)
         capture = _get_capture_context()
@@ -658,7 +658,7 @@ class Glm52MTPGraphRunner(nn.Module):
         return_step_logits: bool,
         build: bool = True,
     ) -> tuple[Any, Glm52MTPDraftOutput]:
-        from blockrt.runtime.registry import _get_capture_context
+        from blade.graph.capture.registry import _get_capture_context
 
         position_zero = torch.tensor(0, dtype=positions.dtype, device=positions.device)
         active = _get_capture_context()
@@ -693,7 +693,7 @@ class Glm52MTPGraphRunner(nn.Module):
         if active is not None and not build:
             return None, fill(active)
         if active is None:
-            with DAGCapture() as capture:
+            with MegaCapture(CaptureMode.DAG) as capture:
                 output = fill(capture)
         else:
             output = fill(active)
@@ -855,7 +855,7 @@ class Glm52MTPGraphRunner(nn.Module):
                         f"MTP capture: kv_seq_len {_kv} exceeds capacity "
                         f"{int(_cap_fbi.num_blocks) * 128}"
                     )
-            from blockrt.runtime.registry import _get_capture_context
+            from blade.graph.capture.registry import _get_capture_context
 
             defer_build = (
                 not capture_only and _get_capture_context() is not None

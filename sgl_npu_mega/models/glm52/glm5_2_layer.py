@@ -26,7 +26,7 @@ from sgl_npu_mega.layers.moe import *
 from sgl_npu_mega.layers.communicator import AllReduce
 from sgl_npu_mega.layers.activation import SwigluGroupQuant
 from sgl_npu_mega.layers.elementwise import Add, Cumsum, Abs, CompactActiveExperts
-from blockrt.runtime.registry import _set_layer_id, _reset_layer_id
+from blade.graph.capture.registry import _set_layer_id, _reset_layer_id
 
 # ============================================================================
 

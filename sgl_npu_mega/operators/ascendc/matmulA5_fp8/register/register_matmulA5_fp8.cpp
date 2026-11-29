@@ -42,6 +42,6 @@ MK_DEFINE_OP(matmulA5_fp8,
         "tiled_matmulA5_fp8",
         "matmulA5_fp8",
         "./operators/matmulA5_fp8/kernel/matmulA5_fp8.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );

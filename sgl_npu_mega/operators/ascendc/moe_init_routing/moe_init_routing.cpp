@@ -39,7 +39,7 @@ int main() {
 
     // Allocate device memory for workspace before adding tensor
     void *workspacePtr = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspacePtr, 32 * 1024 * 1024, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspacePtr, 32 * 1024 * 1024, ACL_MEM_MALLOC_HUGE_FIRST));
 
 
     GraphTensor x = gb.tensor("x", {numTokens, hiddenSize}, DType::BF16).pool(MemoryPool::Recyclable);
@@ -130,10 +130,10 @@ int main() {
         std::cout << "Found " << nan_inf_cnt << " NaN/Inf values in expandedX output." << std::endl;
     }
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtFree(workspacePtr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtFree(workspacePtr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     return nan_inf_cnt ? 1 : 0;
 }

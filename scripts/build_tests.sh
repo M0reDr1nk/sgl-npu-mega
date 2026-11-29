@@ -46,8 +46,8 @@ build_operator_examples() {
         echo "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} does not contain include/shmem.h" >&2
         exit 1
     fi
-    if ! "$python" -c 'import blockrt' >/dev/null 2>&1; then
-        echo "blockrt is not importable; install the runtime wheel before building examples" >&2
+    if ! "$python" -c 'import blade' >/dev/null 2>&1; then
+        echo "blade is not importable; install the runtime wheel before building examples" >&2
         exit 1
     fi
 
