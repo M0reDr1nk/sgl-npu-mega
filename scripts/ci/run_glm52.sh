@@ -8,6 +8,7 @@
 #   scripts/ci/run_glm52.sh tp=2 deviceid=0,1       # same shape as megakernel CI
 #   scripts/ci/run_glm52.sh model=/path/to/GLM 0 1  # real checkpoint
 #   scripts/ci/run_glm52.sh weights=synthetic       # construct weights, no checkpoint
+#   scripts/ci/run_glm52.sh --no-preflight 3 4     # skip the idle wait (caller pinned cards)
 #
 # Environment:
 #   MODEL               checkpoint directory (same name as scripts/launch.sh)
@@ -44,9 +45,11 @@ device_ids=()
 tp=""
 cli_model=""
 cli_weights=""
+preflight=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
+        --no-preflight) preflight=0 ;;
         tp=[0-9]*) tp="${1#tp=}" ;;
         deviceid=*)
             IFS=',' read -ra device_ids <<< "${1#deviceid=}"
@@ -114,7 +117,7 @@ if [[ "$GLM_WEIGHTS" == "real" ]]; then
     export MODEL
 fi
 
-ci_bootstrap_operator_test_env
+ci_bootstrap_wheel_test_env
 export HCCL_SOCKET_IFNAME="${HCCL_SOCKET_IFNAME:-lo}"
 export GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-lo}"
 export HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-AIV}"
@@ -148,7 +151,11 @@ if [[ ! -f "$forward_script" || ! -f "$mtp_script" ]]; then
 fi
 
 echo "GLM forward CI  tp=${tp}  devices=${device_ids[*]}  layers=${NUM_LAYERS}  weights=${GLM_WEIGHTS}  model=${MODEL:-<synthetic>}  stall=${FORWARD_STALL_SEC}s"
-ci_wait_devices_idle
+if (( preflight == 1 )); then
+    ci_wait_devices_idle
+else
+    echo "[preflight] skipped (--no-preflight); devices: ${device_ids[*]}"
+fi
 start_ns=$(date +%s%N)
 rc=0
 
@@ -156,6 +163,8 @@ forward_log_dir="${report_dir}/forward_logs"
 mkdir -p "$forward_log_dir"
 echo "=== test_glm52_forward.py ===" | tee -a "$log_file"
 pids=()
+# Run from forward_log_dir so Python imports the installed sgl_npu_mega wheel, not the repo root.
+cd "$forward_log_dir"
 for rank in $(seq 0 $((tp - 1))); do
     rank_log="${forward_log_dir}/rank${rank}.log"
     echo "starting forward rank ${rank} on npu:${device_ids[$rank]} -> ${rank_log}" | tee -a "$log_file"
@@ -171,6 +180,7 @@ for rank in $(seq 0 $((tp - 1))); do
         ${MODEL:+--model-path "$MODEL"}
     pids+=("$CI_SPAWN_PID")
 done
+cd "$root"
 
 kill_forward_ranks() {
     local pid
@@ -219,8 +229,12 @@ if [[ "$rc" -eq 0 ]]; then
     export MTP_STALL_SEC="$FORWARD_STALL_SEC"
     export MTP_WALL_SEC="$FORWARD_TIMEOUT"
     export MTP_TP_LOG_DIR="${report_dir}/mtp_logs"
+    mtp_args=()
+    if (( preflight == 0 )); then
+        mtp_args+=(--no-preflight)
+    fi
     if ! timeout "$FORWARD_TIMEOUT" \
-        bash "$mtp_script" "${device_ids[@]}" \
+        bash "$mtp_script" "${mtp_args[@]}" "${device_ids[@]}" \
         >>"$log_file" 2>&1; then
         rc=1
     fi
