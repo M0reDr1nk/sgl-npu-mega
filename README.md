@@ -2,7 +2,11 @@
 
 A map of this tree onto the execution contract below is in [docs/architecture.md](docs/architecture.md). CI layout and commands are in [docs/ci.md](docs/ci.md).
 
-This provider exposes GLM-5.2 target and NextN draft specs through the `sglang.srt.npu_megakernels` entry-point group. SGLang loads the matching architecture spec only on NPU with `--enable-npu-megakernel`, after model weight processing and KV allocation. A TP-wide preflight precedes building the execution objects.
+SGLang discovers this provider through the `npu_megakernel` entry point in
+`sglang.srt.plugins`. At startup the entry point registers lazy paths for the
+GLM-5.2 target and NextN draft specs. With `--enable-npu-megakernel` on NPU,
+SGLang loads the matching architecture spec after model weight processing and
+KV allocation. A TP-wide preflight precedes runtime initialization.
 
 ## Build on Ascend A5
 
@@ -26,9 +30,11 @@ bash "$PLUGIN/scripts/launch.sh" decode_loop
 Keep the build directory on the machine that compiles kernels. Deploy with
 `blade` plus the **platform** `sgl_npu_mega` wheel. The wheel carries
 prebuilt objects under ``sgl_npu_mega/operators/runtime/`` and AscendC sources
-under ``sgl_npu_mega/operators/ascendc/``. Import sets ``MK_OPERATOR_HOME`` and
-``MK_OPERATOR_SOURCE_DIR`` from those directories. Install the plugin on all TP
-ranks. If using an entry point allowlist include `npu_megakernel`.
+under ``sgl_npu_mega/operators/ascendc/``. Runtime initialization resolves
+``MK_OPERATOR_HOME`` and ``MK_OPERATOR_SOURCE_DIR`` from those directories.
+Rebuild and reinstall the plugin wheel on all TP ranks when upgrading to the
+matching SGLang version with general plugin registration. If you set
+`SGLANG_PLUGINS`, include `npu_megakernel` in its comma-separated list.
 
 Build, package layout, environment variables, and the boundary between the
 two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
@@ -57,8 +63,8 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 | 变量 | 默认 | 谁读取 | 覆盖方式 |
 | --- | --- | --- | --- |
 | `SCHEDULING_MODE` | `static` | `blade/graph/compile/scheduling.py`（import 一次） | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期跨算子融合 |
-| `MK_OPERATOR_HOME` | `import sgl_npu_mega` 指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blade/graph/constants.py`；`graph.cpp` | 该目录或其中的 `lib/` 已有 `blockrt_ops.so`，且和 wheel 不同时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
-| `MK_OPERATOR_SOURCE_DIR` | `import sgl_npu_mega` 指向包内 `operators/ascendc` | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 显式 export 指向另一份算子源码 |
+| `MK_OPERATOR_HOME` | 初始化运行时时指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blade/graph/constants.py`；`graph.cpp` | 该目录或其中的 `lib/` 已有 `blockrt_ops.so`，且和 wheel 不同时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
+| `MK_OPERATOR_SOURCE_DIR` | 初始化运行时时指向包内 `operators/ascendc` | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 显式 export 指向另一份算子源码 |
 | `MK_SOURCE_DIR` | 不导出。`libmk_system_builder.so` 位于 `blade/lib` 或 `output/lib` 时，上溯到包含 `blade/` 的目录；`import blade` 且包内有 `blade/` 时写入同一路径 | `project_path.h` | 显式 export 优先，用于布局不符合上述两种目录的情况 |
 
 ### 可选开关（不设即用默认）

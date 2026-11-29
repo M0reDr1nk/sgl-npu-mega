@@ -8,9 +8,8 @@ version = "0.3.1"
 requires-python = ">=3.10"
 dependencies = ["blade==0.3.1"]
 
-[project.entry-points."sglang.srt.npu_megakernels"]
-GlmMoeDsaForCausalLM = "sgl_npu_mega.models.glm52.spec:TARGET"
-GlmMoeDsaForCausalLMNextN = "sgl_npu_mega.models.glm52.spec:NEXTN"
+[project.entry-points."sglang.srt.plugins"]
+npu_megakernel = "sgl_npu_mega.plugin:register"
 
 [tool.setuptools.packages.find]
 include = ["sgl_npu_mega*"]
