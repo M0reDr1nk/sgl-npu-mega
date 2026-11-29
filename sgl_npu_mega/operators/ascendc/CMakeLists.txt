@@ -39,7 +39,7 @@ endif()
 
 # No manual include reordering here: the Blade payload resolves its own
 # includes relative to each header, so toolkit headers of the same name
-# (CANN ships graph/graph.h too) cannot be picked up instead. The per-target
+# (the toolkit ships the same names) cannot be picked up instead. The per-target
 # target_include_directories() calls below already expose the include root.
 if(NOT MK_SOURCE_DIR)
     message(FATAL_ERROR
@@ -626,7 +626,7 @@ else()
 endif()
 
 # Blade roots precede the toolkit. Device kernels include "pk_kernel_args.h"
-# and headers that say "graph/graph.h"; the toolkit ships the same names.
+# and headers that say "graph/blade_graph.h"; colliding names were renamed.
 set(MK_CCE_COMMON_INCLUDES
     -I${MK_SOURCE_DIR}/blade/builder/include
     -I${MK_SOURCE_DIR}/blade/runtime/include
@@ -769,9 +769,7 @@ if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON"
     mk_add_operator(rms_norm vec)
     mk_add_example(rms_norm)
     mk_add_example(matmul_rope)
-    mk_add_operator(moe_token_unpermute vec)
     mk_add_operator(swiglu vec)
-    mk_add_example(moe_token_unpermute)
     mk_add_operator(cumsum vec)
     mk_add_example(cumsum)
     mk_add_operator(compact_active_experts vec)
