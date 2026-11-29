@@ -16,6 +16,7 @@ using namespace std;
 #include <cstdio>
 #include <fstream>
 #include "fp8.h"
+#define FP8_CONVERSION_HOST
 #include "../common/fp8_conversion.h"
 using fp8_e4m3fn_t = fp8_e4m3;
 using fp8_e8m0_t = fp8_e8m0;
@@ -196,7 +197,7 @@ int main() {
 
             for (int64_t k = 0; k < blockSize; ++k) {
                 float originVal = static_cast<float>(hostYOriginGolden[r * D + blk * blockSize + k]);
-                uint8_t q = cpu_fp32_to_fp8_e4m3(originVal * invScale);
+                uint8_t q = fp8::cpu_fp32_to_fp8_e4m3(originVal * invScale);
                 hostYGolden[r * D + blk * blockSize + k] = fp8_e4m3fn_t(q);
             }
         }
