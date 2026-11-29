@@ -530,9 +530,9 @@ static int runGroupedMatmulTest(
     OpAttributes gmmAttrs;
     gmmAttrs.items["num_experts"] = static_cast<int64_t>(numGroups);
 
-    // 现在传入 6 个输入
+    // 传入 7 个输入：X, W, groupList, scaleA, scaleB, active_experts, expert_depend
     auto grouped_mm = blade::ops::tiled_grouped_matmul_gateup_w4a8(
-        gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor, expertDependTensor);
+        gmmAttrs, inputA, inputB, groupListTensor, scaleATensor, scaleBTensor, expertDependTensor, expertDependTensor);
     grouped_mm.output(0).pool(MemoryPool::External).addr(dC);
     grouped_mm.output(1).pool(MemoryPool::External);  // expert 输出
 
