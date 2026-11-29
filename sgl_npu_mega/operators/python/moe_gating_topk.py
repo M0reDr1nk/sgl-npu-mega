@@ -18,7 +18,7 @@ MOE_GATING_TOPK = OpType.register("MOE_GATING_TOPK")
 class MoeGatingTopkOp(AscendCOp):
     schema = "moe_gating_topk(Tensor x, Tensor bias, Tensor workspace, int k=8) -> (Tensor, Tensor, Tensor)"
     kernel = "moe_gating_topk"
-    kernel_object = "moe_gating_topk", "moe_gating_topk"
+    kernel_object = "moe_gating_topk"
 
     def capture(self, x: Tensor, bias: Tensor, workspace: Tensor, k: int = 8,):
         row, col = x.shape
