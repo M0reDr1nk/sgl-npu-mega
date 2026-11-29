@@ -27,6 +27,7 @@ if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shme
 fi
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
+export PIP_DISABLE_PIP_VERSION_CHECK=${PIP_DISABLE_PIP_VERSION_CHECK:-1}
 # CMake installs here. Not exported: setup.py already defaults to this
 # directory, and a sourced set_env.sh must not point serving at it.
 operator_home="$root/output/ascendc"
@@ -64,12 +65,14 @@ env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
 # Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
 (cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
+import importlib.util
 from blade.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
 assert paths.packaged_ascendc_root(), "wheel missing sgl_npu_mega/operators/runtime"
 from sgl_npu_mega import operators
-from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+if importlib.util.find_spec("sglang") is not None:
+    from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
 from sgl_npu_mega.models.glm52.adapter import Target, NextN
 ')
 mkdir -p "$root/dist"
