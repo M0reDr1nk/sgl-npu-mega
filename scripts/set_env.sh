@@ -48,7 +48,7 @@ _drop_shadowing_blade() {
     for entry in ${PYTHONPATH:-}; do
         [[ -n "$entry" ]] || continue
         init="${entry%/}/blade/__init__.py"
-        lib="${entry%/}/blade/lib/libmega.so"
+        lib="${entry%/}/blade/lib/libpkruntime.so"
         if [[ -f "$init" && ! -f "$lib" ]]; then
             echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed blade wheel" >&2
             continue

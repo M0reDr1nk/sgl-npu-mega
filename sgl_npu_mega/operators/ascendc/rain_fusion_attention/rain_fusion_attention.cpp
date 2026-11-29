@@ -54,9 +54,9 @@ int main(int argc, char *argv[])
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 12;
  
     aclrtStream stm = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
  
     // TND config, first version keeps it simple and dense-sparse equivalent.
     int32_t batch = 1;
@@ -137,23 +137,23 @@ int main(int argc, char *argv[])
     size_t debugSize = DEBUG_RECORD_NUM * sizeof(DebugRecord);
 
     void *debugDevice = nullptr;
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&debugDevice, debugSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemset(debugDevice, debugSize, 0, debugSize));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&debugDevice, debugSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemset(debugDevice, debugSize, 0, debugSize));
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&qDevice, qSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&kDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&vDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&selectIdxDevice, selectIdxSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&selectNumDevice, selectNumSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&blockShapeDevice, blockShapeSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&actualSeqDevice, seqLenSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&actualSeqKvDevice, seqLenSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceSDevice, workspaceSSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspacePDevice, workspacePSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceOTmpDevice, workspaceOTmpSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceOUpdateDevice, workspaceOUpdateSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    // MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceDevice, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&blockTableDevice, blockTableSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&qDevice, qSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&kDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&vDevice, kvSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&selectIdxDevice, selectIdxSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&selectNumDevice, selectNumSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&blockShapeDevice, blockShapeSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&actualSeqDevice, seqLenSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&actualSeqKvDevice, seqLenSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceSDevice, workspaceSSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspacePDevice, workspacePSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceOTmpDevice, workspaceOTmpSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceOUpdateDevice, workspaceOUpdateSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    // PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspaceDevice, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&blockTableDevice, blockTableSize, ACL_MEM_MALLOC_HUGE_FIRST));
 
     std::vector<fp16_t> hostQ(qElementNum, static_cast<fp16_t>(0.0f));
     std::vector<fp16_t> hostK(kvElementNum, static_cast<fp16_t>(0.0f));
@@ -212,19 +212,19 @@ int main(int argc, char *argv[])
     setSelect(0, 0, {0});
     setSelect(1, 0, {2, 3});
     
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(qDevice, qSize, hostQ.data(), qSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(kDevice, kvSize, hostK.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(vDevice, kvSize, hostV.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(selectIdxDevice, selectIdxSize, hostSelectIdx.data(), selectIdxSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(selectNumDevice, selectNumSize, hostSelectNum.data(), selectNumSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(blockShapeDevice, blockShapeSize, hostBlockShape.data(), blockShapeSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(actualSeqDevice, seqLenSize, hostActualSeq.data(), seqLenSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(actualSeqKvDevice, seqLenSize, hostActualSeqKv.data(), seqLenSize, ACL_MEMCPY_HOST_TO_DEVICE));
-    MK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspaceSDevice, workspaceSSize, 0, workspaceSSize));
-    MK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspacePDevice, workspacePSize, 0, workspacePSize));
-    MK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspaceOTmpDevice, workspaceOTmpSize, 0, workspaceOTmpSize));
-    MK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspaceOUpdateDevice, workspaceOUpdateSize, 0, workspaceOUpdateSize));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtMemset(blockTableDevice, blockTableSize, 0, blockTableSize));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(qDevice, qSize, hostQ.data(), qSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(kDevice, kvSize, hostK.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(vDevice, kvSize, hostV.data(), kvSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(selectIdxDevice, selectIdxSize, hostSelectIdx.data(), selectIdxSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(selectNumDevice, selectNumSize, hostSelectNum.data(), selectNumSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(blockShapeDevice, blockShapeSize, hostBlockShape.data(), blockShapeSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(actualSeqDevice, seqLenSize, hostActualSeq.data(), seqLenSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemcpy(actualSeqKvDevice, seqLenSize, hostActualSeqKv.data(), seqLenSize, ACL_MEMCPY_HOST_TO_DEVICE));
+    PK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspaceSDevice, workspaceSSize, 0, workspaceSSize));
+    PK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspacePDevice, workspacePSize, 0, workspacePSize));
+    PK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspaceOTmpDevice, workspaceOTmpSize, 0, workspaceOTmpSize));
+    PK_ASSERT(ACL_ERROR_NONE ==aclrtMemset(workspaceOUpdateDevice, workspaceOUpdateSize, 0, workspaceOUpdateSize));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtMemset(blockTableDevice, blockTableSize, 0, blockTableSize));
  
     GraphBuilder gb;
     GraphTensor debugTensor = gb.tensor(
@@ -346,7 +346,7 @@ int main(int argc, char *argv[])
         plan.serializedCbCtx.size());
 
     // std::cout << "aclrtLaunchMega ret=" << ret << aclGetRecentErrMsg() << std::endl;
-    // MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+    // PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     aclError ret1 = aclrtSynchronizeStream(stm);
     if (ret1 != ACL_SUCCESS) {
@@ -503,9 +503,9 @@ int main(int argc, char *argv[])
     aclrtFree(workspaceOUpdateDevice);
     aclrtFree(blockTableDevice);
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
  
     return pass ? 0 : 1;
 }

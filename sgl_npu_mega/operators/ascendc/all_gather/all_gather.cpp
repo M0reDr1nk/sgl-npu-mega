@@ -230,7 +230,7 @@ int main(int argc, char* argv[]) {
     {
         const size_t flagOffset = 99 * ALLGATHER_MB_SIZE;
         const size_t flagSize = 1 * ALLGATHER_MB_SIZE;
-        MK_ASSERT(ACL_ERROR_NONE == aclrtMemsetAsync(
+        PK_ASSERT(ACL_ERROR_NONE == aclrtMemsetAsync(
             static_cast<uint8_t *>(g_shmemPtr) + flagOffset, flagSize, 0, flagSize, stm));
     }
     aclrtSynchronizeStream(stm);

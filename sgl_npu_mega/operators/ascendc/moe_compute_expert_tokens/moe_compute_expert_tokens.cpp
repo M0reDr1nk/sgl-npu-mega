@@ -136,9 +136,9 @@ int main() {
     // Test 3: batchSize=1 with 128 experts, top-8 routing
     totalErrors += runMoeComputeExpertTokensTest(1, 128, 8, stm, deviceId);
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     return totalErrors ? 1 : 0;
 }

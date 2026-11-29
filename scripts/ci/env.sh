@@ -55,6 +55,7 @@ ci_resolve_shmem_home() {
         return 1
     fi
     for d in \
+        /usr/local/Ascend/shmem/latest \
         "${root}/../shmem/install" \
         "${root}/../shmem" \
         "${HOME}/shmem/install" \

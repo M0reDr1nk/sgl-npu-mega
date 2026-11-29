@@ -65,9 +65,9 @@ int main(int argc, char* argv[]) {
     int32_t deviceId = devIdEnv ? std::stoi(devIdEnv) : 0;
     aclrtStream stm = nullptr;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclInit(nullptr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtCreateStream(&stm));
 
     // 随机生成 FP32 数据
     std::mt19937 rng(42);
@@ -137,11 +137,11 @@ int main(int argc, char* argv[]) {
     bufferManager.bindOpHandles();
 
     for(int i = 0; i < 10; i++){
-        MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
+        PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(
         plan.opHandles.data(), plan.opHandles.size(), 24, 4, stm,
         compileOpts.mega_kernel_home + "/libprint_callback.so",
         plan.serializedCbCtx.data(), plan.serializedCbCtx.size(), true));
-        MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+        PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
     }
 
     std::vector<bfloat16> hostC((size_t)M * N);
@@ -172,8 +172,8 @@ int main(int argc, char* argv[]) {
     ACL_CHECK(aclrtFree(deviceA));
     ACL_CHECK(aclrtFree(deviceB));
     ACL_CHECK(aclrtFree(deviceC));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
     return errors.empty() ? 0 : 1;
 }

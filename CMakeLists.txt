@@ -49,7 +49,7 @@ import os, sys
 
 def _ready(root):
     cfg = os.path.join(root, "cmake", "megakernelConfig.cmake")
-    lib = os.path.join(root, "lib", "libmega.so")
+    lib = os.path.join(root, "lib", "libpkruntime.so")
     return os.path.isfile(cfg) and os.path.isfile(lib)
 
 chosen = ""
@@ -87,7 +87,7 @@ if(NOT EXISTS "${_blockrt_cmake_config}")
         "blade imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
         "  ${_blockrt_cmake_config}\n"
         "Install the blade wheel into ${Python3_EXECUTABLE}. A source checkout "
-        "has the headers but not blade/lib/libmega.so.")
+        "has the headers but not blade/lib/libpkruntime.so.")
 endif()
 set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
     "Directory containing megakernelConfig.cmake" FORCE)

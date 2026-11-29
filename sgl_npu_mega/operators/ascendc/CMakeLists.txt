@@ -428,7 +428,7 @@ function(mk_add_example EXAMPLE_NAME)
             -Wl,-rpath,${RPATH_VALUE}
             -lmk_operators
             -lmk_system_builder
-            -lascendcl -lruntime -lmega -lstdc++ -lnnopbase -lm
+            -lascendcl -lruntime -lpkruntime -lstdc++ -lnnopbase -lm
             -lasrtc -lascendalog -lacl_rtc
             -lascend_dump -lascendc_runtime
             -o ${${EXAMPLE_NAME}_EXE}
@@ -463,6 +463,8 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
     set(SHMEM_LIB_FLAGS "")
     if(EXISTS "${SHMEM_HOME_PATH}/shmem/lib")
         set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/shmem/lib -lshmem)
+    elseif(EXISTS "${SHMEM_HOME_PATH}/install/shmem/lib")
+        set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/install/shmem/lib -lshmem)
     elseif(EXISTS "${SHMEM_HOME_PATH}/lib")
         set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/lib -lshmem)
     endif()
@@ -592,7 +594,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             -lmk_operators
             -Wl,--no-whole-archive
             -lmk_system_builder
-            -lascendcl -lruntime -lmega -lstdc++ -lnnopbase -lm
+            -lascendcl -lruntime -lpkruntime -lstdc++ -lnnopbase -lm
             -lasrtc -lascendalog -lacl_rtc
             -lascend_dump -lascendc_runtime
             -o ${${EXAMPLE_NAME}_EXE}

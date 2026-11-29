@@ -278,7 +278,7 @@ int main()
     const uint32_t hwAic = blade::get_core_num(blade::CoreType::AICORE);
     uint32_t blockDim = std::max(neededAic, hwAic);
     if (blockDim > 64u) blockDim = 64u;                // static schedule limit
-    MK_ASSERT(blockDim * 2u >= maxTiles);              // every tile must have a lane
+    PK_ASSERT(blockDim * 2u >= maxTiles);              // every tile must have a lane
     std::cout << "[launch] tiles=" << maxTiles << " blockDim=" << blockDim
               << " (aic=" << hwAic << ", aivLanes=" << blockDim * 2u << ")" << std::endl;
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
@@ -387,9 +387,9 @@ int main()
     }
     fail_cnt += err_cnt;
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     return fail_cnt ? 1 : 0;
 }

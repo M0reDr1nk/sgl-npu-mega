@@ -136,6 +136,6 @@ MK_DEFINE_OP(matmulA5_fp8_transB,
         "tiled_matmulA5_fp8_transB_matmul",
         "matmulA5_fp8_2d",
         "./operators/matmulA5_fp8_2d/kernel/matmulA5_fp8_2d.cpp",
-        MK_KernelType::CUBE,
+        PkKernelType::CUBE,
     }
 );

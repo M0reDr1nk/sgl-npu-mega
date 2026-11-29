@@ -95,7 +95,7 @@ int main() {
     std::vector<bfloat16> hostY(numTokens * hiddenSize);
 
     // void *workspacePtr;
-    // MK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspacePtr, WORKSPACE_SIZE_V2, ACL_MEM_MALLOC_HUGE_FIRST));
+    // PK_ASSERT(ACL_ERROR_NONE == aclrtMalloc(&workspacePtr, WORKSPACE_SIZE_V2, ACL_MEM_MALLOC_HUGE_FIRST));
 
     std::mt19937 rng(42);
     std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
@@ -158,12 +158,12 @@ int main() {
     // bufferManager.updateTensorAddress("userWS", (void *)workspacePtr);
     bufferManager.bindOpHandles();
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
+    PK_ASSERT(ACL_ERROR_NONE == aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(),
                                                 24, 1, stm,
                                                 compileOpts.mega_kernel_home + "/libprint_callback.so",
                                                 plan.serializedCbCtx.data(), plan.serializedCbCtx.size()));
 
-    MK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtSynchronizeStream(stm));
 
     bufferManager.copyFromTensor(hostY.data(), op_result.output(0));
 
@@ -252,10 +252,10 @@ int main() {
         std::cout << "Accuracy failed: " << err_cnt << " values out of tolerance" << std::endl;
     }
 
-    // MK_ASSERT(ACL_ERROR_NONE == aclrtFree(workspacePtr));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
-    MK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
-    MK_ASSERT(ACL_ERROR_NONE == aclFinalize());
+    // PK_ASSERT(ACL_ERROR_NONE == aclrtFree(workspacePtr));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtDestroyStream(stm));
+    PK_ASSERT(ACL_ERROR_NONE == aclrtResetDevice(deviceId));
+    PK_ASSERT(ACL_ERROR_NONE == aclFinalize());
 
     return (nan_inf_cnt || err_cnt) ? 1 : 0;
 }
