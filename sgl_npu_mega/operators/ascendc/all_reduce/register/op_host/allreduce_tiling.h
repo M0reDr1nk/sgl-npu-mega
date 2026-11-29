@@ -30,6 +30,8 @@ struct AllReduceTilingData {
     uint32_t rowSize;
     uint32_t rank;
     uint32_t rankSize;
+    uint32_t useDoubleBank;
+    uint32_t onehotColumns;
 };
 
 // RSAG scatters one PE's shard (shardRows = M/rankSize rows) over rankSize

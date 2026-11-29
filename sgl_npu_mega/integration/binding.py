@@ -2,14 +2,38 @@
 
 import logging
 import os
+from enum import IntEnum
 
 from sglang.kernels.plugin_kernels.npu.spec import Decline
-
-from sglang.srt.kernel_plugins.npu.admission import all_admit
 
 from .policy import draft_mode, greedy, linear_config_failures, window_fits
 
 logger = logging.getLogger(__name__)
+
+
+class TargetRoute(IntEnum):
+    HOST = 0
+    GENERIC = 1
+    SHORT = 2
+
+
+def _minimum_tp_vote(local):
+    import torch
+    import torch.distributed as dist
+
+    from sglang.srt.runtime_context import get_parallel
+
+    vote = torch.tensor(int(local), dtype=torch.int32, device="cpu")
+    dist.all_reduce(vote, op=dist.ReduceOp.MIN, group=get_parallel().tp_group.cpu_group)
+    return vote.item()
+
+
+def agree_target_route(local):
+    return TargetRoute(_minimum_tp_vote(local))
+
+
+def all_admit(local):
+    return bool(_minimum_tp_vote(local))
 
 
 def _weight_storages(model):
@@ -94,10 +118,14 @@ class Binding:
 
             write_binding(self, model)
 
-    def supports_decode(self, batch, forward_batch, hot_token_id):
-        from .draft import can_decode
+    def draft_runtime(self, worker):
+        from .draft import NpuEagleDraftRuntime
 
-        return can_decode(self, batch, forward_batch, hot_token_id)
+        if self.pd_decode:
+            from .pd_decode import install_handoff_hook
+
+            install_handoff_hook()
+        return NpuEagleDraftRuntime(worker, self)
 
     def graph_backend(self, runner, enable_memory_saver):
         from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
@@ -118,36 +146,39 @@ class Binding:
 
         return MegaGraphBackend(runner, self)
 
-    def target_supported(self, batch, embeds, proxy, *, record=True, capture=False):
-        """Batch predicate shared by capture and replay.
-
-        ``record`` only controls the hit counter. Capture passes False so a
-        capture-time check is not counted as a replay. The capture batch has
-        no ``sampling_info``, so greedy is checked only at replay.
-        """
+    def target_route(self, batch, *, generic_ready, short_ready, capture=False):
+        """Select the same available target graph on every TP rank."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
-            return False
+            return TargetRoute.HOST
         if self.shape_ok is None:
             raise RuntimeError("NPU megakernel binding has no shape check")
-        supported = all_admit(
-            embeds is None
-            and proxy is None
-            and (True if capture else greedy(batch))
+        rows = batch.input_ids.numel()
+        local = TargetRoute.HOST
+        if (
+            generic_ready
+            and getattr(batch, "input_embeds", None) is None
+            and (capture or greedy(batch))
             and batch.batch_size == 1
             and batch.out_cache_loc is not None
-            and batch.out_cache_loc.numel() == batch.input_ids.numel()
+            and batch.out_cache_loc.numel() == rows
             and self.shape_ok(batch, self.steps)
-            and window_fits(batch, batch.input_ids.numel())
-        )
-        if record:
-            if supported:
-                self.hit(
-                    "target_verify" if mode.is_target_verify() else "target_decode"
-                )
-            else:
-                self.hit("host_verify" if mode.is_target_verify() else "host_decode")
-        return supported
+            and window_fits(batch, rows)
+        ):
+            local = TargetRoute.GENERIC
+            if (
+                short_ready
+                and mode.is_target_verify()
+                and rows == 8
+                and getattr(self.bridge, "short_verify", False)
+                and (capture or int(batch.seq_lens_cpu[0]) + rows < 2048)
+            ):
+                local = TargetRoute.SHORT
+        route = agree_target_route(local)
+        if not capture:
+            stage = "verify" if mode.is_target_verify() else "decode"
+            self.hit(f"{'target' if route else 'host'}_{stage}")
+        return route
 
 
 def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
@@ -155,8 +186,6 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
     from sglang.srt.environ import envs
 
     def decline(reason, *, expected=False):
-        level = logging.INFO if expected else logging.WARNING
-        logger.log(level, "Ascend MK declined %s: %s", role, reason)
         return Decline(f"{role}: {reason}", expected=expected)
 
     mode = draft_mode()

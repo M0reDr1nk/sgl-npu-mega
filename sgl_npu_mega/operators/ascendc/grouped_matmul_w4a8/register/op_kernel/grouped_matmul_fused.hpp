@@ -142,6 +142,7 @@ public:
         p.lanes = gm->lanes; p.topk = gm->topk; p.hasSkip = gm->hasSkip;
         p.dumpIntermediates = gm->dumpIntermediates; p.routedScale = gm->routedScale;
         p.pipelineDepth = gm->pipelineDepth;
+        p.balanceGateTail = gm->balanceGateTail;
         groups.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t *>(io[2]));
         active.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(io[5]));
         if constexpr (!GateUp) {
@@ -292,12 +293,51 @@ private:
     }
 
     template <bool Cube, class Block>
+    __aicore__ inline void GateExpertColumns(
+        Block &block, const typename BlockPrologue::Params &pp, uint32_t ordinal,
+        uint32_t col, uint32_t cols, uint32_t halfN) {
+        const uint32_t expert = active.GetValue(ordinal + 1);
+        const uint32_t begin = expert == 0 ? 0 : groups.GetValue(expert - 1);
+        const uint32_t end = groups.GetValue(expert);
+        for (uint32_t row = begin; row < end; row += BLOCK_M) {
+            const uint32_t rows = MinSize(BLOCK_M, end - row);
+            Acquire<Cube>();
+            Matmul<Cube>(block, pp, expert, row, rows, col, cols, ResultOffset());
+            Matmul<Cube>(block, pp, expert, row, rows, col + halfN, cols,
+                         ResultOffset() + RESULT_BYTES);
+            Handoff<Cube>(row, rows, col, cols);
+        }
+    }
+
+    template <bool Cube, class Block>
     __aicore__ inline void Tasks(Block &block, const typename BlockPrologue::Params &pp) {
         if constexpr (GateUp) {
             const uint32_t halfN = p.n / 2;
             const uint32_t nBlocks = DivUp(halfN, BLOCK_N);
             uint32_t firstTask = 0;
             const uint32_t activeCount = active.GetValue(0);
+            // Q8 has one full 256-column job per active expert. Split the
+            // residual wave when both halves fit across the available lanes.
+            const bool q8Gate = p.m == 64 && p.k == 6144 && halfN == 256
+                && BLOCK_N == 256 && tileCount == 32;
+            if (q8Gate && (p.balanceGateTail & 2u) && activeCount <= 12) {
+                // Two column tiles per expert fit in the first wave.
+                if (tileId < 2 * activeCount) {
+                    GateExpertColumns<Cube>(block, pp, tileId / 2,
+                                            (tileId % 2) * 128, 128, halfN);
+                }
+                return;
+            }
+            if (q8Gate && (p.balanceGateTail & 1u) && activeCount <= 48) {
+                if (tileId < MinSize(activeCount, static_cast<uint32_t>(tileCount))) {
+                    GateExpertColumns<Cube>(block, pp, tileId, 0, halfN, halfN);
+                }
+                if (activeCount > tileCount && tileId < 2 * (activeCount - tileCount)) {
+                    GateExpertColumns<Cube>(block, pp, tileCount + tileId / 2,
+                                            (tileId % 2) * 128, 128, halfN);
+                }
+                return;
+            }
             // Each listed expert owns at least one of p.m routed rows. If
             // even the largest possible expert fits one M tile, task ordinal
             // maps directly to expert/N tile. This is the same assignment as

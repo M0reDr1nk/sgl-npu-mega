@@ -19,7 +19,15 @@ class NextN(Glm52MTPMegaKernel):
     suffix_proposer = SuffixProposer
 
     def capture_suffix_graph(self, **inputs):
-        return self._mtp_graph_runner.forward(capture_only=True, warm_run=False, **inputs)
+        return self._mtp_graph_runner.forward(
+            capture_only=True,
+            warm_run=False,
+            bind_serving_inputs=getattr(
+                inputs["first_batch_info"], "_packed_suffix_storage", False
+            ),
+            tune_serving_capture=True,
+            **inputs,
+        )
 
     def build_open_draft_capture(self):
         return self._mtp_graph_runner.build_open_draft_capture()

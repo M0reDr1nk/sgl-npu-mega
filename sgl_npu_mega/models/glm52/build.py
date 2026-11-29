@@ -63,7 +63,9 @@ def build_runtime(model, *, draft):
     from sglang.srt.runtime_context import get_parallel
 
     from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+    from sgl_npu_mega.paths import ensure_operator_home
 
+    ensure_operator_home()
     load_native()
     from sgl_npu_mega import operators  # noqa: F401 (register torch/BlockRT operators)
 

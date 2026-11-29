@@ -110,6 +110,7 @@ class _DecodeBuffers:
     mla_sin_cache: torch.Tensor
     previous_hidden_states: torch.Tensor | None = None
     prev_dsa_topk_indices: torch.Tensor | None = None
+    short_context_indices: torch.Tensor | None = None
 
 
 class Glm52PackedDecodeHandoff:
@@ -118,6 +119,10 @@ class Glm52PackedDecodeHandoff:
         self._shared_cache = None
         self._shared_pool_id = None
         self._buffers_by_signature = {}
+        self.short_verify = (
+            getattr(model.config, "index_topk", None) == 2048
+            and getattr(model.config, "num_attention_heads", None) == 64
+        )
 
     def _get_first_attention(self):
         inner_model = self.model.model
@@ -402,17 +407,33 @@ class Glm52PackedDecodeHandoff:
             block_table_width=128,
             device=ids.device,
         )
-        if copy_ids:
-            b.input_ids.copy_(ids)
-        b.positions.copy_(positions)
-        b.q_seq_len.fill_(rows)
-        b.kv_seq_len.copy_(positions[-1:] + 1)
-        b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
-        self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
         attn = self._get_first_attention()
-        cos, sin = self._expanded_cos_sin(attn.rotary_emb, b.positions)
-        b.mla_cos_cache.copy_(cos)
-        b.mla_sin_cache.copy_(sin)
+        short_verify = phase == "verify_short"
+        if short_verify:
+            if b.short_context_indices is None:
+                b.short_context_indices = torch.empty(
+                    (1, 8, 1, 2048), dtype=torch.int32, device=ids.device
+                )
+        if not mtp and copy_ids and ids.device.type == "npu":
+            from .target_metadata import stage_target
+
+            slots = batch.out_cache_loc.reshape(-1)
+            stage_target(
+                b, ids, positions, slots, batch.req_pool_indices,
+                get_req_to_token_pool().req_to_token,
+                attn.rotary_emb.cos_sin_cache, pool.page_size,
+            )
+        else:
+            if copy_ids:
+                b.input_ids.copy_(ids)
+            b.positions.copy_(positions)
+            b.q_seq_len.fill_(rows)
+            b.kv_seq_len.copy_(positions[-1:] + 1)
+            b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
+            self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
+            cos, sin = self._expanded_cos_sin(attn.rotary_emb, b.positions)
+            b.mla_cos_cache.copy_(cos)
+            b.mla_sin_cache.copy_(sin)
         index_rope = self._indexer_rope_cache(attn)
         # BlockRT addresses the single NextN layer by its checkpoint layer ID.
         prefix = [None] * self.model.config.num_hidden_layers if mtp else []
@@ -433,6 +454,7 @@ class Glm52PackedDecodeHandoff:
             index_rope_positions=b.positions,
             mla_cos_cache=b.mla_cos_cache,
             mla_sin_cache=b.mla_sin_cache,
+            short_context_indices=b.short_context_indices,
         )
         return info, b
 
@@ -440,8 +462,11 @@ class Glm52PackedDecodeHandoff:
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
-    def build_target_verify(self, forward_batch, input_ids, positions):
-        info, buffers = self._prepare(forward_batch, input_ids, positions, "verify")
+    def build_target_verify(self, forward_batch, input_ids, positions, *, short=False):
+        if short and (not self.short_verify or input_ids.numel() != 8):
+            raise ValueError("Short target verify requires an enabled Q8 handoff")
+        phase = "verify_short" if short else "verify"
+        info, buffers = self._prepare(forward_batch, input_ids, positions, phase)
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
 
@@ -478,6 +503,73 @@ class Glm52PackedMTPHandoff(Glm52PackedDecodeHandoff):
 
 
 class NextNHandoff(Glm52PackedMTPHandoff):
+    def _packed_suffix(self, batch, ids, positions, hidden, slots):
+        from .target_metadata import stage_target
+
+        steps = slots.shape[0]
+        pool = get_token_to_kv_pool()
+        cache = self._get_shared_cache(pool)
+        attention = self._get_first_attention()
+        stage = getattr(self, "_suffix_stage", None)
+        if stage is None or stage[0] != steps:
+            from .model_args import ForwardBatchInfo
+
+            def empty(shape, dtype):
+                return torch.empty(shape, dtype=dtype, device=ids.device)
+
+            buffers = _DecodeBuffers(
+                input_ids=empty((1,), torch.int32),
+                positions=empty((steps, 1), torch.int64),
+                block_tables=empty((steps, 1, 128), torch.int32),
+                slot_mapping=empty((steps, 1, 1), torch.int64),
+                kv_seq_len=empty((steps, 1), torch.int32),
+                q_seq_len=empty((steps, 1), torch.int32),
+                mla_cos_cache=empty((steps, 1, 64), torch.bfloat16),
+                mla_sin_cache=empty((steps, 1, 64), torch.bfloat16),
+                previous_hidden_states=torch.empty_like(hidden),
+            )
+            # Ordinary views collapse to the same tensor identity during BlockRT
+            # capture. Each step is a separate graph input at its own offset.
+            index_rope = self._indexer_rope_cache(attention)
+            prefix = [None] * self.model.config.num_hidden_layers
+            infos = tuple(
+                ForwardBatchInfo(
+                    sin_cos_cache=index_rope,
+                    index_cos_sin_cache=index_rope,
+                    k_cache=prefix + cache.k_cache,
+                    v_cache=prefix + [None],
+                    index_k_buffer=prefix + cache.index_k_buffer,
+                    index_k_scale_buffer=prefix + cache.index_k_scale_buffer,
+                    num_blocks=cache.k_cache[0].shape[0],
+                    block_tables=buffers.block_tables[step].detach(),
+                    slot_mapping=buffers.slot_mapping[step].detach(),
+                    kv_seq_len=buffers.kv_seq_len[step].detach(),
+                    q_seq_len=buffers.q_seq_len[step].detach(),
+                    num_tokens=1,
+                    mask=None,
+                    index_rope_positions=buffers.positions[step].detach(),
+                    mla_cos_cache=buffers.mla_cos_cache[step].detach(),
+                    mla_sin_cache=buffers.mla_sin_cache[step].detach(),
+                )
+                for step in range(steps)
+            )
+            # Authorize the capture to retain these fixed addresses.
+            infos[0]._packed_suffix_storage = True
+            seed = StepInputs(
+                infos[0], buffers.input_ids, infos[0].index_rope_positions,
+                buffers.previous_hidden_states,
+            )
+            stage = steps, buffers, seed, infos[1:]
+            self._suffix_stage = stage
+        _, buffers, seed, later = stage
+        stage_target(
+            buffers, ids, positions, slots.reshape(-1), batch.req_pool_indices,
+            get_req_to_token_pool().req_to_token,
+            attention.rotary_emb.cos_sin_cache, pool.page_size, steps=steps,
+        )
+        buffers.previous_hidden_states.copy_(hidden)
+        return seed, later
+
     def _one(self, batch, ids, positions, hidden, slots, key, first):
         row = copy.copy(batch)
         row.forward_mode = ForwardMode.DECODE
@@ -504,6 +596,11 @@ class NextNHandoff(Glm52PackedMTPHandoff):
             )
         if slots.ndim != 2 or slots.shape[1] != 1 or len(slots) < 1:
             raise ValueError("Expected one D-local physical slot per forward")
+        if (
+            ids.device.type == "npu"
+            and getattr(batch.spec_info, "custom_mask", None) is None
+        ):
+            return self._packed_suffix(batch, ids, positions, hidden, slots)
         rows = [
             self._one(
                 batch,

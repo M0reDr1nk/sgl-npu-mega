@@ -1,8 +1,9 @@
 """``allreduce`` — AscendC shared-memory one-shot allreduce.
 
-M<=8 uses one fused op by default; MK_ALLREDUCE_ONEHOT=0 opts out. TP8 BF16
-inputs of width 6144 whose token count is a multiple of 8 (rank size) and at
-least 64 use the RSAG chain by default. Everything else retains
+M<=8 uses one fused op by default except the TP8 BF16 [1, 6144] path.
+MK_ALLREDUCE_ONEHOT=0 opts out. TP8 BF16 inputs of width 6144 whose token
+count is a multiple of 8 (rank size) and at least 64 use the RSAG
+chain by default. Everything else retains
 publish/consume. When rank size divides the token count, per-chunk schema
 regions give upstream/downstream tiles fine-grained edges. The
 publish→consume edge stays all-to-all as an AIV FIFO-deadlock guard.
@@ -159,7 +160,15 @@ class AllreduceOp(AscendCOp):
                 },
             )
 
-        if x.shape[0] <= 8 and os.getenv("MK_ALLREDUCE_ONEHOT", "1") != "0":
+        glm_tp8 = world_size == 8 and x.dtype == torch.bfloat16
+        # Keep the Q1 publish/consume path alongside Q8 double-bank onehot.
+        glm_q1 = glm_tp8 and tuple(x.shape) == (1, 6144)
+        if (
+            not glm_q1
+            and x.shape[0] <= 8
+            and os.getenv("MK_ALLREDUCE_ONEHOT", "1") != "0"
+        ):
+            attrs["double_bank"] = int(glm_tp8 and tuple(x.shape) == (8, 6144))
             return CaptureResult(
                 inputs=[x],
                 outputs=[out],

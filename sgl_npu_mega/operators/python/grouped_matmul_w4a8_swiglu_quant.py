@@ -96,6 +96,7 @@ class GroupedMatmulW4A8SwigluQuantOp(AscendCOp):
                 "num_experts": num_experts,
                 "fused_tile_count": min(32, int(x.shape[0]) * ((output_n + 255) // 256)),
                 "dump_intermediates": int(TENSOR_DUMP_ENABLED),
+                "balance_gate_tail": 1,
             }
         op_name = (
             "tiled_grouped_matmul_gateup_swiglu_ub_w4a8" if ub_fusion

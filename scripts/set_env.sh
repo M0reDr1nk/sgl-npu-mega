@@ -3,8 +3,8 @@
 # Usage: source scripts/set_env.sh
 #
 # Exports CANN, SHMEM library path, and the source trees on PYTHONPATH.
-# Does not set MK_OPERATOR_HOME. Import resolves the operator payload from
-# the installed wheel. Export it yourself only to override that.
+# Enabled runtime initialization resolves the operator payload from the
+# installed wheel. Export MK_OPERATOR_HOME to override that.
 # Running this file does not leave those variables in the caller.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

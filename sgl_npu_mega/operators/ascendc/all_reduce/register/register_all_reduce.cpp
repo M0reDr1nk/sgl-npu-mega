@@ -82,6 +82,8 @@ void fillAllReduceTiling(
     opArgs.tilingData.rowSize = static_cast<uint32_t>(rowSize);
     opArgs.tilingData.rank = rank;
     opArgs.tilingData.rankSize = rankSize;
+    opArgs.tilingData.useDoubleBank = 0;
+    opArgs.tilingData.onehotColumns = 1;
 }
 } // namespace
 
@@ -98,15 +100,19 @@ blade::SchemaBuilder defineAllReduceOnehotSchema() {
         .poolHint(MemoryPool::Recyclable);
     op.workspace("stage_shmem")
         .like(op.input("x"))
-        .shape({dim("x", 0), dim("x", 1)})
+        .shape({dim("x", 0) * 2, dim("x", 1)})
         .poolHint(MemoryPool::ShmemRecyclable);
+    // Double-bank onehot uses no done flags. The two-column layout uses
+    // that band for extra ready flags and adds eight local epoch slots.
     op.workspace("sync_shmem")
-        .shape({cst(mk_collective::syncSlotCount(static_cast<uint32_t>(kMaxRank)) * kFlagStride)})
+        .shape({cst((mk_collective::syncSlotCount(static_cast<uint32_t>(kMaxRank))
+            + kMaxRank) * kFlagStride)})
         .dtype(DType::I32)
         .poolHint(MemoryPool::ShmemPersistent);
-    // Collective shards can cross row boundaries. Keep dependencies coarse
-    // until the graph can represent their flat read/write regions.
-    op.coarse();
+    // Aligned chunks own disjoint ranges. RepeatedTile covers the whole
+    // tensor when a flat chunk can cross rows.
+    op.outputTile("y").tileDims("m", "n")
+        .reads("x", {axismap::dim("m"), axismap::dim("n")});
     op.inlineSync();
     return op;
 }
@@ -120,6 +126,19 @@ std::vector<blade::TileSize> AllReduceOnehotTilingFunc(
     const int64_t tokenCount = inputShape[0];
     const int64_t rowSize = inputShape[1];
     const int64_t rankSize = ctx.attrs.get<int64_t>("rank_size", 1);
+    if (ctx.attrs.get<int64_t>("double_bank", 0) != 0) {
+        if (tokenCount != 8 || rowSize != 6144 || rankSize != 8 ||
+            ctx.inputs[0].dtype != DType::BF16) {
+            throw std::runtime_error("Double-bank onehot requires BF16 [8, 6144] TP8");
+        }
+        const auto columns = ctx.attrs.get<int64_t>("onehot_columns", 1);
+        if (columns != 1 && columns != 2) {
+            throw std::runtime_error("Invalid Q8 onehot column partition");
+        }
+        opArgs.tilingData.useDoubleBank = 1;
+        opArgs.tilingData.onehotColumns = static_cast<uint32_t>(columns);
+        return {blade::TileSize{"y", std::vector<int64_t>{1, rowSize / columns}}};
+    }
     return {blade::repeatedTile("y", {tokenCount, rowSize}, rankSize)};
 }
 
