@@ -667,10 +667,6 @@ set_target_properties(mk_operators PROPERTIES
 
 # Only legacy model/EP callers still use these kernels. Native capture does not.
 # 仅保留旧模型和 EP 调用方仍使用的内核；Native 录图不依赖此目录。
-mk_add_operator(matmul_mxfp8 cube)
-mk_add_example(matmul_mxfp8)
-mk_add_operator(matmulA5 cube)
-mk_add_example(matmulA5)
 mk_add_operator(swiglu_group_quant vec)
 mk_add_example(swiglu_group_quant)
 mk_add_operator(rms_norm_rope_scatter vec)

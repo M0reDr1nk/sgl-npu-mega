@@ -27,8 +27,6 @@ from . import grouped_matmul_w4a8 as _grouped_matmul_w4a8  # noqa: E402,F401
 from . import grouped_matmul_w4a8_swiglu_quant as _grouped_matmul_w4a8_swiglu_quant  # noqa: E402,F401
 from . import mask_embedding as _mask_embedding  # noqa: E402,F401
 from . import masked_fill as _masked_fill  # noqa: E402,F401
-from . import matmul as _matmul  # noqa: E402,F401
-from . import matmul_mxfp8 as _matmul_mxfp8  # noqa: E402,F401
 from . import matmul_rope as _matmul_rope  # noqa: E402,F401
 from . import moe_ep as _moe_ep  # noqa: E402,F401
 from . import moe_finalize_routing_v2 as _moe_finalize_routing_v2  # noqa: E402,F401

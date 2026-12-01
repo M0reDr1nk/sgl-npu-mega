@@ -8,8 +8,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from sgl_npu_mega.operators import load_custom_operators
-
 
 class Linear(nn.Module):
     """BF16 projection through Torch; quantized layers live in quant_linear."""
@@ -36,7 +34,6 @@ class ParallelLinear(nn.Module):
         out_dim: int,
         major: str = "row",
         dtype: torch.dtype = torch.bfloat16,
-        total_tiles: int = -1,
         tp_size: int | None = None,
         tp_rank: int | None = None,
     ):
@@ -59,22 +56,14 @@ class ParallelLinear(nn.Module):
         self.world_size = self.tp_size
         self.major = major
         self.dtype = dtype
-        self.total_tiles = total_tiles
 
     def forward(self, hidden_states: Tensor) -> Tensor:
-        if self.major == "row":
-            load_custom_operators()
-            if self.dtype == torch.bfloat16:
-                out = torch.ops.mk_ascendc.matmul(hidden_states, self.weight, self.total_tiles)
-            elif self.dtype == torch.float8_e4m3fn:
-                out = torch.ops.mk_ascendc.matmul_mxfp8(hidden_states, self.weight, self.total_tiles)
-            else:
-                raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
-        else:
-            if self.dtype == torch.bfloat16:
-                out = F.linear(hidden_states, self.weight)
-            else:
-                raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
+        if self.dtype != torch.bfloat16:
+            raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
+        # Preserve the checkpoint layout; Torch handles its transpose view.
+        # 保留权重存储布局，转置视图由 Torch 原生投影处理。
+        weight = self.weight.t() if self.major == "row" else self.weight
+        out = F.linear(hidden_states, weight)
         if self.tp_size == 1:
             return out
         matrix = out.reshape(-1, out.shape[-1])

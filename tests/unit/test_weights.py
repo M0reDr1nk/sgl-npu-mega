@@ -64,6 +64,41 @@ class TestWeights(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "TP divisible"):
             Glm52DenseMLP(64, 127, tp_size=2)
 
+    def test_parallel_linear_preserves_weight_layout_and_tp_order(self):
+        from sgl_npu_mega.layers.linear import ParallelLinear
+
+        torch.manual_seed(514)
+        x = torch.randn(2, 3, 64, dtype=torch.bfloat16)
+        weight = torch.randn(128, 64, dtype=x.dtype)
+        expected = torch.nn.functional.linear(x, weight)
+        for major in ("row", "col"):
+            for tp_size in (1, 2):
+                with self.subTest(major=major, tp_size=tp_size), patch(
+                    "sgl_npu_mega.layers.linear.dist",
+                    SimpleNamespace(get_world_size=lambda: tp_size,
+                                    group=SimpleNamespace(WORLD=SimpleNamespace(group_name="test")))
+                ):
+                    model = ParallelLinear(64, 128, major, tp_size=tp_size, tp_rank=0)
+                    local = weight.chunk(tp_size)[0]
+                    with torch.no_grad():
+                        model.weight.copy_(local.t() if major == "row" else local)
+                    # Simulate the other rank's projection to check token/rank order.
+                    # 用另一分片的独立投影验证 gather 后 token 和 rank 的排列。
+                    def gather(first, size, group):
+                        self.assertEqual(size, tp_size)
+                        second = torch.nn.functional.linear(x, weight.chunk(size)[1])
+                        return torch.cat((first, second.reshape_as(first)), dim=0)
+
+                    if tp_size == 1:
+                        result = model(x)
+                    else:
+                        with (
+                            patch("torch.ops._c10d_functional.all_gather_into_tensor", side_effect=gather),
+                            patch("torch.ops._c10d_functional.wait_tensor", side_effect=lambda value: value),
+                        ):
+                            result = model(x)
+                    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
     def test_native_experts_do_not_construct_handwritten_layers(self):
         from contextlib import ExitStack
         from sgl_npu_mega.models.glm52 import glm5_2_layer as layers

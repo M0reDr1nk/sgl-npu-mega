@@ -7,7 +7,7 @@ by a standalone ``dynamic_quant_mxfp8`` operator.
 
 Forward::
 
-    x_fp8 (FP8)  → matmul_mxfp8 → y (FP32/BF16)
+    x_fp8 (FP8)  → npu_quant_matmul → y (FP32/BF16)
     w_fp8 (FP8)  ↑
 """
 
