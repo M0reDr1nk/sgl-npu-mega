@@ -82,11 +82,11 @@ sgl-npu-mega/
             └── <op>/
 ```
 
-`operators/python/` 当前文件：`__init__.py`、`all_gather.py`、`allreduce.py`、`fai.py`、`grouped_matmul.py`、`grouped_matmul_mxfp8.py`、`grouped_matmul_w4a8.py`、`grouped_matmul_w4a8_finalize.py`、`grouped_matmul_w4a8_swiglu_quant.py`、`index.py`、`mask_embedding.py`、`masked_fill.py`、`matmul.py`、`matmulA5_f32_bf16.py`、`matmul_colmajor.py`、`matmul_mxfp8.py`、`matmul_mxfp8_colmajor.py`、`matmul_rope.py`、`matmul_transpose.py`、`moe_compute_expert_tokens.py`、`moe_ep.py`、`moe_finalize_routing_v2.py`、`moe_gating_topk.py`、`moe_gating_topk_softmax.py`、`moe_init_routing.py`、`moe_sort_expertidx_and_token_count.py`、`moe_tiling.py`、`reshape_and_cache_nd.py`、`rms_norm_rope_scatter.py`、`rope.py`、`scatter_update.py`、`scatter_update_scalar.py`、`swiglu_group_quant.py`、`zeros_like.py`。
+`operators/native/` 只声明 CANN 算子的 tile 契约。模型使用原生 `torch` / `torch_npu` 接口，由 Blade 录图；通信也在 Blade 中对接 SDK，不依赖手写算子构建产物。
 
-`operators/triton/` 当前文件：`__init__.py`、`add.py`、`fused_swiglu.py`、`matmul.py`、`paged_gqa.py`、`qk_norm_rope.py`、`rmsnorm.py`、`rope_dynamic_quant.py`、`rope_siso.py`、`silu_mul_up.py`、`utils.py`。
+`operators/python/` 和 `operators/ascendc/` 分别承载旧手写接口及其内核，目前保留旧 EP、MLA 和分片 Embedding 调用方仍引用的实现。调用方替换并通过 A5 验证后，接口、内核与构建项一并删除。
 
-`operators/ascendc/` 当前算子目录：`all_gather`、`all_reduce`、`flash_attention_infer`、`gmm`、`grouped_matmul`、`grouped_matmul_w4a8`、`grouped_matmul_w8a8`、`index`、`mask_embedding`、`masked_fill`、`matmul`、`matmulA5`、`matmulA5_fp8`、`matmulA5_fp8_2d`、`matmul_mxfp8`、`matmul_rope`、`matmul_transpose`、`moe_combine`、`moe_compute_expert_tokens`、`moe_dispatch`、`moe_finalize_routing_v2`、`moe_gating_topk_softmax`、`moe_init_routing`、`moe_init_routing_v3`、`moe_metadata_exchange`、`moe_sort_expertidx_and_token_count`、`rain_fusion_attention`、`reshape_and_cache_nd`、`rms_norm_rope_scatter`、`rope`、`scatter_update`、`scatter_update_scalar`、`slice`、`swiglu_group_quant`、`zeros_like`。
+`operators/triton/` 承载 Triton 实现及其 MK 调用适配。文件清单以源码目录为准，避免已删除的算子继续出现在架构说明中。
 
 ## 职责
 
