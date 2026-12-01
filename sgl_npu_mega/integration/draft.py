@@ -8,6 +8,22 @@ from .binding import all_admit
 from .policy import greedy, window_fits
 
 
+def replicated_draft_decline(npu_binding, batch, forward_batch):
+    """Draft decline every TP rank reaches from replicated inputs.
+
+    Every True branch also fails one can_decode condition, so a True verdict
+    implies graph is None on every rank; the inputs are replicated, so all
+    ranks reach the same verdict and skip the all_admit vote together.
+    """
+    if forward_batch.forward_mode.is_idle():
+        return True
+    if getattr(forward_batch, "batch_size", None) != 1:
+        return True
+    if not greedy(batch):
+        return True
+    return not window_fits(batch, npu_binding.steps - 1, positive=True)
+
+
 class NpuEagleDraftRuntime(EagleDraftRuntime):
     def __init__(self, worker, npu_binding):
         self.worker = worker
@@ -16,6 +32,12 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
     def replay_draft_graph(self, *, runner, batch, forward_batch, shape_key):
         backend = getattr(runner, "backend", None)
         if getattr(backend, "npu_binding", None) is not self.npu_binding:
+            return None
+
+        vote_mode = self.npu_binding.vote_mode
+        if vote_mode != "always" and replicated_draft_decline(
+            self.npu_binding, batch, forward_batch
+        ):
             return None
 
         graph = None
@@ -32,8 +54,11 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             ):
                 graph = backend.get_draft_graph(shape_key)
 
-        # Every rank votes before the selected graph stages inputs or writes KV.
-        if not all_admit(graph is not None):
+        # Every rank agrees before the selected graph stages inputs or writes KV.
+        if vote_mode == "replicated":
+            if graph is None:
+                return None
+        elif not all_admit(graph is not None):
             return None
 
         attention = runner.draft_attn_backend.attn_backends[0]
