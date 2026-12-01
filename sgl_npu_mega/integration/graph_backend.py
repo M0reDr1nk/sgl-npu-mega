@@ -100,12 +100,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         batch.out_cache_loc = torch.zeros_like(batch.out_cache_loc)
         if self.npu_binding.role == "target":
             runtime = self.npu_binding.runtime
-            # Each shape builds its own step. A previous capture's
-            # _capture_inputs must not become this shape's metadata.
-            # Staging copies stay outside MegaCapture. Inside the capture
-            # they become Triton copy nodes and also make record() skip
-            # the model because the node list is already non-empty.
-            if hasattr(runtime, "_capture_inputs"):
+            # Each shape builds its own step. Clear any prior shape's capture
+            # inputs before staging outside MegaCapture.
+            reset = getattr(runtime, "reset_capture_inputs", None)
+            if reset is not None:
+                reset()
+            elif hasattr(runtime, "_capture_inputs"):
                 runtime._capture_inputs = None
             step = self._build_target_step(
                 batch, torch.zeros_like(batch.input_ids), batch.positions, short=short

@@ -32,7 +32,7 @@ from .swiglu import SwiGlu, SwigluMxQuant
 from .transpose import Transpose
 from .transpose_batch_mat_mul import TransposeBatchMatMul
 
-_TORCH_CAPTURE = {
+TORCH_CAPTURE = {
     'aten::abs': Abs,
     'aten::add.Tensor': (0, {'bfloat16': Add, **AddIndex}),
     'aten::argmax': ArgMaxV2,
@@ -74,3 +74,7 @@ _TORCH_CAPTURE = {
     'npu::npu_swiglu_mx_quant': SwigluMxQuant,
     'npu::npu_transpose_batchmatmul': TransposeBatchMatMul,
 }
+
+# Backward-compatible alias
+_TORCH_CAPTURE = TORCH_CAPTURE
+__all__ = ["TORCH_CAPTURE"]

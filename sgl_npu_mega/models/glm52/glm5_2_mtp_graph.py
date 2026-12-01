@@ -891,7 +891,7 @@ class Glm52MTPGraphRunner(nn.Module):
                 return staging.sync_inputs(**kwargs)
 
             replay = (
-                graph._run_with_static_tuning
+                getattr(graph, "run_with_static_tuning", graph._run_with_static_tuning)
                 if capture_only and tune_serving_capture else graph.run
             )
             unit = GraphUnit(

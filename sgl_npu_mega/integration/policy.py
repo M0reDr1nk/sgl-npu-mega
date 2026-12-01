@@ -5,11 +5,11 @@ def open_glm_capture():
     import torch
     from blade.graph.capture import MegaCapture, UnsupportedNativeCapture
     from blade.graph.compile.scheduling import SCHEDULING_MODE
-    from sgl_npu_mega.operators.native import _TORCH_CAPTURE
+    from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
     if SCHEDULING_MODE != "static" or not torch.npu.get_device_name().startswith("Ascend950"):
         raise UnsupportedNativeCapture("GLM native tiles require static scheduling on Ascend950")
-    return MegaCapture(native_ops=_TORCH_CAPTURE)
+    return MegaCapture(native_ops=TORCH_CAPTURE)
 
 
 @lru_cache(None)

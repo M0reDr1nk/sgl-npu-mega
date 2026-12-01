@@ -456,6 +456,10 @@ class Glm52MegaKernel:
         cap.retain_output(self.outs)
         self.last_hidden_states = hidden_states
 
+    def reset_capture_inputs(self) -> None:
+        """Clear staged capture metadata before recording a new shape."""
+        self._capture_inputs = None
+
     def capture_target_graph(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
         from blade.graph.compile.graph_unit import capture_units
         from sgl_npu_mega.integration.policy import open_glm_capture

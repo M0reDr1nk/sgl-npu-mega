@@ -741,7 +741,8 @@ class Glm52GraphPrewarmer:
                 # Staging content is already harmless (zeros / cloned
                 # block_tables); just replay.
                 if getattr(graph, "_static_scheduling", False):
-                    report.static_tuning[n] = graph._warmup_static()
+                    warmup = getattr(graph, "warmup_static", graph._warmup_static)
+                    report.static_tuning[n] = warmup()
                 else:
                     graph.run()
                 torch.npu.synchronize()
