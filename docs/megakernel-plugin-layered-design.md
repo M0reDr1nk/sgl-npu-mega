@@ -143,7 +143,7 @@ SGLang 分配 `NPUMLATokenToKVPool`。L2 不子类化，也不做 `KvLayoutRegis
 
 捕获和 replay 都调用 `target_supported`，并且都经过 `all_admit`（TP 组上的 MIN `all_reduce`）。任一 rank 不满足，全体退回这张 key 的 NPU graph。捕获时的 batch 没有 `sampling_info`，所以捕获不查 `greedy`。replay 再查 `greedy`、embedding 和 proxy。序列长度用 `window_fits`，上界是 `128 * 128`。
 
-这份集合通信是现行设计，不是方案 1 里「plan 不做 collective」那条约束。每个走进 `propose_chain` 的 rank 都要投票，idle 的票是拒绝。投票用本进程 target 的 TP 组。插件接受的 NEXTN 和 EAGLE 使用 TARGET_LAYOUT，draft 不另建组。独立组只出现在模型声明 SINGLE_GROUP，并且开了 attention-DP 或 CP 折叠的时候；部署门控要求 `attn_dp_size` 和 `attn_cp_size` 都是 1。`ep_join_mode` 为 `scale` 时 `attn_dp_enabled` 仍可能为真，但 TARGET_LAYOUT 不会因此换组。
+这份集合通信是现行设计，不是方案 1 里「plan 不做 collective」那条约束。每个走进 `propose_chain` 的 rank 都要投票，idle 的票是拒绝。投票用本进程 target 的 TP 组。逐步投票的默认模式是 `auto`：当 HOST/拒绝的结论只由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出时，每个 rank 本地就能得到同一结果，跳过集合通信；只有可能由 rank 本地条件（shape、handoff、PD readiness）产生分歧时才投票。非 PD 单机部署可以显式设 `SGLANG_ASCEND_TP_VOTE=replicated` 跳过全部逐步投票；`always` 恢复旧行为，PD decode 强制 `always`。draft 侧的 `replicated_draft_decline` 同理。插件接受的 NEXTN 和 EAGLE 使用 TARGET_LAYOUT，draft 不另建组。独立组只出现在模型声明 SINGLE_GROUP，并且开了 attention-DP 或 CP 折叠的时候；部署门控要求 `attn_dp_size` 和 `attn_cp_size` 都是 1。`ep_join_mode` 为 `scale` 时 `attn_dp_enabled` 仍可能为真，但 TARGET_LAYOUT 不会因此换组。
 
 同一个 `shape_key` 留两份产物：父类 `_graphs` 的 NPU graph 负责退回，`_sessions` 的 Session 负责命中。`cleanup` 先 `runtime.close()`，再调用父类。同一 key 再次捕获时，先关掉旧 Session 再写入。这不是 L4 的第二套 `GraphCache`。宿主 forward 在 `MegaCapture` 之外执行；Session 只记录模型自己的 `build`。记录结束后若 `rejected` 或多段，关掉该图的全部 runtime，不写入 `_sessions`。
 

@@ -120,8 +120,10 @@ def _around_model_forward(original, model_runner, forward_batch, *args, **kwargs
     if binding is not None and _eligible(model_runner, binding, forward_batch):
         from .binding import all_admit
 
-        # Every rank votes before any KV write, exactly like the fused path.
-        if all_admit(True):
+        # Every eligible input is replicated, so replicated vote mode skips
+        # the collective; every other mode votes before any KV write,
+        # exactly like the fused path.
+        if binding.vote_mode == "replicated" or all_admit(True):
             return _run_step(model_runner, binding, forward_batch)
     return original(model_runner, forward_batch, *args, **kwargs)
 

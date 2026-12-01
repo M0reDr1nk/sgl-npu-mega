@@ -2,13 +2,29 @@
 
 import logging
 import os
+import time
 from enum import IntEnum
 
-from sglang.kernels.plugin_kernels.npu.spec import Decline
+import torch
+import torch.distributed as dist
 
+from sglang.kernels.plugin_kernels.npu.spec import Decline
+from sglang.srt.environ import envs
+from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+    DecodeCudaGraphRunner,
+)
+from sglang.srt.runtime_context import get_parallel
+from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
+    EAGLEDraftCudaGraphRunner,
+)
+
+from .audit import write_binding, write_metadata
+from .pd_decode import install_handoff_hook
 from .policy import draft_mode, greedy, linear_config_failures, mk_draft_enabled, window_fits
 
 logger = logging.getLogger(__name__)
+
+_VOTE_TIMING = os.getenv("SGLANG_ASCEND_VOTE_TIMING") == "1"
 
 
 class TargetRoute(IntEnum):
@@ -17,14 +33,39 @@ class TargetRoute(IntEnum):
     SHORT = 2
 
 
+def replicated_target_decline(batch, rows, capture):
+    """A HOST decision every TP rank reaches from the same replicated inputs.
+
+    Callers use this to skip the collective: when this is true on one rank it
+    is true on all of them, so no vote is needed to agree. Two invariants
+    keep that skip deadlock-free, and both must hold on every rank:
+
+    * every input here (forward mode, batch size, greedy, window_fits) is
+      replicated, so all ranks compute the same verdict;
+    * a True verdict implies target_route keeps local == HOST, because each
+      True branch below also fails one condition of the GENERIC route.
+    """
+    mode = batch.forward_mode
+    if not (mode.is_decode() or mode.is_target_verify()):
+        return True
+    if batch.batch_size != 1:
+        return True
+    if not capture and not greedy(batch):
+        return True
+    return not window_fits(batch, rows)
+
+
 def _minimum_tp_vote(local):
-    import torch
-    import torch.distributed as dist
-
-    from sglang.srt.runtime_context import get_parallel
-
     vote = torch.tensor(int(local), dtype=torch.int32, device="cpu")
+    started = time.perf_counter()
     dist.all_reduce(vote, op=dist.ReduceOp.MIN, group=get_parallel().tp_group.cpu_group)
+    if _VOTE_TIMING:
+        logger.info(
+            "TP vote %.3f ms local=%s rank=%s",
+            (time.perf_counter() - started) * 1e3,
+            int(local),
+            get_parallel().tp_rank,
+        )
     return vote.item()
 
 
@@ -83,22 +124,55 @@ class Binding:
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
         self.pd_decode = pd_decode
+        # auto: skip the vote only for replicated HOST decisions.
+        # replicated: skip every vote; only valid when PD is off and every
+        # route input is replicated across ranks (single-node TP serving).
+        requested_vote = os.getenv("SGLANG_ASCEND_TP_VOTE")
+        if pd_decode:
+            if requested_vote is not None:
+                logger.warning(
+                    "SGLANG_ASCEND_TP_VOTE=%r is ignored: PD decode forces 'always'",
+                    requested_vote,
+                )
+            self.vote_mode = "always"
+        else:
+            self.vote_mode = requested_vote if requested_vote is not None else "auto"
+        if self.vote_mode not in ("auto", "always", "replicated"):
+            raise ValueError(
+                "SGLANG_ASCEND_TP_VOTE must be auto, always or replicated"
+            )
         self.shape_ok = shape_ok
         self._build_runtime = build_runtime
         self.hits = set()
         self.audit = os.getenv("SGLANG_ASCEND_AUDIT_DIR")
         self.counters = {}
+        # Env-gated route counters; 0 keeps per-dispatch work at one dict update.
+        self.dispatch_counts = {}
+        raw_log_every = os.getenv("SGLANG_ASCEND_DISPATCH_LOG_EVERY") or "0"
+        try:
+            self.dispatch_log_every = int(raw_log_every)
+        except ValueError:
+            self.dispatch_log_every = -1
+        if self.dispatch_log_every < 0:
+            raise ValueError(
+                "SGLANG_ASCEND_DISPATCH_LOG_EVERY must be a non-negative "
+                f"integer, got {raw_log_every!r}"
+            )
 
     def record(self, route, infos, select=None):
         if self.audit:
-            from sgl_npu_mega.integration.audit import write_metadata
-
             write_metadata(self, route, infos, select)
 
     def hit(self, route):
+        counts = self.dispatch_counts
+        counts[route] = counts.get(route, 0) + 1
+        if self.dispatch_log_every and sum(counts.values()) % self.dispatch_log_every == 0:
+            logger.info(
+                "Ascend MK dispatch counts rank=%s %s",
+                get_parallel().tp_rank,
+                dict(counts),
+            )
         if route not in self.hits:
-            from sglang.srt.runtime_context import get_parallel
-
             self.hits.add(route)
             logger.info(
                 "Ascend MK dispatch=%s N=%s rank=%s",
@@ -114,27 +188,17 @@ class Binding:
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         _assert_host_weights_intact(model, before)
         if self.audit:
-            from sgl_npu_mega.integration.audit import write_binding
-
             write_binding(self, model)
 
     def draft_runtime(self, worker):
+        # .draft imports this module at top level, so this cannot move up.
         from .draft import NpuEagleDraftRuntime
 
         if self.pd_decode:
-            from .pd_decode import install_handoff_hook
-
             install_handoff_hook()
         return NpuEagleDraftRuntime(worker, self)
 
     def graph_backend(self, runner, enable_memory_saver):
-        from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
-            DecodeCudaGraphRunner,
-        )
-        from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
-            EAGLEDraftCudaGraphRunner,
-        )
-
         expected = (
             DecodeCudaGraphRunner
             if self.role == "target"
@@ -146,6 +210,7 @@ class Binding:
             # Stepwise MK draft: SGLang keeps its own backend and drives the
             # loop; integration/draft_step.py replaces one draft step instead.
             return None
+        # .graph_backend imports this module at top level, so this cannot move up.
         from .graph_backend import MegaGraphBackend
 
         return MegaGraphBackend(runner, self)
@@ -178,7 +243,16 @@ class Binding:
                 and (capture or int(batch.seq_lens_cpu[0]) + rows < 2048)
             ):
                 local = TargetRoute.SHORT
-        route = agree_target_route(local)
+        if (
+            self.vote_mode != "always"
+            and local == TargetRoute.HOST
+            and replicated_target_decline(batch, rows, capture)
+        ):
+            return TargetRoute.HOST
+        if self.vote_mode == "replicated":
+            route = local
+        else:
+            route = agree_target_route(local)
         if not capture:
             stage = "verify" if mode.is_target_verify() else "decode"
             self.hit(f"{'target' if route else 'host'}_{stage}")
@@ -187,8 +261,6 @@ class Binding:
 
 def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
     """Run the shared install gates, then let this model accept the weights."""
-    from sglang.srt.environ import envs
-
     def decline(reason, *, expected=False):
         return Decline(f"{role}: {reason}", expected=expected)
 
