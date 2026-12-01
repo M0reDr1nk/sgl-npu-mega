@@ -79,6 +79,8 @@ __all__ = [
 # not covered by the lists below.
 
 _TOKEN_SCALED_FIELDS = frozenset({
+    "indexer_cos_cache",
+    "indexer_sin_cache",
     "mla_cos_cache",          # [num_tokens, rope_head_dim] bf16
     "mla_sin_cache",          # [num_tokens, rope_head_dim] bf16
     "slot_mapping",           # [num_tokens, 1] i64 — KV write slots

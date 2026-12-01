@@ -235,6 +235,43 @@ class TestGlm52Handoff(unittest.TestCase):
                     self.assertEqual(current, addresses)
                 addresses = current
 
+    def test_short_indices_follow_each_position_and_width(self):
+        req_pool, pool, model = self.fixture()
+        model.config.index_topk = 16
+        model.config.num_attention_heads = 64
+        bridge = packed.Glm52PackedDecodeHandoff(model)
+        with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
+            packed, "get_req_to_token_pool", return_value=req_pool
+        ):
+            for positions in (torch.tensor([2, 4, 7, 8]), torch.tensor([1, 2])):
+                batch = SimpleNamespace(batch_size=1, req_pool_indices=torch.tensor([0]),
+                    spec_info=None, out_cache_loc=req_pool.req_to_token[0, positions])
+                info = bridge.build_target_verify(batch, positions, positions, short=True).info
+                expected = torch.arange(16).expand(len(positions), 16)
+                expected = torch.where(expected < positions[:, None] + 1, expected, -1)
+                self.assertTrue(torch.equal(info.short_context_indices.reshape(-1, 16), expected))
+
+    def test_suffix_short_indices_grow_and_do_not_leak_to_generic(self):
+        req_pool, pool, model = self.fixture()
+        model.config.index_topk = 2048
+        model.config.num_attention_heads = 64
+        bridge = packed.NextNHandoff(model)
+        batch = SimpleNamespace(batch_size=1, req_pool_indices=torch.tensor([0]), spec_info=None)
+        with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
+            packed, "get_req_to_token_pool", return_value=req_pool
+        ):
+            for short in (True, False, True):
+                first, later = bridge.suffix(batch, torch.tensor([1]), torch.tensor([5]),
+                    torch.zeros(1, 4, dtype=torch.bfloat16), req_pool.req_to_token[0, 5:8, None], short=short)
+                for step, info in enumerate((first.info, *later)):
+                    self.assertEqual(info.kv_seq_len.item(), 6 + step)
+                    if short:
+                        indices = info.short_context_indices.flatten()
+                        self.assertEqual(indices[:6 + step].tolist(), list(range(6 + step)))
+                        self.assertTrue(torch.all(indices[6 + step:] == -1))
+                    else:
+                        self.assertIsNone(info.short_context_indices)
+
     def test_nextn_cache_ids_are_local_and_weight_prefix_stays_global(self):
         from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPDecoderLayer
         from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
@@ -364,9 +401,9 @@ class TestGlm52Handoff(unittest.TestCase):
                                         sampling_info=SimpleNamespace(is_all_greedy=True),
                                         return_logprob=False)
                 binding = Binding("target", "decode_loop", steps,
-                                  SimpleNamespace(short_verify=True), shape_ok=packed.target_shape_ok)
+                                  SimpleNamespace(short_verify=True, index_topk=2048), shape_ok=packed.target_shape_ok)
                 with patch.object(binding, "hit"):
-                    expected = TargetRoute.SHORT if steps == 7 else TargetRoute.GENERIC
+                    expected = TargetRoute.SHORT
                     self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), expected)
                     batch.seq_lens_cpu[-1] = 2100
                     self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), TargetRoute.GENERIC)

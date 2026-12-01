@@ -8,6 +8,30 @@ from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
 
 class TestWeights(unittest.TestCase):
+    def test_attention_norm_conversion_is_once_and_preserves_host_weights(self):
+        from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
+
+        q_weight = torch.nn.Parameter(torch.linspace(.1, .9, 8), requires_grad=False)
+        k_weight = torch.nn.Parameter(torch.linspace(.2, .8, 4), requires_grad=False)
+        kv_weight = torch.nn.Parameter(torch.arange(48).reshape(12, 4).bfloat16(), requires_grad=False)
+        originals = (q_weight, k_weight, kv_weight)
+        states = [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals]
+        projection = lambda: SimpleNamespace(preprocess_weights=lambda: None)
+        attention = SimpleNamespace(q_a_layernorm=SimpleNamespace(weight=q_weight),
+            kv_a_layernorm=SimpleNamespace(weight=k_weight), q_a_proj=projection(),
+            q_b_proj=projection(), kv_a_proj_with_mqa=projection(),
+            kv_b_proj=SimpleNamespace(weight=kv_weight), qk_nope_head_dim=2,
+            v_head_dim=4, _host_owned_storages=frozenset())
+        Glm52Attention.preprocess_weights(attention, {t.data_ptr() for t in originals})
+        self.assertEqual(states, [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals])
+        torch.testing.assert_close(attention.q_a_layernorm.weight, q_weight.bfloat16(), rtol=0, atol=0)
+        torch.testing.assert_close(attention.kv_a_layernorm.weight, k_weight.bfloat16(), rtol=0, atol=0)
+        addresses = (attention.q_a_layernorm.weight.data_ptr(), attention.kv_a_layernorm.weight.data_ptr())
+        Glm52Attention.preprocess_weights(attention)
+        self.assertEqual(addresses, (attention.q_a_layernorm.weight.data_ptr(),
+                                    attention.kv_a_layernorm.weight.data_ptr()))
+        self.assertEqual(states, [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals])
+
     def test_live_and_released_kv_b(self):
         model = torch.nn.Module()
         model.config = SimpleNamespace(kv_lora_rank=3, qk_nope_head_dim=2, v_head_dim=1)

@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch_npu
 
-from blade.graph.capture.registry import _get_capture_context
+from blade.graph.capture import current_capture
 from torch import Tensor
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
@@ -28,7 +28,7 @@ from sgl_npu_mega.layers.quant_linear import W4A8GroupedLinear, MXFP8Linear
 from sgl_npu_mega.layers.moe import *
 from sgl_npu_mega.layers.communicator import AllReduce
 from sgl_npu_mega.layers.activation import SwigluGroupQuant
-from blade.graph.capture.registry import _set_layer_id, _reset_layer_id
+from blade.graph.capture import layer_scope
 
 # ============================================================================
 
@@ -222,7 +222,7 @@ class Glm52MoESharedExpert(nn.Module):
         gate_up_input = Glm52DenseMLP._use_override(
             "shared_expert_gate_up_output", computed_gate_up, gate_up_override
         )
-        capture = _get_capture_context()
+        capture = current_capture()
         computed_swiglu = None
         if (capture is not None and capture._release_intermediate_storage and swiglu_override is None
                 and gate_up_input.ndim == 2 and 0 < gate_up_input.shape[0] <= 32
@@ -639,8 +639,7 @@ class Glm52DecoderLayer(nn.Module):
     def forward(self, forward_batch_info:ForwardBatchInfo, positions, hidden_state, residual, prev_topk_indices=None, force_reuse_topk: bool | None=None,):
         # Tag all ops captured inside this layer with a ``layer{N}`` stage label
         # so their output tensors can be dumped per-layer after ``graph.run()``.
-        _layer_token = _set_layer_id(f"layer{self.layer_idx}")
-        try:
+        with layer_scope(f"layer{self.layer_idx}"):
             semantic = {}
             decoder_inputs = getattr(
                 forward_batch_info, "decoder_input_overrides", None
@@ -800,5 +799,3 @@ class Glm52DecoderLayer(nn.Module):
             self._semantic_dump_tensors = semantic
 
             return hidden_state, residual, topk_indices
-        finally:
-            _reset_layer_id(_layer_token)

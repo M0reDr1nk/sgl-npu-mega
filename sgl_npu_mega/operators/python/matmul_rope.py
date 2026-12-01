@@ -28,7 +28,7 @@ from blade.graph.ops import (
     register,
 )
 from blade.graph.constants import kernel_object_path
-from blade.graph.capture.registry import _get_capture_context
+from blade.graph.capture import current_capture
 
 from sgl_npu_mega.operators.python import blockrt_ops
 
@@ -96,7 +96,7 @@ class MatmulRopeOp(AscendCOp):
             (X.shape[0], W.shape[0], W.shape[1]),
             dtype=W.dtype, device=X.device,
         )
-        _get_capture_context().record(OpNode.from_capture(
+        current_capture().record(OpNode.from_capture(
             op_name="matmul_rope_cast",
             inputs=[X, W],
             outputs=[workspace],

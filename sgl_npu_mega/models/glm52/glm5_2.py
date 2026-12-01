@@ -15,13 +15,12 @@ from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
     Glm52MTPModel,
     Glm52MTPProposer,
-    Glm52FusedMTPProposer,
 )
 from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import (
     Glm52MTPGraphRunner,
     _dump_dag_nodes_to_file,
 )
-from blade.graph.capture.registry import _reset_layer_id, _set_layer_id
+from blade.graph.capture import layer_scope
 
 def _tensor_to_numpy(t: torch.Tensor):
     """Copy a device tensor to host as a numpy array, casting non-numpy dtypes
@@ -449,14 +448,11 @@ class Glm52MegaKernel:
             inputs_embeds,
         )
         cap.retain_output(hidden_states)
-        _lm_token = _set_layer_id("lm_head")
-        try:
+        with layer_scope("lm_head"):
             self.outs = (
                 self.model.lm_head(hidden_states)
                 if self.compute_lm_head else hidden_states
             )
-        finally:
-            _reset_layer_id(_lm_token)
         cap.retain_output(self.outs)
         self.last_hidden_states = hidden_states
 
@@ -618,7 +614,7 @@ class Glm52MegaKernel:
                   flush=True)
 
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
-        from blade.graph.capture.registry import _get_capture_context
+        from blade.graph.capture import current_capture
 
         self._last_forward_batch_info = forward_batch_info
         from sgl_npu_mega.models.glm52.execute_only import execute_only_active
@@ -638,9 +634,9 @@ class Glm52MegaKernel:
                 else hidden_states
             )
             return self.outs
-        if _get_capture_context() is not None:
+        if current_capture() is not None:
             self._record_target(
-                _get_capture_context(), forward_batch_info, input_ids,
+                current_capture(), forward_batch_info, input_ids,
                 positions, intermediate_tensors, inputs_embeds,
             )
             return self.outs
@@ -859,7 +855,7 @@ class Glm52MegaKernel:
             if node.layer_id == "":  # untagged node — should never happen
                 raise RuntimeError(
                     f"Op '{node.op_name}' captured without a stage label; "
-                    "tag its region with _set_layer_id()"
+                    "tag its region with layer_scope()"
                 )
             key = (node.layer_id, node.op_name)
             op_counts[key] = op_counts.get(key, 0) + 1
@@ -2287,72 +2283,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
                 f"[PREWARM-MTP][ERROR] lazy MTP prewarm failed: {exc!r}",
                 flush=True,
             )
-
-    def forward_mtp_fused_extend(
-        self, *, first_batch_info, input_ids, positions, target_hidden_states,
-        token_indices_to_sample, num_spec_steps, next_batch_infos,
-        return_step_logits=False,
-    ):
-        """Separate opt-in graph family; never changes the normal decode runner."""
-        if num_spec_steps <= 1 or len(next_batch_infos) != num_spec_steps - 1:
-            raise ValueError("Fused MTP requires N>1 and exactly N-1 recurrent metadata objects")
-        if not self.model.mtp_model.index_share_for_mtp_iteration:
-            raise ValueError("Fused MTP requires MK-owned IndexShare=True")
-
-        # Graph replay binds addresses, not the newly passed Python objects.
-        # Fail before replay if a caller violates the stable-buffer contract.
-        def tensor_binding(tensor):
-            return (tensor.data_ptr(), tuple(tensor.shape), tensor.dtype,
-                    tensor.device, tuple(tensor.stride()))
-
-        infos = (first_batch_info, *next_batch_infos)
-        bindings = [tensor_binding(t) for t in (
-            input_ids, positions, target_hidden_states, token_indices_to_sample
-        )]
-        independent = ("block_tables", "slot_mapping", "kv_seq_len", "q_seq_len",
-                       "index_rope_positions", "mla_cos_cache", "mla_sin_cache")
-        from blade.graph.capture import _resolve_tensor_id
-
-        for field in independent:
-            tensors = [getattr(info, field) for info in infos]
-            if len({_resolve_tensor_id(t) for t in tensors}) != len(infos):
-                raise ValueError(f"Fused MTP {field} must have independent per-step storage")
-            if any(t.storage_offset() or not t.is_contiguous() for t in tensors):
-                raise ValueError(f"Fused MTP {field} requires zero-offset contiguous buffers")
-            bindings.extend(tensor_binding(t) for t in tensors)
-        for step, info in enumerate(infos):
-            expected_tokens = num_spec_steps + 1 if step == 0 else 1
-            if info.num_tokens != expected_tokens or info.index_rope_positions.shape != (expected_tokens,):
-                raise ValueError("Fused MTP metadata does not match the extend/one-token shapes")
-            if info.block_tables.shape != (1, 128):
-                raise ValueError("Fused MTP requires a [1,128] page table for every step")
-            bindings.append((info.num_tokens, info.num_blocks, info.mask_type))
-            for field in ("k_cache", "index_k_buffer", "index_k_scale_buffer"):
-                bindings.extend(tensor_binding(t) for t in getattr(info, field) if t is not None)
-            bindings.append(tensor_binding(info.index_cos_sin_cache))
-        bindings = tuple(bindings)
-        key = (num_spec_steps, bool(return_step_logits))
-        previous = getattr(self, "_fused_extend_bindings", {}).get(key)
-        if previous is not None and previous != bindings:
-            raise RuntimeError("Fused MTP replay inputs changed address/shape; rebuild the runtime")
-
-        runner = getattr(self, "_fused_extend_graph_runner", None)
-        if runner is None:
-            proposer = Glm52FusedMTPProposer(self.model.mtp_model, self.model.embed_tokens)
-            runner = Glm52MTPGraphRunner(
-                proposer, device_id=self.device_id,
-                num_experts=int(getattr(self.model_args, "n_routed_experts", 0)),
-            )
-            self._fused_extend_graph_runner = runner
-            self._fused_extend_bindings = {}
-        output = runner(
-            first_batch_info=first_batch_info, input_ids=input_ids, positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample, num_spec_steps=num_spec_steps,
-            next_batch_infos=next_batch_infos, return_step_logits=return_step_logits,
-        )
-        self._fused_extend_bindings[key] = bindings
-        return output
 
     def forward_mtp_sequence(
         self,

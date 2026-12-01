@@ -261,6 +261,7 @@ def _hash_fbi(fbi: ForwardBatchInfo | None) -> int:
     h = _mix(h, int(getattr(fbi, "num_blocks", 0) or 0))
     h = _mix(h, int(getattr(fbi, "mask_type", 0) or 0))
     h = _mix(h, int(getattr(fbi, "num_tokens", 0) or 0))
+    h = _mix(h, int(getattr(fbi, "short_context_indices", None) is not None))
     if os.environ.get("MK_MTP_VALUE_HASH", "0").strip().lower() in (
         "1", "true", "yes", "on",
     ):
@@ -616,10 +617,10 @@ class Glm52MTPGraphRunner(nn.Module):
 
     def build_open_draft_capture(self):
         """Build the Session recorded by the surrounding run_once walk."""
-        from blade.graph.capture.registry import _get_capture_context
+        from blade.graph.capture import current_capture
 
         pending = getattr(self, "_pending_draft", None)
-        capture = _get_capture_context()
+        capture = current_capture()
         if pending is None or capture is None:
             raise RuntimeError("Draft run_once did not record an open capture")
         staging, output, draft_token_ids_tensor, later_sample_indices = pending
@@ -653,10 +654,10 @@ class Glm52MTPGraphRunner(nn.Module):
         return_step_logits: bool,
         build: bool = True,
     ) -> tuple[Any, Glm52MTPDraftOutput]:
-        from blade.graph.capture.registry import _get_capture_context
+        from blade.graph.capture import current_capture
 
         position_zero = torch.tensor(0, dtype=positions.dtype, device=positions.device)
-        active = _get_capture_context()
+        active = current_capture()
 
         def fill(capture):
             output = self.proposer(
@@ -860,10 +861,10 @@ class Glm52MTPGraphRunner(nn.Module):
                         f"MTP capture: kv_seq_len {_kv} exceeds capacity "
                         f"{int(_cap_fbi.num_blocks) * 128}"
                     )
-            from blade.graph.capture.registry import _get_capture_context
+            from blade.graph.capture import current_capture
 
             defer_build = (
-                not capture_only and _get_capture_context() is not None
+                not capture_only and current_capture() is not None
             )
             graph, output = self._capture(
                 staging.first_info(),

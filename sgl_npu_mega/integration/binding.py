@@ -169,9 +169,10 @@ class Binding:
             if (
                 short_ready
                 and mode.is_target_verify()
-                and rows == batch.batch_size * 8
+                and rows == batch.batch_size * (self.steps + 1)
                 and getattr(self.bridge, "short_verify", False)
-                and (capture or max(int(length) for length in batch.seq_lens_cpu) + 8 < 2048)
+                and (capture or max(int(length) for length in batch.seq_lens_cpu) + self.steps + 1
+                     <= self.bridge.index_topk)
             ):
                 local = TargetRoute.SHORT
         # Graph availability is committed across TP at capture time. These

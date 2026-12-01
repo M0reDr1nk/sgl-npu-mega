@@ -8,7 +8,7 @@ import torch_npu
 import torch.nn.functional as F
 import torch.distributed as dist
 
-from blade.graph.capture.registry import _get_capture_context
+from blade.graph.capture import current_capture
 
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.communicator import AllReduce
@@ -212,7 +212,7 @@ class DSAIndexer(nn.Module):
 
     @staticmethod
     def _indexer_coefficients(table, positions):
-        capture = _get_capture_context()
+        capture = current_capture()
         if capture is None:
             selected = table.index_select(0, positions)
             return tuple(half.repeat_interleave(2, dim=-1) for half in selected.chunk(2, dim=-1))
@@ -279,7 +279,9 @@ class DSAIndexer(nn.Module):
             )
         else:
             rows = idx_k.shape[0]
-            cos, sin = self._indexer_coefficients(index_cos_sin_cache, index_rope_positions)
+            cos, sin = forward_batch_info.indexer_cos_cache, forward_batch_info.indexer_sin_cache
+            if cos is None or sin is None:
+                cos, sin = self._indexer_coefficients(index_cos_sin_cache, index_rope_positions)
             q = idx_q if short_indices is None else torch.zeros_like(idx_k)
             rotated_q, rotated_k = torch_npu.npu_apply_rotary_pos_emb(
                 q.reshape(1, rows, -1, self.index_head_dim),
@@ -464,6 +466,10 @@ class Glm52Attention(nn.Module):
         else:
             self._host_owned_storages = frozenset(host_owned_storages)
 
+        for norm in (self.q_a_layernorm, self.kv_a_layernorm):
+            if norm.weight.dtype != torch.bfloat16:
+                norm.weight = nn.Parameter(norm.weight.to(torch.bfloat16), requires_grad=False)
+
         for projection in (
             self.q_a_proj,
             self.q_b_proj,
@@ -578,7 +584,7 @@ class Glm52Attention(nn.Module):
     def _split_projection(projected, first_width):
         # Materialize the two projections for child kernels with dense inputs.
         # 原生子函数需要连续输入，在图内为两个投影切片生成连续张量。
-        capture = _get_capture_context()
+        capture = current_capture()
         if capture is None:
             return projected.split((first_width, projected.shape[-1] - first_width), dim=-1)
         key = (projected.device, projected.shape[-1], first_width)
@@ -595,7 +601,7 @@ class Glm52Attention(nn.Module):
         hidden_quant, hidden_scale = torch_npu.npu_dynamic_mx_quant(hidden, dst_type=fp8)
         q_a = self.q_a_proj(hidden_quant, hidden_scale, prefer_bf16=True)
         q_lora, _ = torch_npu.npu_rms_norm(
-            q_a, self.q_a_layernorm.weight.to(torch.bfloat16), epsilon=self.variance_epsilon,
+            q_a, self.q_a_layernorm.weight, epsilon=self.variance_epsilon,
         )
         q_quant, q_scale = torch_npu.npu_dynamic_mx_quant(q_lora, dst_type=fp8)
         q_b = self.q_b_proj(q_quant, q_scale, prefer_bf16=True)
@@ -603,7 +609,7 @@ class Glm52Attention(nn.Module):
         q_nope, q_pe = self._split_projection(q_b.view(rows, self.num_heads, -1), self.qk_nope_head_dim)
         k_nope, k_pe = self._split_projection(kv.view(rows, 1, -1), self.kv_lora_rank)
         k_nope, _ = torch_npu.npu_rms_norm(
-            k_nope.reshape(rows, self.kv_lora_rank), self.kv_a_layernorm.weight.to(torch.bfloat16),
+            k_nope.reshape(rows, self.kv_lora_rank), self.kv_a_layernorm.weight,
             epsilon=self.variance_epsilon,
         )
         q_absorbed = torch_npu.npu_transpose_batchmatmul(
@@ -639,9 +645,6 @@ class Glm52Attention(nn.Module):
     def _prepare_packed_mla(self, hidden, info, *, query_norm):
         if self.w_kc is None or self.w_vc is None:
             self.preprocess_weights()
-        for norm in (self.q_a_layernorm, self.kv_a_layernorm):
-            if norm.weight.dtype != torch.bfloat16:
-                norm.weight = nn.Parameter(norm.weight.to(torch.bfloat16), requires_grad=False)
         qa, qb, kv = self.q_a_proj, self.q_b_proj, self.kv_a_proj_with_mqa
         fp8, scale_type = torch.float8_e4m3fn, torch.float8_e8m0fnu
         quant, scale = torch_npu.npu_dynamic_mx_quant(hidden, dst_type=fp8)
@@ -726,6 +729,8 @@ class Glm52Attention(nn.Module):
         topk_indices = prev_topk_indices if reuse_topk else self.indexer(
             forward_batch_info, hidden_state, q_a_normed_out, q_a_normed_scale,
         )
+        if forward_batch_info.short_context_indices is not None:
+            topk_indices = forward_batch_info.short_context_indices
         alignment_tensors["attention_topk_indices"] = topk_indices.reshape(-1, topk_indices.shape[-1])
         if self.indexer is not None and not reuse_topk:
             alignment_tensors.update(self.indexer._alignment_tensors)

@@ -38,7 +38,7 @@ from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.linear import ParallelLinear
 from sgl_npu_mega.layers.communicator import AllReduce
 from sgl_npu_mega.operators import load_custom_operators
-from blade.graph.capture.registry import _set_layer_id, _reset_layer_id
+from blade.graph.capture import layer_scope
 
 
 # ============================================================================
@@ -144,14 +144,11 @@ class _Glm52ModelCore(nn.Module):
         else:
             # Tag the embedding lookup so its captured op is grouped under the
             # "embed" stage for dumping (not a decoder layer).
-            _embed_token = _set_layer_id("embed")
-            try:
+            with layer_scope("embed"):
                 hidden_states = (
                     inputs_embeds if inputs_embeds is not None
                     else self.embed_tokens(input_ids)
                 )
-            finally:
-                _reset_layer_id(_embed_token)
             residual = None
 
         topk_indices = None
@@ -161,11 +158,8 @@ class _Glm52ModelCore(nn.Module):
             )
 
         # Tag the final RMSNorm under the "final_norm" stage.
-        _norm_token = _set_layer_id("final_norm")
-        try:
+        with layer_scope("final_norm"):
             hidden_states, _ = self.norm(hidden_states, residual)
-        finally:
-            _reset_layer_id(_norm_token)
         return hidden_states
 
 
@@ -242,8 +236,5 @@ class Glm52MegaModel(nn.Module):
             intermediate_tensors, inputs_embeds,
         )
         # Tag the LM head under the "lm_head" stage for dumping.
-        _lm_token = _set_layer_id("lm_head")
-        try:
+        with layer_scope("lm_head"):
             return self.lm_head(hidden_states)
-        finally:
-            _reset_layer_id(_lm_token)

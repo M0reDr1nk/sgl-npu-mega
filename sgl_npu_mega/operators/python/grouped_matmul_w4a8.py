@@ -97,6 +97,7 @@ class GroupedMatmulW4A8Op(AscendCOp):
                 "op_name": op_name,
                 "kernel_bundle": _down_kernel_bundle if split_down_n else _kernel_bundle,
                 "attrs": {
+                    "independent_expert_tiles": split_down_n,
                     "num_experts": num_experts,
                     "tile_n": tile_n,
                     "expert_tile_count": (

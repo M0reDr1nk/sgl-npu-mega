@@ -97,6 +97,7 @@ class GroupedMatmulW4A8SwigluQuantOp(AscendCOp):
                 "dump_intermediates": int(TENSOR_DUMP_ENABLED),
                 "balance_gate_tail": 1,
             }
+        attrs["independent_expert_tiles"] = ub_fusion
         op_name = (
             "tiled_grouped_matmul_gateup_swiglu_ub_w4a8" if ub_fusion
             else "tiled_grouped_matmul_gateup_swiglu_w4a8"

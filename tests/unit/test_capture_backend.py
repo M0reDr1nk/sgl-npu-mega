@@ -11,6 +11,13 @@ from sgl_npu_mega.integration.binding import Binding, TargetRoute
 from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 
 
+def _new_backend():
+    backend = object.__new__(graph.MegaGraphBackend)
+    backend._output_copies = {}
+    backend._graphs = {}
+    return backend
+
+
 class CaptureBackendTests(unittest.TestCase):
     def setUp(self):
         for name in ("agree_target_route", "all_admit"):
@@ -35,16 +42,18 @@ class CaptureBackendTests(unittest.TestCase):
                         draft_mode()
 
     def test_draft_captures_once_and_replays_with_fresh_inputs(self):
-        backend = object.__new__(graph.MegaGraphBackend)
+        backend = _new_backend()
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
         backend._sessions = {}
         backend._short_verify_sessions = {}
         backend._selected_rows = {}
+        backend._output_copies = {}
         backend._graphs = {}
         backend._outputs = {}
         backend._tp_group = Mock()
         backend._device_module = Mock()
         npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
+        npu_binding.bridge.short_verify = False
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
         batch = NS(
             batch_size=1,
@@ -100,6 +109,23 @@ class CaptureBackendTests(unittest.TestCase):
             backend.cleanup()
         self.assertIsNone(backend.get_draft_graph(first_key))
 
+    def test_output_copies_reuse_two_generations_without_aliasing_session(self):
+        backend = _new_backend()
+        backend._output_copies = {}
+        source = torch.tensor([1, 2])
+        first = backend._copy_output("logits", source)
+        source.add_(2)
+        second = backend._copy_output("logits", source)
+        self.assertEqual(first.tolist(), [1, 2])
+        self.assertEqual(second.tolist(), [3, 4])
+        source.add_(2)
+        third = backend._copy_output("logits", source)
+        self.assertEqual(third.data_ptr(), first.data_ptr())
+        self.assertNotEqual(second.data_ptr(), third.data_ptr())
+        self.assertNotEqual(source.data_ptr(), third.data_ptr())
+        self.assertEqual(second.tolist(), [3, 4])
+        self.assertEqual(third.tolist(), [5, 6])
+
     def test_bind_captured_update_copies_into_capture_buffers(self):
         from types import SimpleNamespace as NS
 
@@ -139,7 +165,7 @@ class CaptureBackendTests(unittest.TestCase):
             )
 
     def test_capture_never_replays_and_replay_never_builds(self):
-        backend = object.__new__(graph.MegaGraphBackend)
+        backend = _new_backend()
         backend._device_module = Mock()
         backend._tp_group = Mock()
         backend._sessions = {}
@@ -211,11 +237,11 @@ class CaptureBackendTests(unittest.TestCase):
             npu_binding.runtime.capture_target_graph.assert_called_once()
 
     def test_verify_switches_between_megakernel_variants_before_replay(self):
-        backend = object.__new__(graph.MegaGraphBackend)
+        backend = _new_backend()
         backend._device_module = Mock()
         backend._sessions = {}
         backend._short_verify_sessions = {}
-        bridge = Mock(short_verify=True)
+        bridge = Mock(short_verify=True, index_topk=2048)
         npu_binding = backend.npu_binding = Binding(
             "target", "native", 7, bridge, shape_ok=lambda batch, steps: True
         )
@@ -269,7 +295,7 @@ class CaptureBackendTests(unittest.TestCase):
             short.replay.assert_called_once()
             generic.replay.assert_not_called()
 
-            batch.seq_lens_cpu = [2040]
+            batch.seq_lens_cpu = [2041]
             self.assertEqual(backend.replay(key, batch).next_token_logits.sum().item(), 16)
             generic.update.assert_called_once_with(
                 generic_info, batch.input_ids, batch.positions

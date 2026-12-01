@@ -30,10 +30,15 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
                 for req in batch.reqs
             ):
-                graph = backend.get_draft_graph(shape_key)
+                bridge = self.npu_binding.bridge
+                short = (getattr(bridge, "short_verify", False)
+                         and max(int(length) for length in batch.seq_lens_cpu)
+                         + self.npu_binding.steps - 1 <= bridge.index_topk)
+                graph = backend.get_draft_graph(shape_key, **({"short": True} if short else {}))
 
-        # Every rank votes before the selected graph stages inputs or writes KV.
-        if not all_admit(graph is not None):
+        # Only PD KV readiness is rank-local; ordinary scheduler batches agree.
+        # 非 PD 批次与图就绪状态在 TP 间一致，无需每步 CPU 集体通信。
+        if (not all_admit(graph is not None) if self.npu_binding.pd_decode else graph is None):
             return None
 
         attention = runner.draft_attn_backend.attn_backends[0]
@@ -43,7 +48,8 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             tokens = backend.execute_draft_graph(graph, forward_batch, shape_key)
         if tokens.shape != (forward_batch.batch_size, self.npu_binding.steps):
             raise RuntimeError("Invalid NextN suffix width")
-        return tokens.to(dtype=forward_batch.spec_info.topk_index.dtype, copy=True)
+        return backend._copy_output((shape_key, "tokens"), tokens,
+                                    dtype=forward_batch.spec_info.topk_index.dtype)
 
 
 def forward_ready(forward_batch):

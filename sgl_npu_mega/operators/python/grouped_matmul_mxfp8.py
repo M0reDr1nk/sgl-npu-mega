@@ -6,7 +6,7 @@ from blade.graph.constants import kernel_object_path
 from blade.graph.capture import OpNode
 from blade.graph.capture.kernel import KernelBundle
 from blade.graph.capture.types import KernelType, OpType
-from blade.graph.capture.registry import _get_capture_context
+from blade.graph.capture import current_capture
 
 
 _KERNEL_NAME = "tiled_grouped_matmul_w8a8_nd"
@@ -19,7 +19,7 @@ _KERNEL_BUNDLE = KernelBundle(
 
 
 def grouped_matmul_mxfp8(x, weight, group_list, scale_a, scale_b, active_experts):
-    context = _get_capture_context()
+    context = current_capture()
     if context is None:
         raise RuntimeError("Grouped MXFP8 requires DAG capture")
     if x.ndim != 2 or weight.ndim != 3:

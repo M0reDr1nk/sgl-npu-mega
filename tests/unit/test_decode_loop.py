@@ -19,8 +19,9 @@ class TestDecode(unittest.TestCase):
         for size in (1, 2, 3, 4):
             with self.subTest(batch=size):
                 self._check_seed_and_suffix(size)
+                self._check_seed_and_suffix(size, short=True)
 
-    def _check_seed_and_suffix(self, size):
+    def _check_seed_and_suffix(self, size, short=False):
         # The NPU attention layer is imported by the proposer. This test
         # substitutes that device module and supplies a deterministic MTP layer.
         no_npu = find_spec("torch_npu") is None
@@ -39,8 +40,12 @@ class TestDecode(unittest.TestCase):
         ):
             from sgl_npu_mega.models.glm52 import glm5_2_mtp as mtp
         calls = []
+        from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
+
         infos = [
-            SimpleNamespace(index_rope_positions=torch.full((size,), pos))
+            ForwardBatchInfo(None, [], [], 1, None, None,
+                            torch.full((size,), pos + 1), None, size, None, index_rope_positions=torch.full((size,), pos),
+                            short_context_indices=torch.arange(2048).view(1, 1, 1, -1) if short else None)
             for pos in range(125, 131)
         ]
         starts = [1 + i * 8 for i in range(size)]
@@ -76,7 +81,7 @@ class TestDecode(unittest.TestCase):
 
             def forward(self, info, positions, tokens, hidden, **kwargs):
                 step = kwargs["spec_step_idx"]
-                self_test.assertIs(info, infos[step])
+                self_test.assertTrue(torch.equal(info.kv_seq_len, infos[step if short else 0].kv_seq_len))
                 self_test.assertEqual(kwargs["force_reuse_topk"], step > 0)
                 self_test.assertEqual(kwargs["prev_topk_indices"] is None, step == 0)
                 calls.append(tokens.tolist())
@@ -122,6 +127,7 @@ class TestDecode(unittest.TestCase):
         session = object()
         runner = SimpleNamespace(
             backend=SimpleNamespace(
+                _copy_output=lambda key, value, dtype: value.to(dtype=dtype, copy=True),
                 npu_binding=npu_binding,
                 get_draft_graph={"captured": session}.get,
                 execute_draft_graph=execute,
@@ -141,12 +147,12 @@ class TestDecode(unittest.TestCase):
             patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):
             self.assertIsNone(replay("uncaptured"))
-            vote.assert_called_with(False)
+            vote.assert_not_called()
             self.assertIsNone(replay(None))
-            vote.assert_called_with(False)
-            with patch.object(draft, "all_admit", return_value=False) as peer_decline:
+            vote.assert_not_called()
+            with patch.object(npu_binding, "pd_decode", True), patch.object(draft, "all_admit", return_value=False) as peer_decline:
                 self.assertIsNone(replay())
-                peer_decline.assert_called_once_with(True)
+                peer_decline.assert_called_once_with(False)
             self.assertEqual(entries, [])
             out = replay()
             self.assertEqual(entries, ["captured"])
