@@ -28,6 +28,7 @@ ALLOWED = {
     "blade",
     "blade.cann",
     "blade.graph.native",
+    "blade.graph.profiling",
     "blade.graph.artifacts",
     "blade.graph.constants",
     "blade.graph.compile.shmem",

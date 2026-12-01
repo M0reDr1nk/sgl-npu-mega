@@ -245,25 +245,31 @@ sequenceDiagram
   end
 ```
 
-装上之后的分工仍是 README 里的执行契约。SGLang 保留分配器、请求生命周期、dispatch stream、采样、verify 和 bonus token。`binding.build` 只绑定已经加载的权重和 KV。`run_target` 以及 NextN 的 extend / decode 进入 `models/glm52` 和 `layers`，再调用 `operators`。图的 capture、cache、replay 走 BlockRT。NextN 只做本地资格判断和一次 GLM runner；TP 投票、PD readiness 和选中的 hidden 仍由 SGLang 的 EAGLE runtime 交给它。
+装上之后的分工仍是 README 里的执行契约。SGLang 保留分配器、请求生命周期、dispatch stream、采样、verify 和 bonus token。`binding.build` 只绑定已经加载的权重和 KV。`run_target` 以及 NextN 的 extend / decode 进入 `models/glm52` 和 `layers`，再调用 `operators`。图的 capture、cache、replay 走 bladert。NextN 只做本地资格判断和一次 GLM runner；TP 投票、PD readiness 和选中的 hidden 仍由 SGLang 的 EAGLE runtime 交给它。
 
 ## 启动模式
 
-[launch.sh](../scripts/launch.sh) 接受 `off`、`off_target`、`target`、`native`、`decode_loop`、`fused_extend`。除 `target` 和 `off_target` 外都会带 NextN speculative 参数，默认 `STEPS=7`。插件模式要求已设置 `MEGA_KERNEL_HOME`。脚本把 decode 的 graph backend 设为 `full`，并打开 embed replication。
+[launch.sh](../scripts/launch.sh) 区分两个独立维度：谁执行 target / draft 的模型计算，以及 draft 的多步是否融合成一次 MK 图。「换模型实现」和「关多步融合」不是一回事。六个模式：`sglang_nospec`、`sglang_spec`、`mega_nospec`、`mega_spec_sglang_draft`、`mega_spec_fused_draft`、`mega_spec_no_fuse_draft`，**默认 `mega_spec_fused_draft`**（MK target + MK 融合 draft）。旧名 `off` / `off_target` / `target` / `native` / `decode_loop` 仍兼容但会提示，`mega_spec` 是 `mega_spec_fused_draft` 的简写；`--print-config` 打印 `target_impl` / `draft_impl` / `draft_fused` / `supported`。除两个 `nospec` 模式外都会带 NextN speculative 参数，默认 `STEPS=7`。脚本把 decode 的 graph backend 设为 `full`，并打开 embed replication。
 
-README 对后三种插件模式的定义：
+| 模式 | target / draft 实现 | draft 形态 | `MK_DRAFT` / `FUSE` |
+| --- | --- | --- | --- |
+| `sglang_spec` | SGLang / SGLang | host EAGLE 逐步 | `0` / `0` |
+| `mega_spec_sglang_draft` | MK / SGLang | host EAGLE 逐步 | `0` / `0` |
+| `mega_spec_fused_draft` | MK / MK | N−1 步融合成一次 MK 图 | `1` / `1` |
+| `mega_spec_no_fuse_draft` | MK / MK | 每步一次 MK 图，loop 由 SGLang 驱动 | `1` / `0` |
 
-| 模式 | README 中的含义 |
-| --- | --- |
-| `native` | MK target，host NextN |
-| `decode_loop` | MK target，独立 extend，再一次 MK draft decode |
-| `fused_extend` | 可选的 colocated extend 与后缀融合 |
+两个维度是独立开关：`SGLANG_NPU_MK_DRAFT_DECODE` 决定 MK 是否执行 draft 模型，`SGLANG_NPU_FUSE_DRAFT_DECODE` 决定递推步是否融合。`policy.mk_draft_enabled()` 未设置时跟随融合开关，保持只设旧变量的部署行为；`FUSE=1` 而 `MK_DRAFT=0` 直接报错，因为 MK 不能融合它不执行的模型。`open_role()` 只在 `mk_draft_enabled()` 为假时对 `nextn` 返回 `Decline`。
 
-`integration/policy.py` 里，未设置 `SGLANG_ASCEND_DRAFT_MODE` 时默认是 `decode_loop`。`MK_FUSED_DRAFT=0/1` 会分别映射成 `decode_loop` / `fused_extend`，与显式模式冲突则报错。
+`mega_spec_no_fuse_draft` 是 `docs/SGLang接入.md` §3.2 方案 5 的不融合模式（场景 B，等价方案 3 的 decode 路径），由 `integration/draft_step.py` 接线，只换单步执行体、不动 runner 源码：
 
-`decode_loop` 在 README 中的数据约定：独立 extend 返回 global top-1 seed 和 hidden state；一次图调用把 seed 写入第 0 列，并算出其余 N−1 个 global top-1 token，返回全部 N 列。宿主在下一次 replay 前拷贝结果。N=7 时，verify 消费包括 root 在内的 8 行。每步写入宿主给出的物理 slot；第一步本地计算 index，后续步在 IndexShare 下复用。
+- `HookRegistry.REPLACE` 把 `EAGLEDraftCudaGraphRunner.can_run_graph` 置为 false，SGLang 因此继续用 `draft_forward` 逐步驱动，而不是重放一张整 loop 图。MK 与 SGLang 各持捕获引擎，不能在同一段 forward 上同时录制。
+- `HookRegistry.AROUND` 挂在 `ModelRunner.forward`：draft decode、单请求单 query 单写槽、hidden 为 BF16 且形状匹配时，先做 TP `all_admit` 投票，再用 `bridge.build(..., buffer_phase="mtp_decode")` 组 `ForwardBatchInfo`，调 `runtime.forward_mtp_phase` 执行一步，最后用模型自己的 `logits_processor` 出 logits。
+- 准入**不查 greedy**：不融合模式的意义就是保留 SGLang 全功能 sampler（top-k / top-p / temperature）；融合模式仍只支持 top-1。
+- `Binding.graph_backend()` 在该模式对 nextn 返回 `None`，`NpuEagleDraftRuntime.replay_draft_graph` 也返回 `None`，避免误建/误用融合后缀图。draft extend 仍由 SGLang 执行。
 
-`fused_extend` 在 README 中的数据约定：A=3 时从 8 行 extend 里取第 2 行，后面 6 个 query 各一行。准入检查整个未来写范围是否还在请求当前分配内。下一轮 draft 只消费已经发布的那条链一次。
+`integration/policy.py` 的 `draft_mode()` 读 `SGLANG_NPU_FUSE_DRAFT_DECODE`：`0` 返回 `native`、`1` 返回 `decode_loop`，这是内部取值，不是启动模式名。`MK_DRAFT=0` 时 `open_role()` 拒绝 nextn，draft runner 的 `npu_binding` 为 `None`，SGLang 用 `NPUCudaGraphBackend` + `STOCK_EAGLE_DRAFT_RUNTIME` 跑原生 draft；MK 侧不会创建 NextN runtime，因此 MK 的 AICore profile 里没有 draft 图。
+
+`mega_spec_fused_draft` 在 README 中的数据约定：独立 extend 返回 global top-1 seed 和 hidden state；一次图调用把 seed 写入第 0 列，并算出其余 N−1 个 global top-1 token，返回全部 N 列。宿主在下一次 replay 前拷贝结果。N=7 时，verify 消费包括 root 在内的 8 行。每步写入宿主给出的物理 slot；第一步本地计算 index，后续步在 IndexShare 下复用。
 
 共同的布局约束也来自 README：indexer 和 MLA pool 都是每页 128 个 token slot，图的 block table 有 128 列 page。每层 MLA、index-K、scale 与 SGLang 共享存储。grammar、logprobs、非 greedy 输入、不兼容布局、被翻译过的 slot 会拒绝准入。不支持的 batch 走宿主实现。`SGLANG_ASCEND_AUDIT_DIR` 打开按 rank 的存储和元数据快照。
 
@@ -334,7 +340,7 @@ README 里已经写明、代码也照做、只是还没做完的，不算偏离�
 
 ## 日志与异常
 
-目标是让 `sgl-npu-mega` 和 megakernel 的日志、调用栈进入 sglang 已经配置的日志，并把执行失败交回 sglang 现有的异常路径。不在这两个仓里另建一套日志收集进程。
+目标是让 `sgl-npu-mega` 和 megakernel 的日志、调用栈进入 sglang 已经配置的日志，并把执行失败交回 sglang 现有的异常路径。不在这两个仓里另建一套日志收集进程。profile 开关、日志钩子和三仓改动边界见 `docs/dfx_profile_log_design.md`。本节只保留异常怎么交回 sglang。
 
 ### 当前路径
 
@@ -346,7 +352,7 @@ sglang 在 `sglang.srt.utils.log_utils.configure_logger` 里对根 logger 做 `l
 | --- | --- | --- |
 | `sglang.srt.kernel_plugins.npu.binding.install_megakernels` | `find_spec` / `prepare` 的异常收成 `类型: 消息`，TP 上 `all_gather_object` 后，任一 rank 失败就 `raise RuntimeError` | 异常能回到 sglang。原始 traceback 被丢掉 |
 | `sgl_npu_mega.integration.binding` 的 `Binding.hit` | `logger = logging.getLogger(__name__)`，打 `Ascend MK dispatch=...` | 能进根 logger，只要 import 时没有改根配置 |
-| `megakernel/python/blockrt/__init__.py` 的 `init_logging` | import 时 `logging.basicConfig(level=DEBUG)` | 若发生在 `configure_logger` 之前，会先占住根 logger；sglang 随后用 `force=True` 覆盖。发生在之后则 `basicConfig` 看到已有 handler，不再改格式 |
+| `blade/__init__.py` 的 `init_logging` | 函数体内 `logging.basicConfig(level=DEBUG)`。当前包 import 不调用它 | 一旦在 `configure_logger` 之前被调用，会先占住根 logger。sglang 随后用 `force=True` 覆盖。发生在之后则 `basicConfig` 看到已有 handler，不再改格式 |
 | megakernel / `sgl_npu_mega` 的 Python `logging.getLogger(__name__)` | 无独立 handler | 会冒泡到 sglang 根 logger |
 | C++ `throw std::runtime_error` / `std::invalid_argument` | pybind11 转成 Python 异常 | 调用方不吞掉就能回到 sglang |
 | C++ `throw result`（裸 `int`，如 `requireStaticSuccess`）和 `fprintf(stderr, ...)` | 不是 `std::exception`，或只写 stderr | pybind11 变成信息很少的异常；stderr 不进 sglang 日志，也没有 Python 调用栈 |
@@ -375,13 +381,13 @@ sequenceDiagram
 
 ### 接法
 
-Python 日志继续用 `logging.getLogger(__name__)`，名字保持 `sgl_npu_mega.*`、`megakernel.*`、`blockrt.*`。这两个仓不调用 `logging.basicConfig`，不给自己的 logger 加 handler，也不改根级别。这样记录格式、级别和输出文件都由 sglang 的 `configure_logger` 决定。`blockrt.init_logging` 里的 `basicConfig` 需要从 import 路径去掉，否则它仍然会抢在 sglang 配置之前改根 logger。
+Python 日志继续用 `logging.getLogger(__name__)`，名字保持 `sgl_npu_mega.*` 和 `blade.*`。这两个仓不调用 `logging.basicConfig`，不给自己的 logger 加 handler，也不改根级别。这样记录格式、级别和输出文件都由 sglang 的 `configure_logger` 决定。`blade.init_logging` 保持在 import 路径之外。
 
 需要记调用栈时用 `logger.exception`。它打在当前 logger 上，经过冒泡进入 sglang 的根 handler，traceback 在日志里。
 
 异常按边界区分，不在插件里换成另一种框架错误：
 
-- 预检：`install_megakernels` 继续负责 TP 汇总和向 sglang 抛 `RuntimeError`。各 rank 在收成字符串之前先 `logger.exception`，并把 `traceback.format_exc()` 放进 gather 的 error 字段。sglang 收到的 `RuntimeError` 里就有原始类型、消息和栈，同时本 rank 的 sglang 日志里也有一份。
+- 预检：`install_megakernels` 继续负责 TP 汇总和向 sglang 抛 `RuntimeError`，gather 里的错误字段保持今天的 `类型: 消息`。DFX 第一期不改 sglang 这段。栈由 `prepare_target` / `prepare_nextn` 在异常离开插件之前 `logger.exception` 写进 sglang 根日志（见 `docs/dfx_profile_log_design.md` 的 D8-B）。把 `traceback.format_exc()` 放进 gather 字符串是后续可选项，不在第一期。
 - forward / replay：`sgl_npu_mega` 和 megakernel 的 Python 不捕获执行异常。让它回到 SGLang 的模型调用方，由 sglang 记日志并走它自己的失败处理。
 - C++ 保持现在的分层，不把内层改成抛异常。设备调用和 runtime 内部函数继续 `return` ACL / runtime 错误码，并用 `PK_ERR` 写下文件、行号和返回码。需要释放资源的外层，像 `prepareStaticState` 那样接住错误、清理，再把同一个 `int` 返回出去。跨进 Python 的 pybind 函数是唯一抛 `std::runtime_error` 的地方：它判断返回码，非 0 才抛，消息里带返回码。pybind11 会把它变成 Python 异常。`throw` 裸整数不再穿过 pybind。
 - profile 文件写入维持现在的约定：失败不抛，避免诊断把请求打成失败。这条要继续写在函数说明里，不推广到执行路径。

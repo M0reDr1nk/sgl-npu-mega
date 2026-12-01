@@ -6,30 +6,35 @@ from pathlib import Path
 
 
 class PluginRegistrationTests(unittest.TestCase):
-    def test_general_registration_only_records_lazy_specs(self):
+    def test_general_plugin_installs_profile_follow_and_declares_providers(self):
         script = textwrap.dedent(
             """\
             import os
             import sys
-            from types import ModuleType
+            import tomllib
+            from pathlib import Path
 
             sys.path.insert(0, sys.argv[1])
-            calls = []
-            spec = ModuleType("sglang.kernels.plugin_kernels.npu.spec")
-            spec.register = lambda **kw: calls.append((kw["architecture"], kw["path"]))
-            sys.modules[spec.__name__] = spec
-
             original_environment = dict(os.environ)
-            from sgl_npu_mega.plugin import register
+            calls = []
 
-            register()
-            assert calls == [
-                ("GlmMoeDsaForCausalLM", "sgl_npu_mega.models.glm52.spec:TARGET"),
-                ("GlmMoeDsaForCausalLMNextN", "sgl_npu_mega.models.glm52.spec:NEXTN"),
-            ], calls
+            import sgl_npu_mega.plugin as plugin
+
+            plugin.install_profile_follow = lambda: calls.append("profile_follow")
+            plugin.install_draft_step = lambda: calls.append("draft_step")
+            plugin.register()
+            assert calls == ["profile_follow", "draft_step"], calls
             assert dict(os.environ) == original_environment
             runtime_modules = {"blade", "torch", "torch_npu", "sgl_npu_mega.models"}
             assert runtime_modules.isdisjoint(sys.modules)
+
+            entry_points = tomllib.loads(
+                (Path(sys.argv[1]) / "pyproject.toml").read_text()
+            )["project"]["entry-points"]["sglang.srt.npu_megakernels"]
+            assert entry_points == {
+                "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
+                "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
+            }, entry_points
             """
         )
         root = Path(__file__).resolve().parents[2]

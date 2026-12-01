@@ -7,3 +7,6 @@ output/
 # CI single-op test artifacts (see ci/run_operator_tests.sh)
 report/*
 !report/.gitkeep
+
+# builder tile-graph dump (generated, not source)
+optimized_tile_graph.dot

@@ -322,16 +322,19 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertIn("request ids are virtual", declined.reason)
 
     def test_native_draft_decline_is_expected(self):
+        from sgl_npu_mega.integration.policy import mk_draft_enabled
         from sgl_npu_mega.models.glm52.spec import prepare_nextn
 
         self.addCleanup(draft_mode.cache_clear)
+        self.addCleanup(mk_draft_enabled.cache_clear)
         runner = NS(physical_slots=True)
         cfg = _accepted_cfg()
         with patch.dict(os.environ, {}, clear=True):
             draft_mode.cache_clear()
+            mk_draft_enabled.cache_clear()
             declined = prepare_nextn(runner, cfg)
         self.assertTrue(declined.expected)
-        self.assertIn("draft mode is native", declined.reason)
+        self.assertIn("MK does not run the draft model", declined.reason)
 
 
 def _accepted_cfg():

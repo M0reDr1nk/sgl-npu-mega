@@ -26,6 +26,7 @@ from blade.graph.compile.graph_unit import GraphUnit
 from blade.graph.cache.model import ModelCache
 from blade.graph.capture.registry import CaptureMode, MegaCapture
 from blade.graph.compile.scheduling import moe_callback_options
+from sgl_npu_mega.models.glm52.profile_metadata import record_graph
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 _GOLDEN = 0x9E3779B97F4A7C15
@@ -597,14 +598,22 @@ class Glm52MTPGraphRunner(nn.Module):
         # only fires for that path (the single-step phase path keeps its old
         # no-prewarm behaviour).
         self._in_sequence_call = False
-    def _build_recorded(self, capture):
+    def _build_recorded(self, capture, shape=None):
         graph = capture.build(
             device_id=self.device_id,
             **moe_callback_options(self.num_experts, self.skip_steps),
         )
+        fused_names = graph.op_names
+        dump_nodes = fused_names if fused_names else capture.nodes
+        record_graph(
+            dump_nodes,
+            model_label="DRAFT",
+            graph_id=graph.graph_id,
+            tp_rank=self.proposer.mtp_model.tp_rank,
+            device_id=self.device_id,
+            shape=shape,
+        )
         if self.proposer.mtp_model.tp_rank == 0:
-            fused_names = graph.op_names
-            dump_nodes = fused_names if fused_names else capture.nodes
             print("\n===== MTP DAG NODES (post-fusion) =====", flush=True)
             for op_id, item in enumerate(dump_nodes):
                 op_name = item if isinstance(item, str) else item.op_name
@@ -628,7 +637,12 @@ class Glm52MTPGraphRunner(nn.Module):
         if pending is None or capture is None:
             raise RuntimeError("Draft run_once did not record an open capture")
         staging, output, draft_token_ids_tensor, later_sample_indices = pending
-        graph = self._build_recorded(capture)
+        shape = {
+            "batch_size": int(staging.token_indices_to_sample.numel()),
+            "input_ids": list(staging.input_ids.shape),
+            "num_spec_steps": int(staging.num_spec_steps),
+        }
+        graph = self._build_recorded(capture, shape=shape)
 
         def _update(**kwargs):
             return staging.sync_inputs(**kwargs)
@@ -698,7 +712,12 @@ class Glm52MTPGraphRunner(nn.Module):
         else:
             output = fill(active)
             capture = active
-        return self._build_recorded(capture), output
+        shape = {
+            "batch_size": int(token_indices_to_sample.numel()),
+            "input_ids": list(input_ids.shape),
+            "num_spec_steps": int(num_spec_steps),
+        }
+        return self._build_recorded(capture, shape=shape), output
 
     def forward(
         self,

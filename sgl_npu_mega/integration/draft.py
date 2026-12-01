@@ -14,6 +14,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self.npu_binding = npu_binding
 
     def replay_draft_graph(self, *, runner, batch, forward_batch, shape_key):
+        if self.npu_binding.mode != "decode_loop":
+            # Stepwise mode: the fused suffix graph does not exist. SGLang drives
+            # the loop and integration/draft_step.py runs each MK draft step.
+            return None
         backend = getattr(runner, "backend", None)
         if getattr(backend, "npu_binding", None) is not self.npu_binding:
             return None

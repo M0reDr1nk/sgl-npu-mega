@@ -19,6 +19,7 @@ from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52FusedMTPProposer,
 )
 from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
+from sgl_npu_mega.models.glm52.profile_metadata import record_graph
 from blade.graph.capture.registry import _reset_layer_id, _set_layer_id
 
 def _tensor_to_numpy(t: torch.Tensor):
@@ -570,9 +571,22 @@ class Glm52MegaKernel:
             graph = cap.build(device_id=self.device_id,
                               enable_static_fusion=self.enable_static_fusion,
                               **callback_options)
+            fused_names = graph.op_names
+            dump_nodes = fused_names if fused_names else cap.nodes
+            record_graph(
+                dump_nodes,
+                model_label="TARGET",
+                graph_id=graph.graph_id,
+                tp_rank=self.model.tp_rank,
+                device_id=self.device_id,
+                shape={
+                    "input_ids": list(input_ids.shape),
+                    "num_tokens": int(getattr(
+                        forward_batch_info, "num_tokens", input_ids.numel()
+                    ) or input_ids.numel()),
+                },
+            )
             if self.topology.world_rank == 0:
-                fused_names = graph.op_names
-                dump_nodes = fused_names if fused_names else cap.nodes
                 print("\n===== TARGET DAG NODES (post-fusion) =====", flush=True)
                 for op_id, item in enumerate(dump_nodes):
                     op_name = item if isinstance(item, str) else item.op_name

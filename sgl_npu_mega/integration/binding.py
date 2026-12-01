@@ -6,7 +6,7 @@ from enum import IntEnum
 
 from sglang.kernels.plugin_kernels.npu.spec import Decline
 
-from .policy import draft_mode, greedy, linear_config_failures, window_fits
+from .policy import draft_mode, greedy, linear_config_failures, mk_draft_enabled, window_fits
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +142,10 @@ class Binding:
         )
         if type(runner) is not expected or enable_memory_saver:
             return None
+        if self.role == "nextn" and self.mode != "decode_loop":
+            # Stepwise MK draft: SGLang keeps its own backend and drives the
+            # loop; integration/draft_step.py replaces one draft step instead.
+            return None
         from .graph_backend import MegaGraphBackend
 
         return MegaGraphBackend(runner, self)
@@ -202,9 +206,9 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
         reasons.append("SGLANG_ENABLE_OVERLAP_PLAN_STREAM is enabled")
     if reasons:
         return decline("; ".join(reasons))
-    if role == "nextn" and mode == "native":
+    if role == "nextn" and not mk_draft_enabled():
         return decline(
-            "draft mode is native; set SGLANG_NPU_FUSE_DRAFT_DECODE=1 to fuse it",
+            "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
     model_reasons, bridge = accept(
