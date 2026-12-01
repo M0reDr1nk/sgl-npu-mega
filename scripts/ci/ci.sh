@@ -136,13 +136,14 @@ if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
 fi
 
 if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
-    echo "=== operators ==="
-    # Wheel builds leave BUILD_OPERATOR_EXAMPLES=OFF. Rebuild the example
-    # executables against the kernels just produced, then run them.
-    if [[ ${#ops_args[@]} -eq 0 ]]; then
-        bash "$ci_dir/run_operator_tests.sh" --build || rc=1
-    else
-        bash "$ci_dir/run_operator_tests.sh" --build "${ops_args[@]}" || rc=1
+    echo "=== unit & native operator tests ==="
+    python3 -m unittest discover -s "$root/tests/unit" -p "test_*.py" -v || rc=1
+    if [[ "$rc" -eq 0 ]]; then
+        if [[ ${#ops_args[@]} -eq 0 ]]; then
+            python3 -m unittest discover -s "$root/tests/operators" -p "test_native_*.py" -v || rc=1
+        else
+            python3 -m unittest "${ops_args[@]}" -v || rc=1
+        fi
     fi
 elif [[ "$rc" -ne 0 && "$run_ops" -eq 1 ]]; then
     echo "package build failed; skipping operator tests" >&2
