@@ -160,6 +160,7 @@ class TestDecode(unittest.TestCase):
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(start, start + 7)) for start in starts])
             npu_binding.pd_decode = True
+            npu_binding.vote_mode = "always"
             self.assertIsNone(replay())
             self.assertEqual(entries, ["captured"])
             for req in requests:
