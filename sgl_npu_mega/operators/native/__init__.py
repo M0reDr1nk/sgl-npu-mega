@@ -15,7 +15,7 @@ from .gather_v2 import GatherColumns, GatherRows, GatherV2
 from .grouped_matmul import GroupedMatmul
 from .grouped_matmul_swiglu_quant_v2 import GroupedMatmulSwigluQuantV2
 from .layer_norm_v4 import LayerNormV4
-from .mat_mul_v3 import MatMulV3
+from .matmul_v3 import MatMulV3
 from .mla_prolog_v3 import MlaPrologV3
 from .moe_finalize_routing_v2 import MoeFinalizeRoutingV2
 from .moe_init_routing_v3 import MoeInitRoutingV3
@@ -27,10 +27,10 @@ from .rms_norm import RmsNorm
 from .rms_norm_dynamic_mx_quant import RmsNormDynamicMxQuant
 from .scatter_nd_update import ScatterNdUpdate
 from .select_v2 import SelectV2
-from .sparse_attention import KvQuantSparseFlashAttention
+from .kv_quant_sparse_flash_attention import KvQuantSparseFlashAttention
 from .swiglu import SwiGlu, SwigluMxQuant
 from .transpose import Transpose
-from .transpose_batch_mat_mul import TransposeBatchMatMul
+from .transpose_batch_matmul import TransposeBatchMatMul
 
 TORCH_CAPTURE = {
     'aten::abs': Abs,
