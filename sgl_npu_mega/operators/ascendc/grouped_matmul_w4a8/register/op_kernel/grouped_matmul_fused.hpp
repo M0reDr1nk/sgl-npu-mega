@@ -319,7 +319,7 @@ private:
             // Q8 has one full 256-column job per active expert. Split the
             // residual wave when both halves fit across the available lanes.
             const bool q8Gate = p.m == 64 && p.k == 6144 && halfN == 256
-                && BLOCK_N == 256 && tileCount == 32;
+                && BLOCK_N == 256 && (tileCount == 28 || tileCount == 32);
             if (q8Gate && (p.balanceGateTail & 2u) && activeCount <= 12) {
                 // Two column tiles per expert fit in the first wave.
                 if (tileId < 2 * activeCount) {
@@ -328,7 +328,7 @@ private:
                 }
                 return;
             }
-            if (q8Gate && (p.balanceGateTail & 1u) && activeCount <= 48) {
+            if (q8Gate && (p.balanceGateTail & 1u) && activeCount <= tileCount + tileCount / 2u) {
                 if (tileId < MinSize(activeCount, static_cast<uint32_t>(tileCount))) {
                     GateExpertColumns<Cube>(block, pp, tileId, 0, halfN, halfN);
                 }

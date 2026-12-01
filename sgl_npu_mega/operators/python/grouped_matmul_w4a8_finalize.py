@@ -83,7 +83,8 @@ class GroupedMatmulW4A8FinalizeOp(AscendCOp):
 
         down = x.new_empty((x.shape[0], n), dtype=torch.bfloat16)
         y = x.new_empty((tokens, n), dtype=torch.bfloat16)
-        tile_n = fused_down_tile_n(tokens, n, int(x.shape[1]))
+        k = int(x.shape[1])
+        tile_n = fused_down_tile_n(tokens, n, k)
         return CaptureResult(
             inputs=[
                 x, w, group_list, scale_a, scale_b, active_experts, expert_depend,
@@ -98,7 +99,6 @@ class GroupedMatmulW4A8FinalizeOp(AscendCOp):
                     "routed_scale": float(routed_scale),
                     "dump_intermediates": int(TENSOR_DUMP_ENABLED),
                     "fused_tile_n": tile_n,
-                    "fused_tile_count": min(32, tokens * ((n + tile_n - 1) // tile_n)),
                 },
                 "input_shape_overrides": {1: logical_w},
             },
