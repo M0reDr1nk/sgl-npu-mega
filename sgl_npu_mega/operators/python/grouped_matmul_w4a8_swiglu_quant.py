@@ -94,7 +94,6 @@ class GroupedMatmulW4A8SwigluQuantOp(AscendCOp):
 
             attrs = {
                 "num_experts": num_experts,
-                "fused_tile_count": min(32, int(x.shape[0]) * ((output_n + 255) // 256)),
                 "dump_intermediates": int(TENSOR_DUMP_ENABLED),
                 "balance_gate_tail": 1,
             }
