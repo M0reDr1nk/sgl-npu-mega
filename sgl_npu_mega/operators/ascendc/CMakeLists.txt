@@ -47,17 +47,11 @@ if(NOT MK_SOURCE_DIR)
         "Configure through the parent project, which calls find_package(megakernel).")
 endif()
 
-option(AICORE_ARCH "AI Core architecture: c220 or c310" "c310")
-
-if (AICORE_ARCH STREQUAL "c220")
-    set(MK_CCE_COMMON_DEFINES # todo
-        -DCATLASS_ARCH=2201
-    )
-elseif (AICORE_ARCH STREQUAL "c310")
-    set(MK_CCE_COMMON_DEFINES # todo
-        -DCATLASS_ARCH=3510
-)
+set(AICORE_ARCH "c310" CACHE STRING "AI Core architecture (A5 only)")
+if(NOT AICORE_ARCH STREQUAL "c310")
+    message(FATAL_ERROR "The remaining handwritten operators support A5 (c310) only")
 endif()
+set(MK_CCE_COMMON_DEFINES -DCATLASS_ARCH=3510)
 
 set(ASCENDC_RUNTIME_DIR "${MK_OUTPUT_DIR}/ascendc")
 set(ASCENDC_KERNELS_DIR "${ASCENDC_RUNTIME_DIR}/kernels")
@@ -121,23 +115,11 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     endif()
 
     if(ARCH_KIND STREQUAL "cube")
-        if(AICORE_ARCH STREQUAL "c220")
-            set(KERNEL_ARCH "dav-c220-cube")
-        elseif(AICORE_ARCH STREQUAL "c310")
-            set(KERNEL_ARCH "dav-c310-cube")
-        endif()
+        set(KERNEL_ARCH "dav-c310-cube")
     elseif(ARCH_KIND STREQUAL "vec")
-        if(AICORE_ARCH STREQUAL "c220")
-            set(KERNEL_ARCH "dav-c220-vec")
-        elseif(AICORE_ARCH STREQUAL "c310")
-            set(KERNEL_ARCH "dav-c310-vec")
-        endif()
+        set(KERNEL_ARCH "dav-c310-vec")
     elseif(ARCH_KIND STREQUAL "mix")
-        if(AICORE_ARCH STREQUAL "c220")
-            set(KERNEL_ARCH "dav-c220")
-        elseif(AICORE_ARCH STREQUAL "c310")
-            set(KERNEL_ARCH "dav-c310")
-        endif()
+        set(KERNEL_ARCH "dav-c310")
     else()
         message(FATAL_ERROR "Unknown ARCH_KIND=${ARCH_KIND}, expected cube/vec/mix")
     endif()
@@ -549,9 +531,6 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/tikcpp/tikcfw
             -I${MK_INCLUDE_DIR}
             -I${MK_SOURCE_DIR}
-            # all_reduce/register is needed by examples that chain into
-            # ops::all_reduce (e.g. matmulA5_fp8_2d's Bug-B repro mode).
-            -I${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/register
             ${SHMEM_INC_FLAGS}
             ${LIBMEGA_EXTRA_FLAGS}
             -o ${EXAMPLE_OBJ}
@@ -586,7 +565,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
             # --whole-archive: MK_DEFINE_OP registrations live in static
             # initializers of libmk_operators members. Without forcing the
             # archive members in, unreferenced registrations (e.g.
-            # register_all_reduce.o from a matmul->AR test graph) are
+            # an EP communication registrar) are
             # dropped and the op is missing from the registry at runtime.
             -Wl,--whole-archive
             -lmk_operators
@@ -617,11 +596,7 @@ endfunction()
 
 message(STATUS "OP SHMEM includes: ${SHMEM_INCLUDE_DIRS}")
 
-if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
-    set(CATLASS_DIR ${3RDPARTY_SRC_DIR}/catlass_a5)
-else()
-    set(CATLASS_DIR ${3RDPARTY_SRC_DIR}/catlass)
-endif()
+set(CATLASS_DIR ${3RDPARTY_SRC_DIR}/catlass_a5)
 
 # Blade roots precede the toolkit. Device kernels include "pk_kernel_args.h"
 # and headers that say "graph/blade_graph.h"; colliding names were renamed.
@@ -647,24 +622,6 @@ set(MK_CCE_COMMON_INCLUDES
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/graph/
     ${SHMEM_INC_FLAGS}
 )
-
-if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
-
-set(MK_CCE_COMMON_INCLUDES
-    ${MK_CCE_COMMON_INCLUDES}
-    -I${3RDPARTY_SRC_DIR}/catlass_a5/include
-    -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
-)
-
-else()
-
-set(MK_CCE_COMMON_INCLUDES
-    ${MK_CCE_COMMON_INCLUDES}
-    -I${3RDPARTY_SRC_DIR}/catlass/include
-    -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
-)
-
-endif()
 
 set(MK_CCE_COMMON_FLAGS
     -c
@@ -708,90 +665,42 @@ set_target_properties(mk_operators PROPERTIES
     POSITION_INDEPENDENT_CODE ON
 )
 
-if (DEFINED ENV{ENABLE_PLATFORM_A5} AND "$ENV{ENABLE_PLATFORM_A5}" STREQUAL "ON")
-    mk_add_operator(matmul_mxfp8 cube)
-    mk_add_operator(matmulA5 cube)
-    mk_add_operator(matmulA5_fp8 cube)
-    mk_add_operator(swiglu_group_quant vec)
-    mk_add_operator(rms_norm_rope_scatter vec)
-    mk_add_operator(grouped_matmul_w4a8 mix)
-    mk_add_operator(grouped_matmul_w8a8 cube)
-    mk_add_operator(matmul_transpose cube)
-    mk_add_operator(matmul_rope mix)
-    # Cast half of matmul_rope (alias of its source tree): the workSpace is a
-    # real graph tensor between cast and matmul, so no in-kernel CrossCore.
-    mk_add_operator(matmul_rope_cast vec matmul_rope)
-    # Fine-grained single-op path (MK_MATMUL_ROPE_CAST_IN_PREV=1): X is BF16
-    # from q_b_proj's fixpipe cast; no cast half, no workSpace.
-    mk_add_operator(matmul_rope_fine mix matmul_rope)
-    mk_add_example(matmul_mxfp8)
-    mk_add_example_with_shmem(all_gather)
-    mk_add_operator(all_gather vec)
-    mk_add_example_with_shmem(moe_dispatch)
-    mk_add_operator(moe_dispatch vec)
-    mk_add_example_with_shmem(moe_combine)
-    mk_add_operator(moe_combine vec)
-    mk_add_example_with_shmem(moe_metadata_exchange)
-    mk_add_operator(moe_metadata_exchange vec)
-    mk_add_operator(moe_finalize_routing_v2 vec)
-    mk_add_example_with_shmem(all_reduce)
-    mk_add_operator(all_reduce vec)
-    mk_add_example(matmulA5)
-    mk_add_example(matmulA5_fp8)
-    mk_add_operator(matmulA5_fp8_2d cube)
-    mk_add_example_with_shmem(matmulA5_fp8_2d)
-    mk_add_example(swiglu_group_quant)
-    mk_add_example(rms_norm_rope_scatter)
-    mk_add_example(grouped_matmul_w4a8)
-    mk_add_example(grouped_matmul_w8a8)
-    mk_add_example(matmul_transpose)
-    mk_add_example(matmul_rope)
-    mk_add_example(moe_finalize_routing_v2)
-    mk_add_operator(moe_init_routing_v3 vec)
-    mk_add_example(moe_init_routing_v3)
-    mk_add_operator(moe_sort_expertidx_and_token_count vec)
-    mk_add_example(moe_sort_expertidx_and_token_count)
-    mk_add_operator(scatter_update vec)
-    mk_add_example(scatter_update)
-    mk_add_operator(index vec)
-    mk_add_example(index)
-    mk_add_operator(scatter_update_scalar vec)
-    mk_add_example(scatter_update_scalar)
-    mk_add_operator(zeros_like vec)
-    mk_add_example(zeros_like)
-    mk_add_operator(mask_embedding vec)
-    mk_add_example(mask_embedding)
-    mk_add_operator(masked_fill vec)
-    mk_add_example(masked_fill)
-else()
-    mk_add_operator(matmul cube)
-    mk_add_operator(grouped_matmul cube)
-    mk_add_operator(rope vec)
-    mk_add_operator(reshape_and_cache_nd vec)
-    mk_add_operator(moe_init_routing vec)
-    mk_add_operator(moe_finalize_routing_v2 vec)
-    mk_add_operator(moe_compute_expert_tokens vec)
-    mk_add_operator(moe_gating_topk_softmax vec)
-    mk_add_operator(flash_attention_infer mix)
-    mk_add_operator(all_reduce vec)
-    mk_add_operator(all_gather vec)
-    mk_add_operator(rain_fusion_attention mix)
-    mk_add_example(matmul)
-    mk_add_example(grouped_matmul)
-    mk_add_example(rope)
-    mk_add_example(reshape_and_cache_nd)
-    mk_add_example(moe_init_routing)
-    mk_add_example(moe_finalize_routing_v2)
-    mk_add_example(moe_compute_expert_tokens)
-    mk_add_example(moe_gating_topk_softmax)
-    mk_add_example(flash_attention_infer)
-    mk_add_example(rain_fusion_attention)
-    mk_add_example_with_shmem(all_reduce)
-    mk_add_example_with_shmem(all_gather)
-endif()
+# Only legacy model/EP callers still use these kernels. Native capture does not.
+# 仅保留旧模型和 EP 调用方仍使用的内核；Native 录图不依赖此目录。
+mk_add_operator(matmul_mxfp8 cube)
+mk_add_example(matmul_mxfp8)
+mk_add_operator(matmulA5 cube)
+mk_add_example(matmulA5)
+mk_add_operator(swiglu_group_quant vec)
+mk_add_example(swiglu_group_quant)
+mk_add_operator(rms_norm_rope_scatter vec)
+mk_add_example(rms_norm_rope_scatter)
+mk_add_operator(grouped_matmul_w4a8 mix)
+mk_add_example(grouped_matmul_w4a8)
+mk_add_operator(grouped_matmul_w8a8 cube)
+mk_add_example(grouped_matmul_w8a8)
+mk_add_operator(matmul_rope mix)
+mk_add_operator(matmul_rope_cast vec matmul_rope)
+mk_add_operator(matmul_rope_fine mix matmul_rope)
+mk_add_example(matmul_rope)
+mk_add_operator(moe_dispatch vec)
+mk_add_example_with_shmem(moe_dispatch)
+mk_add_operator(moe_combine vec)
+mk_add_example_with_shmem(moe_combine)
+mk_add_operator(moe_metadata_exchange vec)
+mk_add_example_with_shmem(moe_metadata_exchange)
+mk_add_operator(moe_finalize_routing_v2 vec)
+mk_add_example(moe_finalize_routing_v2)
+mk_add_operator(moe_init_routing_v3 vec)
+mk_add_example(moe_init_routing_v3)
+mk_add_operator(moe_sort_expertidx_and_token_count vec)
+mk_add_example(moe_sort_expertidx_and_token_count)
+mk_add_operator(mask_embedding vec)
+mk_add_example(mask_embedding)
+mk_add_operator(masked_fill vec)
+mk_add_example(masked_fill)
 
-# _ALL_OPERATOR_INCLUDES is populated by mk_add_operator() above; attach it to
-# mk_operators now (at line 612 it was still empty).
+# Operator declarations fill this list; attach their includes after registration.
 target_include_directories(mk_operators
     PUBLIC
         ${_ALL_OPERATOR_INCLUDES}

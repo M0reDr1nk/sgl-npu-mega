@@ -29,8 +29,6 @@ MULTI_DEVICES = [
 
 MULTI_RANK_OPS = frozenset(
     {
-        "all_gather",
-        "all_reduce",
         "moe_dispatch",
         "moe_combine",
         "moe_metadata_exchange",

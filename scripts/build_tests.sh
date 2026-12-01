@@ -32,7 +32,7 @@ EOF
 }
 
 # Configure the existing build tree with example targets enabled, then build
-# build_<op>. Names are operator directory names (matmul_rope, all_gather, ...).
+# build_<op>. Names are operator directory names (matmul_rope, moe_dispatch, ...).
 build_operator_examples() {
     local -a requested=("$@")
     # shellcheck disable=SC1091
