@@ -49,7 +49,7 @@ megakernel 的采集编进产物，不需要单独的 profile 构建。每次 `a
 
 `pk_launch.cpp` 的注释写明这些变量应由 sglang 的 start/stop 在图 warmup 之后修改。当前 sglang 没有这个写入者。仓库里唯一在运行中改这组变量的是 `sgl_npu_mega/models/glm52/vllm_debug.py` 的 `profile_target`，它包住一次 vLLM forward，不属于 sglang 的 HTTP 路径。
 
-`glm5_2.py` 的 `MK_PROFILE_DIR` 在 capture 时写兼容用的 `dag_nodes_*.txt`，并按进程追加 `graph_registry_<pid>.jsonl` 与独立算子表，给离线脚本保留完整建图历史。失败不抛。它不打开 profiler。
+`glm5_2.py` 的 `MK_PROFILE_DIR` 在 capture 时仍写兼容用的 `dag_nodes_*.txt`。graph registry 不再在建图时落盘：`record_graph` 只在进程内保留每个 `(target|draft, graph_id)` 的最近一次构建，最多 64 个 graph；stop 时 `flush_graph_registry` 把记录一次性写到本次 capture 的 `bladert/`。失败不抛。它不打开 profiler。
 
 `megakernel/skills/SKILL.md` 和 `megakernel/tools/profile/README.md` 描述的 `activities: ["MK"]`、`profile_<id>/mk/`、stop 时自动转 trace，要求 sglang profiling manager 与 SDK 一起改。本工作区的 sglang 没有这段实现。`SGLANG_PROFILE_V2` 不是「两个 manual 方法一调用就抛、HTTP 完全不可用」这么简单。`manual_start` / `manual_stop` 确实抛 `NotImplementedError`，但 HTTP start 先进入 `_init_profile` → `ProfileManager.configure`。`configure` 要求 `start_step is None`、`profile_by_stage` 为真、`merge_profiles` 为假。因此：
 
@@ -118,7 +118,7 @@ bash tools/profile/mega_profile.sh --platform A5 --dump-dir "$MEGA_PROFILE_OUTPU
 
 跟随关闭时，sglang `/start_profile` 只产生 torch_npu trace。需要 megakernel 材料时，启动前打开环境变量。两份文件的时间范围不必对齐。跟随打开时，同一次 curl 同时打开 megakernel，规则见 C1。
 
-`MK_PROFILE_DIR` 下的兼容 DAG 与 `graph_registry_<pid>.jsonl` 保持 capture 期、失败不抛。不并进 `MEGA_PROFILE_OUTPUT_DIR`；stop 只把本 PID 的 registry 和算子表拷入本次 capture。
+`MK_PROFILE_DIR` 下的兼容 DAG 保持 capture 期写、失败不抛。graph registry 改为进程内存记录，`/stop_profile` 时由 `flush_graph_registry` 写入本次 capture 的 `bladert/`，不再从 `MK_PROFILE_DIR` 拷。这样 profile 关闭时建图路径没有文件 IO，窗口开始前已建的图也能被记录。
 
 本期不改 `ENABLE_PROFILE*` 的判定语义。C1 在 sgl-npu-mega 里增加跟随模块，只在 curl 窗口内写这些变量。megakernel 同时改三处旁路：D1-C 取消信号处理里的文件 IO，D7-B 停止 `freopen(stdout)`，D2-B 增加 `dump_host_profile`。D5 已定：C1 的 stop 在进程内转出 trace。D9 已定：`ci/run_profile.sh` 使用 `--dump-dir`。
 
@@ -211,7 +211,7 @@ Execute 回放直接用这份已经上传的参数。只改环境变量、不重
 关闭，`_stop_profile` 返回成功且 `profile_in_progress` 已是 false：
 
 1. 先 `dump_host_profile()`。此时文件路径还是窗口内的路径。`host_prof_dump` 不看当前开关，缓冲区还在就会写。
-2. 再把兼容 DAG、本 PID 的 `graph_registry_<pid>.jsonl` 及其引用的算子表拷进 `bladert/`，然后转换本进程这份原始数据，写出 `bladert/bladert_trace_view.json.gz`。`_stop_profile` 带了 `stage` 时，文件名加上这个阶段，例如 `bladert_trace_view_EXTEND.json.gz`，避免 prefill 和 decode 两次 stop 互相覆盖。转换完成后同步写 `bladert/bladert_status.json`；失败也写 `failed` 和错误原因，但不改变这次 stop 的成功返回。规则见 D5，已定。转换失败只记日志，不让这次 stop 失败，原始文件留在原地。
+2. 再把兼容 DAG 拷进 `bladert/`，调用 `flush_graph_registry` 把本进程内存中的 `graph_registry_<pid>.jsonl` 及其引用的算子表写入 `bladert/`，然后转换本进程这份原始数据，写出 `bladert/bladert_trace_view.json.gz`。`_stop_profile` 带了 `stage` 时，文件名加上这个阶段，例如 `bladert_trace_view_EXTEND.json.gz`，避免 prefill 和 decode 两次 stop 互相覆盖。转换完成后同步写 `bladert/bladert_status.json`；失败也写 `failed` 和错误原因，但不改变这次 stop 的成功返回。规则见 D5，已定。转换失败只记日志，不让这次 stop 失败，原始文件留在原地。
 3. 再把本钩子写过的每个变量恢复成快照。未设置的恢复成删除。只恢复 `ENABLE_PROFILE` 会把窗口内强制打开的 AICore 留在 `ON`。
 4. 再打一行已恢复，带上 trace 路径；没转出来就写明原因。
 
@@ -557,7 +557,9 @@ C1 在没有设备时要覆盖：默认跟随会注册钩子、`MK_PROFILE_FOLLO
 
 候选：A. 保留固定回退；B. 每进程按 graph 追加注册信息；C. 删除 DAG 回退。
 
-已决策并实施 B。target 和 draft 在所有 rank 建图后调用 best-effort `record_graph`，写 `graph_registry_<pid>.jsonl`；每条记录包含 graph_id、target/draft、device/rank、shape/bucket、build 时间、op_count 和独立 `graph_ops_<role>_<graph>_<pid>_<ns>.txt` 引用。同一 graph 重建也追加并保留不同算子表，不覆盖历史。stop 只复制本 PID 的 registry 和 ops 文件，兼容 DAG 仍保留给旧工具；per-capture 算子表继续作为权威来源。
+已决策并实施 C（在 B 的语义上把落盘移到 stop）。target 和 draft 在所有 rank 建图后调用 best-effort `record_graph`，只在进程内按 `(role, graph_id)` 保留最近一次构建，最多 64 个 graph；记录包含 graph_id、role、device/rank、shape、build 时间、op_count 和算子名。`/stop_profile` 在转换前调用 `flush_graph_registry`，把本进程记录写到本次 capture 的 `bladert/`，生成 `graph_registry_<pid>.jsonl` 和独立 `graph_ops_<role>_<graph>_<pid>_<ns>.txt`。窗口开始前已建的图会一并写出；超过 64 个 graph 时淘汰最旧记录。兼容 DAG 仍保留给旧工具；per-capture 算子表继续作为权威来源。
+
+选择 C 的原因：建图发生在 shape miss 和 prewarm，不是请求热路径，但正常服务即使从不打开 profile 也会持续触发。B 的 capture 期写盘让未开 profile 的进程产生无用的目录、小文件和同步 IO，shape 多时还会累积。C 保持“窗口开始前建图也能被记录”的语义，同时让 profile 关闭时建图路径零磁盘 IO；代价是内存中最多保留 64 个 graph 的算子名，超出后最旧记录被淘汰。
 
 ### R9（P1/P2，本轮文档与回归清理已实施）：测试和文档单一事实源
 

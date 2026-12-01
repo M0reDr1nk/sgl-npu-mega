@@ -146,7 +146,7 @@ Profile 窗口内每个 scheduler 进程写到自己那次 SGLang capture 目录
 `A5-10_<pid>_<ts>_ascend_pt/bladert/`，转换后的 trace 是
 `bladert/bladert_trace_view.json.gz`；转换中间 JSON 会删除，只留压缩 trace
 与原始 `.data` / metadata。`bladert/bladert_status.json` 是每 rank 的窗口状态：start 后为 `running`，stop 后为 `succeeded`、`partial` 或 `failed`，包含 trace 路径、错误、capture/raw 计数和 graph_id；`partial` 表示 trace 已写出但 profile 来源有错误。多 rank 汇总检查暂不内置。`MK_PROFILE_MAX_STEPS` 默认 `2`，按图分配额度，限制单次窗口内每个图 AICore 静态 launch 采集步数；显式 `0` 表示不限步数。非法值会在写环境变量前拒绝本次 MK 跟随开窗，只记录错误，不影响 SGLang 原生 profile 或推理服务。`PROFILE_FILTER_LEVEL` 默认 `0`，静态服务不需要设成 `3`。`/start_profile` 也可用 SGLang 的 `num_steps` 提前结束窗口。
-关窗时会把兼容用的 `dag_nodes_target.txt` / `dag_nodes_draft.txt`、本进程的 `graph_registry_<pid>.jsonl` 及其引用的独立算子表拷进 `bladert/`。registry 每次建图追加，覆盖所有 rank、多 shape 和同图重建；固定 DAG 只保留给旧工具。
+关窗时会把兼容用的 `dag_nodes_target.txt` / `dag_nodes_draft.txt` 拷进 `bladert/`，并把本进程内存里的 graph registry 写成 `graph_registry_<pid>.jsonl` 及其引用的独立算子表。建图时只在内存记录，每个 `(target|draft, graph_id)` 保留最近一次构建，最多 64 个 graph；因此 profile 关闭时建图路径没有文件 IO，窗口开始前已建的图也会在 stop 时一并写出。固定 DAG 只保留给旧工具。
 target 与 draft 靠事件上的 `graph_id` 区分（各自一张图）；`T_` / `D_` 前缀只在缺少
 per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常有该表，它会覆盖前缀。
 
@@ -218,7 +218,7 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 | `MK_DUMP_WEIGHTS` | `0` | `1` / `true` / `yes` / `on` dump 权重 |
 | `MK_DISABLE_MEMORY_REUSE` | 未设置 | 值为 `1` 时关闭显存复用。其他取值保持复用 |
 | `MK_LOG_PATH` | 未设置 | builder 日志落盘路径；按 PID 拆成独立文件追加写入，不重定向 stdout |
-| `MK_PROFILE_DIR` | 未设置 | 兼容 DAG、每进程 graph registry 和独立算子表的建图元数据目录 |
+| `MK_PROFILE_DIR` | 未设置 | 兼容 DAG（`dag_nodes_*.txt`）的建图目录。graph registry 改为进程内存记录，stop 时写入本次 capture 的 `bladert/` |
 | `MK_PROFILE_STRICT` | 未设置 | `1` 时 device profile 导出/校验失败向上返回，供 CI fail-fast；默认只记录错误和 `partial` 状态 |
 | `ENABLE_PROFILE` | 未设置 | `on` / `true` / `yes` / `1` 打开 host profiling。运行中可以改 |
 | `ENABLE_PROFILE_AICORE` | 未设置 | 同上，打开 AICore profiling。依赖 `ENABLE_PROFILE` |

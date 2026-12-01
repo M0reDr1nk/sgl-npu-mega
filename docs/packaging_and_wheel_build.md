@@ -197,7 +197,7 @@ site-packages/sgl_npu_mega/
 | `MK_DUMP_WEIGHTS` | `0` | `1` / `true` / `yes` / `on` dump 权重 |
 | `MK_DISABLE_MEMORY_REUSE` | 未设置 | 值为 `1` 时关闭显存复用。其他取值保持复用 |
 | `MK_LOG_PATH` | 未设置 | builder 日志路径 |
-| `MK_PROFILE_DIR` | 未设置 | 插件建图元数据目录：兼容 DAG、`graph_registry_<pid>.jsonl` 和独立算子表 |
+| `MK_PROFILE_DIR` | 未设置 | 兼容 DAG（`dag_nodes_*.txt`）的建图目录。graph registry 在进程内记录，stop 时写入本次 capture 的 `bladert/` |
 | `MK_PROFILE_STRICT` | 未设置 | `1` 时 device profile 导出/校验失败向上返回，供 CI fail-fast；默认只记录错误和 `partial` 状态，不影响推理 |
 | `ENABLE_PROFILE` | 未设置 | `on` / `true` / `yes` / `1` 打开 host profiling |
 | `ENABLE_PROFILE_AICORE` | 未设置 | 打开 AICore profiling，依赖上一项 |

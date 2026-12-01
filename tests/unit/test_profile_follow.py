@@ -7,6 +7,8 @@ from unittest import mock
 
 from sgl_npu_mega.integration import profile_follow
 from sgl_npu_mega.integration.preflight_log import log_failure
+from sgl_npu_mega.models.glm52 import profile_metadata
+from sgl_npu_mega.models.glm52.profile_metadata import record_graph
 
 
 class _Result:
@@ -17,6 +19,7 @@ class _Result:
 class ProfileFollowTests(unittest.TestCase):
     def setUp(self):
         profile_follow.reset_for_tests()
+        profile_metadata.reset_for_tests()
         self._saved = {
             name: os.environ.get(name)
             for name in (
@@ -37,6 +40,7 @@ class ProfileFollowTests(unittest.TestCase):
 
     def tearDown(self):
         profile_follow.reset_for_tests()
+        profile_metadata.reset_for_tests()
         for name, value in self._saved.items():
             if value is None:
                 os.environ.pop(name, None)
@@ -292,26 +296,62 @@ class ProfileFollowTests(unittest.TestCase):
         ):
             self.assertTrue(profile_follow.install_profile_follow())
 
-    def test_graph_metadata_copy_is_pid_local(self):
-        import tempfile
-
+    def test_legacy_dag_dump_copy_does_not_stage_registry_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = profile_follow.Path(tmp) / "source"
             output = profile_follow.Path(tmp) / "output"
             source.mkdir()
             output.mkdir()
             os.environ["MK_PROFILE_DIR"] = str(source)
+            for name in ("dag_nodes_target.txt", "dag_nodes_draft.txt"):
+                (source / name).write_text("# MODEL=TARGET\n")
             pid = os.getpid()
-            own_registry = source / f"graph_registry_{pid}.jsonl"
-            own_ops = source / f"graph_ops_target_2_{pid}_1.txt"
-            own_registry.write_text("{}\n")
-            own_ops.write_text("matmul\n")
-            (source / f"graph_registry_{pid + 1}.jsonl").write_text("{}\n")
-            (source / f"graph_ops_target_2_{pid + 1}_2.txt").write_text("other\n")
+            (source / f"graph_registry_{pid}.jsonl").write_text("{}\n")
+            (source / f"graph_ops_target_2_{pid}_1.txt").write_text("matmul\n")
             profile_follow._copy_dag_nodes(str(output))
-            self.assertTrue((output / own_registry.name).is_file())
-            self.assertTrue((output / own_ops.name).is_file())
-            self.assertFalse(list(output.glob(f"*_{pid + 1}*")))
+            self.assertTrue((output / "dag_nodes_target.txt").is_file())
+            self.assertTrue((output / "dag_nodes_draft.txt").is_file())
+            self.assertFalse(list(output.glob("graph_registry_*.jsonl")))
+            self.assertFalse(list(output.glob("graph_ops_*.txt")))
+
+    def test_stop_flushes_in_memory_graph_registry(self):
+        record_graph(
+            ["gather", "matmul"],
+            model_label="TARGET",
+            graph_id=1,
+            tp_rank=0,
+            device_id=0,
+            shape={"num_tokens": 8},
+        )
+        with tempfile.TemporaryDirectory() as root:
+            capture_dir = profile_follow.Path(root) / "capture_ascend_pt"
+            manager = SimpleNamespace(
+                profile_in_progress=True,
+                torch_profiler_output_dir=root,
+                torch_profiler=SimpleNamespace(
+                    prof_if=SimpleNamespace(prof_path=str(capture_dir))
+                ),
+            )
+            self.assertTrue(profile_follow.open_window(_Result(True), manager))
+            bladert_dir = capture_dir / "bladert"
+            trace_path = bladert_dir / "bladert_trace_view.json.gz"
+            trace_path.write_bytes(b"trace")
+            manager.profile_in_progress = False
+            with mock.patch.object(
+                profile_follow, "_dump_host_profile", return_value=0
+            ), mock.patch.object(
+                profile_follow, "_convert_profile", return_value=str(trace_path)
+            ):
+                self.assertEqual(
+                    profile_follow.close_window(_Result(True), manager), str(trace_path)
+                )
+            registry = bladert_dir / f"graph_registry_{os.getpid()}.jsonl"
+            records = [json.loads(line) for line in registry.read_text().splitlines()]
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["graph_id"], 1)
+            self.assertEqual(records[0]["shape"]["num_tokens"], 8)
+            ops = (bladert_dir / records[0]["op_names_file"]).read_text().splitlines()
+            self.assertEqual(ops, ["gather", "matmul"])
 
     def test_preflight_log_keeps_the_traceback(self):
         with self.assertLogs("sgl_npu_mega.integration.preflight_log", level="ERROR") as captured:

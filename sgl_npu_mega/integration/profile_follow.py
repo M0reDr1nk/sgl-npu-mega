@@ -177,8 +177,15 @@ def _convert_profile(output: str, destination: str) -> str:
     return convert_profile_dir(output, destination)
 
 
+def _flush_graph_registry(output: str) -> None:
+    # Imported lazily so ``sgl_npu_mega.plugin`` stays free of model imports.
+    from sgl_npu_mega.models.glm52.profile_metadata import flush_graph_registry
+
+    flush_graph_registry(output)
+
+
 def _copy_dag_nodes(output: str) -> None:
-    """Stage graph metadata next to the raw data for target/draft op labels."""
+    """Stage the legacy DAG dumps next to the raw data for op labels."""
     import shutil
 
     destination = Path(output)
@@ -199,9 +206,6 @@ def _copy_dag_nodes(output: str) -> None:
             except Exception:
                 return
     sources = [directory / name for name in ("dag_nodes_target.txt", "dag_nodes_draft.txt")]
-    pid = os.getpid()
-    sources.append(directory / f"graph_registry_{pid}.jsonl")
-    sources.extend(directory.glob(f"graph_ops_*_{pid}_*.txt"))
     for src in sources:
         if not src.is_file():
             continue
@@ -326,6 +330,7 @@ def close_window(result, manager, stage=None) -> str | None:
         if output:
             try:
                 _copy_dag_nodes(output)
+                _flush_graph_registry(output)
                 written = _convert_profile(output, destination)
                 if not written:
                     status_error = status_error or "profile converter returned no trace path"
