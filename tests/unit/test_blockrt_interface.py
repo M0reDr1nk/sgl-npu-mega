@@ -26,7 +26,7 @@ PACKAGE = ROOT / "sgl_npu_mega"
 #: ``blade`` modules this package may import.
 ALLOWED = {
     "blade",
-    "blade.cann",
+    "blade.graph.install",
     "blade.graph.native",
     "blade.graph.artifacts",
     "blade.graph.constants",

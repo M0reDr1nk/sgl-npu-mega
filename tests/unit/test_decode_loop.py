@@ -85,13 +85,9 @@ class TestDecode(unittest.TestCase):
         proposer._select_topk_rows = lambda value, indices: value
 
         def scatter(buffer, index, value):
-            buffer[index].copy_(value.view(-1))
-            return buffer
+            return buffer.index_copy_(0, index.reshape(-1), value)
 
-        ops = SimpleNamespace(
-            scatter_update_scalar=scatter,
-            argmax_v2=lambda scores: scores.argmax(-1).int(),
-        )
+        npu = SimpleNamespace(npu_scatter_nd_update_=scatter)
         graph_output = torch.empty((7, 1), dtype=torch.int32)
         entries = []
 
@@ -133,8 +129,7 @@ class TestDecode(unittest.TestCase):
             )
 
         with (
-            patch.object(torch.ops, "mk_ascendc", ops),
-            patch.object(mtp, "ops", ops),
+            patch.object(mtp, "torch_npu", npu),
             patch.object(draft, "forward_context", return_value=nullcontext()),
             patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):

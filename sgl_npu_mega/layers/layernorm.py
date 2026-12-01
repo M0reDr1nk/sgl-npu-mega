@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+
 class RMSNorm(nn.Module):
     def __init__(self,
                  hidden_size: int,
@@ -17,22 +18,24 @@ class RMSNorm(nn.Module):
         self.with_bias = with_bias
         if with_bias:
             self.bias = torch.nn.Parameter(torch.zeros(hidden_size), requires_grad=False)
-    
+
     def forward(
             self,
             x: torch.Tensor,
             residual: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        if residual == None:
-            y = torch.ops.mk_ascendc.rms_norm(x, self.weight, self.variance_epsilon)
+        if residual is None:
+            if x.device.type != "npu":
+                return torch.nn.functional.rms_norm(x, self.weight.shape, self.weight, self.variance_epsilon), x
+            import torch_npu
+
+            y, _ = torch_npu.npu_rms_norm(x, self.weight, epsilon=self.variance_epsilon)
             return y, x
-        else:
-            y, residual, rstd = torch.ops.mk_ascendc.add_rms_norm(
-                x, residual, self.weight, self.variance_epsilon
-            )
-            # Keep the captured graph tensor for semantic accuracy dumps.  It
-            # does not add an operator or affect execution when dumping is off.
-            self._last_add_rms_norm_rstd = rstd
-            if self.with_bias:
-                y = torch.ops.mk_ascendc.add(y, self.bias)
-            return y, residual
+
+        import torch_npu
+        y, rstd, residual = torch_npu.npu_add_rms_norm(x, residual, self.weight, epsilon=self.variance_epsilon)
+        # Keep the captured tensor for semantic accuracy dumps.
+        self._last_add_rms_norm_rstd = rstd
+        if self.with_bias:
+            y = torch.add(y, self.bias)
+        return y, residual

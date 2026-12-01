@@ -11,7 +11,6 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from blade.graph.constants import operator_home
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
@@ -24,7 +23,6 @@ from sgl_npu_mega.models.glm52.prewarm import (
 )
 from blade.graph.compile.graph_unit import GraphUnit
 from blade.graph.cache.model import ModelCache
-from blade.graph.capture.registry import CaptureMode, MegaCapture
 from blade.graph.compile.scheduling import moe_callback_options
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
@@ -34,8 +32,10 @@ _GOLDEN = 0x9E3779B97F4A7C15
 def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: int = 0, graph_id: int = 0) -> None:
     """Write captured DAG nodes to a fixed file under ``tools/profile/``.
 
-    Mirror of ``Glm52MegaKernel._dump_dag_nodes_to_file`` — kept as a
-    module-level function to avoid a circular import with ``glm5_2.py``.
+    Shared by Target and Draft. Reports use ``MK_PROFILE_DIR``, otherwise
+    ``MEGA_KERNEL_DIR/tools/profile`` or ``./tools/profile``. Writing a Native
+    graph report must not require an optional handwritten operator payload.
+    Target/Draft 共用报告逻辑；默认输出到工作目录，不查找手写算子载荷。
     The ``# GRAPH_ID`` header records the C++ graph identity so the profile
     parser can correlate AICore/AICPU events to this model.
 
@@ -45,14 +45,9 @@ def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: 
     import datetime
     import os
 
-    profile_dir = os.environ.get("MK_PROFILE_DIR")
-    if not profile_dir:
-        legacy = os.environ.get("MEGA_KERNEL_DIR")
-        profile_dir = (
-            os.path.join(legacy, "tools", "profile")
-            if legacy
-            else str(operator_home() / "tools" / "profile")
-        )
+    profile_dir = os.environ.get("MK_PROFILE_DIR") or os.path.join(
+        os.environ.get("MEGA_KERNEL_DIR") or ".", "tools", "profile"
+    )
     try:
         os.makedirs(profile_dir, exist_ok=True)
         dag_file = os.path.join(profile_dir, filename)
@@ -680,7 +675,8 @@ class Glm52MTPGraphRunner(nn.Module):
             # These tensors cross the MegaKernel/SGLang ABI.  They are graph
             # outputs even when no later captured op consumes them, and their
             # eager storage must stay alive for SGLang's tree construction.
-            capture.retain_output(output.token_ids)
+            if not capture.output_rows_bound(draft_token_ids_tensor):
+                capture.retain_output(output.token_ids)
             capture.retain_output(output.final_hidden_states)
             if not getattr(self.proposer, "positions_are_metadata", False):
                 capture.retain_output(output.final_positions)
@@ -693,7 +689,9 @@ class Glm52MTPGraphRunner(nn.Module):
         if active is not None and not build:
             return None, fill(active)
         if active is None:
-            with MegaCapture(CaptureMode.DAG) as capture:
+            from sgl_npu_mega.integration.policy import open_glm_capture
+
+            with open_glm_capture() as capture:
                 output = fill(capture)
         else:
             output = fill(active)
@@ -715,6 +713,7 @@ class Glm52MTPGraphRunner(nn.Module):
         capture_only: bool = False,
         bind_serving_inputs: bool = False,
         tune_serving_capture: bool = False,
+        draft_output_buffer: torch.Tensor | None = None,
     ) -> Glm52MTPDraftOutput | GraphUnit:
         from sgl_npu_mega.models.glm52.execute_only import execute_only_active
 
@@ -779,11 +778,13 @@ class Glm52MTPGraphRunner(nn.Module):
             # capture. torch.empty leaves whatever the allocator had there, and
             # a stale value turns into an out-of-range index in the gather
             # kernel (device trap, e.g. "Index 1053605760 out of range").
-            draft_token_ids_tensor = torch.zeros(
-                (num_spec_steps + int(getattr(self.proposer, "include_seed_in_output", False)), batch_size),
-                dtype=torch.int,
-                device=input_ids.device,
-            )
+            draft_token_ids_tensor = draft_output_buffer
+            if draft_token_ids_tensor is None:
+                draft_token_ids_tensor = torch.zeros(
+                    (num_spec_steps + int(getattr(self.proposer, "include_seed_in_output", False)), batch_size),
+                    dtype=torch.int,
+                    device=input_ids.device,
+                )
             later_sample_indices = None
             if num_spec_steps > 1:
                 later_sample_indices = torch.arange(
@@ -791,11 +792,11 @@ class Glm52MTPGraphRunner(nn.Module):
                     dtype=torch.int64,
                     device=input_ids.device,
                 )
-            # Prewarm builds (warm_run=False) are replayed later with real
-            # requests, so they must keep copying into staging; direct binding is
-            # only safe for graphs built from a real serving call.
-            bind_direct = (capture_only and bind_serving_inputs) or (
-                not capture_only and bool(warm_run) and key_hash not in self._full_staging_keys
+            # Serving capture retains stable phase buffers; standalone prewarm
+            # keeps staging for callers that supply different addresses.
+            bind_direct = (
+                ((capture_only and bind_serving_inputs) or (not capture_only and warm_run))
+                and key_hash not in self._full_staging_keys
             )
             staging = _MTPGraphStaging(
                 first_batch_info=first_batch_info,

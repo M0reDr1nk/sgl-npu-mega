@@ -1,41 +1,37 @@
-import subprocess
-import sys
-import textwrap
+"""Check provider discovery through the installed SGLang entry-point contract."""
+
 import unittest
+import tomllib
+from importlib.metadata import EntryPoint, EntryPoints
 from pathlib import Path
+from unittest.mock import patch
 
 
 class PluginRegistrationTests(unittest.TestCase):
-    def test_general_registration_only_records_lazy_specs(self):
-        script = textwrap.dedent(
-            """\
-            import os
-            import sys
-            from types import ModuleType
-
-            sys.path.insert(0, sys.argv[1])
-            calls = []
-            spec = ModuleType("sglang.kernels.plugin_kernels.npu.spec")
-            spec.register = lambda **kw: calls.append((kw["architecture"], kw["path"]))
-            sys.modules[spec.__name__] = spec
-
-            original_environment = dict(os.environ)
-            from sgl_npu_mega.plugin import register
-
-            register()
-            assert calls == [
-                ("GlmMoeDsaForCausalLM", "sgl_npu_mega.models.glm52.spec:TARGET"),
-                ("GlmMoeDsaForCausalLMNextN", "sgl_npu_mega.models.glm52.spec:NEXTN"),
-            ], calls
-            assert dict(os.environ) == original_environment
-            runtime_modules = {"blade", "torch", "torch_npu", "sgl_npu_mega.models"}
-            assert runtime_modules.isdisjoint(sys.modules)
-            """
-        )
+    def test_entry_points_follow_the_host_discovery_contract(self):
         root = Path(__file__).resolve().parents[2]
-        subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", script, str(root)], check=True
-        )
+        config = tomllib.loads((root / "pyproject.toml").read_text())
+        points = config["project"]["entry-points"]
+        group = "sglang.srt.npu_megakernels"
+        self.assertNotIn("sglang.srt.plugins", points)
+        self.assertEqual(points[group], {
+            "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
+            "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
+        })
+        # Use the real host discovery, without loading device-dependent models.
+        # 复用宿主真实的发现逻辑，仅将设备模型加载替换为契约对象。
+        from sglang.kernels.plugin_kernels.npu import spec
+
+        providers = EntryPoints(EntryPoint(name, value, group)
+                               for name, value in points[group].items())
+        with patch.object(spec, "entry_points", return_value=providers) as discover:
+            for architecture, role in (("GlmMoeDsaForCausalLM", "target"),
+                                       ("GlmMoeDsaForCausalLMNextN", "nextn")):
+                expected = spec.MegakernelSpec(role, lambda resources, cfg: None)
+                with patch.object(EntryPoint, "load", return_value=expected):
+                    self.assertIs(spec.find_spec(architecture), expected)
+                discover.assert_called_with(group=group)
+            self.assertIsNone(spec.find_spec("UnregisteredModel"))
 
 
 if __name__ == "__main__":

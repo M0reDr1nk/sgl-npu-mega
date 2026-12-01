@@ -11,7 +11,7 @@
 # Usage:
 #   scripts/ci/run_operator_tests.sh              # run all build/examples/operators/*_exe
 #   scripts/ci/run_operator_tests.sh --build      # rebuild exes first (needs kernels from scripts/build.sh)
-#   scripts/ci/run_operator_tests.sh abs add      # subset
+#   scripts/ci/run_operator_tests.sh matmul_rope masked_fill      # subset
 #   scripts/ci/run_operator_tests.sh -o report/custom.tsv   # optional TSV
 #
 # Markdown summary is always written under report/ (override with OP_TEST_REPORT_DIR).

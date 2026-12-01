@@ -14,6 +14,7 @@ def _stage_target(
     TABLE_ROW_STRIDE: tl.constexpr, TABLE_COL_STRIDE: tl.constexpr,
     TABLE_WIDTH: tl.constexpr, PAGE_SIZE: tl.constexpr, PAGE_SHIFT: tl.constexpr,
     ROPE_ROW_STRIDE: tl.constexpr, ROPE_COL_STRIDE: tl.constexpr,
+    SPLIT_HALF: tl.constexpr,
 ):
     step = tl.program_id(0)
     kv_len = tl.load(POS + (ROWS - 1) * POS_STRIDE) + step + 1
@@ -38,9 +39,12 @@ def _stage_target(
     tl.store(OUT_PAGES + step * 128 + pages, tl.where(active, page_slots >> PAGE_SHIFT, -1))
 
     channels = tl.arange(0, 64)
+    # Match the model backend: split halves or adjacent even/odd RoPE pairs.
+    # 与模型后端一致：分半排列或相邻奇偶配对。
+    rope_channels = channels % 32 if SPLIT_HALF else channels // 2
     cache_offset = (
         pos[:, None] * ROPE_ROW_STRIDE
-        + (channels[None, :] % 32) * ROPE_COL_STRIDE
+        + rope_channels[None, :] * ROPE_COL_STRIDE
     )
     cos = tl.load(ROPE + cache_offset, row[:, None] < ROWS, 0)
     sin = tl.load(ROPE + cache_offset + 32 * ROPE_COL_STRIDE, row[:, None] < ROWS, 0)
@@ -59,7 +63,7 @@ def _stage_target(
 
 
 def stage_target(
-    buffers, ids, positions, slots, request_indices, table, rope, page_size, *, steps=1
+    buffers, ids, positions, slots, request_indices, table, rope, page_size, *, steps=1, split_half=True
 ):
     rows = ids.numel()
     if page_size <= 0 or page_size & (page_size - 1):
@@ -76,5 +80,5 @@ def stage_target(
         rows, triton.next_power_of_2(rows),
         indices.shape[-1] if indices is not None else 0, positions.stride(0), ids.stride(0),
         table.stride(0), table.stride(1), table.shape[1], page_size, page_size.bit_length() - 1,
-        rope.stride(0), rope.stride(1), num_warps=1,
+        rope.stride(0), rope.stride(1), split_half, num_warps=1,
     )

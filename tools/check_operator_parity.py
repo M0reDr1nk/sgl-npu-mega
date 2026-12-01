@@ -106,7 +106,7 @@ def new_schemas() -> set[str]:
             schema = _class_attr(cls, "schema")
             if schema:
                 schemas.add(schema)
-        # Hand-written definitions (e.g. ``all_reduce_v2``: define without impl).
+        # Explicit definitions outside the @register class declarations.
         for call in _calls(tree, "define"):
             value = _const_arg(call)
             if value:

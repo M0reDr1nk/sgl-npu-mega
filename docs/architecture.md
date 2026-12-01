@@ -34,7 +34,6 @@ sgl-npu-mega/
 │   └── megakernel/
 └── sgl_npu_mega/
     ├── __init__.py
-    ├── plugin.py
     ├── integration/
     │   ├── __init__.py
     │   ├── audit.py
@@ -46,7 +45,6 @@ sgl-npu-mega/
     │   ├── __init__.py
     │   ├── activation.py
     │   ├── communicator.py
-    │   ├── elementwise.py
     │   ├── layernorm.py
     │   ├── linear.py
     │   ├── moe.py
@@ -73,6 +71,7 @@ sgl-npu-mega/
     │       └── weight_loader.py
     └── operators/
         ├── __init__.py
+        ├── native/            # 每个 CANN 算子一个细粒度 tile 契约
         ├── python/
         ├── triton/
         └── ascendc/
@@ -83,17 +82,17 @@ sgl-npu-mega/
             └── <op>/
 ```
 
-`operators/python/` 当前文件：`__init__.py`、`abs.py`、`add.py`、`add_rms_norm.py`、`all_gather.py`、`allreduce.py`、`argmax_v2.py`、`batchmatmul.py`、`compact_active_experts.py`、`concat_D.py`、`cumsum.py`、`dynamic_mx_quant.py`、`dynamic_quant_v2.py`、`equal.py`、`fai.py`、`gather_v2.py`、`grouped_matmul.py`、`grouped_matmul_mxfp8.py`、`grouped_matmul_w4a8.py`、`grouped_matmul_w4a8_finalize.py`、`grouped_matmul_w4a8_swiglu_quant.py`、`index.py`、`indexer_rope.py`、`kv_quant_sparse_flash_attention.py`、`layer_norm_v4.py`、`mask_embedding.py`、`masked_fill.py`、`matmul.py`、`matmulA5_f32_bf16.py`、`matmul_colmajor.py`、`matmul_mxfp8.py`、`matmul_mxfp8_colmajor.py`、`matmul_rope.py`、`matmul_transpose.py`、`matmul_w4a8.py`、`moe_compute_expert_tokens.py`、`moe_ep.py`、`moe_finalize_routing_v2.py`、`moe_gating_topk.py`、`moe_gating_topk_softmax.py`、`moe_init_routing.py`、`moe_sort_expertidx_and_token_count.py`、`moe_tiling.py`、`quant_lightning_indexer.py`、`reshape_and_cache_nd.py`、`rms_norm.py`、`rms_norm_dynamic_mxfp8.py`、`rms_norm_rope_scatter.py`、`rope.py`、`scatter_update.py`、`scatter_update_scalar.py`、`select_v2.py`、`swiglu.py`、`swiglu_group_quant.py`、`zeros_like.py`。
+`operators/python/` 当前文件：`__init__.py`、`all_gather.py`、`allreduce.py`、`fai.py`、`grouped_matmul.py`、`grouped_matmul_mxfp8.py`、`grouped_matmul_w4a8.py`、`grouped_matmul_w4a8_finalize.py`、`grouped_matmul_w4a8_swiglu_quant.py`、`index.py`、`mask_embedding.py`、`masked_fill.py`、`matmul.py`、`matmulA5_f32_bf16.py`、`matmul_colmajor.py`、`matmul_mxfp8.py`、`matmul_mxfp8_colmajor.py`、`matmul_rope.py`、`matmul_transpose.py`、`moe_compute_expert_tokens.py`、`moe_ep.py`、`moe_finalize_routing_v2.py`、`moe_gating_topk.py`、`moe_gating_topk_softmax.py`、`moe_init_routing.py`、`moe_sort_expertidx_and_token_count.py`、`moe_tiling.py`、`reshape_and_cache_nd.py`、`rms_norm_rope_scatter.py`、`rope.py`、`scatter_update.py`、`scatter_update_scalar.py`、`swiglu_group_quant.py`、`zeros_like.py`。
 
 `operators/triton/` 当前文件：`__init__.py`、`add.py`、`fused_swiglu.py`、`matmul.py`、`paged_gqa.py`、`qk_norm_rope.py`、`rmsnorm.py`、`rope_dynamic_quant.py`、`rope_siso.py`、`silu_mul_up.py`、`utils.py`。
 
-`operators/ascendc/` 当前算子目录：`abs`、`add`、`add_rms_norm`、`all_gather`、`all_reduce`、`arg_max_v2`、`compact_active_experts`、`concat_D`、`cumsum`、`dynamic_mx_quant`、`dynamic_quant_v2`、`equal`、`flash_attention_infer`、`gather_v2`、`gmm`、`grouped_matmul`、`grouped_matmul_w4a8`、`grouped_matmul_w8a8`、`index`、`indexer_rope`、`kv_quant_sparse_flash_attention`、`layer_norm_v4`、`layer_norm_v4_a5`、`mask_embedding`、`masked_fill`、`matmul`、`matmulA5`、`matmulA5_fp8`、`matmulA5_fp8_2d`、`matmulA5_w4a8`、`matmul_mxfp8`、`matmul_rope`、`matmul_transpose`、`moe_combine`、`moe_compute_expert_tokens`、`moe_dispatch`、`moe_finalize_routing_v2`、`moe_gating_topk`、`moe_gating_topk_softmax`、`moe_init_routing`、`moe_init_routing_v3`、`moe_metadata_exchange`、`moe_sort_expertidx_and_token_count`、`quant_lightning_indexer`、`rain_fusion_attention`、`reshape_and_cache_nd`、`rms_norm`、`rms_norm_dynamic_mxfp8`、`rms_norm_rope_scatter`、`rope`、`scatter_update`、`scatter_update_scalar`、`select_v2`、`slice`、`swiglu`、`swiglu_forward`、`swiglu_group_quant`、`zeros_like`。
+`operators/ascendc/` 当前算子目录：`all_gather`、`all_reduce`、`flash_attention_infer`、`gmm`、`grouped_matmul`、`grouped_matmul_w4a8`、`grouped_matmul_w8a8`、`index`、`mask_embedding`、`masked_fill`、`matmul`、`matmulA5`、`matmulA5_fp8`、`matmulA5_fp8_2d`、`matmul_mxfp8`、`matmul_rope`、`matmul_transpose`、`moe_combine`、`moe_compute_expert_tokens`、`moe_dispatch`、`moe_finalize_routing_v2`、`moe_gating_topk_softmax`、`moe_init_routing`、`moe_init_routing_v3`、`moe_metadata_exchange`、`moe_sort_expertidx_and_token_count`、`rain_fusion_attention`、`reshape_and_cache_nd`、`rms_norm_rope_scatter`、`rope`、`scatter_update`、`scatter_update_scalar`、`slice`、`swiglu_group_quant`、`zeros_like`。
 
 ## 职责
 
 | 路径 | 代码里写明的职责 |
 | --- | --- |
-| `sgl_npu_mega/plugin.py` | SGLang general-plugin 入口。`register()` 不初始化设备，只登记 spec 路径 |
+| `pyproject.toml` | 通过 `sglang.srt.npu_megakernels` 按 architecture 声明 Target / NextN provider |
 | `integration/binding.py` | 公共 `Binding` 和 `open_role` |
 | `models/glm52/spec.py` | `TARGET` / `NEXTN` 两个 `MegakernelSpec` |
 | `integration/draft.py` | TP 投票前的本地模型和布局检查 |
@@ -147,7 +146,7 @@ flowchart TB
 
 ### 第一次：进程启动，只登记路径
 
-SGLang 在主进程和每个 worker 启动时调用 `load_plugins()`。它读取已安装包的 entry point。本仓 `pyproject.toml` 把组 `sglang.srt.plugins` 里的名字 `npu_megakernel` 指到 `sgl_npu_mega.plugin:register`，所以 `load_plugins()` 会调用 `register()`。
+SGLang 仅在启用 NPU MegaKernel 时，通过 `sglang.srt.npu_megakernels` 的 architecture entry point 加载匹配的 `TARGET` / `NEXTN` spec；不再注册 general-plugin 启动回调。
 
 这时还没有模型，也没有 NPU 上下文。`register()` 不加载权重，不编译 kernel。它只把两个字符串放进 SGLang 的表 `_registry`：
 

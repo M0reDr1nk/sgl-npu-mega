@@ -1,0 +1,38 @@
+"""CANN Vector finalize for BF16 routed expert values."""
+
+from blade.graph.ops import TiledOperator
+
+
+MoeFinalizeRoutingV2 = [
+    TiledOperator('MoeFinalizeRoutingV2', {
+        'tail_by_key': {key: 'rowOfTailBlock' for key in keys},
+        'extents': {'rows': 'row', 'hidden': 'h'},
+        'axis': 'rows', 'step': 'rowOfFormerBlock',
+        # Runtime inverse indices require full input reads; outputs split by row.
+        # 逆索引在回放时确定：完整读取输入，只按行拆分输出依赖。
+        'reads': {'expanded_x': [None, None], 'scales': [None, None],
+                  'expanded_row_idx': [None], 'expert_idx': [None, None]},
+        'allow_sync_all': False,
+        'dimension_multiples': {'routes': ('rows', 8)},
+        'dimension_maximums': {'rows': 32},
+        'torch_parameter_aliases': {
+            'expanded_permuted_rows': 'expanded_x',
+            'skip1': 'x1', 'skip2': 'x2',
+            'expanded_src_to_dst_row': 'expanded_row_idx',
+            'export_for_source_row': 'expert_idx',
+        },
+        'attribute_values': {
+            'drop_pad_mode': modes, 'k': (1,),
+            'zero_expert_range': ((),), 'copy_expert_range': ((),), 'constant_expert_range': ((),),
+        },
+        'omitted_optional_inputs': ('x1', 'x2', 'bias'),
+        'fixed_attributes': {'zero_expert_range': (), 'copy_expert_range': (), 'constant_expert_range': ()},
+        'inputs': [['expanded_x', 'bfloat16', ['routes', 'hidden']],
+                   ['scales', dtype, ['rows', 8]],
+                   ['expanded_row_idx', 'int32', ['routes']],
+                   ['expert_idx', 'int32', ['rows', 8]]],
+        'outputs': [['y', 'bfloat16', ['rows', 'hidden']]],
+    }, architecture='dav-c310', torch_attributes=('drop_pad_mode', 'k'))
+    for dtype, keys, modes in (('bfloat16', ('40002',), (0,)),
+                               ('float32', ('30020', '40000', '40020'), (0, 2)))
+]

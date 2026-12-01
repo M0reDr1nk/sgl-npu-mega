@@ -106,6 +106,8 @@ class ForwardBatchInfo:
     moe_shared_gate_up_output_overrides: Optional[Dict[int, torch.Tensor]] = None
     moe_shared_swiglu_output_overrides: Optional[Dict[int, torch.Tensor]] = None
     short_context_indices: torch.Tensor | None = None
+    packed_rope_split_half: bool = False
+    kv_pool: object | None = None
 
 @dataclass
 class DistConfig:

@@ -19,5 +19,5 @@ class AllReduce(nn.Module):
     ) -> torch.Tensor:
         if self.tp_size == 1:
             return x
-        else:
-            return torch.ops.mk_ascendc.allreduce(x)
+        result = torch.ops._c10d_functional.all_reduce(x, "sum", dist.group.WORLD.group_name)
+        return torch.ops._c10d_functional.wait_tensor(result)

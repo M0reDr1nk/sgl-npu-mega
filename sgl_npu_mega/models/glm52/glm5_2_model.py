@@ -29,6 +29,7 @@ from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch import Tensor
 
 from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
@@ -36,6 +37,7 @@ from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.linear import ParallelLinear
 from sgl_npu_mega.layers.communicator import AllReduce
+from sgl_npu_mega.operators import load_custom_operators
 from blade.graph.capture.registry import _set_layer_id, _reset_layer_id
 
 
@@ -70,20 +72,17 @@ class Embedding(nn.Module):
             self.all_reduce = AllReduce(tp_size)
 
     def forward(self, indices: Tensor) -> Tensor:
-        # Keep the TP=1 path as a single capture-aware operator.  Applying
-        # ordinary PyTorch masking to gather_v2's capture-time placeholder
-        # would evaluate outside the Mega graph and disconnect the embedding
-        # tensor (also retained as the layer-0 residual) from its producer.
         if self.tp_size == 1:
-            return torch.ops.mk_ascendc.gather_v2(self.weight, indices)
+            return F.embedding(indices, self.weight)
 
         if indices.dtype != torch.int64:
             raise ValueError("TP embedding requires int64 token IDs")
+        load_custom_operators()
         local_indices, mask = torch.ops.mk_ascendc.mask_embedding(
             indices.reshape(-1, 1), self.vocab_start, self.vocab_end,
             0, self.global_vocab_size, self.global_vocab_size,
         )
-        output = torch.ops.mk_ascendc.gather_v2(self.weight, local_indices.reshape(-1))
+        output = F.embedding(local_indices.reshape(-1), self.weight)
         output = output.reshape(-1, self.weight.shape[-1])
         zero = torch.zeros(1, dtype=self.weight.dtype, device=self.weight.device)
         output = torch.ops.mk_ascendc.masked_fill(output, mask, zero)

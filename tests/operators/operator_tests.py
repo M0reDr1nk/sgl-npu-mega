@@ -37,9 +37,6 @@ MULTI_RANK_OPS = frozenset(
     }
 )
 
-SPECIAL_ARGS: dict[str, list[str]] = {
-    "kv_quant_sparse_flash_attention": ["--case", "bf16_int8.tile0"],
-}
 
 
 @dataclass
@@ -145,8 +142,8 @@ def read_with_stall_watch(proc: subprocess.Popen[str]) -> tuple[str, int | None,
     return "".join(chunks), code, ""
 
 
-def run_single(op: str, exe: Path, env: dict[str, str], extra: list[str]) -> Row:
-    args = [str(exe), *extra]
+def run_single(op: str, exe: Path, env: dict[str, str]) -> Row:
+    args = [str(exe)]
     t0 = time.monotonic()
     try:
         proc = subprocess.Popen(
@@ -240,7 +237,7 @@ def run_filtered(ops: list[str] | None) -> int:
         if op in MULTI_RANK_OPS:
             rows.append(run_multi_rank(op, exe, env, rank_size))
         else:
-            rows.append(run_single(op, exe, env, SPECIAL_ARGS.get(op, [])))
+            rows.append(run_single(op, exe, env))
 
     print("\n| Operator | Status | Sec | Note |")
     print("| --- | --- | ---: | --- |")

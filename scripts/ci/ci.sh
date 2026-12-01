@@ -15,7 +15,7 @@
 # weights=real (the default when MODEL is set) requires model= or exported MODEL.
 # With no MODEL and no weights=, forward uses weights=synthetic.
 # -c / --clean is passed to scripts/build.sh.
-# After packaging, the wheel in dist/ is force-reinstalled before tests.
+# scripts/build.sh installs the wheel before returning.
 # Other extra arguments are passed to scripts/ci/run_operator_tests.sh.
 # Device and model arguments are passed to scripts/ci/run_glm52.sh.
 set -euo pipefail
@@ -128,28 +128,7 @@ if [[ "$run_build" -eq 1 ]]; then
     fi
 fi
 
-if [[ "$rc" -eq 0 && "$run_build" -eq 1 ]]; then
-    echo "=== reinstall ==="
-    shopt -s nullglob
-    built_wheels=("$root"/dist/sgl_npu_mega-*.whl "$root"/dist/sgl-npu-mega-*.whl)
-    shopt -u nullglob
-    if [[ ${#built_wheels[@]} -eq 0 ]]; then
-        echo "no sgl-npu-mega wheel under $root/dist after package build" >&2
-        rc=1
-    else
-        newest="${built_wheels[0]}"
-        for wheel in "${built_wheels[@]}"; do
-            if [[ "$wheel" -nt "$newest" ]]; then
-                newest="$wheel"
-            fi
-        done
-        python=${PYTHON:-python3}
-        echo "force-reinstall ${newest}"
-        "$python" -m pip install --force-reinstall --no-deps "$newest" || rc=1
-    fi
-fi
-
-if [[ "$rc" -eq 0 && ( "$run_ops" -eq 1 || "$run_forward" -eq 1 ) ]]; then
+if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
     ci_bootstrap_operator_test_env
     if [[ -n "$pinned_devices" ]]; then
         # --devices pins the cards; the idle wait (which needs every NPU free)

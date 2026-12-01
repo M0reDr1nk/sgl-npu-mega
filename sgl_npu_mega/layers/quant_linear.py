@@ -2,7 +2,7 @@
 
 Weights are loaded from 4-bit checkpoint (stored as MX4 or other W4 format)
 and dequantized to FP8 during loading.  Activations are dynamically quantized
-to FP8 by ``rms_norm_dynamic_mxfp8`` (fused with the preceding layer-norm) or
+to FP8 by ``npu_rms_norm_dynamic_mx_quant`` (fused with the preceding layer-norm) or
 by a standalone ``dynamic_quant_mxfp8`` operator.
 
 Forward::
@@ -11,11 +11,29 @@ Forward::
     w_fp8 (FP8)  ↑
 """
 
-from typing import Dict, Optional, Tuple
+from typing import Tuple
 
 import torch
 import torch.nn as nn
 from torch import Tensor
+
+
+def mxfp8_projection(x, weight, input_scale, weight_scale, output_dtype):
+    """Project with a logical [K,N] weight and [K/64,N,2] E8M0 scales."""
+    import torch_npu
+
+    orig_shape = x.shape
+    if x.ndim != 2:
+        x = x.reshape(-1, orig_shape[-1])
+    groups = x.shape[1] // 64
+    if input_scale.shape != (x.shape[0], groups, 2):
+        input_scale = input_scale.reshape(x.shape[0], groups, 2)
+    out = torch.ops.npu.npu_quant_matmul(
+        x, weight, weight_scale, pertoken_scale=input_scale,
+        scale_dtype=torch_npu.float8_e8m0fnu, pertoken_scale_dtype=torch_npu.float8_e8m0fnu,
+        output_dtype=output_dtype, group_sizes=[1, 1, 32],
+    )
+    return out if len(orig_shape) == 2 else out.reshape(*orig_shape[:-1], weight.shape[1])
 
 
 class MXFP8Linear(nn.Module):
@@ -25,16 +43,13 @@ class MXFP8Linear(nn.Module):
         in_features: Input dimension.
         out_features: Output dimension.
         block_size: MX block size for quantization (default 32).
-        total_tiles: Total tile count hint passed to the C++ TilingFunc via
-            ``attrs["tile_count"]``.  ``-1`` (default) lets C++ compute the
-            tile count internally; ``>= 1`` overrides it.
     """
-    def __init__(self, in_features: int, out_features: int, block_size: int = 32, is_gate_up = False, total_tiles: int = -1):
+    def __init__(self, in_features: int, out_features: int, block_size: int = 32,
+                 is_gate_up: bool = False):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.is_gate_up = is_gate_up
-        self.total_tiles = total_tiles
 
         actual_out = out_features * 2 if is_gate_up else out_features
         self.weight = nn.Parameter(
@@ -54,116 +69,16 @@ class MXFP8Linear(nn.Module):
         )
 
     def forward(self, x: Tensor, x_scale: Tensor) -> Tensor:
-        """Forward: FP8 * FP8 matmul → BF16 output.
+        """Return BF16 projections for FP8 activations and their E8M0 scales.
 
-        Args:
-            x: Input activation already in FP8 (e.g. from rms_norm_dynamic_mxfp8).
-               Shape ``[*, in_features]``.
-
-        Returns:
-            BF16 tensor of shape ``[*, out_features]``.
+        The leading dimensions follow x. A fused gate/up projection returns
+        twice out_features in the last dimension.
         """
-        orig_shape = x.shape
-        out = torch.ops.mk_ascendc.matmul_mxfp8_colmajor(
-            x, self.weight, x_scale, self.weight_scale, self.total_tiles
-        )
-        #print(f"MXFP8Linear{out.shape=}", flush=True)
-        return out.reshape(*orig_shape[:-1], -1)
-
-
-class W4A8Linear(nn.Module):
-    def __init__(self, in_features: int, out_features: int, blk_in: int = 16, blk_out: int = 16, is_gate_up = False, total_tiles: int = -1):
-        super().__init__()
-        self.in_features = in_features
-        self.out_features = out_features
-        self.is_gate_up = is_gate_up
-        self.total_tiles = total_tiles
-
-        # Weights stored as FP4 packed uint8 (1 byte = 2 FP4 elements).
-        # `in_features` is the K dimension in BYTES (i.e. after dynamic_mx_quant
-        # halves the element count: K_bytes = K_elements // 2).
-        actual_out = out_features * 2 if is_gate_up else out_features
-        self.weight = nn.Parameter(
-            torch.empty(
-                int(in_features // blk_in // 2),
-                int(actual_out // blk_out),
-                blk_out,
-                blk_in,
-                dtype=torch.uint8,
-            ),
-            requires_grad=False,
-        )
-        # Per-block scale (e8m0) — blocks run along the K (in_features) dimension,
-        # NOT out_features.  n_blocks = K_bytes / block_size.
-        n_blocks = (in_features + blk_in - 1) // blk_in
-        self.weight_scale = nn.Parameter(
-            torch.empty(actual_out, int(n_blocks / 2), 2, dtype=torch.uint8),
-            requires_grad=False,
+        weight_scale = self.weight_scale.reshape(self.weight.shape[0], -1, 2)
+        return mxfp8_projection(
+            x, self.weight.t(), x_scale, weight_scale.transpose(0, 1), torch.bfloat16,
         )
 
-    def forward(self, x: Tensor, x_scale: Tensor) -> Tensor:
-        """Forward: FP8 * FP8 matmul → BF16 output.
-
-        Args:
-            x: Input activation already in FP8 (e.g. from rms_norm_dynamic_mxfp8).
-               Shape ``[*, in_features]``.
-
-        Returns:
-            BF16 tensor of shape ``[*, out_features]``.
-        """
-        orig_shape = x.shape
-        #print(f"[W4A8Linear]{self.weight.shape=}")
-        # Reuse the verified dense W4A8 path. batchmatmul restores the logical
-        # K-block dimension (physical FP4x2 storage has K_blocks/2) through an
-        # input-shape override before invoking matmulA5_w4a8.
-        out = torch.ops.mk_ascendc.batchmatmul(
-            x, self.weight, x_scale, self.weight_scale, self.total_tiles
-        )
-        #print(f"MXFP8Linear{out.shape=}", flush=True)
-        return out.reshape(*orig_shape[:-1], -1)
-         
-
-
-class MXFP8GroupedLinear(nn.Module):
-    """Grouped (MoE) linear with MXFP8 weights.
-
-    For use with ``grouped_matmul`` — weights are ``[num_experts, out, in]``
-    in FP8 format.
-    """
-
-    def __init__(
-        self,
-        num_experts: int,
-        in_features: int,
-        out_features: int,
-        block_size: int = 32,
-        is_gate_up: bool = False,
-    ):
-        super().__init__()
-        self.num_experts = num_experts
-        self.in_features = in_features
-        self.out_features = out_features
-        self.block_size = block_size
-        self.is_gate_up = is_gate_up
-
-        actual_out = out_features * 2 if is_gate_up else out_features
-        self.weight = nn.Parameter(
-            torch.empty(num_experts, actual_out, in_features, dtype=torch.float8_e4m3fn),
-            requires_grad=False,
-        )
-        n_blocks = (actual_out + block_size - 1) // block_size
-        self.weight_scale = nn.Parameter(
-            torch.empty(num_experts, n_blocks, dtype=torch.float8_e4m3fn),
-            requires_grad=False,
-        )
-
-    def forward(self, x: Tensor, expert_idx: Tensor) -> Tensor:
-        """Forward with grouped_matmul, dequantizing weights on the fly.
-
-        TODO: Replace with ``grouped_matmul_mxfp8`` once available.
-        """
-        w_bf16 = self.weight.to(torch.bfloat16)
-        return torch.ops.mk_ascendc.grouped_matmul(x, w_bf16, expert_idx)
 
 class W4A8GroupedLinear(nn.Module):
     """Grouped (MoE) linear with W4A8 weights.

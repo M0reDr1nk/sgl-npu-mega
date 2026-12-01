@@ -23,7 +23,7 @@ TEST_SCRIPT="$REPO_ROOT/tests/models/test_glm52_mtp.py"
 if [[ -f "$SCRIPT_DIR/env.sh" ]]; then
     # shellcheck disable=SC1091
     source "$SCRIPT_DIR/env.sh"
-    ci_bootstrap_wheel_test_env || exit 1
+    ci_bootstrap_npu_test_env || exit 1
 fi
 
 export HCCL_SOCKET_IFNAME="${HCCL_SOCKET_IFNAME:-lo}"

@@ -1,5 +1,7 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+import torch_npu
 
 
 class MoeEPCommunication(nn.Module):
@@ -42,22 +44,10 @@ class MoeGating(nn.Module):
         self.prefix = prefix
         self.e_score_correction_bias = None
         if with_bias:
-            # router_logits is FP32 (matmul_f32_bf16), and moe_gating_topk
-            # requires FP32 bias/workspace, so allocate the bias in FP32.
+            # The gate adds its bias to the FP32 router scores.
             self.e_score_correction_bias = nn.Parameter(
                 torch.zeros(num_experts, dtype = torch.float32)
             )
-        # workspace shape must match the router_logits / topk input shape:
-        # [num_tokens, num_experts]. The actual tensor is lazily allocated
-        # in forward once the batch size is known.
-        self.workspace = None
-        # Per-shape cache: the workspace is an input of the captured op, so its
-        # address is baked into every graph that used it. Re-allocating on a
-        # different token count would free the block an older graph still points
-        # at (use-after-free on replay), so keep one buffer per shape.
-        self._workspace_cache = {}
-        # self.in_features = hidden_size
-        # self.out_features = num_experts
         w_shape = [num_experts, hidden_size]
         self.weight = nn.Parameter(
             torch.empty(w_shape, dtype=dtype),
@@ -66,23 +56,12 @@ class MoeGating(nn.Module):
         self.num_experts = num_experts
     
     def forward(self, x, router_logits_override=None):
-        # The top-k kernel's workspace must have the same shape as the
-        # router logits it operates on: [num_tokens, num_experts].
-        workspace_shape = (x.shape[0], self.num_experts)
-        ws = self._workspace_cache.get(workspace_shape)
-        if ws is None or ws.dtype != torch.float32:
-            ws = torch.empty(workspace_shape, dtype = torch.float32, device = x.device)
-            self._workspace_cache[workspace_shape] = ws
-        self.workspace = ws
         if self.e_score_correction_bias is None:
             self.e_score_correction_bias = torch.zeros(
                 self.num_experts, dtype=torch.float32, device=x.device)
-        # moe_gating_topk is an FP32-input A5 kernel.  The generic
-        # matmul_colmajor path preserves the BF16 activation dtype, so feeding
-        # its output to moe_gating_topk makes the kernel reinterpret packed
-        # BF16 logits as FP32 values and select unrelated experts.  Use the
-        # dedicated BF16 x BF16 -> FP32 router projection instead.
-        router_logits = torch.ops.mk_ascendc.matmul_f32_bf16(x, self.weight)
+        # SGLang rounds the projection in its public dtype before the FP32 top-k.
+        # 路由投影沿用 SGLang 的输出精度，在 top-k 入口再提升到 FP32。
+        router_logits = F.linear(x, self.weight)
         self._alignment_router_logits = router_logits
         router_input = router_logits
         if router_logits_override is not None:
@@ -102,10 +81,18 @@ class MoeGating(nn.Module):
                     f"got {router_logits_override.dtype}"
                 )
             router_input = router_logits_override
-        topk_out, expert_idx_out, norm_out = torch.ops.mk_ascendc.moe_gating_topk(
-            router_input, self.e_score_correction_bias, self.workspace,
-            self.topk)
-        return topk_out, expert_idx_out, norm_out
+        if router_input.dtype == torch.float32:
+            router_input = torch_npu.npu_dtype_cast(router_input, torch.bfloat16)
+        weights, expert_ids, _ = torch_npu.npu_moe_gating_top_k(
+            torch_npu.npu_dtype_cast(router_input, torch.float32), self.topk,
+            bias=self.e_score_correction_bias, k_group=1, group_count=1, group_select_mode=1,
+            renorm=1, norm_type=1,
+        )
+        # Match native dispatch's BF16 rounding while keeping the fused finalize ABI FP32.
+        # 与原生派发保持相同的 BF16 舍入，融合 finalize 仍接收 FP32 权重。
+        weights = torch_npu.npu_dtype_cast(weights, torch.bfloat16)
+        return torch_npu.npu_dtype_cast(weights, torch.float32), expert_ids
+
 
 class MoeFinalizeRouting(nn.Module):
     def __init__(self):

@@ -1,4 +1,7 @@
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
@@ -17,6 +20,23 @@ class OperatorHomeOverrideTests(unittest.TestCase):
         else:
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "blockrt_ops.so").write_bytes(b"")
+
+    def test_native_wheel_metadata_ignores_framework_build_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = Path(__file__).resolve().parents[2]
+            for name in ("setup.py", "pyproject.toml"):
+                shutil.copy2(source / name, root / name)
+            framework = root / "framework-output"
+            framework.mkdir()
+            env = dict(os.environ, MEGA_KERNEL_HOME=str(framework), MK_OPERATOR_HOME="")
+            result = subprocess.run(
+                [sys.executable, "setup.py", "--name"], cwd=root, env=env,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("sgl-npu-mega", result.stdout)
+            self.assertEqual(list(framework.iterdir()), [])
 
     def test_warns_when_env_hides_the_wheel(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +148,7 @@ class OperatorHomeOverrideTests(unittest.TestCase):
     def test_catlass_root_override_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "third_party" / "catlass" / "include").mkdir(parents=True)
+            (root / "third_party" / "catlass_a5" / "include").mkdir(parents=True)
             other = root / "other-catlass"
             other.mkdir()
             env = {"MK_CATLASS_ROOT": str(other), "MK_OPERATOR_SOURCE_DIR": ""}

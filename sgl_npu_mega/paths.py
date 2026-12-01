@@ -113,7 +113,7 @@ def ensure_operator_sources() -> Path | None:
         os.environ.setdefault("MK_OPERATOR_SOURCE_DIR", str(packaged))
     catlass = _PKG_ROOT / "third_party"
     preset_catlass = os.environ.get("MK_CATLASS_ROOT", "").strip()
-    if preset_catlass and (catlass / "catlass" / "include").is_dir():
+    if preset_catlass and (catlass / "catlass_a5" / "include").is_dir():
         chosen = Path(preset_catlass).expanduser().resolve()
         packaged = catlass.resolve()
         if chosen != packaged:

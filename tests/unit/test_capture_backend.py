@@ -12,6 +12,12 @@ from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_co
 
 
 class CaptureBackendTests(unittest.TestCase):
+    def setUp(self):
+        for name in ("agree_target_route", "all_admit"):
+            vote = patch.object(graph, name, side_effect=lambda value: value)
+            vote.start()
+            self.addCleanup(vote.stop)
+
     def test_switch_is_independent_and_legacy_values_fail(self):
         self.addCleanup(draft_mode.cache_clear)
         for env, expected in (
@@ -48,10 +54,11 @@ class CaptureBackendTests(unittest.TestCase):
         )
         infos = [NS(block_tables=torch.zeros(1, 128)) for _ in range(6)]
 
+        draft_tokens = torch.zeros(7, 1, dtype=torch.int32)
+
         def suffix(batch, ids, positions, hidden, slots):
-            return NS(info=infos[0], ids=ids, positions=positions, hidden=hidden), tuple(
-                infos[1:]
-            )
+            return NS(info=infos[0], ids=ids, positions=positions, hidden=hidden,
+                      draft_tokens=draft_tokens), tuple(infos[1:])
 
         npu_binding.bridge.suffix.side_effect = suffix
         first_key, second_key = object(), object()
@@ -61,6 +68,10 @@ class CaptureBackendTests(unittest.TestCase):
         with (
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
             patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch(
+                "sgl_npu_mega.integration.policy.open_glm_capture",
+                side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
+            ),
         ):
             backend.capture_one(first_key, Mock(), batch)
             backend.capture_one(second_key, Mock(), batch)
@@ -78,6 +89,9 @@ class CaptureBackendTests(unittest.TestCase):
         )
         npu_binding.runtime.capture_suffix_graph.assert_called()
         self.assertEqual(npu_binding.runtime.capture_suffix_graph.call_count, 2)
+        self.assertIs(npu_binding.runtime.capture_suffix_graph.call_args.kwargs["draft_output_buffer"],
+                      draft_tokens)
+        self.assertNotIn("draft_output_buffer", second.update.call_args.kwargs)
         self.assertEqual(second.update.call_args.kwargs["input_ids"].item(), 19)
         first.replay.assert_called_once()
         second.replay.assert_called_once()
@@ -163,6 +177,10 @@ class CaptureBackendTests(unittest.TestCase):
             ) as native,
             patch.object(graph, "get_forward_context"),
             patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch(
+                "sgl_npu_mega.integration.policy.open_glm_capture",
+                side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
+            ),
             patch.object(graph.NPUCudaGraphBackend, "replay", return_value="npu") as npu,
         ):
             backend.capture_one(shape_key, forward, batch)
@@ -229,7 +247,7 @@ class CaptureBackendTests(unittest.TestCase):
         identity_vote = Mock(side_effect=lambda route: route)
 
         with (
-            patch("sgl_npu_mega.integration.binding.agree_target_route", identity_vote),
+            patch.object(graph, "agree_target_route", identity_vote),
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as capture,
             patch.object(graph.NPUCudaGraphBackend, "replay", return_value="host") as host,
             patch.object(graph, "get_forward_context"),
@@ -259,8 +277,15 @@ class CaptureBackendTests(unittest.TestCase):
             host.assert_not_called()
 
             batch.seq_lens_cpu = [2039]
-            identity_vote.side_effect = lambda route: TargetRoute.GENERIC
+            # A peer declining the short graph removes it from every rank.
+            # The generic graph stays available and needs no per-step vote.
+            with patch.object(graph, "all_admit", return_value=False), patch.object(
+                backend, "_capture_unit", return_value=None,
+            ):
+                backend._capture_session(key, batch, short=True)
+            self.assertNotIn(key, backend._short_verify_sessions)
             backend.replay(key, batch)
+            identity_vote.assert_called_once()
             self.assertEqual(generic.replay.call_count, 2)
             short.replay.assert_called_once()
 

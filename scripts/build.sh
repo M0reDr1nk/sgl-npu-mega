@@ -36,22 +36,22 @@ if [[ "$clean" -eq 1 ]]; then
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-# The Blade runtime comes from an installed blade wheel; only catlass stays a
-# submodule of this repo.
-git -C "$root" submodule update --init --recursive 3rdparty/catlass 3rdparty/catlass_a5
-for module in catlass catlass_a5; do
-    revision=$(git -C "$root" rev-parse "HEAD:3rdparty/$module")
-    if [[ $(git -C "$root/3rdparty/$module" rev-parse HEAD) != "$revision" ]]; then
-        echo "Submodule $module not at $revision after submodule update" >&2
-        exit 1
-    fi
-done
+# The Blade runtime comes from an installed blade wheel. Only A5 needs headers here.
+module=3rdparty/catlass_a5
+git -C "$root" submodule update --init --recursive "$module"
+revision=$(git -C "$root" rev-parse "HEAD:$module")
+if [[ $(git -C "$root/$module" rev-parse HEAD) != "$revision" ]]; then
+    echo "Submodule $module not at $revision after submodule update" >&2
+    exit 1
+fi
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 \
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
 cmake --build "$root/build" --parallel "${JOBS:-8}"
+# Refresh the installed kernel list when operators are removed between builds.
+rm -rf "$operator_home/kernels"
 cmake --install "$root/build"
 # libmega / libaicpu_manager now come from the blade wheel, not from this build.
-for path in blockrt_ops.so kernels/add_rms_norm.o; do
+for path in blockrt_ops.so kernels/matmul_rope.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
 wheels=$(mktemp -d)

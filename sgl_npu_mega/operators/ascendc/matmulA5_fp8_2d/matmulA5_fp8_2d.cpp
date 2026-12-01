@@ -16,8 +16,6 @@
 // The all_reduce/register include dir is added in mk_add_example_with_shmem.
 #include "register_all_reduce.h"
 
-// [Bug-B repro] quant producer for the dynamic_mx_quant -> matmul -> AR path.
-#include "register_dynamic_mx_quant.h"
 
 using fp16_t = op::fp16_t;
 using bfloat16 = op::bfloat16;
@@ -292,11 +290,6 @@ int main(int argc, char* argv[]) {
     // tileId=1 virtual node (unconditional bring) on the matmul->AR edge,
     // matching the full-network graph shape that the 1-tile AR never hits.
     const int arForceTiles = (argc > 6) ? std::stoi(argv[6]) : 0;
-    // [Bug-B repro] quant producer mode: X(bf16) -> dynamic_mx_quant -> (y, scale)
-    // -> matmul -> AR, mirroring the network's o_proj producer chain. The matmul
-    // then reads its A/scaleA from on-device quant outputs instead of host
-    // buffers, exercising the quant->matmul scheduling path.
-    const bool useQuant = (argc > 7) ? (std::stoi(argv[7]) != 0) : false;
 #ifdef ENABLE_PLATFORM_A5
     const bool useAllReduce = (argc > 5) ? (std::stoi(argv[5]) != 0) : false;
     if (useAllReduce && !arShmemInit()) {
@@ -314,7 +307,6 @@ int main(int argc, char* argv[]) {
     const int K_blocks = (K + K_blk - 1) / K_blk;
 
     std::cout << "=== MatmulA5 FP8 2D M=" << M << ", N=" << N << ", K=" << K
-              << (useQuant ? " [+quant]" : "")
               << (useAllReduce ? " [+all_reduce]" : "")
               << (useAllReduce && arForceTiles > 0
                       ? " [ar_tiles=" + std::to_string(arForceTiles) + "]"
@@ -345,26 +337,6 @@ int main(int argc, char* argv[]) {
         ACL_CHECK(aclrtMalloc((void**)&dAR, sizeC, ACL_MEM_MALLOC_HUGE_FIRST));
     }
 
-    // [Bug-B repro] quant-mode buffers: bf16 input X plus the on-device
-    // quantizer's fp8/scale outputs (bound as External so we can read them
-    // back and recompute the golden from what the device actually produced).
-    uint8_t *dX = nullptr, *dYq = nullptr, *dYscale = nullptr;
-    if (useQuant) {
-        ACL_CHECK(aclrtMalloc((void**)&dX, sizeA * sizeof(bfloat16), ACL_MEM_MALLOC_HUGE_FIRST));
-        ACL_CHECK(aclrtMalloc((void**)&dYq, sizeA, ACL_MEM_MALLOC_HUGE_FIRST));
-        ACL_CHECK(aclrtMalloc((void**)&dYscale, sizeScaleA, ACL_MEM_MALLOC_HUGE_FIRST));
-        std::vector<bfloat16> hostX(static_cast<size_t>(M) * K);
-        {
-            std::mt19937 rng(42);
-            std::normal_distribution<float> dist(0.0f, 0.3f);
-            for (size_t i = 0; i < hostX.size(); i++) {
-                hostX[i] = bfloat16(dist(rng));
-            }
-        }
-        ACL_CHECK(aclrtMemcpy(dX, sizeA * sizeof(bfloat16), hostX.data(),
-                              sizeA * sizeof(bfloat16), ACL_MEMCPY_HOST_TO_DEVICE));
-    }
-
     ACL_CHECK(aclrtMemcpy(dA, sizeA, testData.a_quant.data(), sizeA, ACL_MEMCPY_HOST_TO_DEVICE));
     ACL_CHECK(aclrtMemcpy(dB, sizeB, testData.b_quant.data(), sizeB, ACL_MEMCPY_HOST_TO_DEVICE));
     ACL_CHECK(aclrtMemcpy(dScaleA, sizeScaleA, testData.a_scale.data(), sizeScaleA, ACL_MEMCPY_HOST_TO_DEVICE));
@@ -375,20 +347,8 @@ int main(int argc, char* argv[]) {
     GraphTensor inputB = gb.tensor("B", {N, K}, DType::FP8_E4M3).pool(MemoryPool::External).addr(dB);
     GraphTensor scaleBTensor = gb.tensor("scaleB", {N, K_blocks}, DType::FP8_E8M0).pool(MemoryPool::External).addr(dScaleB);
 
-    GraphTensor inputA, scaleATensor;
-    int quantYId = -1;
-    int quantScaleId = -1;
-    if (useQuant) {
-        GraphTensor inputX = gb.tensor("X", {M, K}, DType::BF16).pool(MemoryPool::External).addr(dX);
-        auto quant = ops::dynamic_mx_quant(inputX);
-        inputA = quant[0].pool(MemoryPool::External).addr(dYq);
-        scaleATensor = quant[1].pool(MemoryPool::External).addr(dYscale);
-        quantYId = inputA.id();
-        quantScaleId = scaleATensor.id();
-    } else {
-        inputA = gb.tensor("A", {M, K}, DType::FP8_E4M3).pool(MemoryPool::External).addr(dA);
-        scaleATensor = gb.tensor("scaleA", {M, K_blocks}, DType::FP8_E8M0).pool(MemoryPool::External).addr(dScaleA);
-    }
+    GraphTensor inputA = gb.tensor("A", {M, K}, DType::FP8_E4M3).pool(MemoryPool::External).addr(dA);
+    GraphTensor scaleATensor = gb.tensor("scaleA", {M, K_blocks}, DType::FP8_E8M0).pool(MemoryPool::External).addr(dScaleA);
 
     if (totalTilesHint >= 1) {
         blade::OpAttributes attrs;
@@ -444,20 +404,11 @@ int main(int argc, char* argv[]) {
     }
 #endif
     bufferManager.allocate();
-    if (!useQuant) {
-        bufferManager.updateTensorAddress("A", dA);
-        bufferManager.updateTensorAddress("scaleA", dScaleA);
-    }
+    bufferManager.updateTensorAddress("A", dA);
+    bufferManager.updateTensorAddress("scaleA", dScaleA);
     bufferManager.updateTensorAddress("B", dB);
     bufferManager.updateTensorAddress("scaleB", dScaleB);
     bufferManager.bindOpHandles();
-
-    if (useQuant) {
-        std::cout << "[quant-bind] y resolved=" << bufferManager.devicePtr(quantYId)
-                  << " (expect " << (void*)dYq << "), scale resolved="
-                  << bufferManager.devicePtr(quantScaleId)
-                  << " (expect " << (void*)dYscale << ")" << std::endl;
-    }
 
     aclError launchErr = aclrtLaunchMega(
         plan.opHandles.data(), plan.opHandles.size(), 24, 1, stm,
@@ -475,42 +426,7 @@ int main(int argc, char* argv[]) {
     std::vector<bfloat16> hostC(M * N);
     ACL_CHECK(aclrtMemcpy(hostC.data(), sizeC, resultBuf, sizeC, ACL_MEMCPY_DEVICE_TO_HOST));
 
-    // In quant mode the golden must be computed from what the DEVICE
-    // quantizer actually produced, not from the host quantization.
-    // Read back through the BufferManager so the source address matches
-    // whatever buffer the quantizer actually wrote (External or pool).
-    std::vector<float> golden = testData.golden;
-    if (useQuant) {
-        std::vector<uint8_t> devAQ(sizeA), devAScale(sizeScaleA);
-        const void *yPtr = bufferManager.devicePtr(quantYId);
-        const void *sPtr = bufferManager.devicePtr(quantScaleId);
-        ACL_CHECK(aclrtMemcpy(devAQ.data(), sizeA, yPtr, sizeA, ACL_MEMCPY_DEVICE_TO_HOST));
-        ACL_CHECK(aclrtMemcpy(devAScale.data(), sizeScaleA, sPtr, sizeScaleA, ACL_MEMCPY_DEVICE_TO_HOST));
-        size_t trueNan = 0;
-        size_t largeFinite = 0;
-        for (uint8_t c : devAQ) {
-            if (c == 0x7F || c == 0xFF) {
-                trueNan++;
-            } else if (((c >> 3) & 0x0F) == 0x0F) {
-                largeFinite++;
-            }
-        }
-        std::cout << "[quant-readback] decoder=e4m3fn v2 y from " << yPtr << ":";
-        for (size_t i = 0; i < 16 && i < devAQ.size(); ++i) {
-            std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
-                      << static_cast<int>(devAQ[i]);
-        }
-        std::cout << std::dec << " (trueNan=" << trueNan << " largeFinite=" << largeFinite
-                  << "/" << devAQ.size() << ")" << std::endl;
-        std::cout << "[quant-readback] scale from " << sPtr << ":";
-        for (size_t i = 0; i < 16 && i < devAScale.size(); ++i) {
-            std::cout << ' ' << std::hex << std::setw(2) << std::setfill('0')
-                      << static_cast<int>(devAScale[i]);
-        }
-        std::cout << std::dec << std::endl;
-        golden = computeGolden(devAQ, devAScale, testData.b_quant, testData.b_scale,
-                               M, K, N, K_blk, K_blocks);
-    }
+    const auto& golden = testData.golden;
 
     bool goldenHasNan = false;
     for (float v : golden) {
@@ -544,11 +460,6 @@ int main(int argc, char* argv[]) {
     ACL_CHECK(aclrtFree(dC));
     if (dAR) {
         ACL_CHECK(aclrtFree(dAR));
-    }
-    if (dX) {
-        ACL_CHECK(aclrtFree(dX));
-        ACL_CHECK(aclrtFree(dYq));
-        ACL_CHECK(aclrtFree(dYscale));
     }
 #ifdef ENABLE_PLATFORM_A5
     if (useAllReduce) {

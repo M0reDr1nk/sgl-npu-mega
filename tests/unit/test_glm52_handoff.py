@@ -20,6 +20,18 @@ class TestGlm52Handoff(unittest.TestCase):
         scale = torch.empty(6, 128, 1)
         pool = SimpleNamespace(
             page_size=128,
+            index_page_size=128,
+            size=768,
+            index_size=768,
+            index_kpool=1,
+            use_fia_nz=False,
+            dsa_kv_cache_store_fp8=True,
+            dtype=key.dtype,
+            store_dtype=key.dtype,
+            kv_lora_rank=512,
+            qk_rope_head_dim=64,
+            kr_cache_dim=0,
+            index_k_scale_buffer=[scale],
             start_layer=0,
             layer_num=2,
             index_head_dim=128,
@@ -40,6 +52,38 @@ class TestGlm52Handoff(unittest.TestCase):
         )
         return req_pool, pool, model
 
+    def test_default_handoff_reuses_interleaved_pool(self):
+        from sglang.srt.hardware_backend.npu.attention import mla_preprocess
+
+        req_pool, pool, model = self.fixture()
+        model.config.vocab_size = 2
+        model.config.num_hidden_layers = pool.layer_num
+        model.model.embed_tokens = SimpleNamespace(weight=torch.empty(2, model.config.hidden_size))
+        table = model.model.decoder.self_attn.rotary_emb.cos_sin_cache
+        table[1] = torch.arange(64, dtype=table.dtype)
+        positions = torch.tensor([1])
+        batch = SimpleNamespace(
+            batch_size=1,
+            req_pool_indices=torch.tensor([0]),
+            spec_info=None,
+            out_cache_loc=req_pool.req_to_token[0, positions],
+        )
+        with (
+            patch.object(packed, "_packed_layout_reasons", return_value=[]),
+            patch.object(mla_preprocess, "is_mla_preprocess_enabled", return_value=False),
+            patch.object(packed, "get_token_to_kv_pool", return_value=pool),
+            patch.object(packed, "get_req_to_token_pool", return_value=req_pool),
+        ):
+            reasons, bridge = packed.accept(model, pool, draft=False)
+            self.assertEqual(reasons, [])
+            info = bridge.build(batch, positions, positions).info
+        self.assertFalse(info.packed_rope_split_half)
+        self.assertIs(info.kv_pool, pool)
+        self.assertFalse(hasattr(pool, "dsa_rope_split_half"))
+        cos, sin = table[1:2].chunk(2, dim=-1)
+        torch.testing.assert_close(info.mla_cos_cache, cos.repeat_interleave(2, dim=-1))
+        torch.testing.assert_close(info.mla_sin_cache, sin.repeat_interleave(2, dim=-1))
+
     def test_cross_page_and_reuse(self):
         req_pool, pool, model = self.fixture()
         table = req_pool.req_to_token
@@ -54,25 +98,30 @@ class TestGlm52Handoff(unittest.TestCase):
             patch.object(packed, "get_req_to_token_pool", return_value=req_pool),
         ):
             addresses = {}
-            for start in (126, 1, 128):
+            wide_table = torch.cat(
+                (table, torch.arange(256, 128 * 128).view(1, -1) + 512), dim=1
+            )
+            for start, request_table in ((257, wide_table), (1, table), (126, wide_table), (128, table)):
+                req_pool.req_to_token = request_table
                 for rows in (1, 8):
                     positions = torch.arange(start, start + rows)
                     batch = SimpleNamespace(
                         batch_size=1,
                         req_pool_indices=torch.tensor([0]),
                         spec_info=None,
-                        out_cache_loc=table[0, positions],
+                        out_cache_loc=request_table[0, positions],
                     )
                     build = bridge.build if rows == 1 else bridge.build_target_verify
                     step = build(batch, positions, positions)
                     info, ids, pos = step.info, step.ids, step.positions
+                    self.assertTrue(info.packed_rope_split_half)
                     self.assertEqual(info.kv_seq_len.tolist(), [start + rows])
                     self.assertEqual(info.q_seq_len.tolist(), [rows])
                     self.assertEqual(
                         info.slot_mapping.flatten().tolist(),
-                        table[0, positions].tolist(),
+                        request_table[0, positions].tolist(),
                     )
-                    pages = [3] if start + rows <= 128 else [3, 5]
+                    pages = [3, 5, 6][: (start + rows + 127) // 128]
                     self.assertEqual(
                         info.block_tables.tolist(), [pages + [-1] * (128 - len(pages))]
                     )
@@ -82,7 +131,7 @@ class TestGlm52Handoff(unittest.TestCase):
                     self.assertEqual(
                         info.index_k_scale_buffer[1].data_ptr(), scale.data_ptr()
                     )
-                    self.assertIs(info.k_cache[0], key)
+                    self.assertEqual(info.k_cache[0].data_ptr(), key.data_ptr())
                     address = (
                         ids.data_ptr(),
                         pos.data_ptr(),
@@ -90,12 +139,41 @@ class TestGlm52Handoff(unittest.TestCase):
                     )
                     self.assertEqual(address, addresses.setdefault(rows, address))
 
+    def test_stacked_layers_keep_distinct_graph_bindings(self):
+        from blade.graph.capture.node import _resolve_tensor
+
+        _, pool, model = self.fixture()
+        key = torch.empty(2, 1, 128, 1, 656, dtype=torch.float8_e4m3fn)
+        index = torch.empty(2, 1, 128, 1, 128, dtype=key.dtype)
+        scale = torch.empty(2, 1, 128, 1, 1)
+        pool.get_key_buffer = key.__getitem__
+        pool.get_index_k_buffer = index.__getitem__
+        pool.get_index_k_scale_buffer = scale.__getitem__
+        pool.indexer_layer_ids = (0, 1)
+        pool.indexer_layer_id_to_slot = {0: 0, 1: 1}
+
+        shared = packed.Glm52PackedDecodeHandoff(model)._get_shared_cache(pool)
+        for source, (first, second) in (
+            (key, shared.k_cache),
+            (index, shared.index_k_buffer),
+            (scale, shared.index_k_scale_buffer),
+        ):
+            self.assertIsNot(_resolve_tensor(first), _resolve_tensor(second))
+            for layer, view in enumerate((first, second)):
+                self.assertEqual(view.data_ptr(), source[layer].data_ptr())
+                self.assertEqual(view.storage_offset(), source[layer].storage_offset())
+
     def test_suffix_physical_metadata(self):
         from sgl_npu_mega.models.glm52 import handoff as nextn
 
         req_pool, pool, model = self.fixture()
         table = req_pool.req_to_token
         bridge = nextn.NextNHandoff(model)
+        rope = model.model.decoder.self_attn.rotary_emb
+        rope.cos_sin_cache.copy_(
+            torch.arange(512).view(-1, 1) + torch.arange(64).view(1, -1)
+        )
+        addresses = []
         with (
             patch.object(packed, "get_token_to_kv_pool", return_value=pool),
             patch.object(packed, "get_req_to_token_pool", return_value=req_pool),
@@ -108,7 +186,6 @@ class TestGlm52Handoff(unittest.TestCase):
                     req_pool_indices=torch.tensor([0]),
                     positions=pos,
                     input_ids=pos + 7,
-                    forward_mode=nextn.ForwardMode.DECODE,
                     out_cache_loc=table[0, pos],
                     spec_info=SimpleNamespace(hidden_states=hidden),
                 )
@@ -123,7 +200,11 @@ class TestGlm52Handoff(unittest.TestCase):
                         info.slot_mapping.flatten().tolist(),
                         table[0, positions].tolist(),
                     )
-                    self.assertEqual(info.block_tables.shape, (1, 128))
+                    pages = [3] if int(positions[-1]) < 128 else [3, 5]
+                    self.assertEqual(info.block_tables.tolist(), [pages + [-1] * (128 - len(pages))])
+                    cos, sin = rope.cos_sin_cache[positions].chunk(2, dim=-1)
+                    self.assertTrue(torch.equal(info.mla_cos_cache, cos.repeat(1, 2)))
+                    self.assertTrue(torch.equal(info.mla_sin_cache, sin.repeat(1, 2)))
                     self.assertEqual(
                         info.index_k_buffer[-1].data_ptr(),
                         pool.get_index_k_buffer(0).data_ptr(),
@@ -136,8 +217,42 @@ class TestGlm52Handoff(unittest.TestCase):
                     hidden[:1],
                     batch.out_cache_loc[:6, None],
                 )
-                for step, info in enumerate((first.info, *later)):
+                self.assertEqual(first.draft_tokens.shape, (7, 1))
+                self.assertEqual(first.draft_tokens.data_ptr(), first.ids.data_ptr())
+                all_steps = (first.info, *later)
+                for step, info in enumerate(all_steps):
+                    self.assertEqual(len(info.k_cache), pool.layer_num)
+                    self.assertEqual(len(info.index_k_buffer), pool.layer_num)
+                    self.assertIs(info.kv_pool, pool)
                     check(info, pos[step : step + 1])
+                from blade.graph.capture.node import _resolve_tensor
+
+                current = [
+                    _resolve_tensor(info.block_tables).data_ptr() for info in all_steps
+                ]
+                self.assertEqual(len(set(current)), len(all_steps))
+                if addresses:
+                    self.assertEqual(current, addresses)
+                addresses = current
+
+    def test_nextn_cache_ids_are_local_and_weight_prefix_stays_global(self):
+        from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPDecoderLayer
+        from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+
+        args = ModelArgsGLM5()
+        for name, value in dict(hidden_size=64, q_lora_rank=64, kv_lora_rank=64,
+                                num_attention_heads=1, index_n_heads=1, vocab_size=16,
+                                qk_nope_head_dim=64, qk_rope_head_dim=64, qk_head_dim=128,
+                                v_head_dim=64, n_routed_experts=2, num_experts_per_tok=1,
+                                intermediate_size=128, moe_intermediate_size=64).items():
+            setattr(args, name, value)
+        with patch("torch.distributed.get_world_size", return_value=1), patch(
+            "torch.distributed.get_rank", return_value=0,
+        ):
+            layer = Glm52MTPDecoderLayer(args, layer_id=78)
+        self.assertEqual(layer.mtp_block.prefix, "model.layers.78")
+        self.assertEqual(layer.mtp_block.self_attn.layer_id, 0)
+        self.assertEqual(layer.mtp_block.self_attn.indexer.layer_id, 0)
 
     def test_sampling_admission(self):
         sampling = SimpleNamespace(is_all_greedy=True)

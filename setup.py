@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package sgl-npu-mega: Python + ``sgl_npu_mega/operators/runtime`` (AscendC binaries)."""
+"""Package the plugin, including a built AscendC payload when present."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from pathlib import Path
 
 from setuptools import Extension, find_packages, setup
 from setuptools.command.build_py import build_py
-from setuptools.dist import Distribution
 
 ROOT = Path(__file__).resolve().parent
 _PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -22,27 +21,28 @@ _REQUIRES = re.search(
 INSTALL_REQUIRES = [s.strip().strip('"') for s in _REQUIRES.split(",") if s.strip()]
 
 
-def _artifact_home() -> Path:
-    override = os.environ.get("MK_OPERATOR_HOME") or os.environ.get("MEGA_KERNEL_HOME")
-    if override:
-        return Path(override).expanduser().resolve()
-    ascendc = ROOT / "output" / "ascendc"
-    return ascendc if ascendc.is_dir() else ROOT / "output"
-
-
-def _locate_ascendc_sources(home: Path) -> tuple[Path, Path | None, Path | None]:
-    """Return (dest_root, blockrt_ops_src, kernels_dir_src)."""
+def _locate_ascendc_sources(home: Path) -> tuple[Path, Path] | None:
     if (home / "blockrt_ops.so").is_file():
-        return home, home / "blockrt_ops.so", home / "kernels"
+        return home / "blockrt_ops.so", home / "kernels"
     if (home / "lib" / "blockrt_ops.so").is_file():
-        legacy_kernels = home / "examples" / "operators"
-        return home, home / "lib" / "blockrt_ops.so", legacy_kernels
-    if (home / "ascendc" / "blockrt_ops.so").is_file():
-        sub = home / "ascendc"
-        return sub, sub / "blockrt_ops.so", sub / "kernels"
-    raise FileNotFoundError(
-        f"No ascendc payload under {home}. Expected output/ascendc/ after cmake install."
-    )
+        return home / "lib" / "blockrt_ops.so", home / "examples" / "operators"
+    return None
+
+
+def _ascendc_payload() -> tuple[Path, Path] | None:
+    # The framework build directory is not the plugin's optional AscendC payload.
+    # 框架构建目录与插件可选手写算子载荷分开，Native wheel 不要求手写算子。
+    override = os.environ.get("MK_OPERATOR_HOME")
+    if override:
+        home = Path(override).expanduser().resolve()
+        payload = _locate_ascendc_sources(home) or _locate_ascendc_sources(home / "ascendc")
+        if payload is None:
+            raise FileNotFoundError(f"No AscendC payload under {home}")
+        return payload
+    return _locate_ascendc_sources(ROOT / "output" / "ascendc") or _locate_ascendc_sources(ROOT / "output")
+
+
+_ASCENDC = _ascendc_payload()
 
 
 def _ignore_operator_build_noise(_directory, names):
@@ -53,10 +53,19 @@ def _ignore_operator_build_noise(_directory, names):
     ]
 
 
-class BuildPyWithAscendc(build_py):
+class BuildPy(build_py):
     def run(self) -> None:
+        # Rebuild the package staging tree so removed operators stay out of the wheel.
+        package = Path(self.build_lib) / "sgl_npu_mega"
+        source_package = ROOT / "sgl_npu_mega"
+        if package.resolve() == source_package:
+            raise ValueError("The wheel staging directory overlaps the package source")
+        if package.exists():
+            shutil.rmtree(package)
         super().run()
-        source = ROOT / "sgl_npu_mega" / "operators" / "ascendc"
+        if _ASCENDC is None:
+            return
+        source = source_package / "operators" / "ascendc"
         if not source.is_dir():
             raise FileNotFoundError(
                 f"Operator sources missing at {source}; the wheel must ship them."
@@ -65,8 +74,7 @@ class BuildPyWithAscendc(build_py):
         shutil.copytree(
             source, dest, dirs_exist_ok=True, ignore=_ignore_operator_build_noise,
         )
-        home = _artifact_home()
-        _, so_src, kernels_src = _locate_ascendc_sources(home)
+        so_src, kernels_src = _ASCENDC
 
         dest = Path(self.build_lib) / "sgl_npu_mega" / "operators" / "runtime"
         kernels_dest = dest / "kernels"
@@ -75,7 +83,7 @@ class BuildPyWithAscendc(build_py):
 
         manifest: dict[str, str] = {}
         copied = 0
-        if kernels_src and kernels_src.is_dir():
+        if kernels_src.is_dir():
             flat = sorted(kernels_src.glob("*.o"))
             if flat:
                 for obj in flat:
@@ -102,21 +110,13 @@ class BuildPyWithAscendc(build_py):
 
 def _copy_catlass_includes(build_lib: Path) -> None:
     """Ship Catlass headers so dynamic fusion does not use the build machine path."""
-    dest_root = build_lib / "sgl_npu_mega" / "third_party"
-    for name in ("catlass", "catlass_a5"):
-        src = ROOT / "3rdparty" / name / "include"
-        if not (src / "catlass").is_dir():
-            raise FileNotFoundError(
-                f"Catlass headers missing at {src}. "
-                "Initialize the 3rdparty submodules before building the wheel."
-            )
-        dest = dest_root / name / "include"
-        shutil.copytree(src, dest, dirs_exist_ok=True)
-
-
-class BinaryDistribution(Distribution):
-    def has_ext_modules(self) -> bool:
-        return True
+    src = ROOT / "3rdparty" / "catlass_a5" / "include"
+    if not (src / "catlass").is_dir():
+        raise FileNotFoundError(
+            f"Catlass headers missing at {src}. Initialize 3rdparty/catlass_a5."
+        )
+    dest = build_lib / "sgl_npu_mega" / "third_party" / "catlass_a5" / "include"
+    shutil.copytree(src, dest, dirs_exist_ok=True)
 
 
 setup(
@@ -125,8 +125,7 @@ setup(
     python_requires=">=3.10",
     install_requires=INSTALL_REQUIRES,
     packages=find_packages(include=["sgl_npu_mega", "sgl_npu_mega.*"]),
-    ext_modules=[Extension("sgl_npu_mega._wheel_stub", sources=[])],
-    cmdclass={"build_py": BuildPyWithAscendc},
-    distclass=BinaryDistribution,
+    ext_modules=[Extension("sgl_npu_mega._wheel_stub", sources=[])] if _ASCENDC else [],
+    cmdclass={"build_py": BuildPy},
     zip_safe=False,
 )

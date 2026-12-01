@@ -128,7 +128,7 @@ std::vector<blade::TileSize> MoeInitRoutingV3TilingFunc(
     // active_rows: number of active tokens, derived from expertIdx.shape[0]
     int64_t activeRows = ctx.inputs[1].shape[0];
     // AIV lane count: resolved here because this is the only layer holding an
-    // OpTilingContext. Same rule as abs / add / add_rms_norm / dynamic_mx_quant /
+    // OpTilingContext. Same rule as add / add_rms_norm /
     // gather_v2, so this op's row partition stays consistent with its row-tiled
     // neighbours. `coreNum` inside the tiling data then drives BOTH the tile count
     // emitted below and the kernel-side perCoreRow_, so there is a single source of

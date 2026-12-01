@@ -68,10 +68,9 @@
  *   - Arange: the destination register must be int32_t (uint32 is rejected by
  *     SupportType), so ids are aranged as int32 and C-style-cast to
  *     RegTensor<uint32_t> for Squeeze - the exact pattern of
- *     quant_lightning_indexer/.../vf_topk_gather.h:98-105.
- *   - ShiftRights: the shift amount scalar must be int16_t (cf.
- *     SHR_NUM_FOR_BF16 in rms_norm_dynamic_mxfp8/vf/vf_dynamic_quant.h:18) -
- *     it is a BIT shift, not a lane shift; do not use it for lane movement.
+ *     the CANN QuantLightningIndexer vf_topk_gather.h implementation.
+ *   - ShiftRights: the shift amount scalar must be int16_t. It is a BIT
+ *     shift, not a lane shift; do not use it for lane movement.
  *   - DataCopyGather: index register uint32_t, data pointer element type
  *     matches the destination register (int32 here) - moe_gating_topk.h:693.
  *   - 32-byte alignment: every plain DataCopy(reg<->ub) in this file uses a

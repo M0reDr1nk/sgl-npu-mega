@@ -147,7 +147,7 @@ class Binding:
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):
-        """Select the same available target graph on every TP rank."""
+        """Select a committed graph from SGLang's replicated request metadata."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
             return TargetRoute.HOST
@@ -174,7 +174,10 @@ class Binding:
                 and (capture or int(batch.seq_lens_cpu[0]) + rows < 2048)
             ):
                 local = TargetRoute.SHORT
-        route = agree_target_route(local)
+        # Graph availability is committed across TP at capture time. These
+        # per-step gates use the same scheduler batch on every TP rank.
+        # 图就绪状态在录图时统一提交；每步条件来自各 TP rank 相同的调度批次。
+        route = local
         if not capture:
             stage = "verify" if mode.is_target_verify() else "decode"
             self.hit(f"{'target' if route else 'host'}_{stage}")

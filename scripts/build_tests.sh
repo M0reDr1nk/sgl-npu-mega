@@ -8,7 +8,7 @@
 #
 # Usage:
 #   scripts/build_tests.sh              # every example for the current platform
-#   scripts/build_tests.sh abs rope     # only those operators
+#   scripts/build_tests.sh matmul_rope masked_fill     # only those operators
 #   scripts/build_tests.sh -h
 #
 # Executables land in build/examples/operators/<op>_exe.
@@ -32,7 +32,7 @@ EOF
 }
 
 # Configure the existing build tree with example targets enabled, then build
-# build_<op>. Names are operator directory names (abs, all_gather, ...).
+# build_<op>. Names are operator directory names (matmul_rope, all_gather, ...).
 build_operator_examples() {
     local -a requested=("$@")
     # shellcheck disable=SC1091
