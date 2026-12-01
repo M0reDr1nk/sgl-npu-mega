@@ -37,7 +37,6 @@ from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.linear import ParallelLinear
 from sgl_npu_mega.layers.communicator import AllReduce
-from sgl_npu_mega.operators import load_custom_operators
 from blade.graph.capture import layer_scope
 
 
@@ -77,15 +76,11 @@ class Embedding(nn.Module):
 
         if indices.dtype != torch.int64:
             raise ValueError("TP embedding requires int64 token IDs")
-        load_custom_operators()
-        local_indices, mask = torch.ops.mk_ascendc.mask_embedding(
-            indices.reshape(-1, 1), self.vocab_start, self.vocab_end,
-            0, self.global_vocab_size, self.global_vocab_size,
-        )
-        output = F.embedding(local_indices.reshape(-1), self.weight)
-        output = output.reshape(-1, self.weight.shape[-1])
-        zero = torch.zeros(1, dtype=self.weight.dtype, device=self.weight.device)
-        output = torch.ops.mk_ascendc.masked_fill(output, mask, zero)
+        flat = indices.reshape(-1)
+        in_shard = (flat >= self.vocab_start) & (flat < self.vocab_end)
+        local_indices = torch.where(in_shard, flat - self.vocab_start, 0)
+        output = F.embedding(local_indices, self.weight)
+        output = torch.where(in_shard.unsqueeze(-1), output, 0)
         return self.all_reduce(output).reshape(*indices.shape, self.weight.shape[-1])
 
 

@@ -4,39 +4,6 @@ import torch.nn.functional as F
 import torch_npu
 
 
-class MoeEPCommunication(nn.Module):
-    """Coarse Dispatch/Combine around local expert computation."""
-
-    def __init__(self, ep_size, ep_rank):
-        super().__init__()
-        self.ep_size = ep_size
-        self.ep_rank = ep_rank
-
-    def forward(self, expanded_x, expanded_scale, global_cumsum):
-        matrix = torch.ops.mk_ascendc.moe_metadata_exchange(
-            global_cumsum, self.ep_rank, self.ep_size
-        )
-        recv_x, recv_scale, local_cumsum, active = torch.ops.mk_ascendc.moe_dispatch(
-            expanded_x, expanded_scale, matrix, self.ep_rank, self.ep_size
-        )
-        return recv_x, recv_scale, local_cumsum, active, matrix
-
-    def combine(self, local_output, matrix):
-        return torch.ops.mk_ascendc.moe_combine(
-            local_output, matrix, self.ep_rank, self.ep_size
-        )
-
-
-class MoeInitRouting(nn.Module):
-    def __init__(self, num_experts = 256):
-        super().__init__()
-        
-        self.num_experts = num_experts
-    def forward(self, x, expert_idx):
-        sort_expert_and_token_count, expanded_row_idx, local_expert_cumsum, active_experts = torch.ops.mk_ascendc.moe_sort_expertidx_and_token_count(expert_idx, self.num_experts)
-        expended_x, expended_x_scale = torch.ops.mk_ascendc.moe_init_routing(x, expert_idx, expanded_row_idx, sort_expert_and_token_count, self.num_experts)
-        return expended_x, expanded_row_idx, local_expert_cumsum, expended_x_scale, active_experts
-
 class MoeGating(nn.Module):
     def __init__(self, prefix = "", topk = 8, dtype = torch.bfloat16, hidden_size = 2048, num_experts = 256, with_bias = False):
         super().__init__()
@@ -92,41 +59,3 @@ class MoeGating(nn.Module):
         # 与原生派发保持相同的 BF16 舍入，融合 finalize 仍接收 FP32 权重。
         weights = torch_npu.npu_dtype_cast(weights, torch.bfloat16)
         return torch_npu.npu_dtype_cast(weights, torch.float32), expert_ids
-
-
-class MoeFinalizeRouting(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.skip1 = None
-        # skip1 is fed to moe_finalize_routing_v2, so its address is baked into
-        # the captured graph; cache one buffer per (shape, dtype) instead of
-        # re-allocating and freeing a block an older graph still uses.
-        self._skip1_cache = {}
-        self.skip2 = None
-        self.bias = None
-        self.user_ws = None
-
-    def forward(self, expanded_x, expanded_row_idx, expert_idx, scales, skip1=None):
-        if skip1 is None:
-            skip1_shape = (scales.shape[0], expanded_x.shape[1])
-            _skip1_key = (skip1_shape, expanded_x.dtype, expanded_x.device)
-            cached = self._skip1_cache.get(_skip1_key)
-            if cached is None:
-                cached = torch.zeros(
-                    skip1_shape, dtype=expanded_x.dtype, device=expanded_x.device
-                )
-                self._skip1_cache[_skip1_key] = cached
-            self.skip1 = cached
-        if self.skip2 is None:
-            self.skip2 = torch.zeros([0, expanded_x.shape[1]], dtype=expanded_x.dtype).npu()
-        if self.bias is None:
-            self.bias = torch.zeros([0, expanded_x.shape[1]], dtype=expanded_x.dtype).npu()
-        if self.user_ws is None:
-            self.user_ws = torch.empty(64 * 1024 * 1024, dtype=expanded_x.dtype).npu()
-
-        return torch.ops.mk_ascendc.moe_finalize_routing_v2(
-            expanded_x, expanded_row_idx,
-            self.skip1 if skip1 is None else skip1, self.skip2,
-            self.bias, scales,
-            expert_idx,
-            self.user_ws, round_routed_before_skip=True)

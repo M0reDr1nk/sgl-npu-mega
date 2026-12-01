@@ -124,18 +124,15 @@ class TestWeights(unittest.TestCase):
                     torch.testing.assert_close(result, expected, rtol=0, atol=0)
 
     def test_native_experts_do_not_construct_handwritten_layers(self):
-        from contextlib import ExitStack
         from sgl_npu_mega.models.glm52 import glm5_2_layer as layers
         from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
 
         args = ModelArgsGLM5()
         args.hidden_size, args.moe_intermediate_size = 64, 128
         args.n_routed_experts, args.num_experts_per_tok = 4, 2
-        with ExitStack() as stack:
-            for name in ("MoeInitRouting", "SwigluGroupQuant", "MoeFinalizeRouting", "W4A8GroupedLinear"):
-                stack.enter_context(patch.object(layers, name,
-                                    side_effect=AssertionError("Handwritten layer constructed")))
-            model = layers.Glm52MoEExpert(args, tp_size=1, ep_size=1)
+        for name in ("MoeInitRouting", "SwigluGroupQuant", "MoeFinalizeRouting", "W4A8GroupedLinear"):
+            self.assertFalse(hasattr(layers, name), f"Handwritten layer {name} should be removed")
+        model = layers.Glm52MoEExpert(args, tp_size=1, ep_size=1)
         self.assertEqual(model.num_experts, args.n_routed_experts)
 
     def test_native_dag_report_without_operator_payload(self):

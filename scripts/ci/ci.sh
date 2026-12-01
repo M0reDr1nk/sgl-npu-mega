@@ -121,11 +121,7 @@ echo "CI stages: build=${run_build} ops=${run_ops} forward=${run_forward}"
 rc=0
 if [[ "$run_build" -eq 1 ]]; then
     echo "=== build ==="
-    if [[ ${#build_args[@]} -eq 0 ]]; then
-        bash "$root/scripts/build.sh" || rc=1
-    else
-        bash "$root/scripts/build.sh" "${build_args[@]}" || rc=1
-    fi
+    python3 -m pip install --no-build-isolation --no-deps "$root" || rc=1
 fi
 
 if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then

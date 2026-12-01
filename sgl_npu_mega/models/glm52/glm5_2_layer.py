@@ -23,11 +23,9 @@ from sgl_npu_mega.models.glm52.parallel import ExpertPartition
 from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.layers.linear import Linear
-from sgl_npu_mega.operators import load_custom_operators
-from sgl_npu_mega.layers.quant_linear import W4A8GroupedLinear, MXFP8Linear
-from sgl_npu_mega.layers.moe import *
+from sgl_npu_mega.layers.quant_linear import MXFP8Linear
+from sgl_npu_mega.layers.moe import MoeGating
 from sgl_npu_mega.layers.communicator import AllReduce
-from sgl_npu_mega.layers.activation import SwigluGroupQuant
 from blade.graph.capture import layer_scope
 
 # ============================================================================
@@ -269,9 +267,8 @@ class Glm52MoEExpert(nn.Module):
         self.expert_partition = ExpertPartition(
             model_args.n_routed_experts, ep_size, ep_rank
         )
-        if ep_size > 1 and tp_size > 1:
-            raise NotImplementedError("EP expert forward currently requires TP1")
-        self.ep_comm = MoeEPCommunication(ep_size, ep_rank) if ep_size > 1 else None
+        if ep_size > 1:
+            raise NotImplementedError("EP > 1 is not supported in pure-native GLM MoE")
         num_experts = self.expert_partition.local_count
         up_in_features = model_args.hidden_size
         up_out_features = int(model_args.moe_intermediate_size / tp_size)
@@ -290,18 +287,6 @@ class Glm52MoEExpert(nn.Module):
         self.w2_weight, self.w2_weight_scale = self._expert_weights(
             num_experts, down_out_features, down_in_features, block_in, block_out,
         )
-        if self.ep_comm is not None:
-            self.init_routing = MoeInitRouting(self.num_experts)
-            self.activ = SwigluGroupQuant(-1, model_args.num_experts_per_tok)
-            self.finalize_routing = MoeFinalizeRouting()
-
-        if self.ep_comm is not None and not self.routed_mxfp8:
-            self.up_proj = W4A8GroupedLinear(
-                num_experts, up_in_features, up_out_features, block_in, block_out, True,
-            )
-            self.down_proj = W4A8GroupedLinear(
-                num_experts, down_in_features, down_out_features, block_in, block_out, False,
-            )
         self.routed_scale = float(model_args.routed_scaling_factor)
         self._alignment_tensors: dict[str, Tensor] = {}
 
@@ -378,64 +363,7 @@ class Glm52MoEExpert(nn.Module):
 
     def forward(self, hidden_states: Tensor, topk_out: Tensor, expert_idx_out: Tensor,
                 skip1: Tensor | None = None) -> Tensor:
-        if self.ep_comm is None:
-            return self._forward_native(hidden_states, topk_out, expert_idx_out, skip1)
-
-        load_custom_operators()
-        expandedXOut, expandedRowIdxOut, expertCumsum, expanded_scale, activeExperts = self.init_routing(hidden_states, expert_idx_out)
-        expandedRowIdxOut = torch.abs(expandedRowIdxOut)
-        global_cumsum = expertCumsum
-        routedInput, expanded_scale, expertCumsum, activeExperts, matrix = self.ep_comm(
-            expandedXOut, expanded_scale, global_cumsum
-        )
-        if self.routed_mxfp8:
-            from sgl_npu_mega.operators.python.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
-
-            gateUpOut = grouped_matmul_mxfp8(
-                routedInput, self.w13_weight, expertCumsum, expanded_scale, self.w13_weight_scale, activeExperts,
-            )
-            ready_expert = expertCumsum
-        else:
-            gateUpOut, ready_expert = self.up_proj(
-                routedInput, expertCumsum, expanded_scale, expertCumsum,
-                self.w13_weight, self.w13_weight_scale, activeExperts,
-            )
-        swigluQuant, swigluScale, swigluOrigin, ready_expert_swiglu = self.activ(
-            gateUpOut, expertCumsum, ready_expert,
-        )
-        if self.routed_mxfp8:
-            downOut = grouped_matmul_mxfp8(
-                swigluQuant, self.w2_weight, expertCumsum, swigluScale, self.w2_weight_scale, activeExperts,
-            )
-        else:
-            downOut, _ = self.down_proj(
-                swigluQuant, expertCumsum, swigluScale, ready_expert_swiglu,
-                self.w2_weight, self.w2_weight_scale, activeExperts,
-            )
-        returned = self.ep_comm.combine(downOut, matrix)
-        x_out = self.finalize_routing(returned, expandedRowIdxOut, expert_idx_out, topk_out, skip1=skip1)
-        self._alignment_tensors = {
-            "routed_expanded_input": routedInput,
-            "routed_expanded_input_scale": expanded_scale,
-            "routed_expanded_row_idx": expandedRowIdxOut,
-            "routed_expert_counts": expertCumsum,
-            "routed_active_experts": activeExperts,
-            "routed_expert_cumsum": expertCumsum,
-            "routed_gate_up_output": gateUpOut,
-            "routed_swiglu_quantized": swigluQuant,
-            "routed_swiglu_scale": swigluScale,
-            "routed_swiglu_output": swigluOrigin,
-            "routed_down_output": downOut,
-            "routed_finalize_output": x_out,
-        }
-        if matrix is not None:
-            self._alignment_tensors.update({
-                "routed_global_expert_cumsum": global_cumsum,
-                "routed_ep_cumsum_matrix": matrix,
-                "routed_dispatch_input": expandedXOut,
-                "routed_combine_output": returned,
-            })
-        return x_out
+        return self._forward_native(hidden_states, topk_out, expert_idx_out, skip1)
 
 # ============================================================================
 #  MoE  (Mixture of Experts)

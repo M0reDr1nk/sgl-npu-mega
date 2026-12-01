@@ -12,11 +12,9 @@ from blade.graph.capture import current_capture
 
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.communicator import AllReduce
+from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.layers.linear import Linear
 from sgl_npu_mega.layers.quant_linear import mxfp8_projection
-from sgl_npu_mega.operators import load_custom_operators
-
-ops = torch.ops.mk_ascendc
 
 # ACL_FORMAT_FRACTAL_NZ = 29
 _NZ_FORMAT = 29
@@ -102,32 +100,6 @@ class RMSNormDynamicMxFp8(nn.Module):
         # Keep the model scale ABI; the SDK stores the same E8M0 bytes as uint8.
         # 保留模型的 scale 接口；SDK 的 uint8 存储仍是同一份 E8M0 字节。
         return y, scale.view(torch.float8_e8m0fnu).reshape(*x.shape[:-1], -1)
-
-
-class RMSNormRopeScatter(nn.Module):
-    def __init__(
-            self,
-            hidden_size: int,
-            dtype: torch.dtype = torch.bfloat16,
-    ):
-        super().__init__()
-        self.hidden_size = hidden_size
-        self.weight = nn.Parameter(torch.empty(hidden_size, dtype=dtype), requires_grad=False)
-
-    def forward(
-            self,
-            x: torch.Tensor,
-            sin_cache: torch.Tensor,
-            cos_cache: torch.Tensor,
-            k_cache: torch.Tensor,
-            slot_mapping: torch.Tensor,
-            eps: float
-    ):
-        if self.weight.dtype == torch.float32:
-            self.weight = nn.Parameter(self.weight.to(torch.bfloat16), requires_grad=False)
-        return ops.rms_norm_rope_scatter(
-            x, self.weight, sin_cache, cos_cache, k_cache, slot_mapping, eps
-        )
 
 
 class LayerNorm(nn.Module):
@@ -410,7 +382,7 @@ class Glm52Attention(nn.Module):
         self.kv_a_proj_with_mqa = MxFp8Linear(
             in_dim=self.hidden_size, out_dim=self.kv_a_dim
         )
-        self.kv_a_layernorm = RMSNormRopeScatter(hidden_size=self.kv_lora_rank, dtype=torch.float32)
+        self.kv_a_layernorm = RMSNorm(hidden_size=self.kv_lora_rank, dtype=torch.float32)
         # kv_b_proj: loaded as a whole via state_dict, then split
         #    into w_kc + w_vc in post_load (apply_nz=False because the
         #    split / transpose must happen before NZ conversion).
@@ -511,73 +483,6 @@ class Glm52Attention(nn.Module):
                 max(layer_id - self.index_skip_topk_offset + 1, 0)
                 % self.index_topk_freq
                 != 0
-        )
-
-    def prepare_attn(
-            self,
-            forward_batch_info: ForwardBatchInfo,
-            hidden_state: torch.Tensor,
-    ) -> tuple[
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-    ]:
-        """Q/KV 投影 + Q 吸收 + RoPE + 写 KV cache。
-
-        Returns: ``(q_out, kvkr_cache, kv_a_out, q_a_normed_out,
-        q_a_normed_scale, q_a_proj_out, q_b_proj_out, q_input_quantized,
-        q_input_scale)``.
-            q_a_normed_scale          : fp8(e8m0) activation scale (indexer 用)
-            q_a_normed_out : fp8(e4m3) Q latent (indexer 用)
-            q_out          : bf16 [BS, Hl, Dkv] (稀疏注意力用)
-        """
-        load_custom_operators()
-        if self.w_kc is None or self.w_vc is None:
-            self.preprocess_weights()
-        x, x_scale = torch_npu.npu_dynamic_mx_quant(hidden_state, dst_type=torch_npu.float8_e4m3fn)
-
-        q_a_proj_out = self.q_a_proj(x, x_scale, prefer_bf16=True)
-
-        q_a_normed_out, q_a_normed_scale = self.q_a_layernorm(
-            q_a_proj_out, self.variance_epsilon
-        )
-
-        q_b_proj_out = self.q_b_proj(q_a_normed_out, q_a_normed_scale)
-
-        q_out = ops.matmul_rope(
-            q_b_proj_out, self.w_kc, forward_batch_info.mla_sin_cache, forward_batch_info.mla_cos_cache
-        )
-        # todo
-        q_out = q_out.reshape(forward_batch_info.q_seq_len.shape[0],
-                              q_out.shape[0] // forward_batch_info.q_seq_len.shape[0], q_out.shape[1], q_out.shape[2])
-
-        kv_a_out = self.kv_a_proj_with_mqa(x, x_scale) #11
-
-        kvkr_cache = self.kv_a_layernorm(#12
-            kv_a_out,
-            forward_batch_info.mla_sin_cache,
-            forward_batch_info.mla_cos_cache,
-            forward_batch_info.k_cache[self.layer_id],
-            forward_batch_info.slot_mapping,
-            self.variance_epsilon
-        )
-
-        return (
-            q_out,
-            kvkr_cache,
-            kv_a_out,
-            q_a_normed_out,
-            q_a_normed_scale,
-            q_a_proj_out,
-            q_b_proj_out,
-            x,
-            x_scale,
         )
 
     @staticmethod
@@ -696,35 +601,7 @@ class Glm52Attention(nn.Module):
                 hidden_state, forward_batch_info,
             )
         else:
-            (
-                q_out,
-                kvkr_cache,
-                kv_a_out,
-                q_a_normed_out,
-                q_a_normed_scale,
-                q_a_proj_out,
-                q_b_proj_out,
-                q_input_quantized,
-                q_input_scale,
-            ) = self.prepare_attn(forward_batch_info, hidden_state)
-            q_out_flat = q_out.reshape(-1, q_out.shape[-2], q_out.shape[-1])
-            alignment_tensors = {
-                "attention_q_input_quantized": q_input_quantized,
-                "attention_q_input_scale": q_input_scale,
-                "attention_q_a_projection": q_a_proj_out,
-                "attention_kv_a_projection": kv_a_out,
-                # Q-A normalization returns FP8 data and one E8M0 scale per
-                # 32 values. The comparison script dequantizes this pair
-                # before comparing it with Native's BF16 q_lora tensor.
-                "attention_q_a_norm_quantized": q_a_normed_out,
-                "attention_q_a_norm_scale": q_a_normed_scale,
-                "attention_q_b_output": q_b_proj_out.reshape(
-                    -1, self.num_heads, self.qk_head_dim
-                ),
-                "attention_q_nope_absorbed": q_out_flat[..., : self.kv_lora_rank],
-                "attention_q_rope_output": q_out_flat[..., self.kv_lora_rank :],
-                "attention_q_absorbed": q_out_flat,
-            }
+            raise ValueError("Glm52Attention requires packed_rope_split_half or kv_pool for native MLA")
 
         topk_indices = prev_topk_indices if reuse_topk else self.indexer(
             forward_batch_info, hidden_state, q_a_normed_out, q_a_normed_scale,
