@@ -1,8 +1,8 @@
 # 双 whl 出包构建方案
 
-本文是 **megakernel**（PyPI 名 `blade`，当前 `0.2.0`）和 **sgl-npu-mega**（PyPI 名 `sgl-npu-mega`，导入名 `sgl_npu_mega`，当前 `0.3.0`）的出包、包边界、环境变量和加载约定。以当前代码为准。
+本文是 **megakernel**（PyPI 名 `blade`，当前 `0.3.1`）和 **sgl-npu-mega**（PyPI 名 `sgl-npu-mega`，导入名 `sgl_npu_mega`，当前 `0.3.1`）的出包、包边界、环境变量和加载约定。以当前代码为准。
 
-两仓各打一个平台 whl。`blade` 装 Blade 运行时、图构建和 AICPU 载荷。`sgl_npu_mega` 装 SGLang 插件、算子源码、算子二进制和动态融合用的 Catlass 头文件。部署机安装这两个 whl。进程启动前 source CANN 的 `set_env.sh`，并执行 `eval "$(python -m blade.env)"`。SHMEM 只在编译通信算子时需要，不随 whl 部署。不要 source 两个仓库自己的 `set_env.sh` 来启动服务。
+`blade` 平台 wheel 包含图构建、设备运行时和 AICPU 载荷。GLM 原生 Verify 和 Draft 配套安装 `sgl_npu_mega` 纯 Python wheel，由 Blade 使用 CANN 编译原生算子。兼容平台 wheel 额外包含手写算子源码、二进制和 A5 Catlass 头文件，用于仍调用手写算子的路径。启动前 source CANN 的 `set_env.sh`，并执行 `eval "$(python -m blade.env)"`。
 
 ---
 
@@ -11,15 +11,15 @@
 | | `blade` | `sgl_npu_mega` |
 | --- | --- | --- |
 | 仓库 | `megakernel` | `sgl-npu-mega` |
-| 拥有 | 图构建、`libmega.so`、`libmk_system_builder.so`、`ascendmk_rt` / `ascendmk_dp`、callback、AICPU tar、头文件、`megakernelConfig.cmake` | 插件入口、模型、算子源码、`blockrt_ops.so`、`kernels/*.o`、`artifacts.json`、Catlass 头文件 |
+| 拥有 | 图构建、`libmega.so`、`libmk_system_builder.so`、`ascendmk_rt` / `ascendmk_dp`、callback、AICPU tar、头文件、`megakernelConfig.cmake` | 插件入口、模型、Native 契约；兼容包另含手写源码、`blockrt_ops.so`、`kernels/*.o`、`artifacts.json`、Catlass 头文件 |
 | 不拥有 | 算子 `.o`、`blockrt_ops.so`、SGLang 模型 | Blade 运行库、CANN、SHMEM 源码、Catlass 以外的第三方运行库 |
-| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 已安装的 `blade` whl、CANN、`SHMEM_HOME_PATH` 源码仓、Catlass 子模块 |
+| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 原生包仅需 Python / setuptools；兼容手写包另需 `blade`、CANN、SHMEM 源码和 Catlass 子模块 |
 | 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前的搜索路径里 | `blade==0.3.1`，以及进程启动前能找到 `blade/lib` |
 
 交叉点只有这些：
 
 - 编译插件时，`sgl-npu-mega/CMakeLists.txt` import 已安装的 `blade`，用其中的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。源码树 `python/` 没有这份 cmake，不能当构建用的 blade。
-- `import sgl_npu_mega` 把算子目录写成 `MK_OPERATOR_HOME`，把算子源码目录写成 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`。
+- 手写路径加载 `sgl_npu_mega.operators.python` 时，把算子目录写成 `MK_OPERATOR_HOME`，把算子源码目录写成 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`。
 - `blockrt_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`。这个库在 `blade` 包的 `blade/lib`，不在算子目录。所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`。
 - `SCHEDULING_MODE` 由 blade 在 `import blade.graph.compile.scheduling` 时读一次。两边默认都是 `static`。
 
@@ -27,7 +27,7 @@
 
 ## 2. 出包
 
-发版顺序固定：先构建并安装 `blade`，再在同一台、同一 CANN、同一 `AICORE_ARCH` 上构建 `sgl_npu_mega`。只升级其中一个，cmake 包、`declare()` 或 `artifacts.json` 可能对不上。
+先构建并安装 `blade`。兼容平台 wheel 使用同一 CANN 和 `AICORE_ARCH` 构建，部署时使用配套版本。
 
 ### 2.1 blade
 
@@ -65,7 +65,7 @@ bash scripts/build.sh -p A5 -c --install
 
 ### 2.2 sgl_npu_mega
 
-入口是 `sgl-npu-mega/scripts/build.sh`。它会 source `scripts/set_env.sh`、检查 `SHMEM_HOME_PATH`、初始化 Catlass 子模块、CMake 构建、`pip wheel` 并安装。
+原生插件在干净的源码检出中用 `python -m pip wheel --no-deps .` 构建。兼容平台构建入口为 `sgl-npu-mega/scripts/build.sh`，会检查 `SHMEM_HOME_PATH`、初始化 A5 Catlass 子模块，构建并安装平台 wheel。
 
 ```bash
 cd sgl-npu-mega
@@ -81,7 +81,7 @@ CMake 固定 `ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`、`BUILD_OPERATOR_EXAM
 | --- | --- |
 | `sgl_npu_mega/operators/ascendc/` 源码 | `operators/ascendc/`（去掉 `.o`、`.so`、字节码） |
 | `output/ascendc/blockrt_ops.so` 与 `kernels/*.o` | `operators/runtime/`，并写相对路径的 `artifacts.json` |
-| `3rdparty/catlass/include`、`3rdparty/catlass_a5/include` | `sgl_npu_mega/third_party/` |
+| `3rdparty/catlass_a5/include` | `sgl_npu_mega/third_party/catlass_a5/include` |
 
 `blockrt_ops` 的 `INSTALL_RPATH` 只有 `$ORIGIN`，并显式关闭 `INSTALL_RPATH_USE_LINK_PATH`。whl 里不写构建机的 CANN 或 libtorch 绝对路径。它依赖的 `libmk_system_builder.so`、`libascendcl.so`、torch 库靠进程启动前的搜索路径，或靠更早已经载入进程的同名库。
 
@@ -89,12 +89,12 @@ CMake 固定 `ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`、`BUILD_OPERATOR_EXAM
 
 ```bash
 source "$CANN_DIR/set_env.sh"
-pip install blade-0.3.1-*.whl sgl_npu_mega-0.3.0-*-linux_aarch64.whl
+pip install blade-0.3.1-*.whl sgl_npu_mega-0.3.1-py3-none-any.whl
 eval "$(python -m blade.env)"
-# 然后启动服务。import blade 会在 ASCEND_HOME_PATH 已设置时注册 AICPU。
+# 然后启动服务。static 不注册 AICPU；仅 dynamic 模式按 ASCEND_HOME_PATH 自动注册。
 ```
 
-`import blade` 注册失败只打警告。需要补装时再跑 `mk-install-cann`。不要 source `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`。
+静态 Native 不需要 AICPU 包。动态模式自动注册失败只打警告，需要补装时再跑 `mk-install-cann`。不要 source `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`。
 
 ---
 
@@ -112,9 +112,10 @@ site-packages/blade/
 
 site-packages/sgl_npu_mega/
 ├── paths.py plugin.py
-├── third_party/catlass/include  third_party/catlass_a5/include
+├── third_party/catlass_a5/include  # 兼容平台 wheel
 └── operators/
-    ├── ascendc/      # 算子源码
+    ├── native/       # 原生算子契约，两个 wheel 均包含
+    ├── ascendc/      # 手写算子源码，兼容平台 wheel
     ├── python/       # 按绝对路径加载 blockrt_ops.so
     └── runtime/      # MK_OPERATOR_HOME
         ├── blockrt_ops.so
@@ -137,8 +138,8 @@ site-packages/sgl_npu_mega/
 | 变量 | 谁读 | 未设置时 |
 | --- | --- | --- |
 | `LD_LIBRARY_PATH` 中的 CANN `lib64` | 动态链接器 | `libascendcl.so` 找不到 |
-| `LD_LIBRARY_PATH` 中的 `blade/lib` | 动态链接器加载 `blockrt_ops.so` 的 `DT_NEEDED` | `libmk_system_builder.so` 找不到。`python -m blade.env` 负责把这段接到前面。已在本机验证：去掉之后 `import sgl_npu_mega.operators` 失败，加回去通过 |
-| `ASCEND_HOME_PATH` | `import blade` 的 AICPU 注册；torch_npu | 跳过自动注册 |
+| `LD_LIBRARY_PATH` 中的 `blade/lib` | 动态链接器加载 `blockrt_ops.so` 的 `DT_NEEDED` | `libmk_system_builder.so` 找不到。`python -m blade.env` 负责把这段接到前面。已在本机验证：去掉之后 `import sgl_npu_mega.operators.python` 失败，加回去通过 |
+| `ASCEND_HOME_PATH` | `dynamic` 模式下 `import blade` 的 AICPU 注册；torch_npu | 跳过自动注册 |
 | `ASCEND_TOOLKIT_HOME` | 构建期必需。`SCHEDULING_MODE=dynamic` 的融合编译按这个顺序找本机目录：该变量、`ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest`，最后才用编译 blade 时的路径（仅当该目录仍存在） | 都没有时动态融合报错。默认 `static` 不走融合 |
 | `ASCEND_RT_VISIBLE_DEVICES` | CANN runtime | 未设置时使用全部可见设备 |
 
@@ -156,11 +157,11 @@ site-packages/sgl_npu_mega/
 
 `paths.resolve_operator_home()` 的顺序：目录或 `lib/` 里已有 `blockrt_ops.so` 的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blade.graph.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
 
-`import blade` 不加载设备扩展。`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
+`import blade` 不加载设备扩展。只有 `SCHEDULING_MODE=dynamic`、`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
 
 ### 4.3 显式加载
 
-`blade.load_native()` 按绝对路径打开 `blade/lib` 里的 `lib*.so`（`RTLD_GLOBAL`），再加载 `ascendmk_rt`。同目录兄弟库靠 `$ORIGIN`。这一步**不会**先于 `import sgl_npu_mega.operators` 发生。算子模块自己用绝对路径打开 `blockrt_ops.so`。
+`blade.load_native()` 按绝对路径打开 `blade/lib` 里的 `lib*.so`（`RTLD_GLOBAL`），再加载 `ascendmk_rt`。同目录兄弟库靠 `$ORIGIN`。这一步**不会**先于 `import sgl_npu_mega.operators.python` 发生。算子模块自己用绝对路径打开 `blockrt_ops.so`。
 
 ### 4.4 运行期可选
 
@@ -204,7 +205,6 @@ site-packages/sgl_npu_mega/
 | `MEGA_PROFILE_OUTPUT_DIR` | `mega_profile/` | profiling 输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 上一项下的 `host/worker_<pid>` | host profiling 目录 |
 | `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
-| `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
 | `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |
 | `SGLANG_ASCEND_AUDIT_ROUNDS` | `4` | audit 轮数上限 |
 | `GLM52_WEIGHT_DEBUG` | `0` | `1` 打印权重加载调试信息 |
@@ -232,14 +232,14 @@ site-packages/sgl_npu_mega/
 
 import blade
   setdefault MK_SOURCE_DIR
-  条件满足则注册 AICPU
+  仅 dynamic 模式按条件注册 AICPU
 
 import sgl_npu_mega
   解析算子目录，写入 MK_OPERATOR_HOME
   setdefault MK_OPERATOR_SOURCE_DIR
   declare() 绝对 .o 路径，写入 MK_KERNEL_MANIFEST
 
-import sgl_npu_mega.operators
+import sgl_npu_mega.operators.python
   import torch
   按绝对路径 dlopen blockrt_ops.so
   其 NEEDED 的 libmk_system_builder.so 靠启动前的 blade/lib
@@ -276,7 +276,7 @@ import sgl_npu_mega.operators
 | P10 | `blockrt_ops` 把构建机 CANN/libtorch 绝对路径写进 RPATH | **已修复**。只留 `$ORIGIN`，关掉 `INSTALL_RPATH_USE_LINK_PATH`。旧 whl 要重编才丢掉构建机路径 |
 | P11 | 动态融合把 CANN 和 Catlass 路径烧进 `libmk_system_builder.so` | **已修复**。按执行机和 whl 解析。SHMEM 仍是 `SHMEM_HOME_PATH`。要重装 blade 后才在运行时生效 |
 | P12 | 预先 export 的算子目录会盖住 whl | **保留覆盖，已加 warning**。目录里有 `blockrt_ops.so` 且与 whl 不同时，`RuntimeWarning` 写出被盖住的路径 |
-| P13 | 换 CANN 或换 blade 后要手跑 `mk-install-cann` | **已修复**。`import blade` 自动注册；已登记且归档大小一致则跳过。失败只警告 |
+| P13 | 换 CANN 或换 blade 后要手跑 `mk-install-cann` | **已修复**。动态模式下 `import blade` 自动注册；静态模式不需要此包；已登记且归档大小一致则跳过。失败只警告 |
 | P14 | 算子 `.o` 布局写死在 blade | **已修复**。上层 `declare()` 绝对路径。未声明的名字仍回退 `kernels/` 和 `examples/operators/` |
 
 ---

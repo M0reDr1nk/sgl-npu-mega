@@ -15,7 +15,7 @@
 # weights=real (the default when MODEL is set) requires model= or exported MODEL.
 # With no MODEL and no weights=, forward uses weights=synthetic.
 # -c / --clean is passed to scripts/build.sh.
-# After packaging, the wheel in dist/ is force-reinstalled before tests.
+# scripts/build.sh installs the wheel before returning.
 # Other extra arguments are passed to scripts/ci/run_operator_tests.sh.
 # Device and model arguments are passed to scripts/ci/run_glm52.sh.
 set -euo pipefail
@@ -121,35 +121,10 @@ echo "CI stages: build=${run_build} ops=${run_ops} forward=${run_forward}"
 rc=0
 if [[ "$run_build" -eq 1 ]]; then
     echo "=== build ==="
-    if [[ ${#build_args[@]} -eq 0 ]]; then
-        bash "$root/scripts/build.sh" || rc=1
-    else
-        bash "$root/scripts/build.sh" "${build_args[@]}" || rc=1
-    fi
+    python3 -m pip install --no-build-isolation --no-deps "$root" || rc=1
 fi
 
-if [[ "$rc" -eq 0 && "$run_build" -eq 1 ]]; then
-    echo "=== reinstall ==="
-    shopt -s nullglob
-    built_wheels=("$root"/dist/sgl_npu_mega-*.whl "$root"/dist/sgl-npu-mega-*.whl)
-    shopt -u nullglob
-    if [[ ${#built_wheels[@]} -eq 0 ]]; then
-        echo "no sgl-npu-mega wheel under $root/dist after package build" >&2
-        rc=1
-    else
-        newest="${built_wheels[0]}"
-        for wheel in "${built_wheels[@]}"; do
-            if [[ "$wheel" -nt "$newest" ]]; then
-                newest="$wheel"
-            fi
-        done
-        python=${PYTHON:-python3}
-        echo "force-reinstall ${newest}"
-        "$python" -m pip install --force-reinstall --no-deps "$newest" || rc=1
-    fi
-fi
-
-if [[ "$rc" -eq 0 && ( "$run_ops" -eq 1 || "$run_forward" -eq 1 ) ]]; then
+if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
     ci_bootstrap_operator_test_env
     if [[ -n "$pinned_devices" ]]; then
         # --devices pins the cards; the idle wait (which needs every NPU free)
@@ -161,13 +136,14 @@ if [[ "$rc" -eq 0 && ( "$run_ops" -eq 1 || "$run_forward" -eq 1 ) ]]; then
 fi
 
 if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
-    echo "=== operators ==="
-    # Wheel builds leave BUILD_OPERATOR_EXAMPLES=OFF. Rebuild the example
-    # executables against the kernels just produced, then run them.
-    if [[ ${#ops_args[@]} -eq 0 ]]; then
-        bash "$ci_dir/run_operator_tests.sh" --build || rc=1
-    else
-        bash "$ci_dir/run_operator_tests.sh" --build "${ops_args[@]}" || rc=1
+    echo "=== unit & native operator tests ==="
+    python3 -m unittest discover -s "$root/tests/unit" -p "test_*.py" -v || rc=1
+    if [[ "$rc" -eq 0 ]]; then
+        if [[ ${#ops_args[@]} -eq 0 ]]; then
+            python3 -m unittest discover -s "$root/tests/operators" -p "test_native_*.py" -v || rc=1
+        else
+            python3 -m unittest "${ops_args[@]}" -v || rc=1
+        fi
     fi
 elif [[ "$rc" -ne 0 && "$run_ops" -eq 1 ]]; then
     echo "package build failed; skipping operator tests" >&2

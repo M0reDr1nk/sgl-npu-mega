@@ -17,7 +17,7 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
     """
     if forward_batch.forward_mode.is_idle():
         return True
-    if getattr(forward_batch, "batch_size", None) != 1:
+    if getattr(forward_batch, "batch_size", 0) < 1:
         return True
     if not greedy(batch):
         return True
@@ -48,11 +48,15 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 self.npu_binding, batch, forward_batch, self.worker.hot_token_id
             )
         ):
-            req = batch.reqs[0]
-            if not self.npu_binding.pd_decode or (
+            if not self.npu_binding.pd_decode or all(
                 getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
+                for req in batch.reqs
             ):
-                graph = backend.get_draft_graph(shape_key)
+                bridge = self.npu_binding.bridge
+                short = (getattr(bridge, "short_verify", False)
+                         and max(int(length) for length in batch.seq_lens_cpu)
+                         + self.npu_binding.steps - 1 <= bridge.index_topk)
+                graph = backend.get_draft_graph(shape_key, **({"short": True} if short else {}))
 
         # Every rank agrees before the selected graph stages inputs or writes KV.
         if vote_mode == "replicated":
@@ -66,21 +70,23 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             ForwardContext(attn_backend=attention), forward_batch=forward_batch
         ):
             tokens = backend.execute_draft_graph(graph, forward_batch, shape_key)
-        if tokens.shape != (1, self.npu_binding.steps):
+        if tokens.shape != (forward_batch.batch_size, self.npu_binding.steps):
             raise RuntimeError("Invalid NextN suffix width")
-        return tokens.to(dtype=forward_batch.spec_info.topk_index.dtype, copy=True)
+        return backend._copy_output((shape_key, "tokens"), tokens,
+                                    dtype=forward_batch.spec_info.topk_index.dtype)
 
 
 def forward_ready(forward_batch):
     """Shape of the draft forward batch. Capture and ``can_decode`` both use this."""
-    if getattr(forward_batch, "batch_size", None) != 1:
+    size = getattr(forward_batch, "batch_size", 0)
+    if size < 1:
         return False
     positions = getattr(forward_batch, "positions", None)
-    if positions is None or positions.numel() != 1:
+    if positions is None or positions.numel() != size:
         return False
     seed = getattr(forward_batch, "spec_info", None)
     hidden = getattr(seed, "hidden_states", None) if seed is not None else None
-    return hidden is not None and hidden.shape[0] == 1
+    return hidden is not None and hidden.shape[0] == size
 
 
 def can_decode(npu_binding, batch, forward_batch, hot_token_id):
@@ -88,16 +94,17 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
         return False
     seed = forward_batch.spec_info
     count = npu_binding.steps - 1
+    size = forward_batch.batch_size
     hidden = seed.hidden_states
     return (
-        len(batch.reqs) == 1
+        len(batch.reqs) == size
         and greedy(batch)
         and hot_token_id is None
         and seed.topk_index is not None
-        and seed.topk_index.shape == (1, 1)
+        and seed.topk_index.shape == (size, 1)
         and hidden.dtype == torch.bfloat16
-        and hidden.shape == (1, npu_binding.bridge.model.config.hidden_size)
+        and hidden.shape == (size, npu_binding.bridge.model.config.hidden_size)
         and window_fits(batch, count, positive=True)
         and forward_batch.out_cache_loc is not None
-        and forward_batch.out_cache_loc.numel() == npu_binding.steps
+        and forward_batch.out_cache_loc.numel() == size * npu_binding.steps
     )

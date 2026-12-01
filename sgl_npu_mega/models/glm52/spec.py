@@ -7,27 +7,23 @@ from sgl_npu_mega.models.glm52.build import build_runtime
 from sgl_npu_mega.models.glm52.handoff import accept, target_shape_ok
 
 
-def prepare_target(runner, cfg):
+def _prepare_role(runner, cfg, role):
     return open_role(
         runner,
         cfg,
-        "target",
+        role,
         accept=accept,
         shape_ok=target_shape_ok,
         build_runtime=build_runtime,
     )
+
+
+def prepare_target(runner, cfg):
+    return _prepare_role(runner, cfg, "target")
 
 
 def prepare_nextn(runner, cfg):
-    return open_role(
-        runner,
-        cfg,
-        "nextn",
-        accept=accept,
-        shape_ok=target_shape_ok,
-        build_runtime=build_runtime,
-    )
-
+    return _prepare_role(runner, cfg, "nextn")
 
 TARGET = MegakernelSpec("target", prepare_target)
 NEXTN = MegakernelSpec("nextn", prepare_nextn)

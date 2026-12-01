@@ -1,8 +1,8 @@
 """Native fallback graphs and BlockRT sessions share one NPU runner lifetime."""
 
 import logging
-import os
 from copy import copy
+from time import perf_counter
 
 import torch
 from sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend import (
@@ -16,25 +16,9 @@ from sglang.srt.model_executor.forward_context import (
 )
 from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
-from sgl_npu_mega.integration.binding import TargetRoute
+from sgl_npu_mega.integration.binding import TargetRoute, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
-
-
-def _dbg_sync(stage, **fields):
-    # Opt-in: every checkpoint is a full device synchronize, so serving must
-    # not pay for it. Set SGLANG_NPU_MK_SYNC_DEBUG=1 to isolate an async fault.
-    if os.getenv("SGLANG_NPU_MK_SYNC_DEBUG", "0") != "1":
-        return
-    rank = (
-        torch.distributed.get_rank()
-        if torch.distributed.is_available() and torch.distributed.is_initialized()
-        else -1
-    )
-    extra = " ".join(f"{k}={v}" for k, v in fields.items())
-    print(f"[SYNC-DBG] rank={rank} enter={stage} {extra}", flush=True)
-    torch.npu.synchronize()
-    print(f"[SYNC-DBG] rank={rank} done={stage} {extra}", flush=True)
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
@@ -45,10 +29,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self.npu_binding = npu_binding
         self._sessions = {}
         self._short_verify_sessions = {}
+        self._selected_rows = {}
+        self._output_copies = {}
 
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
     ):
+        started = perf_counter()
+        memory_before = self._device_module.memory_allocated()
         batch = capture_inputs
         route = TargetRoute.HOST
         if batch is not None:
@@ -64,6 +52,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
                 if forward_ready(batch):
                     route = TargetRoute.GENERIC
+        # Capture entry and Session publication are collective decisions;
+        # subsequent replay uses the scheduler's replicated batch metadata.
+        # 录图准入和 Session 提交由全体 rank 确认，回放只读取一致的批次元数据。
+        route = agree_target_route(route)
         # Keep the SGLang graph for batches declined by the plugin.
         super().capture_one(
             shape_key,
@@ -73,8 +65,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         )
         if route:
             self._capture_session(shape_key, batch)
-        if route == TargetRoute.SHORT:
+        if route == TargetRoute.SHORT or (
+            route and self.npu_binding.role == "nextn"
+            and self.npu_binding.bridge.short_verify
+        ):
             self._capture_session(shape_key, batch, short=True)
+        memory_after = self._device_module.memory_allocated()
+        logger.info("MK capture shape=%s: %.3fs, allocated_delta_bytes=%s, host=%s generic=%s short=%s",
+                    shape_key, perf_counter() - started,
+                    memory_after - memory_before if isinstance(memory_before, int) and isinstance(memory_after, int) else None,
+                    shape_key in self._graphs, shape_key in self._sessions,
+                    shape_key in self._short_verify_sessions)
 
     def _build_target_step(self, batch, ids, positions, *, short):
         bridge = self.npu_binding.bridge
@@ -90,7 +91,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         The copied batch gets new request-slot tensors. ``block_tables``
         zeroed below belongs to the handoff's own staging buffer.
         """
-        role = "target_verify_short" if short else self._capture_role(batch)
+        role = self._capture_role(batch) + ("_short" if short else "")
         batch = copy(batch)
         batch.req_pool_indices = torch.zeros_like(batch.req_pool_indices)
         batch.positions = torch.arange(
@@ -99,12 +100,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         batch.out_cache_loc = torch.zeros_like(batch.out_cache_loc)
         if self.npu_binding.role == "target":
             runtime = self.npu_binding.runtime
-            # Each shape builds its own step. A previous capture's
-            # _capture_inputs must not become this shape's metadata.
-            # Staging copies stay outside MegaCapture. Inside the capture
-            # they become Triton copy nodes and also make record() skip
-            # the model because the node list is already non-empty.
-            if hasattr(runtime, "_capture_inputs"):
+            # Each shape builds its own step. Clear any prior shape's capture
+            # inputs before staging outside MegaCapture.
+            reset = getattr(runtime, "reset_capture_inputs", None)
+            if reset is not None:
+                reset()
+            elif hasattr(runtime, "_capture_inputs"):
                 runtime._capture_inputs = None
             step = self._build_target_step(
                 batch, torch.zeros_like(batch.input_ids), batch.positions, short=short
@@ -123,31 +124,41 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             steps = self.npu_binding.steps - 1
             attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
             attention_backends = getattr(attention_backend, "attn_backends", None)
-            if not attention_backends:
-                return
-            attention = attention_backends[0]
-            with forward_context(
-                ForwardContext(attn_backend=attention), forward_batch=batch
-            ):
-                inputs = self._draft_inputs(
-                    batch,
-                    torch.zeros_like(seed.topk_index.reshape(-1)),
-                    torch.zeros_like(seed.hidden_states),
-                )
-            for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
-                info.block_tables.zero_()
+            unit = None
+            if attention_backends:
+                attention = attention_backends[0]
+                with forward_context(
+                    ForwardContext(attn_backend=attention), forward_batch=batch
+                ):
+                    inputs = self._draft_inputs(
+                        batch,
+                        torch.zeros_like(seed.topk_index.reshape(-1)),
+                        torch.zeros_like(seed.hidden_states),
+                        bind_output=True, short=short,
+                    )
+                for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
+                    info.block_tables.zero_()
 
-            def build_draft():
-                return self.npu_binding.runtime.capture_suffix_graph(
-                    num_spec_steps=steps, **inputs
-                )
+                def build_draft():
+                    return self.npu_binding.runtime.capture_suffix_graph(
+                        num_spec_steps=steps, **inputs
+                    )
 
-            unit = self._capture_unit(build_draft, role)
+                unit = self._capture_unit(build_draft, role)
+        # Commit readiness once, before any rank can expose this Session.
+        # A rejected capture on one rank discards it on every rank, including
+        # an older cached entry; replay never needs another readiness vote.
+        # 任一 rank 拒绝录图，全体丢弃新旧 Session；回放不再重复检查图就绪状态。
+        admitted = all_admit(unit is not None)
         sessions = self._short_verify_sessions if short else self._sessions
         previous = sessions.get(shape_key)
         if previous is None and unit is None:
             return
         self._device_module.synchronize()
+        if not admitted:
+            if unit is not previous:
+                self._close_unit(unit)
+            unit = None
         if previous is not None and previous is not unit:
             self._close_unit(previous)
         if unit is None:
@@ -186,16 +197,18 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return None
 
     def _capture_unit(self, build, role):
-        """Record the model step separately from the native graph."""
+        """Record the model build and keep it only if it forms one segment."""
+        from blade.graph.capture import UnsupportedNativeCapture
+        from sgl_npu_mega.integration.policy import open_glm_capture
+
+        # The SGLang graph is already captured and remains usable if an SDK
+        # tile contract cannot describe the MK session.
         try:
-            from blade.graph.capture.registry import CaptureMode, MegaCapture
-        except ImportError:
-            return build()
-        # Drop the Session if the record split or was rejected.
-        # LowerCopies turns aten.copy_ into a Triton node whose kernel is
-        # not a Blade JITFunction, so the serving capture does not use it.
-        with MegaCapture(CaptureMode.DAG) as capture:
-            return self._session_or_none(capture, build(), role)
+            with open_glm_capture() as capture:
+                return self._session_or_none(capture, build(), role)
+        except UnsupportedNativeCapture as exc:
+            logger.warning("Ascend MK %s uses the original graph: %s", role, exc)
+            return None
 
     def _capture_role(self, batch):
         if self.npu_binding.role == "target":
@@ -220,9 +233,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 use_short = route == TargetRoute.SHORT
                 unit = short if use_short else generic
                 return self._replay_target(shape_key, batch, unit, short=use_short)
-        _dbg_sync("before_native_replay", role=self.npu_binding.role, shape=shape_key)
         out = super().replay(shape_key, static_forward_batch, **kwargs)
-        _dbg_sync("after_native_replay", role=self.npu_binding.role, shape=shape_key)
         return out
 
     def _replay_target(self, shape_key, batch, unit, *, short):
@@ -232,28 +243,45 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 batch, batch.input_ids, batch.positions, short=short
             )
             info, ids, positions = step.info, step.ids, step.positions
-            _dbg_sync("before_target_update", verify=verify, shape=shape_key)
             # Admission already selected the graph on all ranks.
             unit.update(info, ids, positions)
-            _dbg_sync("before_target_replay", verify=verify, shape=shape_key)
             unit.replay()
-            _dbg_sync("after_target_replay", verify=verify, shape=shape_key)
             logits, hidden = unit.outputs
             role = "target_verify" if verify else "target_decode"
             if short:
                 role += "_short"
             self.npu_binding.hit("replay_" + role)
             return LogitsProcessorOutput(
-                next_token_logits=logits.clone(),
-                hidden_states=hidden.clone() if verify else None,
+                next_token_logits=self._copy_output((shape_key, "logits"), logits),
+                hidden_states=self._copy_output((shape_key, "hidden"), hidden) if verify else None,
             )
 
-    def _draft_inputs(self, batch, ids, hidden):
+    def _copy_output(self, key, tensor, *, dtype=None):
+        """Two output generations cover the admitted non-overlap runner lifetime.
+
+        回放输出仍与 Session 隔离；复用双缓冲，避免每次分配。部署门禁已禁用
+        overlap-plan-stream，调用方只能保留到下一次回放消费完成。
+        """
+        dtype = tensor.dtype if dtype is None else dtype
+        copies = self._output_copies
+        if key not in copies:
+            copies[key] = ([torch.empty_like(tensor, dtype=dtype),
+                            torch.empty_like(tensor, dtype=dtype)], 0)
+        buffers, index = copies[key]
+        result = buffers[index]
+        if result.shape != tensor.shape or result.dtype != dtype or result.device != tensor.device:
+            raise RuntimeError("Captured output contract changed; rebuild the graph")
+        result.copy_(tensor)
+        copies[key] = (buffers, 1 - index)
+        return result
+
+    def _draft_inputs(self, batch, ids, hidden, *, bind_output=False, short=False):
         # Only the first N-1 locations are written by the recurrent graph.
         steps = self.npu_binding.steps
-        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps], 1, 1, steps)
+        size = batch.batch_size
+        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps * size], size, 1, steps)
         first, later = self.npu_binding.bridge.suffix(
-            batch, ids, batch.positions, hidden, slots[:-1]
+            batch, ids, batch.positions, hidden, slots[:-1], **({"short": True} if short else {})
         )
         info, ids, positions, hidden = (
             first.info,
@@ -261,31 +289,36 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             first.positions,
             first.hidden,
         )
-        if not hasattr(self, "_selected_row"):
-            self._selected_row = torch.zeros(1, dtype=torch.int64, device=ids.device)
-        return dict(
+        if size not in self._selected_rows:
+            self._selected_rows[size] = torch.arange(size, dtype=torch.int64, device=ids.device)
+        inputs = dict(
             first_batch_info=info,
             input_ids=ids,
             positions=positions,
             target_hidden_states=hidden,
-            token_indices_to_sample=self._selected_row,
+            token_indices_to_sample=self._selected_rows[size],
             next_batch_infos=later,
         )
+        if bind_output:
+            inputs["draft_output_buffer"] = first.draft_tokens
+        return inputs
 
-    def get_draft_graph(self, shape_key):
+    def get_draft_graph(self, shape_key, *, short=False):
+        if short:
+            unit = self._short_verify_sessions.get(shape_key)
+            if unit is not None:
+                return unit
         return self._sessions.get(shape_key)
 
     def execute_draft_graph(self, unit, batch, shape_key):
         # The caller has already agreed to this Session across TP ranks.
         seed = batch.spec_info
         inputs = self._draft_inputs(
-            batch, seed.topk_index.reshape(-1), seed.hidden_states
+            batch, seed.topk_index.reshape(-1), seed.hidden_states,
+            short=unit is self._short_verify_sessions.get(shape_key),
         )
-        _dbg_sync("before_draft_update", shape=shape_key)
         unit.update(**inputs)
-        _dbg_sync("before_draft_replay", shape=shape_key)
         unit.replay()
-        _dbg_sync("after_draft_replay", shape=shape_key)
         self.npu_binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
 
@@ -296,4 +329,5 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
+        self._output_copies.clear()
         super().cleanup()

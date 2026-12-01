@@ -13,20 +13,20 @@ from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
+import torch_npu
+
+from blade.graph.capture import current_capture
 from torch import Tensor
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.models.glm52.parallel import ExpertPartition
 from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
 from sgl_npu_mega.layers.layernorm import RMSNorm
-from sgl_npu_mega.layers.linear import Linear, GateLinear
-from sgl_npu_mega.operators.python.grouped_matmul_mxfp8 import grouped_matmul_mxfp8
-from sgl_npu_mega.layers.quant_linear import W4A8Linear, W4A8GroupedLinear, MXFP8Linear
-from sgl_npu_mega.layers.moe import *
+from sgl_npu_mega.layers.linear import Linear
+from sgl_npu_mega.layers.quant_linear import MXFP8Linear
+from sgl_npu_mega.layers.moe import MoeGating
 from sgl_npu_mega.layers.communicator import AllReduce
-from sgl_npu_mega.layers.activation import SwigluGroupQuant
-from sgl_npu_mega.layers.elementwise import Add, Cumsum, Abs, CompactActiveExperts
-from blade.graph.capture.registry import _set_layer_id, _reset_layer_id
+from blade.graph.capture import layer_scope
 
 # ============================================================================
 
@@ -38,9 +38,8 @@ class Glm52DenseMLP(nn.Module):
 
     ``out = down(silu(gate(x)) * up(x))``
 
-    When ``quantized=True``, stores separate ``gate_proj`` / ``up_proj``
-    weights and the forward uses ``dynamic_mx_quant`` + ``batchmatmul`` +
-    ``swiglu_group_quant`` for W4A8 computation.
+    Quantized checkpoints use fused gate/up MXFP8 weights and public CANN
+    quantization, projection and SwiGLU calls.
 
     Supports tensor parallelism (TP):
     - gate/up: column parallel → split N dimension (no communication)
@@ -71,28 +70,17 @@ class Glm52DenseMLP(nn.Module):
         self.tp_size = tp_size
         self.tp_rank = tp_rank
 
-        ffn_size = intermediate_size // 2
-        if not quantized:
-            # Column parallel: split output (N) dimension
-            self.gate_up_proj = Linear(hidden_size, intermediate_size // tp_size, quantized=False)
-            # Row parallel: split input (K) dimension
-            self.down_proj = Linear(ffn_size, hidden_size, quantized=False)
+        if intermediate_size % tp_size:
+            raise ValueError("Dense FFN intermediate size must be TP divisible")
+        gate_n = intermediate_size // tp_size
+        if quantized:
+            self.gate_up_proj = MXFP8Linear(hidden_size, gate_n, is_gate_up=True)
+            self.down_proj = MXFP8Linear(gate_n, hidden_size)
         else:
-            # Logical W4 NZ: [K/32, N/16, 16, 32]. Linear allocates the
-            # physical FP4x2 uint8 storage as [K/64, N/16, 16, 32], while
-            # batchmatmul restores the logical shape for host tiling.
-            # Scales: [N, K/64, MX_SCALE_COPY_GROUP_NUM(=2)].
-            gate_n = intermediate_size // tp_size  # Column parallel: split N
-        # [TILE-PARITY] tc 24 -> TN=128/24t: match 6bcd0e6d tile count
-        # (N128K6144; this exact config was green through R3).
-        # Avoid TN=32 (tc=96): no precedent in the MX kernel family.
-        self.gate_up_proj = MXFP8Linear(hidden_size, gate_n, 32, True, total_tiles=24)
-        down_k = gate_n
-        # 输出大小因为allreduce，不要除以tp_size
-        # [TILE-32] tc 32 -> TN=192/32t: d90770ce config; N192K1536
-        # unit-tested with all_reduce (Compare success). Supersedes EXP-4
-        # tc=96 (TN=64/96t) forced by the Bug B {64,128} clamp era.
-        self.down_proj = MXFP8Linear(down_k, hidden_size, 32, total_tiles=32)
+            # Both paths partition gate/up identically before the TP reduction.
+            # 两条路径均先划分 gate/up 通道，down 投影后再做 TP 归约。
+            self.gate_up_proj = Linear(hidden_size, 2 * gate_n)
+            self.down_proj = Linear(gate_n, hidden_size)
 
         if tp_size > 1:
             self.all_reduce = AllReduce(tp_size)
@@ -131,7 +119,7 @@ class Glm52DenseMLP(nn.Module):
         gate_up_input = self._use_override(
             "gate_up_output", computed_gate_up, gate_up_override
         )
-        computed_swiglu = torch.ops.mk_ascendc.swiglu(gate_up_input, dim=-1)
+        computed_swiglu = torch_npu.npu_swiglu(gate_up_input, dim=-1)
         down_input = self._use_override(
             "swiglu_output", computed_swiglu, swiglu_override
         )
@@ -162,7 +150,7 @@ class Glm52DenseMLP(nn.Module):
     ) -> Tensor:
         """W4A8 quantized forward with optional TP allreduce."""
         mlp_input = x
-        x_fp8, x_scale = torch.ops.mk_ascendc.dynamic_mx_quant(x)
+        x_fp8, x_scale = torch_npu.npu_dynamic_mx_quant(x, dst_type=torch_npu.float8_e4m3fn)
 
         # Column parallel: each device produces [M, intermediate_size/tp]
         computed_up = self.gate_up_proj(x_fp8, x_scale)
@@ -171,12 +159,12 @@ class Glm52DenseMLP(nn.Module):
         )
 
         # SwiGLU halves: [M, ffn_size/tp]
-        computed_swiglu = torch.ops.mk_ascendc.swiglu(swiglu_input)
+        computed_swiglu = torch_npu.npu_swiglu(swiglu_input)
         down_input = self._use_override(
             "swiglu_output", computed_swiglu, swiglu_override
         )
 
-        h_fp8, h_scale = torch.ops.mk_ascendc.dynamic_mx_quant(down_input)
+        h_fp8, h_scale = torch_npu.npu_dynamic_mx_quant(down_input, dst_type=torch_npu.float8_e4m3fn)
         # Row parallel: partial [M, hidden_size], then allreduce
         out = self.down_proj(h_fp8, h_scale)
         local_out = out
@@ -216,19 +204,8 @@ class Glm52MoESharedExpert(nn.Module):
         up_out_features = int(model_args.moe_intermediate_size / tp_size)
         down_in_features = int(model_args.moe_intermediate_size / tp_size)
         down_out_features = model_args.hidden_size
-        # W4A8Linear receives logical K/N. It allocates K_blocks/2 physical
-        # uint8 storage and batchmatmul restores the logical NZ shape.
-        # [TILE-PARITY] tc 4 -> TN=128/4t: match 6bcd0e6d tile count
-        # (N128K6144; 4 blocks, 1 per worker). Do NOT use tc=16: under the
-        # round-up clamp it dispatches TN=32 (L1ConfigN32K6144), which has
-        # no precedent in the MX kernel family and breaks the full network.
-        self.gate_up_proj = MXFP8Linear(up_in_features, int(up_out_features), 32, True, total_tiles=4)
-        self.activ = SwigluGroupQuant(-1, n_shared_experts)
-        # down_proj uses the same logical-K convention.
-        # [TILE-32] tc 32 -> TN=192/32t: d90770ce config; N192K256
-        # unit-tested with all_reduce (Compare success). Supersedes EXP-4
-        # tc=96 (TN=64/96t) forced by the Bug B {64,128} clamp era.
-        self.down_proj = MXFP8Linear(down_in_features, down_out_features, 32, total_tiles=32)
+        self.gate_up_proj = MXFP8Linear(up_in_features, up_out_features, is_gate_up=True)
+        self.down_proj = MXFP8Linear(down_in_features, down_out_features)
         self._alignment_tensors: dict[str, Tensor] = {}
 
     def forward(
@@ -238,38 +215,40 @@ class Glm52MoESharedExpert(nn.Module):
         swiglu_override: Tensor | None = None,
     ) -> Tensor:
         shared_input = hidden_states
-        quantized, x_scale = torch.ops.mk_ascendc.dynamic_mx_quant(hidden_states)
+        quantized, x_scale = torch_npu.npu_dynamic_mx_quant(hidden_states, dst_type=torch_npu.float8_e4m3fn)
         computed_gate_up = self.gate_up_proj(quantized, x_scale)
         gate_up_input = Glm52DenseMLP._use_override(
             "shared_expert_gate_up_output", computed_gate_up, gate_up_override
         )
-        # Shared expert: no MoE routing, use a single-group group_list covering all rows
-        # and a dummy expert_depend of size 1.
-        M = gate_up_input.shape[0]
-        group_list = torch.tensor([M], dtype=torch.int64, device=gate_up_input.device)
-        expert_depend = torch.tensor([1], dtype=torch.int64, device=gate_up_input.device)
-        computed_swiglu_quant, swiglu_scale, computed_swiglu, _ = self.activ(
-            gate_up_input, group_list, expert_depend
-        )
-        logical_down_input = Glm52DenseMLP._use_override(
-            "shared_expert_swiglu_output", computed_swiglu, swiglu_override
-        )
-        if swiglu_override is not None:
-            down_input, swiglu_scale = torch.ops.mk_ascendc.dynamic_mx_quant(
-                logical_down_input
+        capture = current_capture()
+        computed_swiglu = None
+        if (capture is not None and capture._release_intermediate_storage and swiglu_override is None
+                and gate_up_input.ndim == 2 and 0 < gate_up_input.shape[0] <= 32
+                and gate_up_input.shape[1] in (512, 1024, 2048, 3072, 4096)):
+            down_input, swiglu_scale = torch_npu.npu_swiglu_mx_quant(
+                gate_up_input, activate_left=True, dst_type=torch.float8_e4m3fn,
             )
         else:
-            down_input = computed_swiglu_quant
+            computed_swiglu = torch_npu.npu_swiglu(gate_up_input)
+            logical_down_input = Glm52DenseMLP._use_override(
+                "shared_expert_swiglu_output", computed_swiglu, swiglu_override
+            )
+            down_input, swiglu_scale = torch_npu.npu_dynamic_mx_quant(
+                logical_down_input, dst_type=torch_npu.float8_e4m3fn,
+            )
         output = self.down_proj(down_input, swiglu_scale)
         self._alignment_tensors = {
             "input_sharedExpertsOp": shared_input,
             "input_sharedExpertsGateUpProjOp": shared_input,
             "output_sharedExpertsGateUpProjOp": computed_gate_up,
             "input_sharedExpertsSiluAndMulOp": gate_up_input,
-            "output_sharedExpertsSiluAndMulOp": computed_swiglu,
-            "input_sharedExpertsDownProjOp": logical_down_input,
             "output_sharedExpertsDownProjOp": output,
         }
+        if computed_swiglu is not None:
+            self._alignment_tensors.update({
+                "output_sharedExpertsSiluAndMulOp": computed_swiglu,
+                "input_sharedExpertsDownProjOp": logical_down_input,
+            })
         return output
 
 class Glm52MoEExpert(nn.Module):
@@ -288,17 +267,17 @@ class Glm52MoEExpert(nn.Module):
         self.expert_partition = ExpertPartition(
             model_args.n_routed_experts, ep_size, ep_rank
         )
-        if ep_size > 1 and tp_size > 1:
-            raise NotImplementedError("EP expert forward currently requires TP1")
-        self.ep_comm = MoeEPCommunication(ep_size, ep_rank) if ep_size > 1 else None
+        if ep_size > 1:
+            raise NotImplementedError("EP > 1 is not supported in pure-native GLM MoE")
         num_experts = self.expert_partition.local_count
         up_in_features = model_args.hidden_size
         up_out_features = int(model_args.moe_intermediate_size / tp_size)
         down_in_features = int(model_args.moe_intermediate_size / tp_size)
         down_out_features = model_args.hidden_size
 
-        # Source-side routing always consumes global expert IDs.
-        self.init_routing = MoeInitRouting(model_args.n_routed_experts)
+        # Routing metadata belongs to the model, independently of its implementation.
+        # 路由元数据由模型持有，不依赖手写算子对象。
+        self.num_experts = model_args.n_routed_experts
         self.routed_mxfp8 = model_args.routed_expert_quantization == "w8a8_mxfp8"
         block_in = 32
         block_out = 16
@@ -308,24 +287,6 @@ class Glm52MoEExpert(nn.Module):
         self.w2_weight, self.w2_weight_scale = self._expert_weights(
             num_experts, down_out_features, down_in_features, block_in, block_out,
         )
-        self.activ = SwigluGroupQuant(-1, model_args.num_experts_per_tok)
-        self.finalize_routing = MoeFinalizeRouting()
-
-        # The fused epilogues use the W4A8 kernel's packed weight layout.
-        allow_fusion = self.ep_comm is None and not self.routed_mxfp8
-        self.fuse_gateup_swiglu = allow_fusion and os.getenv(
-            "MK_GLM52_FUSED_GATEUP_SWIGLU", "1"
-        ).strip().lower() not in {"0", "false", "off"}
-        self.fuse_down_finalize = (
-            allow_fusion and os.getenv("MK_GLM52_FUSED_DOWN_FINALIZE", "1") == "1"
-        )
-        if not self.routed_mxfp8:
-            self.up_proj = W4A8GroupedLinear(
-                num_experts, up_in_features, up_out_features, block_in, block_out, True,
-            )
-            self.down_proj = W4A8GroupedLinear(
-                num_experts, down_in_features, down_out_features, block_in, block_out, False,
-            )
         self.routed_scale = float(model_args.routed_scaling_factor)
         self._alignment_tensors: dict[str, Tensor] = {}
 
@@ -344,100 +305,65 @@ class Glm52MoEExpert(nn.Module):
             nn.Parameter(torch.empty(scale_shape, dtype=scale_dtype), requires_grad=False),
         )
 
+    def _native_grouped_matmul(self, x, scale, groups, weight, weight_scale):
+        experts, columns = weight_scale.shape[:2]
+        k = x.shape[1]
+        weight_scale = [weight_scale.view(experts, columns, k // 64, 2).transpose(1, 2)]
+        if self.routed_mxfp8:
+            quantization = dict(scale=weight_scale, scale_dtype=torch_npu.float8_e8m0fnu)
+        else:
+            weight = weight.view(experts, columns, k // 2)
+            quantization = dict(antiquant_scale=weight_scale, x_dtype=torch.float8_e4m3fn,
+                                weight_dtype=torch_npu.float4_e2m1fn_x2)
+        return torch_npu.npu_grouped_matmul(
+            x=[x], weight=[weight.transpose(1, 2)], per_token_scale=[scale],
+            per_token_scale_dtype=torch_npu.float8_e8m0fnu,
+            group_list=groups, split_item=2, group_list_type=1, group_type=0,
+            output_dtype=torch.bfloat16, **quantization,
+        )[0]
+
+    def _forward_native(self, hidden_states, topk_weights, expert_ids, shared_output):
+        expanded, row_map, groups, scale = torch_npu.npu_moe_init_routing_v2(
+            hidden_states, expert_ids, active_num=expert_ids.numel(), expert_num=self.num_experts,
+            expert_tokens_num_type=1, expert_tokens_num_flag=True,
+            active_expert_range=[0, self.num_experts], quant_mode=3,
+        )
+        scale = scale.reshape(expanded.shape[0], -1, 2)
+        # Match SGLang's fused MXFP expert projection and its FP32 epilogue.
+        # 与 SGLang 一样使用原生 MXFP 专家投影融合，保留 FP32 epilogue 的数值语义。
+        experts, columns = self.w13_weight_scale.shape[:2]
+        k = expanded.shape[1]
+        weight = self.w13_weight if self.routed_mxfp8 else self.w13_weight.view(experts, columns, k // 2)
+        weight_scale = self.w13_weight_scale.view(experts, columns, k // 64, 2).transpose(1, 2)
+        quantized, quant_scale = torch_npu.npu_grouped_matmul_swiglu_quant_v2(
+            x=expanded, weight=[weight.transpose(1, 2)], weight_scale=[weight_scale],
+            x_scale=scale, group_list=groups, dequant_mode=2, dequant_dtype=torch.float32,
+            quant_mode=2, quant_dtype=torch.float8_e4m3fn, group_list_type=1,
+            weight_dtype=None if self.routed_mxfp8 else torch_npu.float4_e2m1fn_x2,
+            weight_scale_dtype=torch_npu.float8_e8m0fnu, x_scale_dtype=torch_npu.float8_e8m0fnu,
+        )
+        down = self._native_grouped_matmul(quantized, quant_scale, groups, self.w2_weight, self.w2_weight_scale)
+        # Mode 2 consumes the token-major inverse map from the SDK routing call.
+        # 模式 2 读取 SDK InitRouting 的 token-major 逆映射。
+        routed = torch_npu.npu_moe_finalize_routing(down, None, None, None, topk_weights, row_map, expert_ids,
+                                                 drop_pad_mode=2)
+        routed = routed * self.routed_scale
+        output = routed if shared_output is None else routed + shared_output
+        self._alignment_tensors = {
+            "routed_expanded_input": expanded,
+            "routed_expanded_input_scale": scale,
+            "routed_expanded_row_idx": row_map,
+            "routed_expert_counts": groups,
+            "routed_swiglu_quantized": quantized,
+            "routed_swiglu_scale": quant_scale,
+            "routed_down_output": down,
+            "routed_finalize_output": output,
+        }
+        return output
+
     def forward(self, hidden_states: Tensor, topk_out: Tensor, expert_idx_out: Tensor,
                 skip1: Tensor | None = None) -> Tensor:
-        expandedXOut, expandedRowIdxOut, expertCumsum, expanded_scale, activeExperts = self.init_routing(hidden_states, expert_idx_out)
-        expandedRowIdxOut = Abs()(expandedRowIdxOut)
-        global_cumsum = expertCumsum
-        matrix = None
-        routedInput = expandedXOut
-        expert_depend = activeExperts
-        if self.ep_comm is not None:
-            routedInput, expanded_scale, expertCumsum, activeExperts, matrix = self.ep_comm(
-                expandedXOut, expanded_scale, global_cumsum
-            )
-            # Coarse Dispatch completes the payload and this local group list.
-            expert_depend = expertCumsum
-        if self.fuse_gateup_swiglu:
-            (
-                gateUpOut,
-                swigluQuant,
-                swigluScale,
-                swigluOrigin,
-                ready_expert_swiglu,
-            ) = self.up_proj.forward_swiglu_quant(
-                routedInput,
-                expertCumsum,
-                expanded_scale,
-                expert_depend,
-                self.w13_weight,
-                self.w13_weight_scale,
-                activeExperts,
-            )
-        else:
-            if self.routed_mxfp8:
-                gateUpOut = grouped_matmul_mxfp8(
-                    routedInput, self.w13_weight, expertCumsum,
-                    expanded_scale, self.w13_weight_scale, activeExperts,
-                )
-                # The GMM output establishes the whole-output dependency.
-                ready_expert = expertCumsum
-            else:
-                gateUpOut, ready_expert = self.up_proj(
-                    routedInput, expertCumsum, expanded_scale, expert_depend,
-                    self.w13_weight, self.w13_weight_scale, activeExperts,
-                )
-            (
-                swigluQuant,
-                swigluScale,
-                swigluOrigin,
-                ready_expert_swiglu,
-            ) = self.activ(gateUpOut, expertCumsum, ready_expert)
-        if self.fuse_down_finalize:
-            downOut, x_out = torch.ops.mk_ascendc.grouped_matmul_w4a8_finalize(
-                swigluQuant, self.w2_weight, expertCumsum, swigluScale,
-                self.w2_weight_scale, activeExperts, ready_expert_swiglu,
-                expandedRowIdxOut, expert_idx_out, topk_out, skip1,
-                self.down_proj.num_experts, self.routed_scale,
-            )
-        else:
-            if self.routed_mxfp8:
-                downOut = grouped_matmul_mxfp8(
-                    swigluQuant, self.w2_weight, expertCumsum,
-                    swigluScale, self.w2_weight_scale, activeExperts,
-                )
-            else:
-                downOut, _ = self.down_proj(
-                    swigluQuant, expertCumsum, swigluScale, ready_expert_swiglu,
-                    self.w2_weight, self.w2_weight_scale, activeExperts,
-                )
-            returned = (self.ep_comm.combine(downOut, matrix)
-                        if self.ep_comm is not None else downOut)
-            x_out = self.finalize_routing(
-                returned, expandedRowIdxOut, expert_idx_out, topk_out, skip1=skip1
-            )
-        self._alignment_tensors = {
-            "routed_expanded_input": routedInput,
-            "routed_expanded_input_scale": expanded_scale,
-            "routed_expanded_row_idx": expandedRowIdxOut,
-            "routed_expert_counts": expertCumsum,
-            "routed_active_experts": activeExperts,
-            "routed_expert_cumsum": expertCumsum,
-            "routed_gate_up_output": gateUpOut,
-            "routed_swiglu_quantized": swigluQuant,
-            "routed_swiglu_scale": swigluScale,
-            "routed_swiglu_output": swigluOrigin,
-            "routed_down_output": downOut,
-            "routed_finalize_output": x_out,
-        }
-        if matrix is not None:
-            self._alignment_tensors.update({
-                "routed_global_expert_cumsum": global_cumsum,
-                "routed_ep_cumsum_matrix": matrix,
-                "routed_dispatch_input": expandedXOut,
-                "routed_combine_output": returned,
-            })
-        return x_out
+        return self._forward_native(hidden_states, topk_out, expert_idx_out, skip1)
 
 # ============================================================================
 #  MoE  (Mixture of Experts)
@@ -497,7 +423,7 @@ class Glm52MoE(nn.Module):
         router_override = self._layer_override(
             forward_batch_info, "moe_router_logits_overrides", self.layer_idx
         )
-        topk_out, expert_idx_out, norm_out = self.gate(
+        topk_out, expert_idx_out = self.gate(
             hidden_states, router_logits_override=router_override
         )
 
@@ -555,7 +481,7 @@ class Glm52MoE(nn.Module):
         if fuse_shared:
             added = routed_for_add
         else:
-            added = torch.ops.mk_ascendc.add(routed_for_add, shared_for_add)
+            added = torch.add(routed_for_add, shared_for_add)
         reduced = self.all_reduce(added)
         self._alignment_tensors = {
             "input_moeOp": hidden_states,
@@ -641,8 +567,7 @@ class Glm52DecoderLayer(nn.Module):
     def forward(self, forward_batch_info:ForwardBatchInfo, positions, hidden_state, residual, prev_topk_indices=None, force_reuse_topk: bool | None=None,):
         # Tag all ops captured inside this layer with a ``layer{N}`` stage label
         # so their output tensors can be dumped per-layer after ``graph.run()``.
-        _layer_token = _set_layer_id(f"layer{self.layer_idx}")
-        try:
+        with layer_scope(f"layer{self.layer_idx}"):
             semantic = {}
             decoder_inputs = getattr(
                 forward_batch_info, "decoder_input_overrides", None
@@ -802,5 +727,3 @@ class Glm52DecoderLayer(nn.Module):
             self._semantic_dump_tensors = semantic
 
             return hidden_state, residual, topk_indices
-        finally:
-            _reset_layer_id(_layer_token)

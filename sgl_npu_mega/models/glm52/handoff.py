@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
-from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_executor.forward_context import (
     get_req_to_token_pool,
     get_token_to_kv_pool,
@@ -19,24 +17,23 @@ class StepInputs:
     ids: torch.Tensor
     positions: torch.Tensor
     hidden: torch.Tensor | None = None
+    draft_tokens: torch.Tensor | None = None
 
 
 def target_shape_ok(batch, steps: int) -> bool:
     """Widths this model replays: one decode token, or verify of ``steps + 1``."""
     mode = batch.forward_mode
-    numel = batch.input_ids.numel()
+    numel, size = batch.input_ids.numel(), batch.batch_size
+    if size < 1:
+        return False
     if mode.is_decode():
-        return batch.spec_info is None and numel == 1
+        return batch.spec_info is None and numel == size
     if mode.is_target_verify():
-        return numel == steps + 1
+        return numel == size * (steps + 1)
     return False
 
 
-def accept(model, pool, *, draft: bool):
-    """Whether this weight and KV pool are the GLM-5.2 layout we run.
-
-    Returns ``(reasons, handoff)``. ``reasons`` empty means ``handoff`` is ready.
-    """
+def _packed_layout_reasons(model, pool):
     from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMLATokenToKVPool
 
     reasons = []
@@ -47,9 +44,9 @@ def accept(model, pool, *, draft: bool):
     if quant_name != "modelslim":
         reasons.append(f"quant={quant_name!r}, expected 'modelslim'")
     if reasons:
-        return reasons, None
+        return reasons
     if not isinstance(pool, NPUMLATokenToKVPool):
-        return [f"kv pool is {type(pool).__name__}, expected NPUMLATokenToKVPool"], None
+        return [f"kv pool is {type(pool).__name__}, expected NPUMLATokenToKVPool"]
     if pool.page_size != 128:
         reasons.append(f"page_size={pool.page_size}, expected 128")
     if pool.post_capture_active:
@@ -67,6 +64,18 @@ def accept(model, pool, *, draft: bool):
         for name, size in dims.items()
         if getattr(model.config, name, None) != size
     )
+    if not getattr(model.config, "rope_interleave", True):
+        reasons.append("packed MLA requires interleaved RoPE inputs")
+    return reasons
+
+
+def accept(model, pool, *, draft: bool):
+    """Validate the native model and bind its existing weights and KV pool."""
+    from sglang.srt.hardware_backend.npu.attention.mla_preprocess import (
+        is_mla_preprocess_enabled,
+    )
+
+    reasons = _packed_layout_reasons(model, pool)
     if reasons:
         return reasons, None
     if model.model.embed_tokens.weight.shape != (
@@ -81,7 +90,8 @@ def accept(model, pool, *, draft: bool):
             "num_nextn_predict_layers="
             f"{getattr(model.config, 'num_nextn_predict_layers', 0)}, expected 1"
         ], None
-    bridge = NextNHandoff(model) if draft else Glm52PackedDecodeHandoff(model)
+    handoff = NextNHandoff if draft else Glm52PackedDecodeHandoff
+    bridge = handoff(model, packed_rope_split_half=is_mla_preprocess_enabled())
     try:
         bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
         bridge._indexer_rope_cache(bridge._get_first_attention())
@@ -108,19 +118,24 @@ class _DecodeBuffers:
     q_seq_len: torch.Tensor
     mla_cos_cache: torch.Tensor
     mla_sin_cache: torch.Tensor
+    page_starts: torch.Tensor
+    indexer_cos_cache: torch.Tensor
+    indexer_sin_cache: torch.Tensor
     previous_hidden_states: torch.Tensor | None = None
     prev_dsa_topk_indices: torch.Tensor | None = None
     short_context_indices: torch.Tensor | None = None
 
 
 class Glm52PackedDecodeHandoff:
-    def __init__(self, model):
+    def __init__(self, model, *, packed_rope_split_half=True):
         self.model = model
+        self._packed_rope_split_half = packed_rope_split_half
         self._shared_cache = None
         self._shared_pool_id = None
         self._buffers_by_signature = {}
+        self.index_topk = int(getattr(model.config, "index_topk", 2048))
         self.short_verify = (
-            getattr(model.config, "index_topk", None) == 2048
+            self.index_topk > 0 and self.index_topk & (self.index_topk - 1) == 0
             and getattr(model.config, "num_attention_heads", None) == 64
         )
 
@@ -145,16 +160,16 @@ class Glm52PackedDecodeHandoff:
         return attention
 
     @staticmethod
-    def _expanded_cos_sin(rotary_emb, positions: torch.Tensor):
+    def _expanded_cos_sin(rotary_emb, positions: torch.Tensor, *, split_half=True):
         raw = rotary_emb.cos_sin_cache.index_select(0, positions.reshape(-1))
         cos, sin = raw.chunk(2, dim=-1)
-        # BlockRT's GLM-5.2 MLA RoPE consumes interleaved input pairs but
-        # writes the rotated even and odd lanes into separate output halves.
-        # Its cache ABI is therefore [c0..c31, c0..c31], independent of the
-        # logical interleaved layout used by SGLang.  The DSA indexer has its
-        # own raw cache path and must not share this expanded MLA cache.
-        cos = cos.repeat(1, 2)
-        sin = sin.repeat(1, 2)
+        # MlaPrologV3 consumes split-half coefficients. The stock RoPE
+        # operator uses adjacent even/odd pairs in the default interleaved path.
+        # MlaPrologV3 使用分半系数，默认原生 RoPE 按相邻奇偶元素配对。
+        if split_half:
+            cos, sin = cos.repeat(1, 2), sin.repeat(1, 2)
+        else:
+            cos, sin = cos.repeat_interleave(2, dim=-1), sin.repeat_interleave(2, dim=-1)
         return cos.to(torch.bfloat16), sin.to(torch.bfloat16)
 
     @staticmethod
@@ -176,7 +191,7 @@ class Glm52PackedDecodeHandoff:
         return cache
 
     @staticmethod
-    def _validate_pool(pool, expected_layers: int) -> None:
+    def _validate_pool(pool, expected_layers: int | None = None) -> None:
         dimensions = (
             int(pool.kv_lora_rank),
             int(pool.qk_rope_head_dim),
@@ -224,7 +239,7 @@ class Glm52PackedDecodeHandoff:
             raise RuntimeError(
                 "MegaKernel requires the SGLang FP32 Indexer scale cache."
             )
-        if pool.layer_num != expected_layers:
+        if expected_layers is not None and pool.layer_num != expected_layers:
             raise RuntimeError(
                 "The KV pool does not contain the complete decoder: "
                 f"start_layer={pool.start_layer}, layer_num={pool.layer_num}, "
@@ -269,7 +284,9 @@ class Glm52PackedDecodeHandoff:
                 f"{name} is not contiguous; refusing to call contiguous() "
                 "because that would allocate a second KV cache."
             )
-        view = tensor.view(-1, width)
+        # Each layer is a separate graph boundary inside the shared pool.
+        # 共享缓存中的逐层视图各自作为图的输入边界。
+        view = tensor.detach().view(-1, width)
         if view.data_ptr() != tensor.data_ptr():
             raise RuntimeError(f"{name} reshape unexpectedly copied storage.")
         return view
@@ -304,9 +321,10 @@ class Glm52PackedDecodeHandoff:
                     f"dtype={layer_k_cache.dtype}, "
                     f"contiguous={layer_k_cache.is_contiguous()}."
                 )
-            # Keep the exact SGLang tensor.  In particular, do not call to(),
-            # clone(), contiguous(), or repack its 656-byte rows here.
-            k_cache.append(layer_k_cache)
+            # Detach the view from its layer-stacked base, keeping the same
+            # address and 656-byte rows in the SGLang cache.
+            # 保留 SGLang 缓存地址和每行 656 字节的布局，单独绑定每层视图。
+            k_cache.append(layer_k_cache.detach())
 
             owner = (
                 layer_id
@@ -345,272 +363,245 @@ class Glm52PackedDecodeHandoff:
         batch_size: int,
         num_tokens: int,
         block_table_width: int,
+        page_size: int,
         device: torch.device,
+        steps: int = 1,
     ) -> _DecodeBuffers:
-        signature = (phase, batch_size, num_tokens, block_table_width)
+        signature = (phase, batch_size, num_tokens, block_table_width, page_size, steps)
         buffers = self._buffers_by_signature.get(signature)
         if buffers is not None:
             return buffers
         buffers = _DecodeBuffers(
-            input_ids=torch.empty(num_tokens, dtype=torch.int32, device=device),
-            positions=torch.empty(num_tokens, dtype=torch.int64, device=device),
+            # The suffix seed is also the first row of the Draft output.
+            # 后缀的 seed 输入和 Draft 输出首行共用同一地址。
+            input_ids=torch.zeros(num_tokens * (steps + (phase == "suffix")), dtype=torch.int32, device=device),
+            positions=torch.empty(steps * num_tokens, dtype=torch.int64, device=device),
             block_tables=torch.empty(
-                (batch_size, block_table_width),
+                (steps * batch_size, block_table_width),
                 dtype=torch.int32,
                 device=device,
             ),
-            slot_mapping=torch.empty((num_tokens, 1), dtype=torch.int64, device=device),
-            kv_seq_len=torch.empty(batch_size, dtype=torch.int32, device=device),
-            q_seq_len=torch.empty(batch_size, dtype=torch.int32, device=device),
+            slot_mapping=torch.empty((steps * num_tokens, 1), dtype=torch.int64, device=device),
+            kv_seq_len=torch.empty(steps * batch_size, dtype=torch.int32, device=device),
+            q_seq_len=torch.full(
+                (steps * batch_size,), num_tokens // batch_size, dtype=torch.int32, device=device
+            ),
             mla_cos_cache=torch.empty(
-                (num_tokens, 64), dtype=torch.bfloat16, device=device
+                (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
             ),
             mla_sin_cache=torch.empty(
-                (num_tokens, 64), dtype=torch.bfloat16, device=device
+                (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
             ),
+            indexer_cos_cache=torch.empty((steps * num_tokens, 64), dtype=torch.bfloat16, device=device),
+            indexer_sin_cache=torch.empty((steps * num_tokens, 64), dtype=torch.bfloat16, device=device),
+            page_starts=torch.arange(block_table_width, device=device) * page_size,
         )
         self._buffers_by_signature[signature] = buffers
         return buffers
 
     @staticmethod
-    def _fill_block_tables(buffers, forward_batch, block_size, *, kv_seq_len, **kwargs):
+    def _fill_block_tables(buffers, forward_batch, block_size, *, kv_seq_len):
         # Slice the page starts before gathering the row. This also bounds reads
         # when the request table is narrower than the graph's 128 columns.
         table = get_req_to_token_pool().req_to_token[:, : 128 * block_size : block_size]
         slots = table.index_select(0, forward_batch.req_pool_indices.long())
         pages = slots.div(block_size, rounding_mode="floor")
-        offsets = torch.arange(pages.shape[1], device=pages.device) * block_size
-        buffers.block_tables.fill_(-1)
-        buffers.block_tables[:, : pages.shape[1]].copy_(
-            pages.masked_fill(offsets >= kv_seq_len.view(-1, 1), -1)
+        pages = pages.repeat(kv_seq_len.numel() // pages.shape[0], 1)
+        columns = pages.shape[1]
+        buffers.block_tables[:, :columns].copy_(
+            pages.masked_fill(buffers.page_starts[:columns] >= kv_seq_len.view(-1, 1), -1)
         )
+        if columns < buffers.block_tables.shape[1]:
+            buffers.block_tables[:, columns:].fill_(-1)
 
-    def _prepare(self, batch, ids, positions, phase, *, mtp=False, copy_ids=True):
-        from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
-
+    def _prepare(self, batch, ids, positions, phase):
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
-        rows = ids.numel()
+        rows, size = ids.numel(), batch.batch_size
         if (
-            batch.batch_size != 1
+            size < 1 or rows % size
             or positions.shape != (rows,)
             or batch.out_cache_loc.numel() != rows
-            or batch.req_pool_indices.numel() != 1
+            or batch.req_pool_indices.numel() != size
         ):
-            raise ValueError(
-                "Expected one request with one physical write slot per query"
-            )
+            raise ValueError("Expected equal query widths and one physical write slot per token")
         b = self._get_phase_buffers(
             phase=phase,
-            batch_size=1,
+            batch_size=size,
             num_tokens=rows,
             block_table_width=128,
+            page_size=pool.page_size,
             device=ids.device,
         )
-        attn = self._get_first_attention()
-        short_verify = phase == "verify_short"
-        if short_verify:
-            if b.short_context_indices is None:
-                b.short_context_indices = torch.empty(
-                    (1, 8, 1, 2048), dtype=torch.int32, device=ids.device
-                )
-        if not mtp and copy_ids and ids.device.type == "npu":
+        if phase == "verify_short" and b.short_context_indices is None:
+            b.short_context_indices = torch.empty(
+                (size, rows // size, 1, self.index_topk), dtype=torch.int32, device=ids.device
+            )
+        if ids.device.type == "npu":
             from .target_metadata import stage_target
 
-            slots = batch.out_cache_loc.reshape(-1)
             stage_target(
-                b, ids, positions, slots, batch.req_pool_indices,
-                get_req_to_token_pool().req_to_token,
-                attn.rotary_emb.cos_sin_cache, pool.page_size,
+                b, ids, positions, batch.out_cache_loc.reshape(-1),
+                batch.req_pool_indices, get_req_to_token_pool().req_to_token,
+                self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
+                split_half=self._packed_rope_split_half,
+                index_rope=self._indexer_rope_cache(self._get_first_attention()),
             )
         else:
-            if copy_ids:
-                b.input_ids.copy_(ids)
+            b.input_ids.copy_(ids)
             b.positions.copy_(positions)
-            b.q_seq_len.fill_(rows)
-            b.kv_seq_len.copy_(positions[-1:] + 1)
+            b.kv_seq_len.copy_(positions.reshape(size, -1)[:, -1] + 1)
             b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
             self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
-            cos, sin = self._expanded_cos_sin(attn.rotary_emb, b.positions)
-            b.mla_cos_cache.copy_(cos)
-            b.mla_sin_cache.copy_(sin)
+            self._stage_rope(b)
+            if b.short_context_indices is not None:
+                index = torch.arange(self.index_topk, device=positions.device)
+                visible = b.positions.reshape(size, -1, 1, 1) + 1
+                b.short_context_indices.copy_(torch.where(index < visible, index, -1))
+        return self._step_info(batch, pool, cache, b), b
+
+    def _stage_rope(self, b):
+        cos, sin = self._expanded_cos_sin(
+            self._get_first_attention().rotary_emb, b.positions,
+            split_half=self._packed_rope_split_half,
+        )
+        b.mla_cos_cache.copy_(cos)
+        b.mla_sin_cache.copy_(sin)
+        cos, sin = self._expanded_cos_sin(
+            self._get_first_attention().indexer.rotary_emb, b.positions, split_half=False)
+        b.indexer_cos_cache.copy_(cos)
+        b.indexer_sin_cache.copy_(sin)
+
+    def _step_info(self, batch, pool, cache, b, *, mtp=False):
+        from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
+
+        attn = self._get_first_attention()
         index_rope = self._indexer_rope_cache(attn)
-        # BlockRT addresses the single NextN layer by its checkpoint layer ID.
-        prefix = [None] * self.model.config.num_hidden_layers if mtp else []
-        info = ForwardBatchInfo(
+        return ForwardBatchInfo(
             sin_cos_cache=index_rope,
             index_cos_sin_cache=index_rope,
-            k_cache=prefix + cache.k_cache,
-            v_cache=prefix + [None] if mtp else [],
-            index_k_buffer=prefix + cache.index_k_buffer,
-            index_k_scale_buffer=prefix + cache.index_k_scale_buffer,
+            k_cache=cache.k_cache,
+            v_cache=[None] if mtp else [],
+            index_k_buffer=cache.index_k_buffer,
+            index_k_scale_buffer=cache.index_k_scale_buffer,
             num_blocks=cache.k_cache[0].shape[0],
             block_tables=b.block_tables,
             slot_mapping=b.slot_mapping,
             kv_seq_len=b.kv_seq_len,
             q_seq_len=b.q_seq_len,
-            num_tokens=rows,
+            num_tokens=b.positions.numel(),
             mask=getattr(batch.spec_info, "custom_mask", None),
             index_rope_positions=b.positions,
             mla_cos_cache=b.mla_cos_cache,
             mla_sin_cache=b.mla_sin_cache,
             short_context_indices=b.short_context_indices,
+            indexer_cos_cache=b.indexer_cos_cache,
+            indexer_sin_cache=b.indexer_sin_cache,
+            packed_rope_split_half=self._packed_rope_split_half,
+            kv_pool=pool,
         )
-        return info, b
 
     def build(self, forward_batch, input_ids, positions):
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
     def build_target_verify(self, forward_batch, input_ids, positions, *, short=False):
-        if short and (not self.short_verify or input_ids.numel() != 8):
-            raise ValueError("Short target verify requires an enabled Q8 handoff")
+        if short and not self.short_verify:
+            raise ValueError("Short target verify requires a supported index width and head count")
         phase = "verify_short" if short else "verify"
         info, buffers = self._prepare(forward_batch, input_ids, positions, phase)
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
 
-class Glm52PackedMTPHandoff(Glm52PackedDecodeHandoff):
-    @staticmethod
-    def phase_name(batch):
-        if batch.forward_mode.is_decode():
-            return "mtp_decode"
-        raise ValueError("Unexpected NextN forward mode")
+class NextNHandoff(Glm52PackedDecodeHandoff):
+    def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
+        size = batch.batch_size
+        if (
+            size < 1 or batch.req_pool_indices.numel() != size
+            or ids.shape != (size,) or positions.shape != (size,)
+            or hidden.shape != (size, self.model.config.hidden_size)
+        ):
+            raise ValueError("Invalid suffix seed; expected [B] token/position and [B,H] hidden")
+        if slots.ndim != 2 or slots.shape[1] != size or len(slots) < 1:
+            raise ValueError("Expected one D-local physical slot per request and step")
 
-    def build(
-        self,
-        batch,
-        ids,
-        positions,
-        hidden,
-        prev_dsa_topk_indices,
-        *,
-        buffer_phase,
-        buffer_model_inputs=True,
-    ):
-        self.phase_name(batch)
-        info, buffers = self._prepare(
-            batch, ids, positions, buffer_phase, mtp=True, copy_ids=buffer_model_inputs
-        )
-        if prev_dsa_topk_indices is not None:
-            raise ValueError("BlockRT owns the suffix indexer state")
-        if buffer_model_inputs:
-            if buffers.previous_hidden_states is None:
-                buffers.previous_hidden_states = torch.empty_like(hidden)
-            buffers.previous_hidden_states.copy_(hidden)
-            hidden = buffers.previous_hidden_states
-        return StepInputs(info, buffers.input_ids, buffers.positions, hidden)
-
-
-class NextNHandoff(Glm52PackedMTPHandoff):
-    def _packed_suffix(self, batch, ids, positions, hidden, slots):
-        from .target_metadata import stage_target
-
-        steps = slots.shape[0]
+        # Stage [step, request] pages and RoPE once; each step keeps its own views.
+        # 批量准备 [递推步, 请求] 页表和 RoPE，每步保留独立视图。
+        count = slots.shape[0]
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
-        attention = self._get_first_attention()
-        stage = getattr(self, "_suffix_stage", None)
-        if stage is None or stage[0] != steps:
-            from .model_args import ForwardBatchInfo
-
-            def empty(shape, dtype):
-                return torch.empty(shape, dtype=dtype, device=ids.device)
-
-            buffers = _DecodeBuffers(
-                input_ids=empty((1,), torch.int32),
-                positions=empty((steps, 1), torch.int64),
-                block_tables=empty((steps, 1, 128), torch.int32),
-                slot_mapping=empty((steps, 1, 1), torch.int64),
-                kv_seq_len=empty((steps, 1), torch.int32),
-                q_seq_len=empty((steps, 1), torch.int32),
-                mla_cos_cache=empty((steps, 1, 64), torch.bfloat16),
-                mla_sin_cache=empty((steps, 1, 64), torch.bfloat16),
-                previous_hidden_states=torch.empty_like(hidden),
-            )
-            # Ordinary views collapse to the same tensor identity during BlockRT
-            # capture. Each step is a separate graph input at its own offset.
-            index_rope = self._indexer_rope_cache(attention)
-            prefix = [None] * self.model.config.num_hidden_layers
-            infos = tuple(
-                ForwardBatchInfo(
-                    sin_cos_cache=index_rope,
-                    index_cos_sin_cache=index_rope,
-                    k_cache=prefix + cache.k_cache,
-                    v_cache=prefix + [None],
-                    index_k_buffer=prefix + cache.index_k_buffer,
-                    index_k_scale_buffer=prefix + cache.index_k_scale_buffer,
-                    num_blocks=cache.k_cache[0].shape[0],
-                    block_tables=buffers.block_tables[step].detach(),
-                    slot_mapping=buffers.slot_mapping[step].detach(),
-                    kv_seq_len=buffers.kv_seq_len[step].detach(),
-                    q_seq_len=buffers.q_seq_len[step].detach(),
-                    num_tokens=1,
-                    mask=None,
-                    index_rope_positions=buffers.positions[step].detach(),
-                    mla_cos_cache=buffers.mla_cos_cache[step].detach(),
-                    mla_sin_cache=buffers.mla_sin_cache[step].detach(),
-                )
-                for step in range(steps)
-            )
-            # Authorize the capture to retain these fixed addresses.
-            infos[0]._packed_suffix_storage = True
-            seed = StepInputs(
-                infos[0], buffers.input_ids, infos[0].index_rope_positions,
-                buffers.previous_hidden_states,
-            )
-            stage = steps, buffers, seed, infos[1:]
-            self._suffix_stage = stage
-        _, buffers, seed, later = stage
-        stage_target(
-            buffers, ids, positions, slots.reshape(-1), batch.req_pool_indices,
-            get_req_to_token_pool().req_to_token,
-            attention.rotary_emb.cos_sin_cache, pool.page_size, steps=steps,
+        b = self._get_phase_buffers(
+            phase="suffix",
+            batch_size=size,
+            num_tokens=size,
+            steps=count,
+            block_table_width=128,
+            page_size=pool.page_size,
+            device=ids.device,
         )
-        buffers.previous_hidden_states.copy_(hidden)
-        return seed, later
+        if short and not self.short_verify:
+            raise ValueError("Short draft requires a supported index width and head count")
+        if short and b.short_context_indices is None:
+            b.short_context_indices = torch.empty(
+                (count, size, 1, self.index_topk), dtype=torch.int32, device=ids.device)
+        # This buffer signature also serves long contexts; never expose stale indices.
+        # 同一形状会跨短长上下文复用，长上下文不得引用上次的顺序索引。
+        staged_indices = b.short_context_indices
+        if not short:
+            b.short_context_indices = None
+        seed = b.input_ids[:size].detach()
+        if b.previous_hidden_states is None:
+            b.previous_hidden_states = torch.empty_like(hidden)
+        b.previous_hidden_states.copy_(hidden)
+        if ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None:
+            from .target_metadata import stage_target
 
-    def _one(self, batch, ids, positions, hidden, slots, key, first):
-        row = copy.copy(batch)
-        row.forward_mode = ForwardMode.DECODE
-        row.seq_lens = row.positions = positions
-        row.input_ids, row.out_cache_loc = ids, slots
-        return self.build(
-            row,
-            ids,
-            positions,
-            hidden,
-            None,
-            buffer_phase=key,
-            buffer_model_inputs=first,
-        )
+            stage_target(
+                b, ids, positions, slots.reshape(-1), batch.req_pool_indices,
+                get_req_to_token_pool().req_to_token,
+                self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
+                steps=count, split_half=self._packed_rope_split_half,
+                index_rope=self._indexer_rope_cache(self._get_first_attention()),
+            )
+        else:
+            seed.copy_(ids)
+            b.positions.view(count, size).copy_(
+                positions + torch.arange(count, device=positions.device).view(-1, 1)
+            )
+            b.slot_mapping.copy_(slots.reshape(-1, 1))
+            b.kv_seq_len.copy_(b.positions + 1)
+            self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
+            self._stage_rope(b)
+            if b.short_context_indices is not None:
+                index = torch.arange(self.index_topk, device=positions.device)
+                visible = b.positions.reshape(count, size, 1, 1) + 1
+                b.short_context_indices.copy_(torch.where(index < visible, index, -1))
+        all_steps = self._step_info(batch, pool, cache, b, mtp=True)
+        b.short_context_indices = staged_indices
 
-    def suffix(self, batch, ids, positions, hidden, slots):
-        if (
-            ids.shape != (1,)
-            or positions.shape != (1,)
-            or hidden.shape != (1, self.model.config.hidden_size)
-        ):
-            raise ValueError(
-                "Invalid suffix seed; expected D-local [1] token/position and [1,H] hidden"
+        # The DAG must preserve each sliced address instead of resolving it to
+        # the base tensor shared by all steps.
+        # 录图时保留切片地址，避免所有递推步绑定同一基址。
+        steps = [
+            replace(
+                all_steps,
+                block_tables=b.block_tables[i * size:(i + 1) * size].detach(),
+                slot_mapping=b.slot_mapping[i * size:(i + 1) * size].detach(),
+                kv_seq_len=b.kv_seq_len[i * size:(i + 1) * size].detach(),
+                q_seq_len=b.q_seq_len[i * size:(i + 1) * size].detach(),
+                num_tokens=size,
+                short_context_indices=(staged_indices[i:i + 1].transpose(0, 1).detach()
+                                       if short else None),
+                index_rope_positions=b.positions[i * size:(i + 1) * size].detach(),
+                indexer_cos_cache=b.indexer_cos_cache[i * size:(i + 1) * size].detach(),
+                indexer_sin_cache=b.indexer_sin_cache[i * size:(i + 1) * size].detach(),
+                mla_cos_cache=b.mla_cos_cache[i * size:(i + 1) * size].detach(),
+                mla_sin_cache=b.mla_sin_cache[i * size:(i + 1) * size].detach(),
             )
-        if slots.ndim != 2 or slots.shape[1] != 1 or len(slots) < 1:
-            raise ValueError("Expected one D-local physical slot per forward")
-        if (
-            ids.device.type == "npu"
-            and getattr(batch.spec_info, "custom_mask", None) is None
-        ):
-            return self._packed_suffix(batch, ids, positions, hidden, slots)
-        rows = [
-            self._one(
-                batch,
-                ids,
-                positions + step,
-                hidden,
-                slot,
-                f"suffix_{len(slots)}_{step}",
-                step == 0,
-            )
-            for step, slot in enumerate(slots)
+            for i in range(count)
         ]
-        return rows[0], tuple(row.info for row in rows[1:])
+        first, *later = steps
+        first._packed_suffix_storage = True
+        seed_inputs = StepInputs(first, seed, first.index_rope_positions,
+                                 b.previous_hidden_states, b.input_ids.view(-1, size))
+        return seed_inputs, tuple(later)

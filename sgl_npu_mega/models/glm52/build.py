@@ -67,13 +67,13 @@ def build_runtime(model, *, draft):
 
     ensure_operator_home()
     load_native()
-    from sgl_npu_mega import operators  # noqa: F401 (register torch/BlockRT operators)
 
     from sgl_npu_mega.models.glm52.adapter import NextN, Target
 
     factory = NextN if draft else Target
     parallel = get_parallel()
-    _init_shmem(parallel.tp_rank, parallel.tp_size)
+    if getattr(model.config, "ep_size", 1) > 1:
+        _init_shmem(parallel.tp_rank, parallel.tp_size)
     aliases = {
         "ffn_hidden_size": "intermediate_size",
         "max_seq_len": "max_position_embeddings",

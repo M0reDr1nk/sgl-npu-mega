@@ -38,6 +38,16 @@ def _weight_debug(message: str) -> None:
 _ROUTED_EXPERT_KEY = re.compile(r"^model\.layers\.\d+\.mlp\.experts\.(\d+)\.")
 
 
+def _pack_routed_fp4_weight(weight):
+    """Convert packed ND [experts, N, K/2] into the expert NZ view."""
+    experts, columns, packed_k = weight.shape
+    packed = torch_npu.npu_format_cast(
+        weight.npu(), 29, customize_dtype=torch.float8_e4m3fn,
+        input_dtype=torch_npu.float4_e2m1fn_x2,
+    )
+    return packed.reshape(experts, packed_k // 32, columns // 16, 16, 32)
+
+
 class WeightLoader:
     """Load original GLM5.2 HuggingFace safetensors into a ``weight_dict``.
 
@@ -373,7 +383,6 @@ class WeightLoader:
             shared_down_weight = weight_dict[shared_down_weight_key]
             shared_down_weight_scale = weight_dict[shared_down_weight_scale_key]
 
-            ACL_FORMAT_FRACTAL_NZ = 29
             a0, b0 = 16, 32
 
             # Checkpoint tensors are packed ND [E,N,K/2].  Keep that order for
@@ -383,40 +392,14 @@ class WeightLoader:
                 fused_w13_weight = fused_w13_weight[
                     :, tp_rank * _n:(tp_rank + 1) * _n, :
                 ].contiguous()
-            fused_w13_weight = fused_w13_weight.npu()
-            fused_w13_weight = torch_npu.npu_format_cast(
-                fused_w13_weight,
-                ACL_FORMAT_FRACTAL_NZ,
-                customize_dtype=torch.float8_e4m3fn,
-                input_dtype=torch_npu.float4_e2m1fn_x2,
-            )
-            fused_w13_weight = fused_w13_weight.reshape([
-                fused_w13_weight.shape[0],
-                fused_w13_weight.shape[2] // b0,
-                fused_w13_weight.shape[1] // a0,
-                a0,
-                b0,
-            ])
+            fused_w13_weight = _pack_routed_fp4_weight(fused_w13_weight)
 
             if tp_size > 1 and not self._experts_pre_sharded:
                 _k = fused_w2_weight.shape[2] // tp_size
                 fused_w2_weight = fused_w2_weight[
                     :, :, tp_rank * _k:(tp_rank + 1) * _k
                 ].contiguous()
-            fused_w2_weight = fused_w2_weight.npu()
-            fused_w2_weight = torch_npu.npu_format_cast(
-                fused_w2_weight,
-                ACL_FORMAT_FRACTAL_NZ,
-                customize_dtype=torch.float8_e4m3fn,
-                input_dtype=torch_npu.float4_e2m1fn_x2,
-            )
-            fused_w2_weight = fused_w2_weight.reshape([
-                fused_w2_weight.shape[0],
-                fused_w2_weight.shape[2] // b0,
-                fused_w2_weight.shape[1] // a0,
-                a0,
-                b0,
-            ])
+            fused_w2_weight = _pack_routed_fp4_weight(fused_w2_weight)
 
             shared_gate_up_weight = torch.cat((shared_gate_weight, shared_up_weight), 0)
             if tp_size > 1 and not self._experts_pre_sharded:
@@ -544,7 +527,7 @@ class WeightLoader:
 
 
 def _is_dense_mlp_weight(key: str, layer_idx: int) -> bool:
-    """Check if a key is a DenseMLP quantized linear weight (uses batchmatmul)."""
+    """Identify the dense checkpoint projections before gate/up fusion."""
     prefix = f"model.layers.{layer_idx}.mlp."
     return any(
         key == f"{prefix}{proj}.{suffix}"
@@ -746,10 +729,8 @@ def load_glm5_2_weights(
         # (early split after NZ format-cast) to avoid OOM from holding the
         # full un-split expert tensors for all layers on device at once.
 
-    # ── Convert DenseMLP quantized weights to NZ format ──────────────────
-    # Checkpoint stores FP4 packed weight as 2D [N, K/2] uint8.
-    # The batchmatmul kernel needs 4D NZ format [N/16, K/32, 16, 32].
-    # This matches what vLLM provides after its process_weights_after_loading.
+    # Fuse the TP-local checkpoint gate/up tensors; loading handles their dtype.
+    # 合并本 TP rank 的 gate/up 权重，数据类型转换由后续加载流程处理。
     for layer_idx in range(n_dense):
         gate_w = weight_dict[f"model.layers.{layer_idx}.mlp.gate_proj.weight"]
         up_w = weight_dict[f"model.layers.{layer_idx}.mlp.up_proj.weight"]
@@ -789,72 +770,5 @@ def load_glm5_2_weights(
         weight_dict[s_key] = fused_s
 
         _weight_debug(f"[FUSED WS] {s_key=} {fused_s.shape=}")
-        # for proj in ("gate_up_proj", "down_proj"):
-        #     w_key = f"model.layers.{layer_idx}.mlp.{proj}.weight"
-        #     if w_key in weight_dict:
-        #         w = weight_dict[w_key]
-        #         #少一次转置(加快速度，结果不进行精度对比)
-        #         w = torch_npu.npu_format_cast(
-        #             w, 29,
-        #             customize_dtype=torch.float8_e4m3fn,
-        #             input_dtype=torch_npu.float4_e2m1fn_x2,
-        #         )
-        #         # npu_format_cast keeps the checkpoint's 2D PyTorch shape.
-        #         # Reshape it to exactly the 4D parameter layout declared by
-        #         # Glm52DenseMLP/Linear. FP4x2 packs two logical values in one
-        #         # byte, which is why the first outer dimension is halved.
-        #         gate_n = model_args.intermediate_size // tp_size
-        #         if proj == "gate_up_proj":
-        #             expected_shape = (
-        #                 model_args.hidden_size // 32 // 2,
-        #                 gate_n * 2 // 16,
-        #                 16,
-        #                 32,
-        #             )
-        #         else:
-        #             expected_shape = (
-        #                 gate_n // 32 // 2,
-        #                 model_args.hidden_size // 16,
-        #                 16,
-        #                 32,
-        #             )
-        #         expected_numel = math.prod(expected_shape)
-        #         if w.numel() != expected_numel:
-        #             raise RuntimeError(
-        #                 "Dense packed weight cannot be reshaped to the model "
-        #                 f"layout: key={w_key}, source_shape={tuple(w.shape)}, "
-        #                 f"source_numel={w.numel()}, target_shape={expected_shape}, "
-        #                 f"target_numel={expected_numel}"
-        #             )
-        #         weight_dict[w_key] = w.view(expected_shape)
-        #
-        #     # ── Scale: checkpoint [N, S] → kernel [N, ceil(K/64), 2] ────
-        #     # The kernel's MX scale layout uses group_size=64 with
-        #     # MX_SCALE_COPY_GROUP_NUM=2 copies per group for vectorized access.
-        #     s_key = f"model.layers.{layer_idx}.mlp.{proj}.weight_scale"
-        #     if s_key in weight_dict:
-        #         s = weight_dict[s_key]
-        #         # # Activation K for each projection:
-        #         # #   gate/up: hidden_size (not halved by dynamic_mx_quant, not TP-split)
-        #         # #   down:    ffn_size // tp_size (row-parallel, split by TP + column-parallel cascade)
-        #         # ffn_size = model_args.intermediate_size // 2
-        #         # k_dim = (
-        #         #     model_args.hidden_size
-        #         #     if proj in ("gate_proj", "up_proj")
-        #         #     else ffn_size // tp_size
-        #         # )
-        #         # n_groups_kernel = (k_dim + 63) // 64  # ceil(K / 64)
-        #         # n_groups_ckpt = s.shape[-1]
-        #
-        #         # if n_groups_ckpt != n_groups_kernel:
-        #         #     # Checkpoint stores finer-grained scales (e.g. group_size=16).
-        #         #     # Merge adjacent groups via max (conservative for E8M0).
-        #         #     factor = n_groups_ckpt // n_groups_kernel
-        #         #     s = s.reshape(*s.shape[:-1], n_groups_kernel, factor).amax(dim=-1)
-        #         _weight_debug(f"[RESHAPE S]{s_key=} {s.shape=}")
-        #         if len(s.shape) == 2:
-        #             s = s.reshape(s.shape[0], s.shape[1] // 2, 2)
-        #         # Add MX scale copy group dimension: [N, ceil(K/64)] → [N, ceil(K/64), 2]
-        #         weight_dict[s_key] = s#s.unsqueeze(-1).expand(-1, -1, 2).clone()
 
     return weight_dict

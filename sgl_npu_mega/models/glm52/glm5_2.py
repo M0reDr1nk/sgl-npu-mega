@@ -4,7 +4,6 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch_npu
-from blade.graph.constants import operator_home
 import torch.distributed as dist
 from blade.graph.compile.scheduling import moe_callback_options
 
@@ -16,10 +15,12 @@ from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
     Glm52MTPModel,
     Glm52MTPProposer,
-    Glm52FusedMTPProposer,
 )
-from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
-from blade.graph.capture.registry import _reset_layer_id, _set_layer_id
+from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import (
+    Glm52MTPGraphRunner,
+    _dump_dag_nodes_to_file,
+)
+from blade.graph.capture import layer_scope
 
 def _tensor_to_numpy(t: torch.Tensor):
     """Copy a device tensor to host as a numpy array, casting non-numpy dtypes
@@ -126,7 +127,7 @@ class Glm52MegaKernel:
             )
         w4_shapes = {
             # Original MegaKernel/SGLang handoff: physical packed storage is
-            # already in the exact block layout declared by W4A8Linear.
+            # already in the exact block layout for packed W4 projections.
             (logical_k // 64, logical_n // 16, 16, 32),
             # Serialized/raw packed matrices, including a transpose view.
             (logical_n, logical_k // 2),
@@ -327,8 +328,8 @@ class Glm52MegaKernel:
         data.  The tensors intentionally contain unspecified values, so this
         mode validates graph construction and execution, not numerical output.
 
-        SCHEDULING_MODE is captured once at entry. The first actual static
-        forward calibrates its queue; build-only prewarm never executes it.
+        Static replay starts with the initial queue. Benchmarks can calibrate
+        a Session explicitly after staging valid inputs.
         """
         self.topology = ParallelTopology.from_coords(
             ep_size=ep_size, ep_rank=ep_rank, tp_size=tp_size, tp_rank=tp_rank
@@ -434,88 +435,7 @@ class Glm52MegaKernel:
         self.param_dict = dict(self.model.named_parameters())
         self._runtime_weights_prepared = True
 
-    @staticmethod
-    def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: int = 0, graph_id: int = 0) -> None:
-        """Write captured DAG nodes to a fixed file under ``tools/profile/``.
-
-        The file is consumed by ``tools/profile/get_opname.py`` to build
-        opId→op_name mappings for the profiling pipeline.  The ``# GRAPH_ID``
-        header line records the C++ graph identity assigned at session
-        construction so the parser can correlate AICore/AICPU events (which
-        carry ``graph_id``) to this model.  Format::
-
-            # MODEL=<model_label>
-            # GRAPH_ID=<graph_id>
-            # TIMESTAMP=<iso8601>
-            # TP_RANK=<rank>
-            # NODE_COUNT=<n>
-            opId=0<TAB>op=matmul<TAB>layer_id=layer0<TAB>inputs=...<TAB>outputs=...
-
-        ``nodes`` may be either:
-        * a list of ``OpNode`` objects (pre-fusion capture, has ``op_name``,
-          ``layer_id``, ``inputs``, ``outputs``), or
-        * a list of ``str`` op names (post-fusion, from C++ ``Session`` —
-          the authoritative source that matches profile opIds).
-
-        The target directory is ``$MK_PROFILE_DIR``, else
-        ``$MEGA_KERNEL_DIR/tools/profile`` when a source-tree ``set_env.sh``
-        still exports that variable, else ``$MEGA_KERNEL_HOME/tools/profile``.
-        The wheel no longer exports a ``MEGA_KERNEL_DIR`` symbol. Independent
-        of the process working directory.
-        Failures are logged to stderr and never raise — profiling is best-effort.
-        """
-        import datetime
-        import os
-
-        profile_dir = os.environ.get("MK_PROFILE_DIR")
-        if not profile_dir:
-            legacy = os.environ.get("MEGA_KERNEL_DIR")
-            profile_dir = (
-                os.path.join(legacy, "tools", "profile")
-                if legacy
-                else str(operator_home() / "tools" / "profile")
-            )
-        try:
-            os.makedirs(profile_dir, exist_ok=True)
-            dag_file = os.path.join(profile_dir, filename)
-            with open(dag_file, "w", encoding="utf-8") as f:
-                f.write(f"# MODEL={model_label}\n")
-                f.write(f"# GRAPH_ID={int(graph_id)}\n")
-                f.write(f"# TIMESTAMP={datetime.datetime.now().isoformat()}\n")
-                f.write(f"# TP_RANK={tp_rank}\n")
-                f.write(f"# NODE_COUNT={len(nodes)}\n")
-                for op_id, node in enumerate(nodes):
-                    # Accept both OpNode objects (pre-fusion) and plain strings
-                    # (post-fusion from C++ Session.getOpNames()).
-                    if isinstance(node, str):
-                        op_name = node
-                        layer_id = ""
-                        inputs_desc = ""
-                        outputs_desc = ""
-                    else:
-                        op_name = node.op_name
-                        layer_id = node.layer_id
-                        inputs_desc = str([(tuple(t.shape), str(t.dtype)) for t in node.inputs])
-                        outputs_desc = str([(tuple(t.shape), str(t.dtype)) for t in node.outputs])
-                    f.write(
-                        f"opId={op_id}\t"
-                        f"op={op_name}\t"
-                        f"layer_id={layer_id}\t"
-                        f"inputs={inputs_desc}\t"
-                        f"outputs={outputs_desc}\n"
-                    )
-            print(
-                f"[DAG dump] {model_label} DAG nodes ({len(nodes)} ops, "
-                f"graph_id={int(graph_id)}) written to {dag_file}",
-                flush=True,
-            )
-        except OSError as e:
-            import sys
-            print(
-                f"[DAG dump] WARNING: failed to write {model_label} DAG nodes "
-                f"file: {type(e).__name__}: {e}",
-                file=sys.stderr, flush=True,
-            )
+    _dump_dag_nodes_to_file = staticmethod(_dump_dag_nodes_to_file)
 
     def _record_target(self, cap, forward_batch_info, input_ids, positions,
                        intermediate_tensors, inputs_embeds):
@@ -528,19 +448,21 @@ class Glm52MegaKernel:
             inputs_embeds,
         )
         cap.retain_output(hidden_states)
-        _lm_token = _set_layer_id("lm_head")
-        try:
+        with layer_scope("lm_head"):
             self.outs = (
                 self.model.lm_head(hidden_states)
                 if self.compute_lm_head else hidden_states
             )
-        finally:
-            _reset_layer_id(_lm_token)
         cap.retain_output(self.outs)
         self.last_hidden_states = hidden_states
 
+    def reset_capture_inputs(self) -> None:
+        """Clear staged capture metadata before recording a new shape."""
+        self._capture_inputs = None
+
     def capture_target_graph(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
         from blade.graph.compile.graph_unit import capture_units
+        from sgl_npu_mega.integration.policy import open_glm_capture
 
         self._prepare_runtime_weights()
 
@@ -591,6 +513,9 @@ class Glm52MegaKernel:
 
         return capture_units(
             record, build, outputs=lambda: (self.outs, self.last_hidden_states),
+            # Use GraphUnit's once-per-session static calibration on real inputs.
+            # 首次回放使用真实输入校准静态队列，后续复用本 Session 的结果。
+            capture_cls=open_glm_capture,
             update=bind_captured_update(
                 forward_batch_info, input_ids, positions,
             ),
@@ -619,7 +544,7 @@ class Glm52MegaKernel:
             units = captured
         else:
             units = [GraphUnit(
-                replay=captured._run_with_static_tuning,
+                replay=captured.run,
                 outputs=(self.outs, self.last_hidden_states),
                 update=noop_update,
                 runtime=captured,
@@ -693,7 +618,7 @@ class Glm52MegaKernel:
                   flush=True)
 
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
-        from blade.graph.capture.registry import _get_capture_context
+        from blade.graph.capture import current_capture
 
         self._last_forward_batch_info = forward_batch_info
         from sgl_npu_mega.models.glm52.execute_only import execute_only_active
@@ -713,9 +638,9 @@ class Glm52MegaKernel:
                 else hidden_states
             )
             return self.outs
-        if _get_capture_context() is not None:
+        if current_capture() is not None:
             self._record_target(
-                _get_capture_context(), forward_batch_info, input_ids,
+                current_capture(), forward_batch_info, input_ids,
                 positions, intermediate_tensors, inputs_embeds,
             )
             return self.outs
@@ -934,7 +859,7 @@ class Glm52MegaKernel:
             if node.layer_id == "":  # untagged node — should never happen
                 raise RuntimeError(
                     f"Op '{node.op_name}' captured without a stage label; "
-                    "tag its region with _set_layer_id()"
+                    "tag its region with layer_scope()"
                 )
             key = (node.layer_id, node.op_name)
             op_counts[key] = op_counts.get(key, 0) + 1
@@ -1681,10 +1606,7 @@ class _Glm52SGLangMTPProposer(Glm52MTPProposer):
             recurrent_hidden_states,
             token_indices_to_sample,
         )
-        _, selected_positions = torch.ops.mk_ascendc.index(
-            positions.reshape(-1, 1),
-            token_indices_to_sample,
-        )
+        selected_positions = self._select_rows(positions, token_indices_to_sample)
         return Glm52MTPDraftOutput(
             # The buffer is part of the upstream output contract but is not
             # consumed by the SGLang phase API.
@@ -2365,72 +2287,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
                 f"[PREWARM-MTP][ERROR] lazy MTP prewarm failed: {exc!r}",
                 flush=True,
             )
-
-    def forward_mtp_fused_extend(
-        self, *, first_batch_info, input_ids, positions, target_hidden_states,
-        token_indices_to_sample, num_spec_steps, next_batch_infos,
-        return_step_logits=False,
-    ):
-        """Separate opt-in graph family; never changes the normal decode runner."""
-        if num_spec_steps <= 1 or len(next_batch_infos) != num_spec_steps - 1:
-            raise ValueError("Fused MTP requires N>1 and exactly N-1 recurrent metadata objects")
-        if not self.model.mtp_model.index_share_for_mtp_iteration:
-            raise ValueError("Fused MTP requires MK-owned IndexShare=True")
-
-        # Graph replay binds addresses, not the newly passed Python objects.
-        # Fail before replay if a caller violates the stable-buffer contract.
-        def tensor_binding(tensor):
-            return (tensor.data_ptr(), tuple(tensor.shape), tensor.dtype,
-                    tensor.device, tuple(tensor.stride()))
-
-        infos = (first_batch_info, *next_batch_infos)
-        bindings = [tensor_binding(t) for t in (
-            input_ids, positions, target_hidden_states, token_indices_to_sample
-        )]
-        independent = ("block_tables", "slot_mapping", "kv_seq_len", "q_seq_len",
-                       "index_rope_positions", "mla_cos_cache", "mla_sin_cache")
-        from blade.graph.capture import _resolve_tensor_id
-
-        for field in independent:
-            tensors = [getattr(info, field) for info in infos]
-            if len({_resolve_tensor_id(t) for t in tensors}) != len(infos):
-                raise ValueError(f"Fused MTP {field} must have independent per-step storage")
-            if any(t.storage_offset() or not t.is_contiguous() for t in tensors):
-                raise ValueError(f"Fused MTP {field} requires zero-offset contiguous buffers")
-            bindings.extend(tensor_binding(t) for t in tensors)
-        for step, info in enumerate(infos):
-            expected_tokens = num_spec_steps + 1 if step == 0 else 1
-            if info.num_tokens != expected_tokens or info.index_rope_positions.shape != (expected_tokens,):
-                raise ValueError("Fused MTP metadata does not match the extend/one-token shapes")
-            if info.block_tables.shape != (1, 128):
-                raise ValueError("Fused MTP requires a [1,128] page table for every step")
-            bindings.append((info.num_tokens, info.num_blocks, info.mask_type))
-            for field in ("k_cache", "index_k_buffer", "index_k_scale_buffer"):
-                bindings.extend(tensor_binding(t) for t in getattr(info, field) if t is not None)
-            bindings.append(tensor_binding(info.index_cos_sin_cache))
-        bindings = tuple(bindings)
-        key = (num_spec_steps, bool(return_step_logits))
-        previous = getattr(self, "_fused_extend_bindings", {}).get(key)
-        if previous is not None and previous != bindings:
-            raise RuntimeError("Fused MTP replay inputs changed address/shape; rebuild the runtime")
-
-        runner = getattr(self, "_fused_extend_graph_runner", None)
-        if runner is None:
-            proposer = Glm52FusedMTPProposer(self.model.mtp_model, self.model.embed_tokens)
-            runner = Glm52MTPGraphRunner(
-                proposer, device_id=self.device_id,
-                num_experts=int(getattr(self.model_args, "n_routed_experts", 0)),
-            )
-            self._fused_extend_graph_runner = runner
-            self._fused_extend_bindings = {}
-        output = runner(
-            first_batch_info=first_batch_info, input_ids=input_ids, positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample, num_spec_steps=num_spec_steps,
-            next_batch_infos=next_batch_infos, return_step_logits=return_step_logits,
-        )
-        self._fused_extend_bindings[key] = bindings
-        return output
 
     def forward_mtp_sequence(
         self,

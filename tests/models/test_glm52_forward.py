@@ -18,10 +18,11 @@ import sys
 import torch
 import torch_npu
 import torch.distributed as dist
+
+from glm52_fixture import initialize_synthetic_weights
 from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
 from sgl_npu_mega.models.glm52.weight_loader import load_glm5_2_weights
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
-from blade.graph.compile.shmem import init_shmem
 from sgl_npu_mega.models.glm52.parallel import ParallelTopology
 from blade.graph.compile.scheduling import SCHEDULING_MODE
 import numpy as np
@@ -39,6 +40,7 @@ BLOCK_NUM = 128
 BLOCK_SIZE = 128
 BLOCK_DTILE = 656
 
+@torch.no_grad()
 def main():
     parser = argparse.ArgumentParser(description="GLM5.2 forward test")
     parser.add_argument("--model-path", default=MODEL_PATH, help="GLM5.2 checkpoint directory")
@@ -133,7 +135,10 @@ def main():
         rank=rank,
         world_size=world_size,
     )
-    init_shmem(rank, world_size)
+    if ep_size > 1:
+        from blade.graph.compile.shmem import init_shmem
+
+        init_shmem(rank, world_size)
 
     # ── Load weights (TP2 splits weights by rank) ───────────────────────
     modle_args = ModelArgsGLM5()
@@ -158,7 +163,7 @@ def main():
         )
     else:
         print(
-            f"[rank {rank}] using uninitialized synthetic weights "
+            f"[rank {rank}] using deterministic synthetic weights "
             "(execution validation only)",
             flush=True,
         )
@@ -169,6 +174,9 @@ def main():
         modle_args, glm52_weight, tp_size=tp_size, tp_rank=tp_rank,
         ep_size=ep_size, ep_rank=ep_rank,
     )
+
+    if glm52_weight is None:
+        initialize_synthetic_weights(glm5_mega.model)
 
     batch_sizes = (
         [int(value) for value in args.batch_sizes.split(",") if value.strip()]
@@ -186,7 +194,7 @@ def main():
     shared_v_cache = [
         torch.zeros((BLOCK_NUM, BLOCK_SIZE, 1, BLOCK_DTILE), dtype=torch.float8_e4m3fn).npu()
         for _ in range(num_layers)
-    ]
+    ] if ep_size > 1 else []
     shared_index_k_buffer = [
         torch.zeros(BLOCK_NUM * BLOCK_SIZE, 128, dtype=torch.float8_e4m3fn).npu()
         for _ in range(num_layers)
@@ -197,40 +205,33 @@ def main():
     ]
 
     def build_request(num_tokens):
-        """为单个 batch size 创建请求级张量，并发布到 ForwardBatchInfo 类
-        命名空间上。
-        """
-        input_ids = torch.full((num_tokens,), 1, dtype=torch.int32).npu()
-        positions = torch.arange(num_tokens, dtype=torch.int64).npu()
-        forward_batch_info = ForwardBatchInfo
-        forward_batch_info.attention_output_overrides = None
-        forward_batch_info.mlp_input_overrides = None
-        forward_batch_info.gate_up_output_overrides = None
-        forward_batch_info.swiglu_output_overrides = None
-        # Deterministic execution fixture: identity RoPE and a zero KV prefix.
-        forward_batch_info.mla_cos_cache = torch.ones(
-            (num_tokens, ROPE_HEAD_DIM), dtype=torch.bfloat16).npu()
-        forward_batch_info.mla_sin_cache = torch.zeros(
-            (num_tokens, ROPE_HEAD_DIM), dtype=torch.bfloat16).npu()
-        forward_batch_info.k_cache = shared_k_cache
-        forward_batch_info.v_cache = shared_v_cache
-        forward_batch_info.slot_mapping = torch.arange(
-            4, 4 + num_tokens, dtype=torch.int64).reshape(num_tokens, 1).npu()
-        forward_batch_info.index_cos_sin_cache = torch.cat((
-            torch.ones((num_tokens, 32), dtype=torch.bfloat16),
-            torch.zeros((num_tokens, 32), dtype=torch.bfloat16),
-        ), dim=-1).npu()
-        forward_batch_info.index_rope_positions = torch.arange(
-            num_tokens, dtype=torch.int64).npu()
-        forward_batch_info.q_seq_len = torch.tensor(
-            [num_tokens], dtype=torch.int32).npu()
-        forward_batch_info.kv_seq_len = torch.tensor(
-            [4 + num_tokens], dtype=torch.int32).npu()
-        block_table = np.full((1, BLOCK_NUM), -1, dtype=np.int32)
-        block_table[0, 0] = 0
-        forward_batch_info.block_tables = torch.from_numpy(block_table).npu()
-        forward_batch_info.index_k_buffer = shared_index_k_buffer
-        forward_batch_info.index_k_scale_buffer = shared_index_k_scale_buffer
+        """Create one fixed-address request over the shared KV pools."""
+        input_ids = torch.full((num_tokens,), 1, dtype=torch.int32, device=device)
+        positions = torch.arange(num_tokens, dtype=torch.int64, device=device)
+        rope = torch.cat((
+            torch.ones((num_tokens, 32), dtype=torch.bfloat16, device=device),
+            torch.zeros((num_tokens, 32), dtype=torch.bfloat16, device=device),
+        ), dim=-1)
+        table = torch.tensor([[0] + [-1] * (BLOCK_NUM - 1)], dtype=torch.int32, device=device)
+        forward_batch_info = ForwardBatchInfo(
+            sin_cos_cache=rope,
+            k_cache=shared_k_cache,
+            v_cache=shared_v_cache,
+            num_blocks=BLOCK_NUM,
+            block_tables=table,
+            slot_mapping=torch.arange(4, 4 + num_tokens, dtype=torch.int64, device=device).reshape(-1, 1),
+            kv_seq_len=torch.tensor([4 + num_tokens], dtype=torch.int32, device=device),
+            q_seq_len=torch.tensor([num_tokens], dtype=torch.int32, device=device),
+            num_tokens=num_tokens,
+            mask=None,
+            index_cos_sin_cache=rope,
+            index_rope_positions=positions,
+            index_k_buffer=shared_index_k_buffer,
+            index_k_scale_buffer=shared_index_k_scale_buffer,
+            mla_cos_cache=torch.ones((num_tokens, ROPE_HEAD_DIM), dtype=torch.bfloat16, device=device),
+            mla_sin_cache=torch.zeros((num_tokens, ROPE_HEAD_DIM), dtype=torch.bfloat16, device=device),
+            packed_rope_split_half=ep_size == 1,
+        )
         return forward_batch_info, input_ids, positions
 
     benchmark_results = []

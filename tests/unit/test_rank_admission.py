@@ -31,6 +31,37 @@ def vote(rank, path):
                 assert agree_target_route(local) == TargetRoute.GENERIC
                 local = TargetRoute.GENERIC if rank == 0 else TargetRoute.HOST
                 assert agree_target_route(local) == TargetRoute.HOST
+
+            # A locally valid capture must still be discarded when a peer
+            # rejects it. Both the new and old cached Session are released.
+            # 本地录图成功但对端拒绝时，全体必须释放新旧 Session。
+            from unittest.mock import Mock
+            from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+
+            backend = object.__new__(MegaGraphBackend)
+            backend._device_module = Mock()
+            previous = Mock()
+            backend._sessions = {"shape": previous}
+            backend._short_verify_sessions = {}
+            backend.npu_binding = SimpleNamespace(role="target", runtime=Mock())
+            candidate = Mock() if rank == 0 else None
+            backend._capture_unit = lambda build, role: candidate
+            backend._build_target_step = lambda *args, **kwargs: SimpleNamespace(
+                info=SimpleNamespace(block_tables=torch.zeros(1, 4)),
+                ids=torch.zeros(8, dtype=torch.int64),
+                positions=torch.arange(8),
+            )
+            batch = SimpleNamespace(
+                req_pool_indices=torch.zeros(1, dtype=torch.int64),
+                positions=torch.arange(8), input_ids=torch.zeros(8, dtype=torch.int64),
+                out_cache_loc=torch.arange(8),
+                forward_mode=SimpleNamespace(is_target_verify=lambda: True),
+            )
+            backend._capture_session("shape", batch)
+            assert backend._sessions == {}
+            previous.runtime.close.assert_called_once()
+            if candidate is not None:
+                candidate.runtime.close.assert_called_once()
     finally:
         dist.destroy_process_group()
 

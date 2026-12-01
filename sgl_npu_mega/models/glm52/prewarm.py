@@ -79,6 +79,8 @@ __all__ = [
 # not covered by the lists below.
 
 _TOKEN_SCALED_FIELDS = frozenset({
+    "indexer_cos_cache",
+    "indexer_sin_cache",
     "mla_cos_cache",          # [num_tokens, rope_head_dim] bf16
     "mla_sin_cache",          # [num_tokens, rope_head_dim] bf16
     "slot_mapping",           # [num_tokens, 1] i64 — KV write slots
@@ -739,7 +741,8 @@ class Glm52GraphPrewarmer:
                 # Staging content is already harmless (zeros / cloned
                 # block_tables); just replay.
                 if getattr(graph, "_static_scheduling", False):
-                    report.static_tuning[n] = graph._warmup_static()
+                    warmup = getattr(graph, "warmup_static", graph._warmup_static)
+                    report.static_tuning[n] = warmup()
                 else:
                     graph.run()
                 torch.npu.synchronize()
