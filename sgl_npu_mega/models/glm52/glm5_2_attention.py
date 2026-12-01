@@ -164,12 +164,6 @@ class DSAIndexer(nn.Module):
 
         # k_norm: layernorm over index_head_dim
         self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
-        # Triton indexer RoPE is opt-in. The default uses the CANN RoPE and
-        # asymmetric quantization operators.
-        self.use_triton_indexer_rope = os.getenv("MK_TRITON_SUPPORT_ENABLE", "0") == "1"
-        if self.use_triton_indexer_rope:
-            from sgl_npu_mega.operators import triton  # noqa: F401
-        self.fuse_rope_quant = os.getenv("MK_GLM52_FUSED_ROPE_QUANT", "1") == "1"
         self._alignment_tensors: dict[str, torch.Tensor] = {}
 
     def _quantize_indexer(self, rotated, heads):
@@ -199,24 +193,6 @@ class DSAIndexer(nn.Module):
             shared[inputs] = tuple(F.embedding(positions, half) for half in shared[table])
         return shared[inputs]
 
-    def _rope_quant(self, x, cache, positions):
-        triton_ops = torch.ops.mk_triton
-        if self.native_c8:
-            return triton_ops.rope_dynamic_quant(
-                x, cache, positions, self.qk_rope_head_dim, False, True,
-            )
-        if self.fuse_rope_quant:
-            return triton_ops.rope_dynamic_quant(
-                x, cache, positions, self.qk_rope_head_dim, False,
-            )
-        rotated = triton_ops.rope_siso(
-            x, cache, positions, self.qk_rope_head_dim, False,
-        )
-        quant, scale, _ = torch_npu.npu_dynamic_quant_asymmetric(
-            rotated.reshape(-1, self.index_head_dim), dst_type=torch.float8_e4m3fn,
-        )
-        return quant.reshape(x.shape), scale.reshape(x.shape[:-1])
-
     def forward(
             self,
             forward_batch_info: ForwardBatchInfo,
@@ -237,33 +213,20 @@ class DSAIndexer(nn.Module):
         wk = self.wk(hidden_state) #14
         idx_k = self.k_norm(wk, self.epsilon)
         idx_k_shape = idx_k.shape
-        if self.use_triton_indexer_rope:
-            if short_indices is None:
-                idx_q, idx_q_scale = self._rope_quant(
-                    idx_q.reshape(-1, self.index_n_heads, self.index_head_dim),
-                    index_cos_sin_cache,
-                    index_rope_positions,
-                )
-            idx_k, idx_k_scale = self._rope_quant(
-                idx_k.reshape(-1, 1, self.index_head_dim),
-                index_cos_sin_cache,
-                index_rope_positions,
-            )
-        else:
-            rows = idx_k.shape[0]
-            cos, sin = forward_batch_info.indexer_cos_cache, forward_batch_info.indexer_sin_cache
-            if cos is None or sin is None:
-                cos, sin = self._indexer_coefficients(index_cos_sin_cache, index_rope_positions)
-            q = idx_q if short_indices is None else torch.zeros_like(idx_k)
-            rotated_q, rotated_k = torch_npu.npu_apply_rotary_pos_emb(
-                q.reshape(1, rows, -1, self.index_head_dim),
-                idx_k.reshape(1, rows, 1, self.index_head_dim),
-                cos.reshape(1, rows, 1, -1), sin.reshape(1, rows, 1, -1),
-                layout="BSND", rotary_mode="interleave",
-            )
-            if short_indices is None:
-                idx_q, idx_q_scale = self._quantize_indexer(rotated_q.reshape(rows, -1), self.index_n_heads)
-            idx_k, idx_k_scale = self._quantize_indexer(rotated_k.reshape(rows, -1), 1)
+        rows = idx_k.shape[0]
+        cos, sin = forward_batch_info.indexer_cos_cache, forward_batch_info.indexer_sin_cache
+        if cos is None or sin is None:
+            cos, sin = self._indexer_coefficients(index_cos_sin_cache, index_rope_positions)
+        q = idx_q if short_indices is None else torch.zeros_like(idx_k)
+        rotated_q, rotated_k = torch_npu.npu_apply_rotary_pos_emb(
+            q.reshape(1, rows, -1, self.index_head_dim),
+            idx_k.reshape(1, rows, 1, self.index_head_dim),
+            cos.reshape(1, rows, 1, -1), sin.reshape(1, rows, 1, -1),
+            layout="BSND", rotary_mode="interleave",
+        )
+        if short_indices is None:
+            idx_q, idx_q_scale = self._quantize_indexer(rotated_q.reshape(rows, -1), self.index_n_heads)
+        idx_k, idx_k_scale = self._quantize_indexer(rotated_k.reshape(rows, -1), 1)
         idx_k = idx_k.reshape(idx_k_shape)
 
         index_k_buffer = torch_npu.npu_scatter_nd_update_(
