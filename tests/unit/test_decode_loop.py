@@ -152,6 +152,7 @@ class TestDecode(unittest.TestCase):
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(17, 24))])
             npu_binding.pd_decode = True
+            npu_binding.vote_mode = "always"
             self.assertIsNone(replay())
             self.assertEqual(entries, ["captured"])
             request.npu_draft_kv_generation = request.retraction_count
