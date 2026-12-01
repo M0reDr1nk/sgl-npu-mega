@@ -630,7 +630,11 @@ class Glm52Attention(nn.Module):
             "attention_q_rope_output": q_pe.squeeze(0),
             "attention_q_absorbed": query,
         }
-        return query, cache, q_quant, q_scale, alignment
+        # Multiple requests use BSND lengths; a single request keeps its TND plan.
+        # 多请求使用 BSND 的逐请求长度，单请求保留已验证的 TND 编排。
+        requests = info.q_seq_len.shape[0]
+        q_out = query if requests == 1 else query.view(requests, -1, self.num_heads, query.shape[-1])
+        return q_out, cache, q_quant, q_scale, alignment
 
     def _prepare_packed_mla(self, hidden, info, *, query_norm):
         if self.w_kc is None or self.w_vc is None:

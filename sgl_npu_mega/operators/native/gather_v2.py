@@ -15,7 +15,10 @@ _PARTITION_FIELDS = ('needCoreNum', 'innerSize', 'perCoreElements', 'lastCoreEle
 GatherV2 = {
     dtype: TiledOperator('GatherV2', {
         **_GATHER_ROWS,
-        'coarse_keys': {'vector': {'2000000008': (12, 36, 48), '1000000299': 64}},
+        # SIMD/SIMT block counts follow SDK tiling; rectangular SIMT ranges stay fine-grained.
+        # 核数由 SDK 决定；可表示为矩形的 SIMT 分块继续使用细粒度依赖。
+        'coarse_keys': {'vector': {key: tuple(range(1, 65))
+                                   for key in ('2000000008', '1000000299')}},
         'linear_partitions': {'2000000008': {
             'fields': _PARTITION_FIELDS, 'elements_per_unit': 4,
         }},

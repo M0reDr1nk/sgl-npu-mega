@@ -28,6 +28,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self.npu_binding = npu_binding
         self._sessions = {}
         self._short_verify_sessions = {}
+        self._selected_rows = {}
 
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
@@ -245,7 +246,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def _draft_inputs(self, batch, ids, hidden, *, bind_output=False):
         # Only the first N-1 locations are written by the recurrent graph.
         steps = self.npu_binding.steps
-        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps], 1, 1, steps)
+        size = batch.batch_size
+        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps * size], size, 1, steps)
         first, later = self.npu_binding.bridge.suffix(
             batch, ids, batch.positions, hidden, slots[:-1]
         )
@@ -255,14 +257,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             first.positions,
             first.hidden,
         )
-        if not hasattr(self, "_selected_row"):
-            self._selected_row = torch.zeros(1, dtype=torch.int64, device=ids.device)
+        if size not in self._selected_rows:
+            self._selected_rows[size] = torch.arange(size, dtype=torch.int64, device=ids.device)
         inputs = dict(
             first_batch_info=info,
             input_ids=ids,
             positions=positions,
             target_hidden_states=hidden,
-            token_indices_to_sample=self._selected_row,
+            token_indices_to_sample=self._selected_rows[size],
             next_batch_infos=later,
         )
         if bind_output:

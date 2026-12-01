@@ -268,6 +268,99 @@ class TestGlm52Handoff(unittest.TestCase):
         batch.return_logprob = True
         self.assertFalse(plugin.greedy(batch))
 
+    def test_multiple_requests_keep_independent_pages_and_suffix_views(self):
+        from blade.graph.capture.node import _resolve_tensor
+
+        req_pool, pool, model = self.fixture()
+        pages = 12
+        req_pool.req_to_token = torch.arange(pages * 128).reshape(4, -1)
+        key = torch.empty(pages, 128, 1, 656, dtype=torch.float8_e4m3fn)
+        index = torch.empty(pages, 128, 1, 128, dtype=key.dtype)
+        scale = torch.empty(pages, 128, 1)
+        pool.size = pool.index_size = pages * 128
+        pool.get_key_buffer = lambda _: key
+        pool.get_index_k_buffer = lambda _: index
+        pool.get_index_k_scale_buffer = lambda _: scale
+        bridge = packed.NextNHandoff(model)
+        from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+        backend = object.__new__(MegaGraphBackend)
+        backend.npu_binding = SimpleNamespace(steps=7, bridge=bridge)
+        backend._selected_rows = {}
+        saved = {}
+        with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
+            packed, "get_req_to_token_pool", return_value=req_pool
+        ):
+            for size in (1, 2, 3, 4):
+                requests = torch.tensor([3, 1, 0, 2][:size])
+                for shift in (0, 2):
+                    starts = torch.arange(size) * 17 + 125 + shift
+                    for width in (1, 4, 8):
+                        pos = starts[:, None] + torch.arange(width)
+                        slots = req_pool.req_to_token[requests[:, None], pos]
+                        batch = SimpleNamespace(batch_size=size, req_pool_indices=requests,
+                                                spec_info=None, out_cache_loc=slots.flatten())
+                        build = bridge.build if width == 1 else bridge.build_target_verify
+                        result = build(batch, pos.flatten() + 7, pos.flatten())
+                        info = result.info
+                        self.assertEqual(info.q_seq_len.tolist(), [width] * size)
+                        self.assertEqual(info.kv_seq_len.tolist(), (starts + width).tolist())
+                        self.assertEqual(info.slot_mapping.flatten().tolist(), slots.flatten().tolist())
+                        self.assertEqual(result.ids.tolist(), (pos.flatten() + 7).tolist())
+                        for row, request in enumerate(requests.tolist()):
+                            count = (int(starts[row]) + width + 127) // 128
+                            expected = [request * 3 + i for i in range(count)] + [-1] * (128 - count)
+                            self.assertEqual(info.block_tables[row].tolist(), expected)
+                        addresses = (result.ids.data_ptr(), info.block_tables.data_ptr())
+                        self.assertEqual(addresses, saved.setdefault((size, width), addresses))
+
+                    # The framework supplies step-major physical slots for the suffix.
+                    # 框架传入逐步排列的物理槽位，每步的请求不能串行错位。
+                    slots = req_pool.req_to_token[requests[None, :], starts + torch.arange(6)[:, None]]
+                    all_slots = req_pool.req_to_token[requests[None, :], starts + torch.arange(7)[:, None]]
+                    batch.out_cache_loc = all_slots.T.contiguous().flatten()
+                    batch.positions = starts
+                    inputs = backend._draft_inputs(batch, starts.int(),
+                        torch.zeros(size, 4, dtype=torch.bfloat16), bind_output=True)
+                    self.assertEqual(inputs["draft_output_buffer"].shape, (7, size))
+                    self.assertEqual(inputs["input_ids"].data_ptr(), inputs["draft_output_buffer"].data_ptr())
+                    self.assertEqual(inputs["token_indices_to_sample"].tolist(), list(range(size)))
+                    addresses = []
+                    for step, info in enumerate((inputs["first_batch_info"], *inputs["next_batch_infos"])):
+                        self.assertEqual(info.num_tokens, size)
+                        self.assertEqual(info.index_rope_positions.tolist(), (starts + step).tolist())
+                        self.assertEqual(info.q_seq_len.tolist(), [1] * size)
+                        self.assertEqual(info.kv_seq_len.tolist(), (starts + step + 1).tolist())
+                        self.assertEqual(info.slot_mapping.flatten().tolist(), slots[step].tolist())
+                        addresses.append(_resolve_tensor(info.block_tables).data_ptr())
+                        for row, request in enumerate(requests.tolist()):
+                            count = (int(starts[row]) + step + 128) // 128
+                            expected = [request * 3 + i for i in range(count)] + [-1] * (128 - count)
+                            self.assertEqual(info.block_tables[row].tolist(), expected)
+                    self.assertEqual(len(set(addresses)), 6)
+                    self.assertEqual(addresses, saved.setdefault((size, "suffix"), addresses))
+
+    def test_multi_request_admission_checks_every_context(self):
+        from sgl_npu_mega.integration.binding import Binding, TargetRoute
+
+        mode = SimpleNamespace(is_decode=lambda: False, is_target_verify=lambda: True)
+        for size in (1, 2, 3, 4):
+            for steps in range(3, 8):
+                batch = SimpleNamespace(forward_mode=mode, batch_size=size,
+                                        input_ids=torch.empty(size * (steps + 1)),
+                                        out_cache_loc=torch.arange(size * (steps + 1)),
+                                        seq_lens_cpu=[127] * size,
+                                        sampling_info=SimpleNamespace(is_all_greedy=True),
+                                        return_logprob=False)
+                binding = Binding("target", "decode_loop", steps,
+                                  SimpleNamespace(short_verify=True), shape_ok=packed.target_shape_ok)
+                with patch.object(binding, "hit"):
+                    expected = TargetRoute.SHORT if steps == 7 else TargetRoute.GENERIC
+                    self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), expected)
+                    batch.seq_lens_cpu[-1] = 2100
+                    self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), TargetRoute.GENERIC)
+                    batch.seq_lens_cpu[-1] = 16384
+                    self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), TargetRoute.HOST)
+
 
 if __name__ == "__main__":
     unittest.main()

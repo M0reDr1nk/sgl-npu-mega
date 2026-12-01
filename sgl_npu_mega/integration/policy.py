@@ -30,10 +30,6 @@ def linear_config_failures(args):
     failures = []
     if args.device != "npu":
         failures.append(f"device={args.device!r}, expected 'npu'")
-    if args.max_running_requests != 1:
-        failures.append(
-            f"max_running_requests={args.max_running_requests}, expected 1"
-        )
     if args.page_size != 128:
         failures.append(f"page_size={args.page_size}, expected 128")
     if args.kv_cache_dtype != "fp8_e4m3":
@@ -121,7 +117,7 @@ def greedy(batch):
 
 def window_fits(batch, ahead, *, positive=False):
     lengths = batch.seq_lens_cpu
-    if lengths is None or len(lengths) != 1:
+    if lengths is None or not len(lengths):
         return False
-    length = int(lengths[0])
-    return int(positive) <= length and length + ahead <= 128 * 128
+    return all(int(positive) <= int(length) and int(length) + ahead <= 128 * 128
+               for length in lengths)

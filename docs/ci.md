@@ -88,7 +88,9 @@ DEVICE_ID=0 python -m unittest discover -s tests/operators -p 'test_native_*.py'
 | `test_native_rms_norm_dynamic_mx_quant.py` | 检查三种模型宽度、E8M0 scale 视图及后续投影依赖，防止退回旧手写归一化 |
 | `test_native_swiglu_mx_quant.py` | 检查量化融合的尾块与后续投影；BF16/MXFP8 Dense FFN 分别录成三/五节点，在 M=1、8 下验证构造、跨算子依赖与连续回放 |
 | `test_native_grouped_matmul_swiglu_quant.py` | 检查 W4/W8 专家路由变化、计数与前缀和语义，覆盖 W8 全核同步 MIX 到原生 Cube Down 投影 |
+| `test_native_gather.py` | 检查真实词表宽度下 SIMD/SIMT 的不同核数与非矩形分块；改变索引后验证 Embedding→RmsNorm 依赖和三个输出的连续回放 |
 | `test_native_attention.py` | 检查 BSND/TND、变请求边界/页表/KV 长度，验证 Indexer→SparseAttention 连续 MIX 资源复用 |
+| `test_glm52_handoff.py` / `test_decode_loop.py` | 检查 BS1–4 的请求/递推步布局、物理 KV 槽位、动态页表与逐请求准入；防止多请求错误复用首个请求的元数据 |
 | `tests/unit/test_weights.py` | 检查宿主权重借用与 KV-B 重建，保留 BF16 FFN 的独立数学金标准，防止 gate/up 通道划分错误 |
 | 其余 `tests/unit/` | 覆盖插件安装门禁、TP 录图一致提交与统一回退、输入更新、KV/输出所有权，以及可选手写载荷的路径隔离 |
 

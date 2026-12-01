@@ -143,7 +143,7 @@ MlaPrologV3 with the corresponding split-half layout.
 
 The plugin subclasses NPUCudaGraphBackend only for GLM target decode/verify
 and NextN draft-decode runners. The host capture loop builds native fallback graphs
-and separate BlockRT sessions for the supported BS=1 bucket. Only the native
+and separate BlockRT sessions for each supported fixed-query batch bucket. Only the native
 forward is captured inside NPUGraph. BlockRT records on initialized template
 buffers with the actual KV pools; it does not replay speculative tokens at capture.
 Target capture entry and Session availability are committed across TP ranks once,

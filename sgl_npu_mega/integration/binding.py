@@ -159,19 +159,19 @@ class Binding:
             generic_ready
             and getattr(batch, "input_embeds", None) is None
             and (capture or greedy(batch))
-            and batch.batch_size == 1
+            and batch.batch_size > 0
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == rows
             and self.shape_ok(batch, self.steps)
-            and window_fits(batch, rows)
+            and window_fits(batch, rows // batch.batch_size)
         ):
             local = TargetRoute.GENERIC
             if (
                 short_ready
                 and mode.is_target_verify()
-                and rows == 8
+                and rows == batch.batch_size * 8
                 and getattr(self.bridge, "short_verify", False)
-                and (capture or int(batch.seq_lens_cpu[0]) + rows < 2048)
+                and (capture or max(int(length) for length in batch.seq_lens_cpu) + 8 < 2048)
             ):
                 local = TargetRoute.SHORT
         # Graph availability is committed across TP at capture time. These

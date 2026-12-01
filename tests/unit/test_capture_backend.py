@@ -39,6 +39,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
         backend._sessions = {}
         backend._short_verify_sessions = {}
+        backend._selected_rows = {}
         backend._graphs = {}
         backend._outputs = {}
         backend._tp_group = Mock()
@@ -298,6 +299,9 @@ class CaptureBackendTests(unittest.TestCase):
         cfg = _accepted_cfg()
         self.assertEqual(linear_config_failures(cfg), [])
         self.assertTrue(linear_config(cfg))
+        for size in (1, 2, 3, 4):
+            cfg.max_running_requests = size
+            self.assertEqual(linear_config_failures(cfg), [])
         cfg.device = "cuda"
         cfg.max_running_requests = 4
         cfg.tp_size = 2
@@ -309,7 +313,6 @@ class CaptureBackendTests(unittest.TestCase):
         text = "; ".join(linear_config_failures(cfg))
         for piece in (
             "device='cuda'",
-            "max_running_requests=4",
             "tp_size=2",
             "enable_lora is enabled",
             "algorithm='EAGLE'",

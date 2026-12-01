@@ -23,11 +23,13 @@ class StepInputs:
 def target_shape_ok(batch, steps: int) -> bool:
     """Widths this model replays: one decode token, or verify of ``steps + 1``."""
     mode = batch.forward_mode
-    numel = batch.input_ids.numel()
+    numel, size = batch.input_ids.numel(), batch.batch_size
+    if size < 1:
+        return False
     if mode.is_decode():
-        return batch.spec_info is None and numel == 1
+        return batch.spec_info is None and numel == size
     if mode.is_target_verify():
-        return numel == steps + 1
+        return numel == size * (steps + 1)
     return False
 
 
@@ -360,31 +362,32 @@ class Glm52PackedDecodeHandoff:
         block_table_width: int,
         page_size: int,
         device: torch.device,
+        steps: int = 1,
     ) -> _DecodeBuffers:
-        signature = (phase, batch_size, num_tokens, block_table_width, page_size)
+        signature = (phase, batch_size, num_tokens, block_table_width, page_size, steps)
         buffers = self._buffers_by_signature.get(signature)
         if buffers is not None:
             return buffers
         buffers = _DecodeBuffers(
             # The suffix seed is also the first row of the Draft output.
             # 后缀的 seed 输入和 Draft 输出首行共用同一地址。
-            input_ids=torch.zeros(num_tokens + (phase == "suffix"), dtype=torch.int32, device=device),
-            positions=torch.empty(num_tokens, dtype=torch.int64, device=device),
+            input_ids=torch.zeros(num_tokens * (steps + (phase == "suffix")), dtype=torch.int32, device=device),
+            positions=torch.empty(steps * num_tokens, dtype=torch.int64, device=device),
             block_tables=torch.empty(
-                (batch_size, block_table_width),
+                (steps * batch_size, block_table_width),
                 dtype=torch.int32,
                 device=device,
             ),
-            slot_mapping=torch.empty((num_tokens, 1), dtype=torch.int64, device=device),
-            kv_seq_len=torch.empty(batch_size, dtype=torch.int32, device=device),
+            slot_mapping=torch.empty((steps * num_tokens, 1), dtype=torch.int64, device=device),
+            kv_seq_len=torch.empty(steps * batch_size, dtype=torch.int32, device=device),
             q_seq_len=torch.full(
-                (batch_size,), num_tokens // batch_size, dtype=torch.int32, device=device
+                (steps * batch_size,), num_tokens // batch_size, dtype=torch.int32, device=device
             ),
             mla_cos_cache=torch.empty(
-                (num_tokens, 64), dtype=torch.bfloat16, device=device
+                (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
             ),
             mla_sin_cache=torch.empty(
-                (num_tokens, 64), dtype=torch.bfloat16, device=device
+                (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
             ),
             page_starts=torch.arange(block_table_width, device=device) * page_size,
         )
@@ -398,6 +401,7 @@ class Glm52PackedDecodeHandoff:
         table = get_req_to_token_pool().req_to_token[:, : 128 * block_size : block_size]
         slots = table.index_select(0, forward_batch.req_pool_indices.long())
         pages = slots.div(block_size, rounding_mode="floor")
+        pages = pages.repeat(kv_seq_len.numel() // pages.shape[0], 1)
         columns = pages.shape[1]
         buffers.block_tables[:, :columns].copy_(
             pages.masked_fill(buffers.page_starts[:columns] >= kv_seq_len.view(-1, 1), -1)
@@ -408,19 +412,17 @@ class Glm52PackedDecodeHandoff:
     def _prepare(self, batch, ids, positions, phase):
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
-        rows = ids.numel()
+        rows, size = ids.numel(), batch.batch_size
         if (
-            batch.batch_size != 1
+            size < 1 or rows % size
             or positions.shape != (rows,)
             or batch.out_cache_loc.numel() != rows
-            or batch.req_pool_indices.numel() != 1
+            or batch.req_pool_indices.numel() != size
         ):
-            raise ValueError(
-                "Expected one request with one physical write slot per query"
-            )
+            raise ValueError("Expected equal query widths and one physical write slot per token")
         b = self._get_phase_buffers(
             phase=phase,
-            batch_size=1,
+            batch_size=size,
             num_tokens=rows,
             block_table_width=128,
             page_size=pool.page_size,
@@ -428,7 +430,7 @@ class Glm52PackedDecodeHandoff:
         )
         if phase == "verify_short" and b.short_context_indices is None:
             b.short_context_indices = torch.empty(
-                (1, 8, 1, 2048), dtype=torch.int32, device=ids.device
+                (size, rows // size, 1, 2048), dtype=torch.int32, device=ids.device
             )
         if ids.device.type == "npu":
             from .target_metadata import stage_target
@@ -442,7 +444,7 @@ class Glm52PackedDecodeHandoff:
         else:
             b.input_ids.copy_(ids)
             b.positions.copy_(positions)
-            b.kv_seq_len.copy_(positions[-1:] + 1)
+            b.kv_seq_len.copy_(positions.reshape(size, -1)[:, -1] + 1)
             b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
             self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
             self._stage_rope(b)
@@ -488,7 +490,7 @@ class Glm52PackedDecodeHandoff:
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
     def build_target_verify(self, forward_batch, input_ids, positions, *, short=False):
-        if short and (not self.short_verify or input_ids.numel() != 8):
+        if short and (not self.short_verify or input_ids.numel() != forward_batch.batch_size * 8):
             raise ValueError("Short target verify requires an enabled Q8 handoff")
         phase = "verify_short" if short else "verify"
         info, buffers = self._prepare(forward_batch, input_ids, positions, phase)
@@ -497,34 +499,31 @@ class Glm52PackedDecodeHandoff:
 
 class NextNHandoff(Glm52PackedDecodeHandoff):
     def suffix(self, batch, ids, positions, hidden, slots):
+        size = batch.batch_size
         if (
-            batch.batch_size != 1
-            or batch.req_pool_indices.numel() != 1
-            or ids.shape != (1,)
-            or positions.shape != (1,)
-            or hidden.shape != (1, self.model.config.hidden_size)
+            size < 1 or batch.req_pool_indices.numel() != size
+            or ids.shape != (size,) or positions.shape != (size,)
+            or hidden.shape != (size, self.model.config.hidden_size)
         ):
-            raise ValueError(
-                "Invalid suffix seed; expected one request with a [1] token/position and [1,H] hidden"
-            )
-        if slots.ndim != 2 or slots.shape[1] != 1 or len(slots) < 1:
-            raise ValueError("Expected one D-local physical slot per forward")
+            raise ValueError("Invalid suffix seed; expected [B] token/position and [B,H] hidden")
+        if slots.ndim != 2 or slots.shape[1] != size or len(slots) < 1:
+            raise ValueError("Expected one D-local physical slot per request and step")
 
-        # One request row supplies all recurrence steps. Stage all pages and
-        # RoPE coefficients together, then bind each step at its own device address.
-        # 所有递推步共用一个请求行，批量准备页表和 RoPE，每步保留独立视图。
+        # Stage [step, request] pages and RoPE once; each step keeps its own views.
+        # 批量准备 [递推步, 请求] 页表和 RoPE，每步保留独立视图。
         count = slots.shape[0]
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
         b = self._get_phase_buffers(
             phase="suffix",
-            batch_size=count,
-            num_tokens=count,
+            batch_size=size,
+            num_tokens=size,
+            steps=count,
             block_table_width=128,
             page_size=pool.page_size,
             device=ids.device,
         )
-        seed = b.input_ids[:1].detach()
+        seed = b.input_ids[:size].detach()
         if b.previous_hidden_states is None:
             b.previous_hidden_states = torch.empty_like(hidden)
         b.previous_hidden_states.copy_(hidden)
@@ -539,8 +538,10 @@ class NextNHandoff(Glm52PackedDecodeHandoff):
             )
         else:
             seed.copy_(ids)
-            b.positions.copy_(positions + torch.arange(count, device=positions.device))
-            b.slot_mapping.copy_(slots)
+            b.positions.view(count, size).copy_(
+                positions + torch.arange(count, device=positions.device).view(-1, 1)
+            )
+            b.slot_mapping.copy_(slots.reshape(-1, 1))
             b.kv_seq_len.copy_(b.positions + 1)
             self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
             self._stage_rope(b)
@@ -552,19 +553,19 @@ class NextNHandoff(Glm52PackedDecodeHandoff):
         steps = [
             replace(
                 all_steps,
-                block_tables=b.block_tables[i:i + 1].detach(),
-                slot_mapping=b.slot_mapping[i:i + 1].detach(),
-                kv_seq_len=b.kv_seq_len[i:i + 1].detach(),
-                q_seq_len=b.q_seq_len[i:i + 1].detach(),
-                num_tokens=1,
-                index_rope_positions=b.positions[i:i + 1].detach(),
-                mla_cos_cache=b.mla_cos_cache[i:i + 1].detach(),
-                mla_sin_cache=b.mla_sin_cache[i:i + 1].detach(),
+                block_tables=b.block_tables[i * size:(i + 1) * size].detach(),
+                slot_mapping=b.slot_mapping[i * size:(i + 1) * size].detach(),
+                kv_seq_len=b.kv_seq_len[i * size:(i + 1) * size].detach(),
+                q_seq_len=b.q_seq_len[i * size:(i + 1) * size].detach(),
+                num_tokens=size,
+                index_rope_positions=b.positions[i * size:(i + 1) * size].detach(),
+                mla_cos_cache=b.mla_cos_cache[i * size:(i + 1) * size].detach(),
+                mla_sin_cache=b.mla_sin_cache[i * size:(i + 1) * size].detach(),
             )
             for i in range(count)
         ]
         first, *later = steps
         first._packed_suffix_storage = True
         seed_inputs = StepInputs(first, seed, first.index_rope_positions,
-                                 b.previous_hidden_states, b.input_ids.view(-1, 1))
+                                 b.previous_hidden_states, b.input_ids.view(-1, size))
         return seed_inputs, tuple(later)
