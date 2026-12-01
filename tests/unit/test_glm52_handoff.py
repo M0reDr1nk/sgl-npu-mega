@@ -268,6 +268,18 @@ class TestGlm52Handoff(unittest.TestCase):
         batch.return_logprob = True
         self.assertFalse(plugin.greedy(batch))
 
+        # New SGLang exposes immutable sampling facts instead of legacy flags.
+        # 新版 SGLang 用采样事实统一标明 greedy 与 logits 修改条件。
+        facts = SimpleNamespace(all_greedy=True, edits_logits=False)
+        sampling = SimpleNamespace(facts=facts, sampling_mask_batch_indices=None)
+        batch = SimpleNamespace(sampling_info=sampling, return_logprob=False)
+        self.assertTrue(plugin.greedy(batch))
+        for field, value in (("all_greedy", False), ("edits_logits", True)):
+            with patch.object(facts, field, value):
+                self.assertFalse(plugin.greedy(batch))
+        sampling.sampling_mask_batch_indices = torch.tensor([0])
+        self.assertFalse(plugin.greedy(batch))
+
     def test_multiple_requests_keep_independent_pages_and_suffix_views(self):
         from blade.graph.capture.node import _resolve_tensor
 

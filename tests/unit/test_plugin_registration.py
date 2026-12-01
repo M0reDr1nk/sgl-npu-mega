@@ -1,9 +1,10 @@
-"""Check provider discovery through the installed SGLang entry-point contract."""
+"""Check provider registration through SGLang's real general plugin loader."""
 
 import unittest
 import tomllib
 from importlib.metadata import EntryPoint, EntryPoints
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -12,25 +13,36 @@ class PluginRegistrationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         config = tomllib.loads((root / "pyproject.toml").read_text())
         points = config["project"]["entry-points"]
-        group = "sglang.srt.npu_megakernels"
-        self.assertNotIn("sglang.srt.plugins", points)
-        self.assertEqual(points[group], {
-            "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
-            "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
-        })
-        # Use the real host discovery, without loading device-dependent models.
-        # 复用宿主真实的发现逻辑，仅将设备模型加载替换为契约对象。
+        group = "sglang.srt.plugins"
+        self.assertNotIn("sglang.srt.npu_megakernels", points)
+        self.assertEqual(points[group], {"npu_megakernel": "sgl_npu_mega:register"})
         from sglang.kernels.plugin_kernels.npu import spec
+        from sglang.srt import plugins
 
         providers = EntryPoints(EntryPoint(name, value, group)
                                for name, value in points[group].items())
-        with patch.object(spec, "entry_points", return_value=providers) as discover:
-            for architecture, role in (("GlmMoeDsaForCausalLM", "target"),
-                                       ("GlmMoeDsaForCausalLMNextN", "nextn")):
+        # Run the real loader and callback; only spec lookup substitutes models.
+        # 运行宿主真实加载器及注册回调，仅在 spec 查询时替换模型导入。
+        with (
+            patch.dict(spec._registry, clear=True),
+            patch.object(plugins, "entry_points", return_value=providers) as discover,
+            patch.object(plugins.envs.SGLANG_PLUGINS, "get", return_value=None),
+        ):
+            loaded = plugins.load_plugins_by_group(group)
+            callback, _ = loaded["npu_megakernel"]
+            callback()
+            callback()  # Repeated startup registration must stay unambiguous.
+            discover.assert_called_with(group=group)
+            for architecture, role, attribute in (
+                ("GlmMoeDsaForCausalLM", "target", "TARGET"),
+                ("GlmMoeDsaForCausalLMNextN", "nextn", "NEXTN"),
+            ):
                 expected = spec.MegakernelSpec(role, lambda resources, cfg: None)
-                with patch.object(EntryPoint, "load", return_value=expected):
+                with patch.object(spec, "import_module", return_value=SimpleNamespace(
+                    **{attribute: expected}
+                )) as load:
                     self.assertIs(spec.find_spec(architecture), expected)
-                discover.assert_called_with(group=group)
+                    load.assert_called_once_with("sgl_npu_mega.models.glm52.spec")
             self.assertIsNone(spec.find_spec("UnregisteredModel"))
 
 

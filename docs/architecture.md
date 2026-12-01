@@ -92,7 +92,7 @@ sgl-npu-mega/
 
 | 路径 | 代码里写明的职责 |
 | --- | --- |
-| `pyproject.toml` | 通过 `sglang.srt.npu_megakernels` 按 architecture 声明 Target / NextN provider |
+| `pyproject.toml` | 通过 `sglang.srt.plugins` 加载 `sgl_npu_mega:register`，按 architecture 登记 Target / NextN provider |
 | `integration/binding.py` | 公共 `Binding` 和 `open_role` |
 | `models/glm52/spec.py` | `TARGET` / `NEXTN` 两个 `MegakernelSpec` |
 | `integration/draft.py` | TP 投票前的本地模型和布局检查 |
@@ -146,7 +146,7 @@ flowchart TB
 
 ### 第一次：进程启动，只登记路径
 
-SGLang 仅在启用 NPU MegaKernel 时，通过 `sglang.srt.npu_megakernels` 的 architecture entry point 加载匹配的 `TARGET` / `NEXTN` spec；不再注册 general-plugin 启动回调。
+SGLang 启动时通过 `sglang.srt.plugins` 调用 `sgl_npu_mega:register`，仅登记两个 architecture 对应的 spec 路径，不导入模型或分配设备资源。启用 NPU MegaKernel 后，宿主查询并加载匹配的 `TARGET` / `NEXTN` spec。若使用宿主已有的 `SGLANG_PLUGINS` 白名单，需包含 `npu_megakernel`。
 
 这时还没有模型，也没有 NPU 上下文。`register()` 不加载权重，不编译 kernel。它只把两个字符串放进 SGLang 的表 `_registry`：
 

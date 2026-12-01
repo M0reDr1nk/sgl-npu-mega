@@ -96,14 +96,26 @@ def linear_config(args):
 
 def greedy(batch):
     sampling = batch.sampling_info
+    if (
+        sampling is None
+        or getattr(batch, "mm_input_embeds", None) is not None
+        or getattr(batch, "replace_embeds", None) is not None
+        or batch.return_logprob
+        or getattr(batch, "has_grammar", False)
+    ):
+        return False
+
+    facts = getattr(sampling, "facts", None)
+    if facts is not None:
+        return (
+            facts.all_greedy
+            and not facts.edits_logits
+            and sampling.sampling_mask_batch_indices is None
+        )
+
     return (
-        sampling is not None
-        and sampling.is_all_greedy
-        and getattr(batch, "mm_input_embeds", None) is None
-        and getattr(batch, "replace_embeds", None) is None
+        sampling.is_all_greedy
         and not any(getattr(sampling, "return_sampling_masks", None) or ())
-        and not batch.return_logprob
-        and not getattr(batch, "has_grammar", False)
         and not getattr(sampling, "grammars", None)
         and not getattr(sampling, "has_custom_logit_processor", False)
         and getattr(sampling, "logit_bias", None) is None

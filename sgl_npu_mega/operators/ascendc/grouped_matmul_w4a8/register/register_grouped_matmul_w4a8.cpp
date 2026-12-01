@@ -1,6 +1,7 @@
 #include "register_grouped_matmul_w4a8.h"
 
 #include "blade.h"
+#include "common/get_core_num.h"
 #include <algorithm>
 #include <cstddef>
 #include <stdexcept>
@@ -186,9 +187,14 @@ std::vector<blade::TileSize> GroupedMatmulUbTilingFunc(
         (args.tileN != 128 && args.tileN != 256 && (gateUp || args.tileN != 512))) {
         throw std::invalid_argument("W4A8 UB fusion requires pipeline depth 1/2, gate N tile 128/256, down N tile 128/256/512");
     }
-    args.lanes = ctx.attrs.get<int64_t>("fused_tile_count", 32);
-    if (!args.lanes || args.lanes > 32) {
-        throw std::invalid_argument("W4A8 UB fusion requires 1..32 lanes");
+    if (ctx.attrs.items.count("fused_tile_count")) {
+        const auto lanes = ctx.attrs.get<int64_t>("fused_tile_count", 32);
+        if (lanes < 1 || lanes > 32) {
+            throw std::invalid_argument("W4A8 UB fusion requires 1..32 explicit lanes");
+        }
+        args.lanes = static_cast<uint32_t>(lanes);
+    } else {
+        args.lanes = get_core_num(CoreType::AICORE);
     }
     if (gateUp) {
         const int64_t m = args.m, n = args.n, lanes = args.lanes, experts = args.numExperts;
