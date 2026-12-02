@@ -36,9 +36,9 @@ class MoeGating(nn.Module):
         if self.e_score_correction_bias is None:
             self.e_score_correction_bias = torch.zeros(
                 self.num_experts, dtype=torch.float32, device=x.device)
-        # SGLang rounds the projection in its public dtype before the FP32 top-k.
-        # 路由投影沿用 SGLang 的输出精度，在 top-k 入口再提升到 FP32。
-        router_logits = F.linear(x, self.weight)
+        # Output FP32 logits directly from MatMulV3 so MoeGatingTopK consumes
+        # them without a serial single-core BF16->FP32 Cast.
+        router_logits = torch.ops.aten.mm.dtype(x, self.weight.t(), out_dtype=torch.float32)
         self._alignment_router_logits = router_logits
         router_input = router_logits
         if router_logits_override is not None:
@@ -58,10 +58,8 @@ class MoeGating(nn.Module):
                     f"got {router_logits_override.dtype}"
                 )
             router_input = router_logits_override
-        if router_input.dtype == torch.float32:
-            router_input = torch_npu.npu_dtype_cast(router_input, torch.bfloat16)
         weights, expert_ids, _ = torch_npu.npu_moe_gating_top_k(
-            torch_npu.npu_dtype_cast(router_input, torch.float32), self.topk,
+            router_input, self.topk,
             bias=self.e_score_correction_bias, k_group=1, group_count=1, group_select_mode=1,
             renorm=1, norm_type=1, routed_scaling_factor=self.routed_scaling_factor,
         )
