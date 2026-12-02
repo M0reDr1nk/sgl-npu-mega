@@ -13,16 +13,28 @@ class PluginRegistrationTests(unittest.TestCase):
             import sys
             import tomllib
             from pathlib import Path
+            from types import ModuleType
 
             sys.path.insert(0, sys.argv[1])
             original_environment = dict(os.environ)
             calls = []
+            spec_calls = []
+
+            spec = ModuleType("sglang.kernels.plugin_kernels.npu.spec")
+            spec.register = lambda **kw: spec_calls.append(
+                (kw["architecture"], kw["path"])
+            )
+            sys.modules[spec.__name__] = spec
 
             import sgl_npu_mega.plugin as plugin
 
             plugin.install_profile_follow = lambda: calls.append("profile_follow")
             plugin.install_draft_step = lambda: calls.append("draft_step")
             plugin.register()
+            assert spec_calls == [
+                ("GlmMoeDsaForCausalLM", "sgl_npu_mega.models.glm52.spec:TARGET"),
+                ("GlmMoeDsaForCausalLMNextN", "sgl_npu_mega.models.glm52.spec:NEXTN"),
+            ], spec_calls
             assert calls == ["profile_follow", "draft_step"], calls
             assert dict(os.environ) == original_environment
             runtime_modules = {"blade", "torch", "torch_npu", "sgl_npu_mega.models"}
