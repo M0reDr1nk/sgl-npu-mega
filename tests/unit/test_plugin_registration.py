@@ -1,58 +1,59 @@
-import subprocess
-import sys
-import textwrap
+"""Check provider registration through SGLang's real general plugin loader."""
+
 import unittest
+import tomllib
+from importlib.metadata import EntryPoint, EntryPoints
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 class PluginRegistrationTests(unittest.TestCase):
-    def test_general_plugin_installs_profile_follow_and_declares_providers(self):
-        script = textwrap.dedent(
-            """\
-            import os
-            import sys
-            import tomllib
-            from pathlib import Path
-            from types import ModuleType
-
-            sys.path.insert(0, sys.argv[1])
-            original_environment = dict(os.environ)
-            calls = []
-            spec_calls = []
-
-            spec = ModuleType("sglang.kernels.plugin_kernels.npu.spec")
-            spec.register = lambda **kw: spec_calls.append(
-                (kw["architecture"], kw["path"])
-            )
-            sys.modules[spec.__name__] = spec
-
-            import sgl_npu_mega.plugin as plugin
-
-            plugin.install_profile_follow = lambda: calls.append("profile_follow")
-            plugin.install_draft_step = lambda: calls.append("draft_step")
-            plugin.register()
-            assert spec_calls == [
-                ("GlmMoeDsaForCausalLM", "sgl_npu_mega.models.glm52.spec:TARGET"),
-                ("GlmMoeDsaForCausalLMNextN", "sgl_npu_mega.models.glm52.spec:NEXTN"),
-            ], spec_calls
-            assert calls == ["profile_follow", "draft_step"], calls
-            assert dict(os.environ) == original_environment
-            runtime_modules = {"blade", "torch", "torch_npu", "sgl_npu_mega.models"}
-            assert runtime_modules.isdisjoint(sys.modules)
-
-            entry_points = tomllib.loads(
-                (Path(sys.argv[1]) / "pyproject.toml").read_text()
-            )["project"]["entry-points"]["sglang.srt.npu_megakernels"]
-            assert entry_points == {
-                "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
-                "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
-            }, entry_points
-            """
-        )
+    def test_entry_points_follow_the_host_discovery_contract(self):
         root = Path(__file__).resolve().parents[2]
-        subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", script, str(root)], check=True
-        )
+        config = tomllib.loads((root / "pyproject.toml").read_text())
+        points = config["project"]["entry-points"]
+        group = "sglang.srt.plugins"
+        self.assertNotIn("sglang.srt.npu_megakernels", points)
+        self.assertEqual(points[group], {"npu_megakernel": "sgl_npu_mega:register"})
+        from sglang.kernels.plugin_kernels.npu import spec
+        from sglang.srt import plugins
+
+        providers = EntryPoints(EntryPoint(name, value, group)
+                               for name, value in points[group].items())
+        # Run the real loader and callback; only spec lookup substitutes models.
+        # 运行宿主真实加载器及注册回调，仅在 spec 查询时替换模型导入。
+        with (
+            patch.dict(spec._registry, clear=True),
+            patch.object(plugins, "entry_points", return_value=providers) as discover,
+            patch.object(plugins.envs.SGLANG_PLUGINS, "get", return_value=None),
+            # Provider discovery is the subject here; the profile and draft hooks
+            # need a fully initialized scheduler and have their own tests.
+            patch(
+                "sgl_npu_mega.integration.profile_follow.install_profile_follow",
+                return_value=True,
+            ),
+            patch(
+                "sgl_npu_mega.integration.draft_step.install_draft_step",
+                return_value=False,
+            ),
+        ):
+            loaded = plugins.load_plugins_by_group(group)
+            callback, _ = loaded["npu_megakernel"]
+            callback()
+            callback()  # Repeated startup registration must stay unambiguous.
+            discover.assert_called_with(group=group)
+            for architecture, role, attribute in (
+                ("GlmMoeDsaForCausalLM", "target", "TARGET"),
+                ("GlmMoeDsaForCausalLMNextN", "nextn", "NEXTN"),
+            ):
+                expected = spec.MegakernelSpec(role, lambda resources, cfg: None)
+                with patch.object(spec, "import_module", return_value=SimpleNamespace(
+                    **{attribute: expected}
+                )) as load:
+                    self.assertIs(spec.find_spec(architecture), expected)
+                    load.assert_called_once_with("sgl_npu_mega.models.glm52.spec")
+            self.assertIsNone(spec.find_spec("UnregisteredModel"))
 
 
 if __name__ == "__main__":

@@ -16,6 +16,12 @@ ModelStub = torch.nn.Module
 
 class TestDecode(unittest.TestCase):
     def test_one_call_returns_seed_and_suffix(self):
+        for size in (1, 2, 3, 4):
+            with self.subTest(batch=size):
+                self._check_seed_and_suffix(size)
+                self._check_seed_and_suffix(size, short=True)
+
+    def _check_seed_and_suffix(self, size, short=False):
         # The NPU attention layer is imported by the proposer. This test
         # substitutes that device module and supplies a deterministic MTP layer.
         no_npu = find_spec("torch_npu") is None
@@ -34,26 +40,32 @@ class TestDecode(unittest.TestCase):
         ):
             from sgl_npu_mega.models.glm52 import glm5_2_mtp as mtp
         calls = []
+        from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
+
         infos = [
-            SimpleNamespace(index_rope_positions=torch.tensor([pos]))
+            ForwardBatchInfo(None, [], [], 1, None, None,
+                            torch.full((size,), pos + 1), None, size, None, index_rope_positions=torch.full((size,), pos),
+                            short_context_indices=torch.arange(2048).view(1, 1, 1, -1) if short else None)
             for pos in range(125, 131)
         ]
+        starts = [1 + i * 8 for i in range(size)]
         seed = SimpleNamespace(
-            topk_index=torch.tensor([[17]]),
-            hidden_states=torch.ones(1, 1, dtype=torch.bfloat16),
+            topk_index=torch.tensor(starts).reshape(size, 1),
+            hidden_states=torch.ones(size, 1, dtype=torch.bfloat16),
         )
-        request = SimpleNamespace(retraction_count=0)
+        requests = [SimpleNamespace(retraction_count=0) for _ in range(size)]
+        request = requests[-1]
         batch = SimpleNamespace(
-            reqs=[request],
+            reqs=requests,
             sampling_info=SimpleNamespace(is_all_greedy=True),
             return_logprob=False,
-            seq_lens_cpu=[125],
+            seq_lens_cpu=[125] * size,
         )
         forward = SimpleNamespace(
-            batch_size=1,
+            batch_size=size,
             spec_info=seed,
-            positions=torch.tensor([125]),
-            out_cache_loc=torch.arange(7) + 256,
+            positions=torch.full((size,), 125),
+            out_cache_loc=torch.arange(7 * size) + 256,
         )
         forward.forward_mode = SimpleNamespace(is_idle=lambda: False)
         worker = SimpleNamespace(
@@ -69,14 +81,14 @@ class TestDecode(unittest.TestCase):
 
             def forward(self, info, positions, tokens, hidden, **kwargs):
                 step = kwargs["spec_step_idx"]
-                self_test.assertIs(info, infos[step])
+                self_test.assertTrue(torch.equal(info.kv_seq_len, infos[step if short else 0].kv_seq_len))
                 self_test.assertEqual(kwargs["force_reuse_topk"], step > 0)
                 self_test.assertEqual(kwargs["prev_topk_indices"] is None, step == 0)
-                calls.append(int(tokens.item()))
-                return tokens.view(1, 1), hidden, tokens.view(1, 1)
+                calls.append(tokens.tolist())
+                return tokens.view(size, 1), hidden, tokens.view(size, 1)
 
             def compute_logits(self, raw, step):
-                return torch.nn.functional.one_hot(raw.long().view(1) + 1, 32).float()
+                return torch.nn.functional.one_hot(raw.long().view(size) + 1, 32).float()
 
         self_test = self
         proposer = mtp.Glm52MTPProposer(Model(), lambda ids: ids)
@@ -85,14 +97,10 @@ class TestDecode(unittest.TestCase):
         proposer._select_topk_rows = lambda value, indices: value
 
         def scatter(buffer, index, value):
-            buffer[index].copy_(value.view(-1))
-            return buffer
+            return buffer.index_copy_(0, index.reshape(-1), value)
 
-        ops = SimpleNamespace(
-            scatter_update_scalar=scatter,
-            argmax_v2=lambda scores: scores.argmax(-1).int(),
-        )
-        graph_output = torch.empty((7, 1), dtype=torch.int32)
+        npu = SimpleNamespace(npu_scatter_nd_update_=scatter)
+        graph_output = torch.empty((7, size), dtype=torch.int32)
         entries = []
 
         def execute(unit, forward_batch, key):
@@ -105,11 +113,11 @@ class TestDecode(unittest.TestCase):
                 seed.topk_index.reshape(-1).int(),
                 forward.positions,
                 seed.hidden_states,
-                torch.tensor([0]),
+                torch.arange(size),
                 6,
                 next_batch_infos=infos[1:],
                 draft_token_ids_tensor=graph_output,
-                later_sample_indices=torch.tensor([0]),
+                later_sample_indices=torch.arange(size),
             ).token_ids
 
         bridge = SimpleNamespace(
@@ -119,6 +127,7 @@ class TestDecode(unittest.TestCase):
         session = object()
         runner = SimpleNamespace(
             backend=SimpleNamespace(
+                _copy_output=lambda key, value, dtype: value.to(dtype=dtype, copy=True),
                 npu_binding=npu_binding,
                 get_draft_graph={"captured": session}.get,
                 execute_draft_graph=execute,
@@ -133,31 +142,31 @@ class TestDecode(unittest.TestCase):
             )
 
         with (
-            patch.object(torch.ops, "mk_ascendc", ops),
-            patch.object(mtp, "ops", ops),
+            patch.object(mtp, "torch_npu", npu),
             patch.object(draft, "forward_context", return_value=nullcontext()),
             patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):
             self.assertIsNone(replay("uncaptured"))
-            vote.assert_called_with(False)
+            vote.assert_not_called()
             self.assertIsNone(replay(None))
-            vote.assert_called_with(False)
-            with patch.object(draft, "all_admit", return_value=False) as peer_decline:
+            vote.assert_not_called()
+            with patch.object(npu_binding, "pd_decode", True), patch.object(draft, "all_admit", return_value=False) as peer_decline:
                 self.assertIsNone(replay())
-                peer_decline.assert_called_once_with(True)
+                peer_decline.assert_called_once_with(False)
             self.assertEqual(entries, [])
             out = replay()
             self.assertEqual(entries, ["captured"])
-            self.assertEqual(calls, list(range(17, 23)))
+            self.assertEqual(calls, [[start + step for start in starts] for step in range(6)])
             graph_output.zero_()
-            self.assertEqual(out.tolist(), [list(range(17, 24))])
+            self.assertEqual(out.tolist(), [list(range(start, start + 7)) for start in starts])
             npu_binding.pd_decode = True
             npu_binding.vote_mode = "always"
             self.assertIsNone(replay())
             self.assertEqual(entries, ["captured"])
-            request.npu_draft_kv_generation = request.retraction_count
+            for req in requests:
+                req.npu_draft_kv_generation = req.retraction_count
             remote_seed = replay()
-            self.assertEqual(remote_seed.tolist(), [list(range(17, 24))])
+            self.assertEqual(remote_seed.tolist(), [list(range(start, start + 7)) for start in starts])
             request.retraction_count += 1
             self.assertIsNone(replay())
             request.npu_draft_kv_generation = request.retraction_count

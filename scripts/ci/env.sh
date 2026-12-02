@@ -86,9 +86,9 @@ ci_count_npus() {
     fi
 }
 
-# Export everything a single-op executable run needs.
-ci_bootstrap_operator_test_env() {
-    local root py cann shmem npu_count
+# Shared environment for A5 model and operator tests.
+ci_bootstrap_npu_test_env() {
+    local root py cann
     root=$(ci_repo_root)
     py=$(ci_resolve_python) || {
         echo "python3 with blade installed is required" >&2
@@ -98,13 +98,11 @@ ci_bootstrap_operator_test_env() {
         echo "Set CANN_DIR or install CANN under /usr/local/Ascend/cann" >&2
         return 1
     }
-    shmem=$(ci_resolve_shmem_home "$root") || return 1
 
     export CANN_DIR="$cann"
     # shellcheck disable=SC1091
     source "$CANN_DIR/set_env.sh"
     export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
-    export SHMEM_HOME_PATH="$shmem"
     export PYTHON="$py"
     export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
@@ -116,6 +114,18 @@ ci_bootstrap_operator_test_env() {
     if "$py" -c 'import blade' >/dev/null 2>&1; then
         eval "$("$py" -m blade.env)"
     fi
+
+    export SGL_NPU_MEGA_ROOT="$root"
+    export MEGA_KERNEL_HOME="${MEGA_KERNEL_HOME:-$root/output/ascendc}"
+    export DEVICE_ID="${DEVICE_ID:-0}"
+    export FORWARD_STALL_SEC="${FORWARD_STALL_SEC:-180}"
+}
+
+ci_bootstrap_operator_test_env() {
+    ci_bootstrap_npu_test_env || return 1
+    local shmem npu_count
+    shmem=$(ci_resolve_shmem_home "$SGL_NPU_MEGA_ROOT") || return 1
+    export SHMEM_HOME_PATH="$shmem"
 
     local shmem_lib=""
     if [[ -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
@@ -130,14 +140,10 @@ ci_bootstrap_operator_test_env() {
         esac
     fi
 
-    export SGL_NPU_MEGA_ROOT="$root"
-    export MEGA_KERNEL_HOME="${MEGA_KERNEL_HOME:-$root/output/ascendc}"
-    export DEVICE_ID="${DEVICE_ID:-0}"
     export JOBS="${JOBS:-8}"
     export ALLGATHER_STRESS_ITERS="${ALLGATHER_STRESS_ITERS:-1}"
     export OP_TEST_STALL_SEC="${OP_TEST_STALL_SEC:-120}"
     export OP_TEST_WALL_SEC="${OP_TEST_WALL_SEC:-600}"
-    export FORWARD_STALL_SEC="${FORWARD_STALL_SEC:-180}"
 
     npu_count=$(ci_count_npus)
     if [[ "${OP_TEST_MULTI_RANK:-}" == "" ]]; then

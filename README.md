@@ -2,23 +2,24 @@
 
 A map of this tree onto the execution contract below is in [docs/architecture.md](docs/architecture.md). CI layout and commands are in [docs/ci.md](docs/ci.md).
 
-SGLang discovers this provider through the `npu_megakernel` entry point in
-`sglang.srt.plugins`. At startup the entry point registers lazy paths for the
-GLM-5.2 target and NextN draft specs. With `--enable-npu-megakernel` on NPU,
-SGLang loads the matching architecture spec after model weight processing and
-KV allocation. A TP-wide preflight precedes runtime initialization.
+SGLang discovers the GLM-5.2 target and NextN draft specs through architecture
+entry points in `sglang.srt.npu_megakernels`. With `--enable-npu-megakernel`
+on NPU, it loads the matching spec after weight processing and KV allocation.
+A TP-wide preflight precedes runtime initialization.
 
 ## Build on Ascend A5
 
 Supported platform is Atlas A5 only (`ENABLE_PLATFORM_A5=ON`, `AICORE_ARCH=c310`).
 
-Use the matching community SGLang checkout and a Linux A5 machine with CANN 9.2.0 or newer, Ascend HDK 25.6.rc3.1 or newer, a SHMEM source tree, PyTorch, torch_npu, Triton, CMake, setuptools, wheel, and pybind11. Install the matching SGLang wheel first, then the `blade==0.3.1` wheel built from megakernel for A5; the exact wheel-build order is in the 构建出包并安装 section below. Use one isolated Python environment for all three wheels. Do not install the old `blockrt-runtime` package next to `blade`. The runtime is that wheel. This repo's submodules are Catlass only.
+Use the matching community SGLang checkout, CANN 9.2.0 or newer, and Ascend HDK 25.6.rc3.1 or newer. Install the A5 `blade==0.3.1` wheel in the same Python environment as SGLang and torch_npu.
+
+For native GLM Verify and Draft, run `python -m pip wheel --no-deps .` in a clean plugin checkout. The Python wheel contains the operator contracts and SGLang entry point. Blade uses the installed CANN toolkit to compile the native operators.
+
+Use the following build for standalone EP tests, C++ examples and other callers that still use handwritten AscendC operators. It requires the SHMEM source tree, the A5 Catlass submodule, CMake and pybind11.
 
 ```bash
-export SHMEM_HOME_PATH=/path/to/shmem
 export SG=/path/to/sglang PLUGIN=/path/to/sgl-npu-mega
-source "$PLUGIN/scripts/set_env.sh"
-bash "$PLUGIN/scripts/build.sh"
+# 出包与安装见下文「构建出包并安装」第 3 节
 export MODEL=/path/to/GLM-5.2-ModelSlim
 bash "$PLUGIN/scripts/launch.sh" sglang_spec
 # Stop the preceding service before each comparison:
@@ -26,17 +27,15 @@ bash "$PLUGIN/scripts/launch.sh" mega_spec_sglang_draft
 bash "$PLUGIN/scripts/launch.sh" mega_spec_fused_draft
 ```
 
-Wheel 出包与安装请按下面的「构建出包并安装」顺序执行；`scripts/build.sh` 会构建并安装本仓 wheel。
-
-`import blade` registers the AICPU package when `ASCEND_HOME_PATH` is set. Run `mk-install-cann` only if that registration fails.
-Keep the build directory on the machine that compiles kernels. Deploy with
-`blade` plus the **platform** `sgl_npu_mega` wheel. The wheel carries
-prebuilt objects under ``sgl_npu_mega/operators/runtime/`` and AscendC sources
-under ``sgl_npu_mega/operators/ascendc/``. Runtime initialization resolves
-``MK_OPERATOR_HOME`` and ``MK_OPERATOR_SOURCE_DIR`` from those directories.
+`SCHEDULING_MODE=static` does not register or load the AICPU package. Dynamic scheduling registers it when `ASCEND_HOME_PATH` is set; `mk-install-cann` remains the explicit installation entry.
+Native GLM serving needs the matching Blade wheel and Python-only plugin wheel;
+its CANN children are compiled and cached on the serving machine. It does not
+require Catlass, SHMEM or `blockrt_ops.so`. The optional legacy platform build
+packages handwritten objects under `sgl_npu_mega/operators/runtime/` and sources
+under `sgl_npu_mega/operators/ascendc/`; only its callers resolve
+`MK_OPERATOR_HOME` and `MK_OPERATOR_SOURCE_DIR` from those directories.
 Rebuild and reinstall the plugin wheel on all TP ranks when upgrading to the
-matching SGLang version with general plugin registration. If you set
-`SGLANG_PLUGINS`, include `npu_megakernel` in its comma-separated list.
+matching SGLang version with NPU provider entry-point discovery.
 
 Build, package layout, environment variables, and the boundary between the
 two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md).
@@ -46,10 +45,9 @@ two wheels: [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.m
 ## 构建出包并安装（配套 A5 三仓）
 
 配套仓库按 **sglang → megakernel（blade）→ sgl-npu-mega** 的顺序出包安装。
-先装 sglang，是因为本仓构建后的校验会导入 SGLang 插件路径；先装 `blade`，
-是因为 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖
-`blade==0.3.1`。三仓必须使用同一 Python 解释器、同一 CANN、同一
-`AICORE_ARCH=c310`；不要混用 cp311/cp312 或不同 CANN 编出的 whl。完整顺序也见
+先装 sglang，是因为 SGLang 通过 general plugin entry point 发现本仓 provider；先装 `blade`，
+是因为本仓 `pyproject.toml` 依赖 `blade==0.3.1`。三仓必须使用同一
+Python 解释器、同一 CANN；不要混用 cp311/cp312 或不同 CANN 编出的 whl。完整顺序也见
 [../megakernel/README.md](../megakernel/README.md)。
 
 公共环境（按实际路径替换）：
@@ -112,12 +110,13 @@ PYTHON="$PY" bash scripts/build.sh -c -j 32 --install
 
 ```bash
 cd "$ROOT/sgl-npu-mega"
-PYTHON="$PY" JOBS=32 bash scripts/build.sh -c
+"$PY" -m pip wheel --no-deps -w dist .
+"$PY" -m pip install --force-reinstall --no-deps dist/sgl_npu_mega-*.whl
 ```
 
-脚本会 source `scripts/set_env.sh`、检查 `SHMEM_HOME_PATH`、初始化 Catlass
-子模块、CMake 构建、生成 wheel、安装并做导入校验。产物：
-`dist/sgl_npu_mega-0.3.1-*.whl`。若设置 `SGLANG_PLUGINS`，需包含
+本仓是纯 Python wheel，包含算子契约和 SGLang general plugin 入口；原生 CANN
+算子由已安装的 `blade` 在服务机上按需编译，不需要 Catlass、SHMEM 或 CMake。
+产物：`dist/sgl_npu_mega-0.3.1-*.whl`。若设置 `SGLANG_PLUGINS`，需包含
 `npu_megakernel`。
 
 ### 部署与验证
@@ -171,7 +170,7 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 | 变量 | 谁读取 | 不设置时 |
 | --- | --- | --- |
 | `LD_LIBRARY_PATH`（CANN `lib64`） | 动态链接器；`ctypes.CDLL("libascendcl.so")` | `libascendcl.so` 找不到 |
-| `ASCEND_HOME_PATH` | `import blade` 时的 AICPU 注册（`blade.graph.install` 调用 `blade/cann/install.sh`）；torch_npu | 跳过注册，import 继续。注册失败时再执行 `mk-install-cann` |
+| `ASCEND_HOME_PATH` | `dynamic` 模式下 `import blade` 的 AICPU 注册（`blade/graph/install.py`）；torch_npu | 跳过注册，import 继续。注册失败时再执行 `mk-install-cann` |
 | `ASCEND_TOOLKIT_HOME` | 构建期必需。运行期 `SCHEDULING_MODE=dynamic` 的融合编译读本机这个变量；没有则依次用 `ASCEND_INSTALL_PATH`、`ASCEND_HOME_PATH`、`/usr/local/Ascend/ascend-toolkit/latest` | 都没有时动态融合报错。默认 `static` 不走这条路径。部署仍要先 source CANN 的 `set_env.sh`，与 SGLang 相同 |
 | `ASCEND_RT_VISIBLE_DEVICES` | CANN runtime（`pk_launch.cpp` 把可见 ID 转成物理 ID） | 未设置时使用全部可见设备 |
 
@@ -226,10 +225,9 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 | `MK_HOST_PROFILE_MAX_MB` | `1024` | host buffer 总上限（MiB），分块动态增长；硬上限 `16384`，超过后停止本次窗口 MK profiling 并 warning |
 | `MEGA_PROFILE_OUTPUT_DIR` | 未设置时用 `mega_profile/` | profiling 输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | 未设置时落在上面的 `host/worker_<pid>` | host profiling 输出目录 |
-| `SHMEM_HOME_PATH` | 未设置 | 编译期指向 shmem 源码仓（目录里有 `include/shmem.h`，或安装前缀下的 `shmem/include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量。不用 pip 包 `cann-shmem`：1.8.0 的 wheel 缺少 `src/host_device`，设备侧 `#include "shmem.h"` 会在算子代码之前失败。不要 source shmem 自己的 `scripts/set_env.sh`，它会改写这个变量 |
+| `SHMEM_HOME_PATH` | 未设置 | 仅旧手写通信算子需要；Native HCCL 路径不依赖 SHMEM。编译期指向 shmem 源码仓（目录里有 `include/shmem.h`，或安装前缀下的 `shmem/include/shmem.h`）。未设置时带通信的算子编不过。动态融合同样读这个变量。不用 pip 包 `cann-shmem`：1.8.0 的 wheel 缺少 `src/host_device`，设备侧 `#include "shmem.h"` 会在算子代码之前失败。不要 source shmem 自己的 `scripts/set_env.sh`，它会改写这个变量 |
 | `MK_CATLASS_ROOT` | 未设置。从 `MK_OPERATOR_SOURCE_DIR` 上溯：whl 用包内 `third_party/`，源码树用仓库 `3rdparty/` | 动态融合的 Catlass 根，下面应有 `catlass/include`。显式设置时优先于自动查找 |
 | `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` | `0` | `1` 时图更新走严格检查 |
-| `SGLANG_NPU_MK_SYNC_DEBUG` | `0` | `1` 时在异步故障路径上同步 |
 | `SGLANG_ASCEND_AUDIT_DIR` | 未设置 | 非空则写 audit |
 | `SGLANG_ASCEND_AUDIT_ROUNDS` | `4` | audit 轮数上限 |
 | `GLM52_WEIGHT_DEBUG` | `0` | `1` 打印权重加载调试信息 |
@@ -239,11 +237,11 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 | 变量 | 原因 |
 | --- | --- |
 | `MEGA_KERNEL_HOME` | megakernel 的构建输出，不是算子根。blade 不读它来找算子。插件仅在该目录已有 `blockrt_ops.so` 时把它当作覆盖并告警 |
-| `MEGA_KERNEL_DIR` | 已弃用。未设 `MK_PROFILE_DIR` 时使用 `$MEGA_KERNEL_DIR/tools/profile`。这个变量也没有时，改用算子目录下的 `tools/profile` |
+| `MEGA_KERNEL_DIR` | 已弃用。未设 `MK_PROFILE_DIR` 时使用 `$MEGA_KERNEL_DIR/tools/profile`。这个变量也没有时，改用当前工作目录下的 `tools/profile`，不需要手写算子载荷 |
 
 ### 服务进程不读取
 
-`scripts/build.sh` 固定 `ENABLE_PLATFORM_A5=ON`、`ENABLE_PLATFORM_A3=OFF`。服务进程不读这两个开关，也不读 `CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`operators/ascendc` 下的独立脚本还会读 `DEVICE_ID` 和 `GEN_DATA_QUANT_BACKEND`，那不是服务路径。
+服务进程不读 `CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`operators/ascendc` 下的独立脚本还会读 `DEVICE_ID` 和 `GEN_DATA_QUANT_BACKEND`，那不是服务路径。
 
 ## Dispatch
 
@@ -288,13 +286,22 @@ false，SGLang 继续用 `draft_forward` 逐步驱动；`ModelRunner.forward` �
 with SGLang host draft, and MK target with MK fused draft decode. All keep overlap;
 prefill and draft extend always use SGLang.
 
+The GLM plugin uses the KV pool owned by SGLang. The default path keeps
+SGLang's interleaved RoPE layout and records the native pool's FP8 writes in
+the MK graph. If SGLang enables MLA preprocessing, the plugin selects
+MlaPrologV3 with the corresponding split-half layout.
+
 The plugin subclasses NPUCudaGraphBackend only for GLM target decode/verify
 and NextN draft-decode runners. The host capture loop builds native fallback graphs
-and separate bladert sessions for the supported BS=1 bucket. Only the native
-forward is captured inside NPUGraph. bladert records on initialized template
+and separate BlockRT sessions for each supported fixed-query batch bucket. Only the native
+forward is captured inside NPUGraph. BlockRT records on initialized template
 buffers with the actual KV pools; it does not replay speculative tokens at capture.
-Live eligibility is voted before MK replay. A miss uses the existing native graph
-or eager path; replay failures propagate. The backend owns sessions until cleanup.
+Target capture entry and Session availability are committed across TP ranks once,
+before publication. Target replay selects from committed sessions using SGLang's
+replicated batch metadata; it does not repeat a CPU readiness vote. Draft retains
+its per-step admission vote because its decode-loop and PD handoff are dynamic.
+A miss uses the existing native graph or eager path; replay failures propagate.
+The backend owns sessions until cleanup.
 With N=7 the independent native extend provides d1 and hidden; one session computes
 six suffix steps and EAGLE verifies eight rows. No fused extend or cross-round
 candidate lease. Look for `capture_target_verify` / `replay_target_verify` and

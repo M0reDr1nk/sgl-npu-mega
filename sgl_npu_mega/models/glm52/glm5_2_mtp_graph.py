@@ -11,7 +11,6 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from blade.graph.constants import operator_home
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
@@ -24,7 +23,6 @@ from sgl_npu_mega.models.glm52.prewarm import (
 )
 from blade.graph.compile.graph_unit import GraphUnit
 from blade.graph.cache.model import ModelCache
-from blade.graph.capture.registry import CaptureMode, MegaCapture
 from blade.graph.compile.scheduling import moe_callback_options
 from sgl_npu_mega.models.glm52.profile_metadata import record_graph
 
@@ -35,8 +33,10 @@ _GOLDEN = 0x9E3779B97F4A7C15
 def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: int = 0, graph_id: int = 0) -> None:
     """Write captured DAG nodes to a fixed file under ``tools/profile/``.
 
-    Mirror of ``Glm52MegaKernel._dump_dag_nodes_to_file`` — kept as a
-    module-level function to avoid a circular import with ``glm5_2.py``.
+    Shared by Target and Draft. Reports use ``MK_PROFILE_DIR``, otherwise
+    ``MEGA_KERNEL_DIR/tools/profile`` or ``./tools/profile``. Writing a Native
+    graph report must not require an optional handwritten operator payload.
+    Target/Draft 共用报告逻辑；默认输出到工作目录，不查找手写算子载荷。
     The ``# GRAPH_ID`` header records the C++ graph identity so the profile
     parser can correlate AICore/AICPU events to this model.
 
@@ -46,14 +46,9 @@ def _dump_dag_nodes_to_file(nodes, *, model_label: str, filename: str, tp_rank: 
     import datetime
     import os
 
-    profile_dir = os.environ.get("MK_PROFILE_DIR")
-    if not profile_dir:
-        legacy = os.environ.get("MEGA_KERNEL_DIR")
-        profile_dir = (
-            os.path.join(legacy, "tools", "profile")
-            if legacy
-            else str(operator_home() / "tools" / "profile")
-        )
+    profile_dir = os.environ.get("MK_PROFILE_DIR") or os.path.join(
+        os.environ.get("MEGA_KERNEL_DIR") or ".", "tools", "profile"
+    )
     try:
         os.makedirs(profile_dir, exist_ok=True)
         dag_file = os.path.join(profile_dir, filename)
@@ -267,6 +262,7 @@ def _hash_fbi(fbi: ForwardBatchInfo | None) -> int:
     h = _mix(h, int(getattr(fbi, "num_blocks", 0) or 0))
     h = _mix(h, int(getattr(fbi, "mask_type", 0) or 0))
     h = _mix(h, int(getattr(fbi, "num_tokens", 0) or 0))
+    h = _mix(h, int(getattr(fbi, "short_context_indices", None) is not None))
     if os.environ.get("MK_MTP_VALUE_HASH", "0").strip().lower() in (
         "1", "true", "yes", "on",
     ):
@@ -630,10 +626,10 @@ class Glm52MTPGraphRunner(nn.Module):
 
     def build_open_draft_capture(self):
         """Build the Session recorded by the surrounding run_once walk."""
-        from blade.graph.capture.registry import _get_capture_context
+        from blade.graph.capture import current_capture
 
         pending = getattr(self, "_pending_draft", None)
-        capture = _get_capture_context()
+        capture = current_capture()
         if pending is None or capture is None:
             raise RuntimeError("Draft run_once did not record an open capture")
         staging, output, draft_token_ids_tensor, later_sample_indices = pending
@@ -672,10 +668,10 @@ class Glm52MTPGraphRunner(nn.Module):
         return_step_logits: bool,
         build: bool = True,
     ) -> tuple[Any, Glm52MTPDraftOutput]:
-        from blade.graph.capture.registry import _get_capture_context
+        from blade.graph.capture import current_capture
 
         position_zero = torch.tensor(0, dtype=positions.dtype, device=positions.device)
-        active = _get_capture_context()
+        active = current_capture()
 
         def fill(capture):
             output = self.proposer(
@@ -694,7 +690,8 @@ class Glm52MTPGraphRunner(nn.Module):
             # These tensors cross the MegaKernel/SGLang ABI.  They are graph
             # outputs even when no later captured op consumes them, and their
             # eager storage must stay alive for SGLang's tree construction.
-            capture.retain_output(output.token_ids)
+            if not capture.output_rows_bound(draft_token_ids_tensor):
+                capture.retain_output(output.token_ids)
             capture.retain_output(output.final_hidden_states)
             if not getattr(self.proposer, "positions_are_metadata", False):
                 capture.retain_output(output.final_positions)
@@ -707,7 +704,9 @@ class Glm52MTPGraphRunner(nn.Module):
         if active is not None and not build:
             return None, fill(active)
         if active is None:
-            with MegaCapture(CaptureMode.DAG) as capture:
+            from sgl_npu_mega.integration.policy import open_glm_capture
+
+            with open_glm_capture() as capture:
                 output = fill(capture)
         else:
             output = fill(active)
@@ -734,6 +733,7 @@ class Glm52MTPGraphRunner(nn.Module):
         capture_only: bool = False,
         bind_serving_inputs: bool = False,
         tune_serving_capture: bool = False,
+        draft_output_buffer: torch.Tensor | None = None,
     ) -> Glm52MTPDraftOutput | GraphUnit:
         from sgl_npu_mega.models.glm52.execute_only import execute_only_active
 
@@ -798,11 +798,13 @@ class Glm52MTPGraphRunner(nn.Module):
             # capture. torch.empty leaves whatever the allocator had there, and
             # a stale value turns into an out-of-range index in the gather
             # kernel (device trap, e.g. "Index 1053605760 out of range").
-            draft_token_ids_tensor = torch.zeros(
-                (num_spec_steps + int(getattr(self.proposer, "include_seed_in_output", False)), batch_size),
-                dtype=torch.int,
-                device=input_ids.device,
-            )
+            draft_token_ids_tensor = draft_output_buffer
+            if draft_token_ids_tensor is None:
+                draft_token_ids_tensor = torch.zeros(
+                    (num_spec_steps + int(getattr(self.proposer, "include_seed_in_output", False)), batch_size),
+                    dtype=torch.int,
+                    device=input_ids.device,
+                )
             later_sample_indices = None
             if num_spec_steps > 1:
                 later_sample_indices = torch.arange(
@@ -810,11 +812,11 @@ class Glm52MTPGraphRunner(nn.Module):
                     dtype=torch.int64,
                     device=input_ids.device,
                 )
-            # Prewarm builds (warm_run=False) are replayed later with real
-            # requests, so they must keep copying into staging; direct binding is
-            # only safe for graphs built from a real serving call.
-            bind_direct = (capture_only and bind_serving_inputs) or (
-                not capture_only and bool(warm_run) and key_hash not in self._full_staging_keys
+            # Serving capture retains stable phase buffers; standalone prewarm
+            # keeps staging for callers that supply different addresses.
+            bind_direct = (
+                ((capture_only and bind_serving_inputs) or (not capture_only and warm_run))
+                and key_hash not in self._full_staging_keys
             )
             staging = _MTPGraphStaging(
                 first_batch_info=first_batch_info,
@@ -878,10 +880,10 @@ class Glm52MTPGraphRunner(nn.Module):
                         f"MTP capture: kv_seq_len {_kv} exceeds capacity "
                         f"{int(_cap_fbi.num_blocks) * 128}"
                     )
-            from blade.graph.capture.registry import _get_capture_context
+            from blade.graph.capture import current_capture
 
             defer_build = (
-                not capture_only and _get_capture_context() is not None
+                not capture_only and current_capture() is not None
             )
             graph, output = self._capture(
                 staging.first_info(),
@@ -908,7 +910,7 @@ class Glm52MTPGraphRunner(nn.Module):
                 return staging.sync_inputs(**kwargs)
 
             replay = (
-                graph._run_with_static_tuning
+                getattr(graph, "run_with_static_tuning", graph._run_with_static_tuning)
                 if capture_only and tune_serving_capture else graph.run
             )
             unit = GraphUnit(

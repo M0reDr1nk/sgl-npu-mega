@@ -12,13 +12,14 @@ import sys
 import torch
 import torch_npu
 import torch.distributed as dist
+
+from glm52_fixture import initialize_synthetic_weights
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
-from blade.graph.compile.shmem import init_shmem
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPModel,
     Glm52MTPProposer,
-    _MTPTestTP1Embedding,
 )
+from sgl_npu_mega.models.glm52.glm5_2_model import Embedding
 from dataclasses import replace
 from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
 NUM_TOKENS = 1
@@ -27,6 +28,7 @@ BLOCK_NUM = 128
 BLOCK_SIZE = 128
 BLOCK_DTILE = 656
 
+@torch.no_grad()
 def main():
     parser = argparse.ArgumentParser(description="GLM5.2 forward test")
     parser.add_argument("--tp_size", type=int, default=1, help="Tensor parallelism degree")
@@ -71,7 +73,6 @@ def main():
         rank=rank,
         world_size=tp_size,
     )
-    init_shmem(rank, tp_size)
 
     modle_args = ModelArgsGLM5()
     mtp_layers = modle_args.num_nextn_predict_layers
@@ -79,7 +80,11 @@ def main():
     # ── Create model ─────────────────────────────────────────────────────
     with torch.device(torch.npu.current_stream().device):
         mtp_model = Glm52MTPModel(modle_args, tp_size, rank)
-        embed_tokens = _MTPTestTP1Embedding(modle_args.vocab_size, modle_args.hidden_size, 1, 0,)
+        embed_tokens = Embedding(modle_args.vocab_size, modle_args.hidden_size)
+        initialize_synthetic_weights(embed_tokens)
+        initialize_synthetic_weights(mtp_model)
+        for layer in mtp_model.layers:
+            layer.mtp_block.self_attn.preprocess_weights()
         proposer = Glm52MTPProposer(mtp_model, embed_tokens)
         mtp_graph_runner = Glm52MTPGraphRunner(
             proposer,
@@ -100,6 +105,8 @@ def main():
         device=device,
     )
 
+    # Draft cache layers are local, independently of checkpoint layer names.
+    # Draft KV/Indexer 缓存从 0 层编号，不添加主模型层数偏移。
     first_batch_info = ForwardBatchInfo(
         mla_cos_cache=torch.ones(
             (NUM_TOKENS, ROPE_HEAD_DIM), dtype=torch.bfloat16, device=device
@@ -107,7 +114,7 @@ def main():
         mla_sin_cache=torch.zeros(
             (NUM_TOKENS, ROPE_HEAD_DIM), dtype=torch.bfloat16, device=device
         ),
-        k_cache=[None]* (modle_args.num_hidden_layers) + [
+        k_cache=[
             torch.zeros(
                 (BLOCK_NUM, BLOCK_SIZE, 1, BLOCK_DTILE),
                 dtype=torch.float8_e4m3fn,
@@ -115,14 +122,7 @@ def main():
             )
             for _ in range(mtp_layers)
         ],
-        v_cache=[None]* (modle_args.num_hidden_layers) + [
-            torch.zeros(
-                (BLOCK_NUM, BLOCK_SIZE, 1, BLOCK_DTILE),
-                dtype=torch.float8_e4m3fn,
-                device=device,
-            )
-            for _ in range(mtp_layers)
-        ],
+        v_cache=[],
         slot_mapping=torch.tensor([[4]], dtype=torch.int64, device=device),
         index_cos_sin_cache=torch.cat(
             (
@@ -136,7 +136,7 @@ def main():
         block_tables=torch.tensor(
             [[0] + [-1] * (BLOCK_NUM - 1)], dtype=torch.int32, device=device
         ),
-        index_k_buffer=[None]* (modle_args.num_hidden_layers) + [
+        index_k_buffer=[
             torch.zeros(
                 (BLOCK_NUM * BLOCK_SIZE, 128),
                 dtype=torch.float8_e4m3fn,
@@ -144,7 +144,7 @@ def main():
             )
             for _ in range(mtp_layers)
         ],
-        index_k_scale_buffer=[None]* (modle_args.num_hidden_layers) + [
+        index_k_scale_buffer=[
             torch.zeros(
                 (BLOCK_NUM * BLOCK_SIZE, 1), dtype=torch.float32, device=device
             )
@@ -155,6 +155,7 @@ def main():
         num_tokens=NUM_TOKENS,
         mask=None,
         index_rope_positions=positions,
+        packed_rope_split_half=True,
     )
     next_batch_infos = [
         replace(
@@ -179,9 +180,12 @@ def main():
             next_batch_infos=next_batch_infos,
         )
         torch.npu.synchronize()
-        print(f"[RUN DONE STEP:] {i}")
-        print(f"[rank {rank}] {output.token_ids.cpu().tolist()}", flush=True)
-        print(f"[rank {rank}] {output=}", flush=True)
+        tokens = output.token_ids.cpu()
+        if not ((tokens >= 0) & (tokens < modle_args.vocab_size)).all().item():
+            raise AssertionError(f"Draft token IDs are outside the vocabulary: {tokens.tolist()}")
+        if not torch.isfinite(output.final_hidden_states.cpu()).all().item():
+            raise AssertionError("Draft returned non-finite hidden states")
+        print(f"[rank {rank}] replay {i + 1}: {tokens.tolist()}", flush=True)
     # if dump_enable:
     #     glm5_mega.dump_layer_outputs("./mk_dump")
 

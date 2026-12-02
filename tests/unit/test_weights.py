@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
@@ -7,6 +8,30 @@ from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
 
 class TestWeights(unittest.TestCase):
+    def test_attention_norm_conversion_is_once_and_preserves_host_weights(self):
+        from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
+
+        q_weight = torch.nn.Parameter(torch.linspace(.1, .9, 8), requires_grad=False)
+        k_weight = torch.nn.Parameter(torch.linspace(.2, .8, 4), requires_grad=False)
+        kv_weight = torch.nn.Parameter(torch.arange(48).reshape(12, 4).bfloat16(), requires_grad=False)
+        originals = (q_weight, k_weight, kv_weight)
+        states = [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals]
+        projection = lambda: SimpleNamespace(preprocess_weights=lambda: None)
+        attention = SimpleNamespace(q_a_layernorm=SimpleNamespace(weight=q_weight),
+            kv_a_layernorm=SimpleNamespace(weight=k_weight), q_a_proj=projection(),
+            q_b_proj=projection(), kv_a_proj_with_mqa=projection(),
+            kv_b_proj=SimpleNamespace(weight=kv_weight), qk_nope_head_dim=2,
+            v_head_dim=4, _host_owned_storages=frozenset())
+        Glm52Attention.preprocess_weights(attention, {t.data_ptr() for t in originals})
+        self.assertEqual(states, [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals])
+        torch.testing.assert_close(attention.q_a_layernorm.weight, q_weight.bfloat16(), rtol=0, atol=0)
+        torch.testing.assert_close(attention.kv_a_layernorm.weight, k_weight.bfloat16(), rtol=0, atol=0)
+        addresses = (attention.q_a_layernorm.weight.data_ptr(), attention.kv_a_layernorm.weight.data_ptr())
+        Glm52Attention.preprocess_weights(attention)
+        self.assertEqual(addresses, (attention.q_a_layernorm.weight.data_ptr(),
+                                    attention.kv_a_layernorm.weight.data_ptr()))
+        self.assertEqual(states, [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals])
+
     def test_live_and_released_kv_b(self):
         model = torch.nn.Module()
         model.config = SimpleNamespace(kv_lora_rank=3, qk_nope_head_dim=2, v_head_dim=1)
@@ -32,3 +57,118 @@ class TestWeights(unittest.TestCase):
         attn.w_kc.untyped_storage().resize_(0)
         with self.assertRaisesRegex(ValueError, "Unsupported postprocessed KV-B"):
             _rank_local_weights(model)
+
+    def test_dense_ffn_keeps_both_gate_and_up_channels(self):
+        from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DenseMLP
+
+        torch.manual_seed(64128)
+        x = torch.randn(3, 64, dtype=torch.bfloat16) * .1
+        model = Glm52DenseMLP(64, 128, quantized=False)
+        with torch.no_grad():
+            model.gate_up_proj.weight.normal_(std=.03)
+            model.down_proj.weight.normal_(std=.03)
+            gate_weight, up_weight = model.gate_up_proj.weight.chunk(2)
+            gate = torch.nn.functional.linear(x, gate_weight)
+            up = torch.nn.functional.linear(x, up_weight)
+            expected = torch.nn.functional.linear(
+                torch.nn.functional.silu(gate) * up, model.down_proj.weight
+            )
+            # CPU golden isolates the constructor and gate/up partition from NPU availability.
+            # CPU 金标准检查构造和 gate/up 划分，不依赖设备环境。
+            def swiglu(value, dim=-1):
+                gate, up = value.chunk(2, dim=dim)
+                return torch.nn.functional.silu(gate) * up
+
+            with patch("torch_npu.npu_swiglu", side_effect=swiglu):
+                torch.testing.assert_close(model(x), expected, rtol=0, atol=0)
+        quantized = Glm52DenseMLP(64, 128, quantized=True)
+        self.assertEqual(model.gate_up_proj.weight.shape, quantized.gate_up_proj.weight.shape)
+        self.assertEqual(model.down_proj.weight.shape, quantized.down_proj.weight.shape)
+        self.assertFalse(any(value.requires_grad for value in model.parameters()))
+        with self.assertRaisesRegex(ValueError, "TP divisible"):
+            Glm52DenseMLP(64, 127, tp_size=2)
+
+    def test_parallel_linear_preserves_weight_layout_and_tp_order(self):
+        from sgl_npu_mega.layers.linear import ParallelLinear
+
+        torch.manual_seed(514)
+        x = torch.randn(2, 3, 64, dtype=torch.bfloat16)
+        weight = torch.randn(128, 64, dtype=x.dtype)
+        expected = torch.nn.functional.linear(x, weight)
+        for major in ("row", "col"):
+            for tp_size in (1, 2):
+                with self.subTest(major=major, tp_size=tp_size), patch(
+                    "sgl_npu_mega.layers.linear.dist",
+                    SimpleNamespace(get_world_size=lambda: tp_size,
+                                    group=SimpleNamespace(WORLD=SimpleNamespace(group_name="test")))
+                ):
+                    model = ParallelLinear(64, 128, major, tp_size=tp_size, tp_rank=0)
+                    local = weight.chunk(tp_size)[0]
+                    with torch.no_grad():
+                        model.weight.copy_(local.t() if major == "row" else local)
+                    # Simulate the other rank's projection to check token/rank order.
+                    # 用另一分片的独立投影验证 gather 后 token 和 rank 的排列。
+                    def gather(first, size, group):
+                        self.assertEqual(size, tp_size)
+                        second = torch.nn.functional.linear(x, weight.chunk(size)[1])
+                        return torch.cat((first, second.reshape_as(first)), dim=0)
+
+                    if tp_size == 1:
+                        result = model(x)
+                    else:
+                        with (
+                            patch("torch.ops._c10d_functional.all_gather_into_tensor", side_effect=gather),
+                            patch("torch.ops._c10d_functional.wait_tensor", side_effect=lambda value: value),
+                        ):
+                            result = model(x)
+                    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+    def test_native_experts_do_not_construct_handwritten_layers(self):
+        from sgl_npu_mega.models.glm52 import glm5_2_layer as layers
+        from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+
+        args = ModelArgsGLM5()
+        args.hidden_size, args.moe_intermediate_size = 64, 128
+        args.n_routed_experts, args.num_experts_per_tok = 4, 2
+        for name in ("MoeInitRouting", "SwigluGroupQuant", "MoeFinalizeRouting", "W4A8GroupedLinear"):
+            self.assertFalse(hasattr(layers, name), f"Handwritten layer {name} should be removed")
+        model = layers.Glm52MoEExpert(args, tp_size=1, ep_size=1)
+        self.assertEqual(model.num_experts, args.n_routed_experts)
+
+    def test_native_dag_report_without_operator_payload(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from blade.graph import constants
+        from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
+        from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import _dump_dag_nodes_to_file
+
+        self.assertIs(Glm52MegaKernel._dump_dag_nodes_to_file, _dump_dag_nodes_to_file)
+        previous = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            constants, "operator_home", side_effect=AssertionError("Handwritten payload requested")
+        ):
+            try:
+                os.chdir(tmp)
+                # Check real default and both existing explicit destinations without NPU launches.
+                # 无需启动设备，检查无手写载荷时的默认目录及已有目录配置。
+                for profile, legacy, expected in (
+                    ("", "", Path("tools/profile")),
+                    ("", "legacy", Path("legacy/tools/profile")),
+                    ("explicit", "legacy", Path("explicit")),
+                ):
+                    with self.subTest(profile=profile, legacy=legacy), patch.dict(
+                        os.environ, {"MK_PROFILE_DIR": profile, "MEGA_KERNEL_DIR": legacy,
+                                     "MK_OPERATOR_HOME": "", "MEGA_KERNEL_HOME": ""}
+                    ):
+                        for role, dump in (("target", Glm52MegaKernel._dump_dag_nodes_to_file),
+                                           ("draft", _dump_dag_nodes_to_file)):
+                            filename = role + ".txt"
+                            dump(["AddRmsNorm", "MatMulV3"], model_label=role,
+                                 filename=filename, graph_id=7, tp_rank=2)
+                            text = (expected / filename).read_text()
+                            self.assertIn("# GRAPH_ID=7\n", text)
+                            self.assertIn("# TP_RANK=2\n", text)
+                            self.assertIn("opId=1\top=MatMulV3\t", text)
+            finally:
+                os.chdir(previous)

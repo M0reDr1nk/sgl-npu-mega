@@ -48,11 +48,11 @@ def replicated_target_decline(batch, rows, capture):
     mode = batch.forward_mode
     if not (mode.is_decode() or mode.is_target_verify()):
         return True
-    if batch.batch_size != 1:
+    if batch.batch_size < 1:
         return True
     if not capture and not greedy(batch):
         return True
-    return not window_fits(batch, rows)
+    return not window_fits(batch, rows // batch.batch_size)
 
 
 def _minimum_tp_vote(local):
@@ -216,7 +216,7 @@ class Binding:
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):
-        """Select the same available target graph on every TP rank."""
+        """Select a committed graph from SGLang's replicated request metadata."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
             return TargetRoute.HOST
@@ -228,19 +228,20 @@ class Binding:
             generic_ready
             and getattr(batch, "input_embeds", None) is None
             and (capture or greedy(batch))
-            and batch.batch_size == 1
+            and batch.batch_size > 0
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == rows
             and self.shape_ok(batch, self.steps)
-            and window_fits(batch, rows)
+            and window_fits(batch, rows // batch.batch_size)
         ):
             local = TargetRoute.GENERIC
             if (
                 short_ready
                 and mode.is_target_verify()
-                and rows == 8
+                and rows == batch.batch_size * (self.steps + 1)
                 and getattr(self.bridge, "short_verify", False)
-                and (capture or int(batch.seq_lens_cpu[0]) + rows < 2048)
+                and (capture or max(int(length) for length in batch.seq_lens_cpu) + self.steps + 1
+                     <= self.bridge.index_topk)
             ):
                 local = TargetRoute.SHORT
         if (

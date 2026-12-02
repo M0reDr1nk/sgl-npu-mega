@@ -11,7 +11,20 @@ from sgl_npu_mega.integration.binding import Binding, TargetRoute
 from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 
 
+def _new_backend():
+    backend = object.__new__(graph.MegaGraphBackend)
+    backend._output_copies = {}
+    backend._graphs = {}
+    return backend
+
+
 class CaptureBackendTests(unittest.TestCase):
+    def setUp(self):
+        for name in ("agree_target_route", "all_admit"):
+            vote = patch.object(graph, name, side_effect=lambda value: value)
+            vote.start()
+            self.addCleanup(vote.stop)
+
     def test_switch_is_independent_and_legacy_values_fail(self):
         self.addCleanup(draft_mode.cache_clear)
         for env, expected in (
@@ -29,15 +42,18 @@ class CaptureBackendTests(unittest.TestCase):
                         draft_mode()
 
     def test_draft_captures_once_and_replays_with_fresh_inputs(self):
-        backend = object.__new__(graph.MegaGraphBackend)
+        backend = _new_backend()
         backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
         backend._sessions = {}
         backend._short_verify_sessions = {}
+        backend._selected_rows = {}
+        backend._output_copies = {}
         backend._graphs = {}
         backend._outputs = {}
         backend._tp_group = Mock()
         backend._device_module = Mock()
         npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
+        npu_binding.bridge.short_verify = False
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
         batch = NS(
             batch_size=1,
@@ -48,10 +64,11 @@ class CaptureBackendTests(unittest.TestCase):
         )
         infos = [NS(block_tables=torch.zeros(1, 128)) for _ in range(6)]
 
+        draft_tokens = torch.zeros(7, 1, dtype=torch.int32)
+
         def suffix(batch, ids, positions, hidden, slots):
-            return NS(info=infos[0], ids=ids, positions=positions, hidden=hidden), tuple(
-                infos[1:]
-            )
+            return NS(info=infos[0], ids=ids, positions=positions, hidden=hidden,
+                      draft_tokens=draft_tokens), tuple(infos[1:])
 
         npu_binding.bridge.suffix.side_effect = suffix
         first_key, second_key = object(), object()
@@ -61,6 +78,10 @@ class CaptureBackendTests(unittest.TestCase):
         with (
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
             patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch(
+                "sgl_npu_mega.integration.policy.open_glm_capture",
+                side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
+            ),
         ):
             backend.capture_one(first_key, Mock(), batch)
             backend.capture_one(second_key, Mock(), batch)
@@ -78,12 +99,32 @@ class CaptureBackendTests(unittest.TestCase):
         )
         npu_binding.runtime.capture_suffix_graph.assert_called()
         self.assertEqual(npu_binding.runtime.capture_suffix_graph.call_count, 2)
+        self.assertIs(npu_binding.runtime.capture_suffix_graph.call_args.kwargs["draft_output_buffer"],
+                      draft_tokens)
+        self.assertNotIn("draft_output_buffer", second.update.call_args.kwargs)
         self.assertEqual(second.update.call_args.kwargs["input_ids"].item(), 19)
         first.replay.assert_called_once()
         second.replay.assert_called_once()
         with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True):
             backend.cleanup()
         self.assertIsNone(backend.get_draft_graph(first_key))
+
+    def test_output_copies_reuse_two_generations_without_aliasing_session(self):
+        backend = _new_backend()
+        backend._output_copies = {}
+        source = torch.tensor([1, 2])
+        first = backend._copy_output("logits", source)
+        source.add_(2)
+        second = backend._copy_output("logits", source)
+        self.assertEqual(first.tolist(), [1, 2])
+        self.assertEqual(second.tolist(), [3, 4])
+        source.add_(2)
+        third = backend._copy_output("logits", source)
+        self.assertEqual(third.data_ptr(), first.data_ptr())
+        self.assertNotEqual(second.data_ptr(), third.data_ptr())
+        self.assertNotEqual(source.data_ptr(), third.data_ptr())
+        self.assertEqual(second.tolist(), [3, 4])
+        self.assertEqual(third.tolist(), [5, 6])
 
     def test_bind_captured_update_copies_into_capture_buffers(self):
         from types import SimpleNamespace as NS
@@ -124,7 +165,7 @@ class CaptureBackendTests(unittest.TestCase):
             )
 
     def test_capture_never_replays_and_replay_never_builds(self):
-        backend = object.__new__(graph.MegaGraphBackend)
+        backend = _new_backend()
         backend._device_module = Mock()
         backend._tp_group = Mock()
         backend._sessions = {}
@@ -163,6 +204,10 @@ class CaptureBackendTests(unittest.TestCase):
             ) as native,
             patch.object(graph, "get_forward_context"),
             patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch(
+                "sgl_npu_mega.integration.policy.open_glm_capture",
+                side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
+            ),
             patch.object(graph.NPUCudaGraphBackend, "replay", return_value="npu") as npu,
         ):
             backend.capture_one(shape_key, forward, batch)
@@ -192,11 +237,11 @@ class CaptureBackendTests(unittest.TestCase):
             npu_binding.runtime.capture_target_graph.assert_called_once()
 
     def test_verify_switches_between_megakernel_variants_before_replay(self):
-        backend = object.__new__(graph.MegaGraphBackend)
+        backend = _new_backend()
         backend._device_module = Mock()
         backend._sessions = {}
         backend._short_verify_sessions = {}
-        bridge = Mock(short_verify=True)
+        bridge = Mock(short_verify=True, index_topk=2048)
         npu_binding = backend.npu_binding = Binding(
             "target", "native", 7, bridge, shape_ok=lambda batch, steps: True
         )
@@ -229,7 +274,7 @@ class CaptureBackendTests(unittest.TestCase):
         identity_vote = Mock(side_effect=lambda route: route)
 
         with (
-            patch("sgl_npu_mega.integration.binding.agree_target_route", identity_vote),
+            patch.object(graph, "agree_target_route", identity_vote),
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as capture,
             patch.object(graph.NPUCudaGraphBackend, "replay", return_value="host") as host,
             patch.object(graph, "get_forward_context"),
@@ -250,7 +295,7 @@ class CaptureBackendTests(unittest.TestCase):
             short.replay.assert_called_once()
             generic.replay.assert_not_called()
 
-            batch.seq_lens_cpu = [2040]
+            batch.seq_lens_cpu = [2041]
             self.assertEqual(backend.replay(key, batch).next_token_logits.sum().item(), 16)
             generic.update.assert_called_once_with(
                 generic_info, batch.input_ids, batch.positions
@@ -259,8 +304,15 @@ class CaptureBackendTests(unittest.TestCase):
             host.assert_not_called()
 
             batch.seq_lens_cpu = [2039]
-            identity_vote.side_effect = lambda route: TargetRoute.GENERIC
+            # A peer declining the short graph removes it from every rank.
+            # The generic graph stays available and needs no per-step vote.
+            with patch.object(graph, "all_admit", return_value=False), patch.object(
+                backend, "_capture_unit", return_value=None,
+            ):
+                backend._capture_session(key, batch, short=True)
+            self.assertNotIn(key, backend._short_verify_sessions)
             backend.replay(key, batch)
+            identity_vote.assert_called_once()
             self.assertEqual(generic.replay.call_count, 2)
             short.replay.assert_called_once()
 
@@ -273,6 +325,9 @@ class CaptureBackendTests(unittest.TestCase):
         cfg = _accepted_cfg()
         self.assertEqual(linear_config_failures(cfg), [])
         self.assertTrue(linear_config(cfg))
+        for size in (1, 2, 3, 4):
+            cfg.max_running_requests = size
+            self.assertEqual(linear_config_failures(cfg), [])
         cfg.device = "cuda"
         cfg.max_running_requests = 4
         cfg.tp_size = 2
@@ -284,7 +339,6 @@ class CaptureBackendTests(unittest.TestCase):
         text = "; ".join(linear_config_failures(cfg))
         for piece in (
             "device='cuda'",
-            "max_running_requests=4",
             "tp_size=2",
             "enable_lora is enabled",
             "algorithm='EAGLE'",

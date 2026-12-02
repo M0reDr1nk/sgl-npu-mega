@@ -3,7 +3,7 @@ import unittest
 from contextlib import nullcontext
 from importlib.util import find_spec
 from types import SimpleNamespace as NS
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import torch
 from blade.graph.cache.model import ModelCache, compute_graph_cache_key
@@ -11,6 +11,22 @@ from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 
 
 class GraphOwnership(unittest.TestCase):
+    @unittest.skipUnless(find_spec("torch_npu") is not None, "requires GLM NPU imports")
+    def test_target_graph_records_into_an_empty_group(self):
+        from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
+
+        model = NS(_prepare_runtime_weights=Mock(), _record_target=Mock())
+        cap = NS(nodes=[], node_groups=Mock(side_effect=([[]], [[object()]])))
+
+        def capture(record, *args, **kwargs):
+            record(cap)
+            record(cap)
+
+        with patch("blade.graph.compile.graph_unit.capture_units", side_effect=capture):
+            Glm52MegaKernel.capture_target_graph(model, Mock(), Mock(), Mock(), None)
+
+        model._record_target.assert_called_once()
+
     def test_cache_eviction_releases_side_state(self):
         cache = ModelCache(capacity=2)
         evicted = []

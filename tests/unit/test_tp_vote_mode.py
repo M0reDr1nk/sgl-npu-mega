@@ -100,8 +100,11 @@ class TargetDecline(unittest.TestCase):
     def test_declines_outside_decode(self):
         self.assertTrue(replicated_target_decline(make_batch(mode="extend"), 1, False))
 
-    def test_declines_multi_batch(self):
-        self.assertTrue(replicated_target_decline(make_batch(bs=2), 2, False))
+    def test_declines_empty_batch(self):
+        self.assertTrue(replicated_target_decline(make_batch(bs=0), 0, False))
+
+    def test_admits_multi_batch(self):
+        self.assertFalse(replicated_target_decline(make_batch(bs=2, rows=2), 2, False))
 
     def test_declines_non_greedy(self):
         self.assertTrue(
@@ -135,7 +138,7 @@ class TargetRouteFastPath(unittest.TestCase):
         binding_obj = make_binding()
         for batch in (
             make_batch(mode="extend"),
-            make_batch(bs=2),
+            make_batch(bs=0, rows=0),
             make_batch(greedy=False),
             make_batch(seq_len=16385),
         ):
@@ -162,7 +165,7 @@ class TargetRouteFastPath(unittest.TestCase):
 
     def test_always_mode_votes_even_on_decline(self):
         binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "always"})
-        route, vote = self._route(binding_obj, make_batch(bs=2))
+        route, vote = self._route(binding_obj, make_batch(bs=0, rows=0))
         self.assertEqual(route, TargetRoute.HOST)
         vote.assert_called_once_with(TargetRoute.HOST)
 
@@ -175,10 +178,17 @@ class DraftDecline(unittest.TestCase):
             )
         )
 
-    def test_declines_multi_batch(self):
+    def test_declines_empty_batch(self):
         self.assertTrue(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(), make_forward(bs=2)
+                SimpleNamespace(steps=7), make_batch(), make_forward(bs=0)
+            )
+        )
+
+    def test_admits_multi_batch(self):
+        self.assertFalse(
+            replicated_draft_decline(
+                SimpleNamespace(steps=7), make_batch(bs=2), make_forward(bs=2)
             )
         )
 

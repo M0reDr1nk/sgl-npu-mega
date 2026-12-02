@@ -27,9 +27,12 @@ def prepare_target(runner, cfg):
     return _prepare("target", runner, cfg)
 
 
+def prepare_target(runner, cfg):
+    return _prepare_role(runner, cfg, "target")
+
+
 def prepare_nextn(runner, cfg):
     return _prepare("nextn", runner, cfg)
-
 
 TARGET = MegakernelSpec("target", prepare_target)
 NEXTN = MegakernelSpec("nextn", prepare_nextn)
