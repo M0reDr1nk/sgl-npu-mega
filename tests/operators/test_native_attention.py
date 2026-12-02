@@ -111,7 +111,7 @@ class NativeAttentionTests(unittest.TestCase):
     def test_request_and_recurrence_staging_matches_cpu_metadata(self):
         import torch
         from types import SimpleNamespace
-        from sgl_npu_mega.models.glm52.handoff import Glm52PackedDecodeHandoff
+        from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge
         from sgl_npu_mega.models.glm52.target_metadata import stage_target
 
         if not torch.npu.is_available():
@@ -119,7 +119,7 @@ class NativeAttentionTests(unittest.TestCase):
         device_id = int(os.environ.get('DEVICE_ID', '0'))
         torch.npu.set_device(device_id)
         device = torch.device(f'npu:{device_id}')
-        bridge = Glm52PackedDecodeHandoff(SimpleNamespace(config=SimpleNamespace()))
+        bridge = Glm52PackedDecodeBridge(SimpleNamespace(config=SimpleNamespace()))
         rope = torch.arange(512 * 64).reshape(512, 64).bfloat16()
         with torch.inference_mode():
             for batch in (1, 2, 3, 4):

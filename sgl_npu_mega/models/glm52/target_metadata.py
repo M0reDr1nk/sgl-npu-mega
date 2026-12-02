@@ -15,14 +15,17 @@ def _stage_target(
     TABLE_WIDTH: tl.constexpr, PAGE_SIZE: tl.constexpr, PAGE_SHIFT: tl.constexpr,
     ROPE_ROW_STRIDE: tl.constexpr, ROPE_COL_STRIDE: tl.constexpr,
     SPLIT_HALF: tl.constexpr, INDEX_ROW_STRIDE: tl.constexpr, INDEX_COL_STRIDE: tl.constexpr,
+    FIXED_PREFIX_WINDOW: tl.constexpr = False,
 ):
     task = tl.program_id(0)
     step, request = task // BATCH, task % BATCH
-    kv_len = tl.load(POS + (request * ROWS + ROWS - 1) * POS_STRIDE) + step + 1
+    base_pos = tl.load(POS + (request * ROWS + ROWS - 1) * POS_STRIDE)
+    kv_len = tl.maximum(base_pos, 1) if FIXED_PREFIX_WINDOW else base_pos + step + 1
     row = tl.arange(0, BLOCK_ROWS)
     source = request * ROWS + row
     destination = step * BATCH * ROWS + source
-    pos = tl.load(POS + source * POS_STRIDE, row < ROWS, 0) + step
+    base_row_pos = tl.load(POS + source * POS_STRIDE, row < ROWS, 0)
+    pos = base_row_pos + step
     ids = tl.load(IDS + source * IDS_STRIDE, row < ROWS, 0)
     slots = tl.load(SLOTS + destination, row < ROWS, 0)
     tl.store(OUT_IDS + source, ids, (row < ROWS) & (step == 0))
@@ -63,7 +66,7 @@ def _stage_target(
 
     if SHORT_INDICES:
         index = tl.arange(0, SHORT_INDICES)
-        visible = pos + 1
+        visible = tl.maximum(base_row_pos, 1) if FIXED_PREFIX_WINDOW else pos + 1
         idx = tl.where(index[None, :] < visible[:, None], index[None, :], -1)
         tl.store(
             OUT_SHORT_INDICES + destination[:, None] * SHORT_INDICES + index[None, :],
@@ -72,7 +75,8 @@ def _stage_target(
 
 
 def stage_target(
-    buffers, ids, positions, slots, request_indices, table, rope, page_size, *, steps=1, split_half=True, index_rope=None
+    buffers, ids, positions, slots, request_indices, table, rope, page_size, *,
+    steps=1, split_half=True, index_rope=None, fixed_prefix_window=False,
 ):
     batch = request_indices.numel()
     if not batch or ids.numel() % batch:
@@ -91,5 +95,6 @@ def stage_target(
         batch, rows, triton.next_power_of_2(rows),
         indices.shape[-1] if indices is not None else 0, positions.stride(0), ids.stride(0),
         table.stride(0), table.stride(1), table.shape[1], page_size, page_size.bit_length() - 1,
-        rope.stride(0), rope.stride(1), split_half, index_rope.stride(0), index_rope.stride(1), num_warps=1,
+        rope.stride(0), rope.stride(1), split_half, index_rope.stride(0), index_rope.stride(1),
+        FIXED_PREFIX_WINDOW=bool(fixed_prefix_window), num_warps=1,
     )

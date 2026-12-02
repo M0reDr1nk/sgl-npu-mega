@@ -5,7 +5,7 @@ from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 from sgl_npu_mega.integration.binding import open_role
 from sgl_npu_mega.integration.preflight_log import log_failure
 from sgl_npu_mega.models.glm52.build import build_runtime
-from sgl_npu_mega.models.glm52.handoff import accept, target_shape_ok
+from sgl_npu_mega.models.glm52.sglang_bridge import accept, target_shape_ok
 
 
 def _prepare(label, runner, cfg):

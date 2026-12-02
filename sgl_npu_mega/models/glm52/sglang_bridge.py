@@ -90,8 +90,8 @@ def accept(model, pool, *, draft: bool):
             "num_nextn_predict_layers="
             f"{getattr(model.config, 'num_nextn_predict_layers', 0)}, expected 1"
         ], None
-    handoff = NextNHandoff if draft else Glm52PackedDecodeHandoff
-    bridge = handoff(model, packed_rope_split_half=is_mla_preprocess_enabled())
+    bridge_cls = NextNBridge if draft else Glm52PackedDecodeBridge
+    bridge = bridge_cls(model, packed_rope_split_half=is_mla_preprocess_enabled())
     try:
         bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
         bridge._indexer_rope_cache(bridge._get_first_attention())
@@ -126,7 +126,7 @@ class _DecodeBuffers:
     short_context_indices: torch.Tensor | None = None
 
 
-class Glm52PackedDecodeHandoff:
+class Glm52PackedDecodeBridge:
     def __init__(self, model, *, packed_rope_split_half=True):
         self.model = model
         self._packed_rope_split_half = packed_rope_split_half
@@ -513,7 +513,7 @@ class Glm52PackedDecodeHandoff:
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
 
-class NextNHandoff(Glm52PackedDecodeHandoff):
+class NextNBridge(Glm52PackedDecodeBridge):
     def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
         size = batch.batch_size
         if (
@@ -553,6 +553,13 @@ class NextNHandoff(Glm52PackedDecodeHandoff):
         if b.previous_hidden_states is None:
             b.previous_hidden_states = torch.empty_like(hidden)
         b.previous_hidden_states.copy_(hidden)
+        # GLM-5.2/5.3 MTP IndexShare seeds all draft decode steps with the
+        # draft-extend verified prefix window [0..pos_step0-1], keeping
+        # actual_seq_lengths_kv aligned with the visible prefix so CANN
+        # sparse attention matches SGLang's AscendC draft reader bit-for-bit.
+        fixed_prefix = bool(
+            short and getattr(self.model.config, "index_share_for_mtp_iteration", False)
+        )
         if ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None:
             from .target_metadata import stage_target
 
@@ -562,6 +569,7 @@ class NextNHandoff(Glm52PackedDecodeHandoff):
                 self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                 steps=count, split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),
+                fixed_prefix_window=fixed_prefix,
             )
         else:
             seed.copy_(ids)
@@ -569,12 +577,19 @@ class NextNHandoff(Glm52PackedDecodeHandoff):
                 positions + torch.arange(count, device=positions.device).view(-1, 1)
             )
             b.slot_mapping.copy_(slots.reshape(-1, 1))
-            b.kv_seq_len.copy_(b.positions + 1)
+            if fixed_prefix:
+                prefix_len = positions.clamp_min(1)
+                b.kv_seq_len.view(count, size).copy_(prefix_len.unsqueeze(0).expand(count, size))
+            else:
+                b.kv_seq_len.copy_(b.positions + 1)
             self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
             self._stage_rope(b)
             if b.short_context_indices is not None:
                 index = torch.arange(self.index_topk, device=positions.device)
-                visible = b.positions.reshape(count, size, 1, 1) + 1
+                if fixed_prefix:
+                    visible = positions.clamp_min(1).reshape(1, size, 1, 1).expand(count, size, 1, 1)
+                else:
+                    visible = b.positions.reshape(count, size, 1, 1) + 1
                 b.short_context_indices.copy_(torch.where(index < visible, index, -1))
         all_steps = self._step_info(batch, pool, cache, b, mtp=True)
         b.short_context_indices = staged_indices
