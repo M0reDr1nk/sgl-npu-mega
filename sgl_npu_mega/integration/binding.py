@@ -124,9 +124,10 @@ class Binding:
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
         self.pd_decode = pd_decode
-        # auto: skip the vote only for replicated HOST decisions.
-        # replicated: skip every vote; only valid when PD is off and every
-        # route input is replicated across ranks (single-node TP serving).
+        # replicated (default for non-PD): skip per-step CPU gloo votes because
+        # scheduler batches and captured graph availability are replicated across
+        # TP ranks. auto: skip only replicated HOST declines. always: vote every
+        # step (forced when PD decode is enabled).
         requested_vote = os.getenv("SGLANG_ASCEND_TP_VOTE")
         if pd_decode:
             if requested_vote is not None:
@@ -136,7 +137,7 @@ class Binding:
                 )
             self.vote_mode = "always"
         else:
-            self.vote_mode = requested_vote if requested_vote is not None else "auto"
+            self.vote_mode = requested_vote if requested_vote is not None else "replicated"
         if self.vote_mode not in ("auto", "always", "replicated"):
             raise ValueError(
                 "SGLANG_ASCEND_TP_VOTE must be auto, always or replicated"

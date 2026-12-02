@@ -62,8 +62,8 @@ def make_binding(*, pd_decode=False, env=None):
 
 
 class VoteModeParsing(unittest.TestCase):
-    def test_defaults_to_auto(self):
-        self.assertEqual(make_binding().vote_mode, "auto")
+    def test_defaults_to_replicated(self):
+        self.assertEqual(make_binding().vote_mode, "replicated")
 
     def test_env_selects_mode(self):
         for mode in ("auto", "always", "replicated"):
@@ -135,7 +135,7 @@ class TargetRouteFastPath(unittest.TestCase):
         return route, vote
 
     def test_replicated_decline_skips_the_vote(self):
-        binding_obj = make_binding()
+        binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "auto"})
         for batch in (
             make_batch(mode="extend"),
             make_batch(bs=0, rows=0),
@@ -146,19 +146,21 @@ class TargetRouteFastPath(unittest.TestCase):
             self.assertEqual(route, TargetRoute.HOST)
             vote.assert_not_called()
 
-    def test_admissible_batch_still_votes(self):
-        route, vote = self._route(make_binding(), make_batch())
+    def test_admissible_batch_still_votes_in_auto(self):
+        route, vote = self._route(
+            make_binding(env={"SGLANG_ASCEND_TP_VOTE": "auto"}), make_batch()
+        )
         self.assertEqual(route, TargetRoute.GENERIC)
         vote.assert_called_once_with(TargetRoute.GENERIC)
 
-    def test_local_host_without_decline_still_votes(self):
-        binding_obj = make_binding()
+    def test_local_host_without_decline_still_votes_in_auto(self):
+        binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "auto"})
         route, vote = self._route(binding_obj, make_batch(), generic_ready=False)
         self.assertEqual(route, TargetRoute.HOST)
         vote.assert_called_once_with(TargetRoute.HOST)
 
-    def test_replicated_mode_never_votes(self):
-        binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "replicated"})
+    def test_default_replicated_mode_never_votes(self):
+        binding_obj = make_binding()
         route, vote = self._route(binding_obj, make_batch())
         self.assertEqual(route, TargetRoute.GENERIC)
         vote.assert_not_called()
