@@ -13,6 +13,9 @@ _COLMAJOR_IO = {
 _INDEXER = TiledOperator('MatMulV3', {
     **_COLMAJOR_IO, 'coarse_keys': {'cube': {'65602': 1}}, 'independent_cube': True,
 }, architecture='dav-c310', torch_attributes=None, core_num=1)
+_HADAMARD_128 = TiledOperator('MatMulV3', {
+    **_COLMAJOR_IO, 'coarse_keys': {'cube': {'66': tuple(range(1, 33))}}, 'independent_cube': True,
+}, architecture='dav-c310', torch_attributes=None)
 _ROUTER_BF16 = TiledOperator('MatMulV3', {
     **_COLMAJOR_IO,
     'coarse_keys': {'mix': {'4162': 32}, 'cube': {'65602': (1, 28, 32)}},
@@ -29,6 +32,7 @@ _COLMAJOR = TiledOperator('MatMulV3', {
     **_COLMAJOR_IO, 'coarse_keys': {'cube': {'65602': (28, 32)}},
     'independent_cube': True,
 }, architecture='dav-c310', torch_attributes=None, variants=(
+    (dict(row=range(1, 1025), inner=128, column=128), _HADAMARD_128),
     (dict(row=range(1, 33), inner=6144, column=(32, 128)), _INDEXER),
     (dict(row=range(1, 33), inner=6144, column=256), _ROUTER_BF16),
     (dict(row=range(1, 33), inner=6144, column=(19360, 38720, 77440, 154880)), _WIDE_PROJECTION),

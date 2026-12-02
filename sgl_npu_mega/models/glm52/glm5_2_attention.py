@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 import os
 
 import torch
@@ -19,6 +20,17 @@ from sgl_npu_mega.layers.quant_linear import mxfp8_projection
 # ACL_FORMAT_FRACTAL_NZ = 29
 _NZ_FORMAT = 29
 MX_BLOCK_SIZE = 32
+
+
+@lru_cache(maxsize=1)
+def _create_hadamard_128_cpu() -> torch.Tensor:
+    """Normalized 128x128 BF16 Hadamard matrix matching SGLang's NPU DSA indexer."""
+    matrix = [[1.0]]
+    while len(matrix) < 128:
+        matrix = [row + row for row in matrix] + [
+            row + [-value for value in row] for row in matrix
+        ]
+    return torch.tensor(matrix, dtype=torch.bfloat16)
 
 
 class MxFp8Linear(nn.Module):
@@ -164,11 +176,26 @@ class DSAIndexer(nn.Module):
 
         # k_norm: layernorm over index_head_dim
         self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
+        self.register_buffer(
+            "_hadamard_128",
+            (_create_hadamard_128_cpu() / (128 ** 0.5)).contiguous(),
+            persistent=False,
+        )
         self._alignment_tensors: dict[str, torch.Tensor] = {}
 
     def _quantize_indexer(self, rotated, heads):
-        quant, scale, _ = torch_npu.npu_dynamic_quant_asymmetric(
-            rotated.reshape(-1, self.index_head_dim), dst_type=torch.float8_e4m3fn,
+        # Match SGLang's dsa_npu_indexer._quantize_npu_indexer_activation:
+        # apply the symmetric normalized 128x128 BF16 Hadamard rotation, then
+        # symmetric per-token FP8 dynamic quantization (query/key_quant_mode=0).
+        flat = rotated.reshape(-1, self.index_head_dim)
+        hadamard = self._hadamard_128
+        if hadamard.device != flat.device or hadamard.dtype != flat.dtype:
+            hadamard = (_create_hadamard_128_cpu().to(device=flat.device, dtype=flat.dtype) / (128 ** 0.5)).contiguous()
+            self._hadamard_128 = hadamard
+        # Hadamard is symmetric (H == H^T); F.linear uses the colmajor MatMulV3 capture contract.
+        mixed = F.linear(flat, hadamard)
+        quant, scale = torch_npu.npu_dynamic_quant(
+            mixed, dst_type=torch.float8_e4m3fn,
         )
         tokens = rotated.shape[0]
         return (
