@@ -10,8 +10,13 @@ MoeFinalizeRoutingV2 = [
         'axis': 'rows', 'step': 'rowOfFormerBlock',
         # Runtime inverse indices require full input reads; outputs split by row.
         # 逆索引在回放时确定：完整读取输入，只按行拆分输出依赖。
-        'reads': {'expanded_x': [None, None], 'scales': [None, None],
-                  'expanded_row_idx': [None], 'expert_idx': [None, None]},
+        'reads': {
+            'expanded_x': [None, None],
+            **({'x1': ['rows', None]} if with_skip1 else {}),
+            'scales': [None, None],
+            'expanded_row_idx': [None],
+            'expert_idx': [None, None],
+        },
         'allow_sync_all': False,
         'dimension_multiples': {'routes': ('rows', 8)},
         'dimension_maximums': {'rows': 32},
@@ -25,14 +30,20 @@ MoeFinalizeRoutingV2 = [
             'drop_pad_mode': modes, 'k': (1,),
             'zero_expert_range': ((),), 'copy_expert_range': ((),), 'constant_expert_range': ((),),
         },
-        'omitted_optional_inputs': ('x1', 'x2', 'bias'),
+        'omitted_optional_inputs': ('x2', 'bias') if with_skip1 else ('x1', 'x2', 'bias'),
         'fixed_attributes': {'zero_expert_range': (), 'copy_expert_range': (), 'constant_expert_range': ()},
-        'inputs': [['expanded_x', 'bfloat16', ['routes', 'hidden']],
-                   ['scales', dtype, ['rows', 8]],
-                   ['expanded_row_idx', 'int32', ['routes']],
-                   ['expert_idx', 'int32', ['rows', 8]]],
+        'inputs': [
+            ['expanded_x', 'bfloat16', ['routes', 'hidden']],
+            *([['x1', 'bfloat16', ['rows', 'hidden']]] if with_skip1 else []),
+            ['scales', dtype, ['rows', 8]],
+            ['expanded_row_idx', 'int32', ['routes']],
+            ['expert_idx', 'int32', ['rows', 8]],
+        ],
         'outputs': [['y', 'bfloat16', ['rows', 'hidden']]],
     }, architecture='dav-c310', torch_attributes=('drop_pad_mode', 'k'))
-    for dtype, keys, modes in (('bfloat16', ('40002',), (0,)),
-                               ('float32', ('30020', '40000', '40020'), (0, 2)))
+    for dtype, keys, modes, with_skip1 in (
+        ('bfloat16', ('40002',), (0,), False),
+        ('float32', ('30020', '40000', '40020'), (0, 2), False),
+        ('float32', ('10000', '10020', '30020', '40000', '40020'), (0, 2), True),
+    )
 ]
