@@ -272,6 +272,32 @@ class TestGlm52Handoff(unittest.TestCase):
                     else:
                         self.assertIsNone(info.short_context_indices)
 
+    def test_suffix_short_indices_reuse_verified_prefix_when_index_share_enabled(self):
+        req_pool, pool, model = self.fixture()
+        model.config.index_topk = 2048
+        model.config.num_attention_heads = 64
+        model.config.index_share_for_mtp_iteration = True
+        bridge = packed.NextNHandoff(model)
+        batch = SimpleNamespace(batch_size=1, req_pool_indices=torch.tensor([0]), spec_info=None)
+        with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
+            packed, "get_req_to_token_pool", return_value=req_pool
+        ):
+            for start_pos, expected_prefix in ((5, 5), (0, 1)):
+                first, later = bridge.suffix(
+                    batch,
+                    torch.tensor([1]),
+                    torch.tensor([start_pos]),
+                    torch.zeros(1, 4, dtype=torch.bfloat16),
+                    req_pool.req_to_token[0, start_pos:start_pos + 3, None],
+                    short=True,
+                )
+                for step, info in enumerate((first.info, *later)):
+                    self.assertEqual(info.index_rope_positions.item(), start_pos + step)
+                    self.assertEqual(info.kv_seq_len.item(), expected_prefix)
+                    indices = info.short_context_indices.flatten()
+                    self.assertEqual(indices[:expected_prefix].tolist(), list(range(expected_prefix)))
+                    self.assertTrue(torch.all(indices[expected_prefix:] == -1))
+
     def test_nextn_cache_ids_are_local_and_weight_prefix_stays_global(self):
         from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPDecoderLayer
         from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
