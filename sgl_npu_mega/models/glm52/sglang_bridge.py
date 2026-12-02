@@ -90,8 +90,8 @@ def accept(model, pool, *, draft: bool):
             "num_nextn_predict_layers="
             f"{getattr(model.config, 'num_nextn_predict_layers', 0)}, expected 1"
         ], None
-    handoff = NextNHandoff if draft else Glm52PackedDecodeHandoff
-    bridge = handoff(model, packed_rope_split_half=is_mla_preprocess_enabled())
+    bridge_cls = NextNBridge if draft else Glm52PackedDecodeBridge
+    bridge = bridge_cls(model, packed_rope_split_half=is_mla_preprocess_enabled())
     try:
         bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
         bridge._indexer_rope_cache(bridge._get_first_attention())
@@ -126,7 +126,7 @@ class _DecodeBuffers:
     short_context_indices: torch.Tensor | None = None
 
 
-class Glm52PackedDecodeHandoff:
+class Glm52PackedDecodeBridge:
     def __init__(self, model, *, packed_rope_split_half=True):
         self.model = model
         self._packed_rope_split_half = packed_rope_split_half
@@ -513,7 +513,7 @@ class Glm52PackedDecodeHandoff:
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
 
-class NextNHandoff(Glm52PackedDecodeHandoff):
+class NextNBridge(Glm52PackedDecodeBridge):
     def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
         size = batch.batch_size
         if (

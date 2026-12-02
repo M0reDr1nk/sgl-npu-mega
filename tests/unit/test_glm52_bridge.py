@@ -1,4 +1,4 @@
-"""CPU contracts for the GLM packed handoff and greedy candidate ownership."""
+"""CPU contracts for the GLM packed SGLang bridge and greedy candidate ownership."""
 
 import unittest
 from types import SimpleNamespace
@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 import torch
 from sgl_npu_mega.integration import policy as plugin
-from sgl_npu_mega.models.glm52 import handoff as packed
+from sgl_npu_mega.models.glm52 import sglang_bridge as packed
 
 
-class TestGlm52Handoff(unittest.TestCase):
+class TestGlm52Bridge(unittest.TestCase):
     def fixture(self):
         table = torch.arange(256).view(1, -1)
         table[:, :128] += 384
@@ -92,7 +92,7 @@ class TestGlm52Handoff(unittest.TestCase):
             pool.get_index_k_buffer(0),
             pool.get_index_k_scale_buffer(0),
         )
-        bridge = packed.Glm52PackedDecodeHandoff(model)
+        bridge = packed.Glm52PackedDecodeBridge(model)
         with (
             patch.object(packed, "get_token_to_kv_pool", return_value=pool),
             patch.object(packed, "get_req_to_token_pool", return_value=req_pool),
@@ -152,7 +152,7 @@ class TestGlm52Handoff(unittest.TestCase):
         pool.indexer_layer_ids = (0, 1)
         pool.indexer_layer_id_to_slot = {0: 0, 1: 1}
 
-        shared = packed.Glm52PackedDecodeHandoff(model)._get_shared_cache(pool)
+        shared = packed.Glm52PackedDecodeBridge(model)._get_shared_cache(pool)
         for source, (first, second) in (
             (key, shared.k_cache),
             (index, shared.index_k_buffer),
@@ -164,11 +164,11 @@ class TestGlm52Handoff(unittest.TestCase):
                 self.assertEqual(view.storage_offset(), source[layer].storage_offset())
 
     def test_suffix_physical_metadata(self):
-        from sgl_npu_mega.models.glm52 import handoff as nextn
+        from sgl_npu_mega.models.glm52 import sglang_bridge as nextn
 
         req_pool, pool, model = self.fixture()
         table = req_pool.req_to_token
-        bridge = nextn.NextNHandoff(model)
+        bridge = nextn.NextNBridge(model)
         rope = model.model.decoder.self_attn.rotary_emb
         rope.cos_sin_cache.copy_(
             torch.arange(512).view(-1, 1) + torch.arange(64).view(1, -1)
@@ -239,7 +239,7 @@ class TestGlm52Handoff(unittest.TestCase):
         req_pool, pool, model = self.fixture()
         model.config.index_topk = 16
         model.config.num_attention_heads = 64
-        bridge = packed.Glm52PackedDecodeHandoff(model)
+        bridge = packed.Glm52PackedDecodeBridge(model)
         with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
             packed, "get_req_to_token_pool", return_value=req_pool
         ):
@@ -255,7 +255,7 @@ class TestGlm52Handoff(unittest.TestCase):
         req_pool, pool, model = self.fixture()
         model.config.index_topk = 2048
         model.config.num_attention_heads = 64
-        bridge = packed.NextNHandoff(model)
+        bridge = packed.NextNBridge(model)
         batch = SimpleNamespace(batch_size=1, req_pool_indices=torch.tensor([0]), spec_info=None)
         with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
             packed, "get_req_to_token_pool", return_value=req_pool
@@ -277,7 +277,7 @@ class TestGlm52Handoff(unittest.TestCase):
         model.config.index_topk = 2048
         model.config.num_attention_heads = 64
         model.config.index_share_for_mtp_iteration = True
-        bridge = packed.NextNHandoff(model)
+        bridge = packed.NextNBridge(model)
         batch = SimpleNamespace(batch_size=1, req_pool_indices=torch.tensor([0]), spec_info=None)
         with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
             packed, "get_req_to_token_pool", return_value=req_pool
@@ -356,7 +356,7 @@ class TestGlm52Handoff(unittest.TestCase):
         pool.get_key_buffer = lambda _: key
         pool.get_index_k_buffer = lambda _: index
         pool.get_index_k_scale_buffer = lambda _: scale
-        bridge = packed.NextNHandoff(model)
+        bridge = packed.NextNBridge(model)
         from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
         backend = object.__new__(MegaGraphBackend)
         backend.npu_binding = SimpleNamespace(steps=7, bridge=bridge)
