@@ -34,7 +34,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         if getattr(backend, "npu_binding", None) is not self.npu_binding:
             return None
 
-        vote_mode = self.npu_binding.vote_mode
+        vote_mode = "always" if self.npu_binding.pd_decode else self.npu_binding.vote_mode
         if vote_mode != "always" and replicated_draft_decline(
             self.npu_binding, batch, forward_batch
         ):
