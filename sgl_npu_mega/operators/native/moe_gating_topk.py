@@ -7,8 +7,7 @@ MoeGatingTopK = TiledOperator('MoeGatingTopK', {
     # Block i starts at i * perCoreRowCount; the last block clips to rowCount.
     # 每块读自己的 logits 行和完整 bias，输出对应行的权重与 expert ID。
     'attribute_values': {'k': (8,), 'k_group': (1,), 'group_count': (1,), 'group_select_mode': (1,),
-                         'renorm': (1,), 'norm_type': (1,), 'out_flag': (False,),
-                         'routed_scaling_factor': (1.0,)},
+                         'renorm': (1,), 'norm_type': (1,), 'out_flag': (False,)},
     'omitted_optional_inputs': ('input_ids', 'tid2eid'),
     'torch_interleaves_attributes': True,
     'tail_by_key': {'10005': 'lastCoreRowCount'},

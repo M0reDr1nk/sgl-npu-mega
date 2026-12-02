@@ -5,10 +5,20 @@ import torch_npu
 
 
 class MoeGating(nn.Module):
-    def __init__(self, prefix = "", topk = 8, dtype = torch.bfloat16, hidden_size = 2048, num_experts = 256, with_bias = False):
+    def __init__(
+        self,
+        prefix="",
+        topk=8,
+        dtype=torch.bfloat16,
+        hidden_size=2048,
+        num_experts=256,
+        with_bias=False,
+        routed_scaling_factor=1.0,
+    ):
         super().__init__()
         self.topk = topk
         self.prefix = prefix
+        self.routed_scaling_factor = float(routed_scaling_factor)
         self.e_score_correction_bias = None
         if with_bias:
             # The gate adds its bias to the FP32 router scores.
@@ -53,9 +63,6 @@ class MoeGating(nn.Module):
         weights, expert_ids, _ = torch_npu.npu_moe_gating_top_k(
             torch_npu.npu_dtype_cast(router_input, torch.float32), self.topk,
             bias=self.e_score_correction_bias, k_group=1, group_count=1, group_select_mode=1,
-            renorm=1, norm_type=1,
+            renorm=1, norm_type=1, routed_scaling_factor=self.routed_scaling_factor,
         )
-        # Match native dispatch's BF16 rounding while keeping the fused finalize ABI FP32.
-        # 与原生派发保持相同的 BF16 舍入，融合 finalize 仍接收 FP32 权重。
-        weights = torch_npu.npu_dtype_cast(weights, torch.bfloat16)
-        return torch_npu.npu_dtype_cast(weights, torch.float32), expert_ids
+        return weights, expert_ids

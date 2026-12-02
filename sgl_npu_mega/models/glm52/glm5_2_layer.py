@@ -344,11 +344,14 @@ class Glm52MoEExpert(nn.Module):
         )
         down = self._native_grouped_matmul(quantized, quant_scale, groups, self.w2_weight, self.w2_weight_scale)
         # Mode 2 consumes the token-major inverse map from the SDK routing call.
-        # 模式 2 读取 SDK InitRouting 的 token-major 逆映射。
-        routed = torch_npu.npu_moe_finalize_routing(down, None, None, None, topk_weights, row_map, expert_ids,
-                                                 drop_pad_mode=2)
-        routed = routed * self.routed_scale
-        output = routed if shared_output is None else routed + shared_output
+        # Routed scaling is folded into MoeGatingTopK, and shared_output is added
+        # directly via skip1 to eliminate tail Muls + Add on the critical path.
+        # 模式 2 读取 SDK InitRouting 的 token-major 逆映射；routed_scale 已折入
+        # MoeGatingTopK，shared_output 通过 skip1 直接融合，消除尾部 Muls + Add。
+        output = torch_npu.npu_moe_finalize_routing(
+            down, shared_output, None, None, topk_weights, row_map, expert_ids,
+            drop_pad_mode=2,
+        )
         self._alignment_tensors = {
             "routed_expanded_input": expanded,
             "routed_expanded_input_scale": scale,
@@ -407,7 +410,15 @@ class Glm52MoE(nn.Module):
         self.shared_experts = Glm52MoESharedExpert(model_args, tp_size)
         self.all_reduce = AllReduce(tp_size)
         num_experts = model_args.n_routed_experts
-        self.gate = MoeGating("", model_args.num_experts_per_tok, torch.bfloat16, model_args.hidden_size, num_experts, with_bias = True)
+        self.gate = MoeGating(
+            "",
+            model_args.num_experts_per_tok,
+            torch.bfloat16,
+            model_args.hidden_size,
+            num_experts,
+            with_bias=True,
+            routed_scaling_factor=model_args.routed_scaling_factor,
+        )
         self._alignment_tensors: dict[str, Tensor] = {}
 
     @staticmethod
