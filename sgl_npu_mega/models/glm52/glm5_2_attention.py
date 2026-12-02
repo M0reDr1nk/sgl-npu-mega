@@ -183,6 +183,19 @@ class DSAIndexer(nn.Module):
         )
         self._alignment_tensors: dict[str, torch.Tensor] = {}
 
+    def prepare_hadamard(self, device) -> None:
+        """Materialize the rotation on ``device`` before the graph capture.
+
+        ``register_buffer`` keeps the matrix on CPU: this model builds its
+        weights straight on the device and never calls ``Module.to``, so the
+        lazy fix-up in ``_quantize_indexer`` would run *inside* capture, where
+        Blade traces ops with meta tensors and the host-side copy fails with
+        "Cannot copy out of meta tensor".
+        """
+        self._hadamard_128 = (
+            _create_hadamard_128_cpu() / (128 ** 0.5)
+        ).to(device=device, dtype=torch.bfloat16).contiguous()
+
     def _quantize_indexer(self, rotated, heads):
         # Match SGLang's dsa_npu_indexer._quantize_npu_indexer_activation:
         # apply the symmetric normalized 128x128 BF16 Hadamard rotation, then
@@ -438,6 +451,9 @@ class Glm52Attention(nn.Module):
             self.kv_a_proj_with_mqa,
         ):
             projection.preprocess_weights()
+
+        if self.indexer is not None:
+            self.indexer.prepare_hadamard(self.q_a_proj.weight.device)
 
         kv_b_weight = self.kv_b_proj.weight.data
         if kv_b_weight.numel() == 0:
