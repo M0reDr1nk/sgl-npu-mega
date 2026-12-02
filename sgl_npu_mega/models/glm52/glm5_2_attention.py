@@ -30,7 +30,7 @@ def _create_hadamard_128_cpu() -> torch.Tensor:
         matrix = [row + row for row in matrix] + [
             row + [-value for value in row] for row in matrix
         ]
-    return torch.tensor(matrix, dtype=torch.bfloat16)
+    return torch.tensor(matrix, dtype=torch.bfloat16, device="cpu")
 
 
 class MxFp8Linear(nn.Module):
@@ -176,11 +176,8 @@ class DSAIndexer(nn.Module):
 
         # k_norm: layernorm over index_head_dim
         self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
-        self.register_buffer(
-            "_hadamard_128",
-            (_create_hadamard_128_cpu() / (128 ** 0.5)).contiguous(),
-            persistent=False,
-        )
+        # Lazily materialized on target device to stay safe under torch.device("meta") init.
+        self._hadamard_128: torch.Tensor | None = None
         self._alignment_tensors: dict[str, torch.Tensor] = {}
 
     def _quantize_indexer(self, rotated, heads):
@@ -189,7 +186,7 @@ class DSAIndexer(nn.Module):
         # symmetric per-token FP8 dynamic quantization (query/key_quant_mode=0).
         flat = rotated.reshape(-1, self.index_head_dim)
         hadamard = self._hadamard_128
-        if hadamard.device != flat.device or hadamard.dtype != flat.dtype:
+        if hadamard is None or hadamard.device != flat.device or hadamard.dtype != flat.dtype:
             hadamard = (_create_hadamard_128_cpu().to(device=flat.device, dtype=flat.dtype) / (128 ** 0.5)).contiguous()
             self._hadamard_128 = hadamard
         # Hadamard is symmetric (H == H^T); F.linear uses the colmajor MatMulV3 capture contract.
