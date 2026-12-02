@@ -105,7 +105,7 @@ Ascend NPU 上要跑 MegaKernel（MK）——一个把整个 decode step 融合�
 | 图 | 同一个 `shape_key`：`_graphs` 是 NPU graph，`_sessions` 是 Session。同一次 forward 只重放一种 |
 | 准入 | 捕获查结构；replay 再查 `greedy`。两边都做一次 TP `all_reduce` |
 | KV | SGLang 分配 pool。L2 在 `prepare()` 里校验一次，不换池子类 |
-| 模式 | `SGLANG_NPU_FUSE_DRAFT_DECODE` 只有 `0`/`1`，对应 `native` / `decode_loop`。旧变量直接报错。没有 `fused_extend` |
+| 模式 | 两个独立开关：`SGLANG_NPU_MK_DRAFT_DECODE` 决定 MK 是否执行 draft 模型，`SGLANG_NPU_FUSE_DRAFT_DECODE` 决定递推步是否融合（`0`/`1` → `native` / `decode_loop`）。融合要求 MK 先接管 draft。旧变量直接报错。没有 `fused_extend` |
 
 #### 0.4.2 包和层（D2、D4、D5）
 

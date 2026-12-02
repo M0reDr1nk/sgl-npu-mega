@@ -25,6 +25,32 @@ def draft_mode():
     return "decode_loop" if value == "1" else "native"
 
 
+@lru_cache(None)
+def mk_draft_enabled():
+    """Whether MK executes the draft model at all.
+
+    Independent of :func:`draft_mode`, which only says whether the recurrent
+    steps are fused into one graph. Unset follows the fusion switch so a
+    deployment that only sets the legacy variable keeps its old behaviour.
+    """
+    value = os.getenv("SGLANG_NPU_MK_DRAFT_DECODE")
+    if value is None:
+        return os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "0") == "1"
+    if value not in ("0", "1"):
+        raise ValueError("SGLANG_NPU_MK_DRAFT_DECODE must be 0 or 1")
+    if value == "0" and os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "0") == "1":
+        raise ValueError(
+            "SGLANG_NPU_FUSE_DRAFT_DECODE=1 needs SGLANG_NPU_MK_DRAFT_DECODE=1: "
+            "MK cannot fuse draft steps of a model it does not run"
+        )
+    return value == "1"
+
+
+def stepwise_mk_draft():
+    """MK runs each draft step, SGLang still drives the loop and the sampler."""
+    return mk_draft_enabled() and draft_mode() == "native"
+
+
 def linear_config_failures(args):
     """Every serving gate that rejects this process, in check order."""
     failures = []

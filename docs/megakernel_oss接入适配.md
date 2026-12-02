@@ -376,7 +376,7 @@ Python 封装保持第 6.3 节的 import，以及 `allreduce.py`、`all_gather.p
 
 1. `sglang/test/registered/unit/kernel_plugins/npu/test_install.py`
 2. `sgl-npu-mega/tests/unit/` 里 `test_glm52_handoff.py`、`test_graph_ownership.py`、`test_rank_admission.py`、`test_capture_backend.py`、`test_resolve_backend.py`
-3. 设备上 `scripts/launch.sh off`，然后 `native`，然后 `decode_loop`
+3. 设备上 `scripts/launch.sh sglang_spec`，然后 `mega_spec_sglang_draft`，然后 `mega_spec_fused_draft`（旧名分别是 `off` / `native` / `decode_loop`）
 4. 八个 rank 上都有 `capture_target_verify` / `replay_target_verify`。打开 draft 融合后再看 `capture_draft_decode` / `replay_draft_decode`
 
 ## 9. 风险
