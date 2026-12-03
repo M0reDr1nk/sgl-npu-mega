@@ -20,7 +20,14 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 
 from .audit import write_binding, write_metadata
 from .pd_decode import install_handoff_hook
-from .policy import draft_mode, greedy, linear_config_failures, mk_draft_enabled, window_fits
+from .policy import (
+    draft_mode,
+    greedy,
+    identity_hadamard,
+    linear_config_failures,
+    mk_draft_enabled,
+    window_fits,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +292,13 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
             "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
+    if identity_hadamard():
+        pool = runner.token_to_kv_pool
+        hadamard = getattr(pool, "indexer_hadamard_128", None)
+        if torch.is_tensor(hadamard):
+            pool.indexer_hadamard_128 = torch.eye(
+                hadamard.shape[0], dtype=hadamard.dtype, device=hadamard.device
+            )
     model_reasons, bridge = accept(
         runner.model, runner.token_to_kv_pool, draft=role == "nextn"
     )

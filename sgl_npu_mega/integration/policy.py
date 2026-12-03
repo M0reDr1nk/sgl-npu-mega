@@ -153,9 +153,60 @@ def greedy(batch):
     )
 
 
+def _round_pow2(value):
+    return 1 << max(0, int(value) - 1).bit_length()
+
+
+@lru_cache(None)
+def identity_hadamard():
+    """Skip the indexer rotation on both sides.
+
+    The proper fix applies ``pool.indexer_hadamard_128`` inside MK, but the
+    matrix has to be materialized on the device before capture; today it is
+    created under Blade's meta tracing and aborts with "Cannot copy out of
+    meta tensor". Until that is solved (KI-005), prefill and MK both run
+    unrotated, which keeps the scores self-consistent.
+    """
+    return os.getenv("SGLANG_NPU_MK_IDENTITY_HADAMARD", "0") == "1"
+
+
+@lru_cache(None)
+def page_slots():
+    """Block-table width the MK graphs are built with, in pages.
+
+    Every captured graph carries a fixed-width page table, so the reachable
+    context is ``page_slots() * page_size``.  The default follows the server's
+    context length (rounded up to a power of two, which the staging kernel's
+    ``tl.arange`` needs); ``SGLANG_NPU_MK_PAGE_SLOTS`` overrides it for
+    experiments.
+    """
+    override = os.getenv("SGLANG_NPU_MK_PAGE_SLOTS")
+    if override:
+        value = int(override)
+        if value <= 0 or value & (value - 1):
+            raise ValueError("SGLANG_NPU_MK_PAGE_SLOTS must be a positive power of two")
+        return value
+    from sglang.srt.runtime_context import get_server_args
+
+    args = get_server_args()
+    page = int(getattr(args, "page_size", 128) or 128)
+    context = int(getattr(args, "context_length", 0) or 0)
+    if context <= 0 or page <= 0:
+        return 128
+    return max(128, _round_pow2(-(-context // page)))
+
+
 def window_fits(batch, ahead, *, positive=False):
     lengths = batch.seq_lens_cpu
     if lengths is None or not len(lengths):
         return False
-    return all(int(positive) <= int(length) and int(length) + ahead <= 128 * 128
+    limit = page_slots() * _page_size()
+    return all(int(positive) <= int(length) and int(length) + ahead <= limit
                for length in lengths)
+
+
+@lru_cache(None)
+def _page_size():
+    from sglang.srt.runtime_context import get_server_args
+
+    return int(getattr(get_server_args(), "page_size", 128) or 128)
