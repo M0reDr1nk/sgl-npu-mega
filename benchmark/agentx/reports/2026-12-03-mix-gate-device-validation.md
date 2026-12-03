@@ -45,11 +45,12 @@ capture 记录 64 条（target 4 sizes + draft 4 sizes，各 8 rank），全部�
 ## 4. 结论与后续
 
 1. KI-010（BS≥4 verify 回退）**功能关闭**：MIX 门控 + `allow_sync_all` + BF16 `mix` key
-   的组合修复有效，accept 与基线一致。
-2. 新问题 KI-011：同点 ITL +60%、TTFT +102%。优先排查：
-   - kv_a 的 MIX（sync-all）kernel 吞吐；
-   - prefill 侧 Hadamard 设备化的额外旋转成本（对比 plugin=0 的同代码基线）。
-3. 建议在 4096 / 16384 两点做 kernel 级 profile，把 prefill 与 decode 拆开后再定优化方向。
+   的组合修复有效，accept 与基线一致。`host_verify=0` 同时关闭了 KI-008 里那条
+   “BS≥4 出现 host_verify”的现象（KI-008 已拆入 010/009）。
+2. 同点 ITL +60%、TTFT +102% **不是新问题**（原误开 KI-011）：测点就是 KI-009 A
+   的 BS=4 mtp5 ISL=4096，仍是该次启动的首点/唯一一点，8 请求、未预热。ITL 从
+   Plan D 的 66 ms 降到 28 ms，说明 KI-010 混合路径叠加上去了，但不能据此判断
+   MIX kernel 本身慢。按 A 类预热后再测 4096 + 16384。
 
 ## 5. 产物
 

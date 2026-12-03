@@ -330,28 +330,31 @@ develop `f03dec1` 已按下面的方式真正实现，本条关闭：
 验收（已由 f03dec1 满足）：needle start/middle 的 accept 与原生一致，且 8192 的
 accept ≥ 3.2、ITL ≤ 9 ms。
 
-> 注意：2026-12-03 的矩阵测试中发现 capture 期构建设备侧矩阵仍会崩溃，运行时改回
-> 单位阵规避，见 KI-006。KI-005 的代码修复仍在，但默认被 `SGLANG_NPU_MK_IDENTITY_HADAMARD`
-> 覆盖。
+> 注：capture 期设备化崩溃已由 `c0a5eb1` 修复，临时单位阵规避开关已移除（见 KI-006）。
 
 ---
 
-## MK-KI-006（OPEN）capture 期 `prepare_hadamard` 崩溃，运行时默认单位阵规避
+## MK-KI-006（RESOLVED）capture 期 `prepare_hadamard` 崩溃与单位阵规避开关残留
 
-**现象**：MK 启动时在 capture 内创建 128×128 Hadamard 矩阵，Blade 以 meta 张量追踪，
-`_create_hadamard_128_cpu().to(device=...)` 抛
-`Cannot copy out of meta tensor`，scheduler 初始化失败、服务起不来。
+**现象**：
+1. 早期 MK 启动时在 capture 内惰性创建 128×128 Hadamard 矩阵，Blade 以 meta 张量追踪，
+   `_create_hadamard_128_cpu().to(device=...)` 抛 `Cannot copy out of meta tensor`，
+   scheduler 初始化失败；Plan D 当时用临时开关 `SGLANG_NPU_MK_IDENTITY_HADAMARD=1`
+   将两边改为单位阵规避。
+2. 后续 `c0a5eb1` 已在 `preprocess_weights` 阶段调用 `DSAIndexer.prepare_hadamard()`，
+   在 capture 前将 `_hadamard_128` 落到 NPU，capture 崩溃已解决；但 `9872b2e` 合入的
+   `SGLANG_NPU_MK_IDENTITY_HADAMARD` 开关只改了 prefill 侧 `pool.indexer_hadamard_128`，
+   未改 MK 侧 `DSAIndexer`。一旦运行环境继续传 `SGLANG_NPU_MK_IDENTITY_HADAMARD=1`，
+   prefill 写未旋转 K、MK 用旋转 Q，长上下文（32K/64K）accept 掉到 `1.016–1.037`
+   （反向 KI-001）。
 
-**当前处理**：`policy.identity_hadamard()` 默认 `SGLANG_NPU_MK_IDENTITY_HADAMARD=1`，
-`binding.open_role` 把 `pool.indexer_hadamard_128` 换成单位阵，`DSAIndexer` 跳过
-`prepare_hadamard` 与旋转。两边（prefill 与 MK）都不旋转，打分自洽，但放弃了
-Hadamard 带来的量化动态范围均匀化——KI-001/KI-005 里强调的“量化保真度偏差”重新出现。
+**修复**：
+- `c0a5eb1`：在 `Glm52Attention.preprocess_weights`（target 与 MTP draft 均调用）提前
+  调用 `self.indexer.prepare_hadamard(...)`，capture 前完成设备侧 Hadamard-128 构造；
+- 本次提交：彻底移除 `policy.identity_hadamard()` 与 `binding.open_role` 中覆盖
+  `pool.indexer_hadamard_128` 的逻辑，两端统一走真实 Hadamard-128 旋转。
 
-**影响**：本轮 6 次 GSM8K（100 题）均 82/100，未观察到掉分；长上下文数值等价仍需
-L2/needle 复核。
-
-**后续**：把矩阵改成在 capture 前以设备张量常量注册（类似 `matmul_v3` 的 `_HADAMARD_128`
-变体），或在 capture 内用 `torch_npu` 常量算子生成，去掉该开关后复测。
+**注意**：部署/测试脚本不再传 `SGLANG_NPU_MK_IDENTITY_HADAMARD=1`（现已无效且不应存在）。
 
 ---
 
@@ -376,31 +379,24 @@ L2/needle 复核。
 
 ---
 
-## MK-KI-008（OPEN）BS≥4 出现 `host_verify`，BS=2 长 ISL 与 BS=4 短 ISL 回退
+## MK-KI-008（RESOLVED）拆条：`host_verify` 不是独立问题
 
-**现象**：
+Plan D 初写时把三件事捆成一条 OPEN。它们不是同一个根因，后续分别并入 KI-010 / KI-009。
 
-- BS=1/BS=2 的服务日志只有 `dispatch=replay_*`；BS=4/BS=8 的 MK 日志额外出现
-  `dispatch=host_verify`。注意 `binding.hit()` 对每个路由只记录首次命中（每 rank 一条），
-  所以该计数不是频率，需要 `SGLANG_ASCEND_DISPATCH_LOG_EVERY` 才能看占比。
-- BS=4（mtp5/mtp7）在 ISL=512、4096 两点 ITL 相对基线 +185%~+465%，其余点正常
-  （中位数 +4.6%）。这两点的时间窗与 blade `static_tune` 的 10 组内核调优（graph=1..12）
-  完全重叠：BS=4 的调优全部发生在启动后的首两个测量点内，`host_verify` 也紧跟在
-  graph=6 调优之后。怀疑是“静态调优未完成即进入测量”导致首点被污染。
-- BS=2 长 ISL 的情况按 avg/p99 重算后要分 MTP：mtp3 在 32K/64K 真实变慢
-  （avg +57%/+45%），mtp5 仅在 32K 变慢，mtp7 基本持平；130048 点 avg 与基线相同
-  （MK 77.4 vs 基线 78.2 ms），p50 的 +70% 只是因为基线是长尾分布（p99 184 ms）。
-  accept len 全部正常（2.66–3.51）。
+`dispatch=host_verify` 只是 `target_route` 返回 `HOST` 时的首次命中日志
+（`binding.py`：`hit("host_verify")`），本身不是缺陷。常见触发：该 shape 没有 MK
+session（`generic_ready=False`）、非 greedy、`window_fits` 越界、shape 不匹配。
+`hit()` 每个路由只打一次，不能当回退频率。
 
-**已排除**：不是 accept 崩塌，也不是整段 host 回退（dispatch 仍以 replay 为主）。
+| 原现象 | 归属 | 状态 |
+| --- | --- | --- |
+| BS≥4 日志出现 `host_verify` | KI-010：size≥3 的 target verify 建图失败 → `generic_ready=False` → HOST | RESOLVED（MIX 门控修好后 `host_verify=0`） |
+| BS=4/8 短 ISL（512/4096）ITL 暴涨 | KI-009 A：`static_tune` 叠在首测点 | OPEN（无效数据，预热后复测） |
+| BS=2 长 ISL（32K/64K）变慢 | KI-009 B：全程 `replay_*`，没有 `host_verify` | OPEN（待 kernel profile） |
 
-**后续**：
-1. 用 `SGLANG_ASCEND_DISPATCH_LOG_EVERY=100` 复跑 BS=4 的 ISL 512/4096，
-   统计 host/target 路由占比，并在测量前显式跑一遍同 shape 的预热，验证调优污染假设；
-2. 对 BS=2 的 32K/64K（mtp3/mtp5）做 kernel 级 profile，对比 mtp7（持平）看差异在
-   draft 还是 verify；
-3. `static_tune` 结果若可落盘复用（当前每次启动 `Recovered 0 kernels`），
-   启动后预热一次即可消除该类污染。
+MIX 真机验证（`results/mix_gate_validate5`）已确认：建图成功后 `host_verify=0`，
+dispatch 为 `replay_target_verify_short`。同点 ITL/TTFT 仍高，那是 KI-009 A
+（首点、未预热）的复测，不是新问题；见下。
 
 ---
 
@@ -408,7 +404,8 @@ L2/needle 复核。
 
 2026-12-03 Plan D 矩阵（159 点）里，以下点的数据不可直接用于性能结论，按性质分三类。
 原始产物在 `benchmark/agentx/results/20261202_matrix_planD/`，报告见
-`benchmark/agentx/reports/2026-12-03-planD-matrix-paused.md`。
+`benchmark/agentx/reports/2026-12-03-planD-matrix-paused.md`。A/B 两类原先混在
+KI-008 里，与 `host_verify` / MIX 建图失败（KI-010）无关。
 
 ### A 类：首点被 blade 静态调优污染（需预热后复测）
 
@@ -424,7 +421,14 @@ L2/needle 复核。
 判读：BS=4 的 12 组调优**全部**发生在启动后首两个测量点内；BS=8 的 13 组调优同样集中在
 第一个点。紧随其后的 ISL=1024（BS=4/BS=8）就恢复到 +1.6%~+2.4%，与"调优完成后干净"一致。
 **处理**：这些点标记为无效数据；复测时先跑一次同 shape 预热（或让 `static_tune` 结果落盘
-复用），再开始正式测量。
+复用），再开始正式测量，并至少带上 16384 作为对照（Plan D 里该点已恢复）。
+
+**2026-12-03 MIX 后同点复测（原误开为 KI-011）**：`mix_gate_validate5` 测的就是上表
+BS=4 mtp5 ISL=4096。MIX 修好后 verify 进了图（`host_verify=0`），ITL 从 Plan D 的
+53.6/66.5 降到 28.4/30.3（基线 17.7/17.4），TTFT p50 2341 vs 1157。调优虽在 ready
+之前结束，但这次仍是该服务的**唯一测量点**、8 请求、没有同 shape 预热、没有 16384
+对照——不满足上面的复测条件，不能据此开新问题，也不能下“MIX kernel 本身慢”的结论。
+后续仍按 A 类：预热后测 4096 + 16384。
 
 ### B 类：真实变慢，原因未定位
 
@@ -451,6 +455,10 @@ L2/needle 复核。
 ---
 
 ## MK-KI-010（RESOLVED）BS≥4 时 size≥3 的 target verify 图捕获失败且不重试——该 shape 的 verify 全程回落 SGLang 图
+
+这就是 Plan D 里 BS≥4 `dispatch=host_verify` 的根因（原写在 KI-008）。capture 失败后
+没有 MK session，`target_route` 只能返回 HOST，日志打 `host_verify`，verify 走
+`super().replay`。
 
 **现象**（BS=4/BS=8 的 MK 服务日志，每个 rank 一致）：
 
@@ -515,35 +523,22 @@ row 分组（≤16 用默认，>16 用 8 核）并实测。
   size=4 与 size=3 均 `generic=True` 建图成功，8 rank 一致；`uses the original graph`=0、
   `host_verify`=0；dispatch 首次命中 `replay_target_verify_short` + `replay_draft_decode`；
   ISL=4096 点的 accept 3.024 vs 基线 2.915（+0.11，门限 0.2 内）。
-- **功能问题关闭**；同点 ITL/TTFT 仍高于基线（见 KI-011）。
-
-**后续（性能）**：见 KI-011。
+- **功能问题关闭**。同点 ITL/TTFT 仍高于基线，归 KI-009 A（首点未预热），不是新问题。
 
 ---
 
-## MK-KI-011（OPEN）BS=4 的 MK verify 生效后，单点 ITL/TTFT 仍高于 sglang 基线
+## MK-KI-011（RESOLVED）并入 KI-009 A：不是新的性能问题
 
-**现象**（`results/mix_gate_validate5`，ctx=65536 / BS=4 / MTP=5 / MEM=0.75，
-ISL=4096、OSL=128、8 请求、并发 4；同一次运行内对照）：
+`mix_gate_validate5` 的测点就是 KI-009 A 目录里的 **BS=4 mtp5 ISL=4096**。
 
-| 指标 | MK | sglang 基线 | 差异 |
-| --- | --- | --- | --- |
-| accept | 3.024 | 2.915 | +0.11（正常） |
-| ITL avg / p50 / p99 | 28.41 / 30.32 / 51.75 ms | 17.74 / 17.39 / 24.91 ms | +60% / +74% / +108% |
-| TTFT p50 | 2341 ms | 1157 ms | +102% |
-| tok/s/user | 43.2 | 59.6 | -27% |
+相对 Plan D 只多了两件事：MIX 修好后 verify 真正进 MK，以及 `static_tune` 挪到了
+ready 之前。ITL 从 66 ms 降到 28 ms，说明 KI-010 混合路径 + 调优窗口叠加上去了；
+但这次仍是该次启动的**首点且唯一一点**（8 请求、无同 shape 预热、无 16384 对照）。
+Plan D 里同一组紧随其后的 1024/16384 已恢复到 +2%~+5%，A 类处理本来就是
+“预热后再测，不要用首点下结论”。
 
-**已排除**：不是 host 回退（`host_verify`=0），也不是 static_tune 污染（16 次调优都在
-ready 之前）。accept 正常说明数值路径没坏。
-
-**怀疑方向**：
-1. kv_a 的 MIX（sync-all）kernel 本身较慢——它从独立 Cube 变成了 cube+vector 混合；
-2. TTFT 翻倍提示 **prefill** 也变慢：develop 的 Hadamard 设备化后，插件 prefill 路径多做
-   了一次 128×128 旋转（每层），需要对比 plugin=0 的纯 sglang prefill；
-3. 单点样本 + 8 请求两波，需多档复测确认。
-
-**后续**：用 profile 对比 MK/基线在 4096、16384 两点的 kernel 时间；单独验证 prefill
-（TTFT）与 decode（ITL）的贡献；若 MIX kernel 是主因，再评估 core_num/拆块方案。
+因此不构成独立 OPEN。数字留在 KI-009 A 的 MIX 复测注记里；要判断进图后的 MK
+是否真慢，仍按 A 类复测。KI-009 B（BS=2 长 ISL）与此无关。
 
 ---
 

@@ -300,7 +300,9 @@ quality 链路（mock）、报表与曲线（构造数据）。
 
 待办：
 
-1. KI-011：BS=4 MIX verify 生效后 ITL/TTFT 仍高于基线，需 kernel 级 profile；
-2. KI-009 B 类：BS=2 mtp3/mtp5 在 32K/64K 真实变慢；
+1. KI-009 A：预热后复测 BS=4/8 短 ISL（含 MIX 修好后的 4096+16384），不要用首点下结论；
+2. KI-009 B：BS=2 mtp3/mtp5 在 32K/64K 真实变慢；
 3. `--scenarios agentx`（需先下载语料）做 agentic 回放；
 4. reasoning 模型的 MMLU 用 `QUALITY_COT=1` + 小 tasks 重跑。
+
+KI-008 / KI-011 已关闭：`host_verify` 即 KI-010；MIX 后同点仍慢并回 KI-009 A。
