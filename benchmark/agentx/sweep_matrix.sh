@@ -525,7 +525,14 @@ for gi in "${!CTXS[@]}"; do
         block_failed=0
         IFS=',' read -r -a osl_arr <<<"$osl_list"
         for bs in "${bss[@]}"; do
-            req=$((bs > 4 ? bs : 4))
+            # One wave: request count equals concurrency, so a finished request
+            # is not replaced by a new prefill while peers are still decoding.
+            # Spec disables mixed chunk and prefers prefill, so that replacement
+            # inflates ITL and the late request's TTFT. BS=1 is serial; keep 4
+            # requests there for samples. Add samples by repeating the wave or
+            # raising OSL, not by setting request-count above concurrency.
+            req=$bs
+            (( bs <= 1 )) && req=4
             for osl in "${osl_arr[@]}"; do
             isl_run=("${isl_arr[@]}")
             if [[ "$osl_scope" == "longest" && "$osl" != "${osl_arr[0]}" ]]; then
