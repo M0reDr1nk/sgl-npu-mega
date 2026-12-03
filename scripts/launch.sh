@@ -41,7 +41,8 @@ Accepted aliases (mapped with a warning):
 --print-config  Print resolved flags and exit without starting the server.
                 Fields: target_impl, draft_impl, draft_fused, supported.
 
-Environment: MODEL (required), STEPS, MEM, HOST, PORT, PYTHON.
+Environment: MODEL (required), STEPS, MEM, CONTEXT_LENGTH, HOST, PORT, PYTHON,
+             MAX_RUNNING_REQUESTS (default 1), CUDA_GRAPH_BS (default 1).
 The internal draft mode (integration/policy.py) is independent of these names:
 SGLANG_NPU_FUSE_DRAFT_DECODE=1 yields "decode_loop", 0 yields "native".
 EOF
@@ -135,9 +136,15 @@ for key in ("MK_OPERATOR_HOME",):
         print(f"export {key}={shlex.quote(val)}")
 ')"
 fi
+# Concurrency and the captured batch sizes travel together: a batch size that
+# is served but never captured runs eager, which is an order of magnitude
+# slower and not comparable to the captured lane.
+max_running=${MAX_RUNNING_REQUESTS:-1}
+graph_bs=${CUDA_GRAPH_BS:-1}
 exec "${PYTHON:-python3}" -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
   --device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim \
-  --kv-cache-dtype fp8_e4m3 --page-size 128 --context-length 16384 --max-running-requests 1 \
+  --kv-cache-dtype fp8_e4m3 --page-size 128 --context-length "${CONTEXT_LENGTH:-16384}" \
+  --max-running-requests "$max_running" \
   --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static "${MEM:-0.67}" \
-  --cuda-graph-config '{"decode":{"backend":"full","bs":[1]}}' \
+  --cuda-graph-config "{\"decode\":{\"backend\":\"full\",\"bs\":[${graph_bs}]}}" \
   --host "${HOST:-127.0.0.1}" --port "${PORT:-18333}" ${plugin[@]+"${plugin[@]}"} ${spec[@]+"${spec[@]}"} "$@"

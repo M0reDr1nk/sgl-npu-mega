@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import torch
+from sgl_npu_mega.integration.policy import page_slots
 from sglang.srt.model_executor.forward_context import (
     get_req_to_token_pool,
     get_token_to_kv_pool,
@@ -402,8 +403,9 @@ class Glm52PackedDecodeBridge:
     @staticmethod
     def _fill_block_tables(buffers, forward_batch, block_size, *, kv_seq_len):
         # Slice the page starts before gathering the row. This also bounds reads
-        # when the request table is narrower than the graph's 128 columns.
-        table = get_req_to_token_pool().req_to_token[:, : 128 * block_size : block_size]
+        # when the request table is narrower than the graph's page columns.
+        width = buffers.block_tables.shape[1]
+        table = get_req_to_token_pool().req_to_token[:, : width * block_size : block_size]
         slots = table.index_select(0, forward_batch.req_pool_indices.long())
         pages = slots.div(block_size, rounding_mode="floor")
         pages = pages.repeat(kv_seq_len.numel() // pages.shape[0], 1)
@@ -429,7 +431,7 @@ class Glm52PackedDecodeBridge:
             phase=phase,
             batch_size=size,
             num_tokens=rows,
-            block_table_width=128,
+            block_table_width=page_slots(),
             page_size=pool.page_size,
             device=ids.device,
         )
@@ -535,7 +537,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
             batch_size=size,
             num_tokens=size,
             steps=count,
-            block_table_width=128,
+            block_table_width=page_slots(),
             page_size=pool.page_size,
             device=ids.device,
         )

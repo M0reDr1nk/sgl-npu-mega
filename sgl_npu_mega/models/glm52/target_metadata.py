@@ -16,6 +16,7 @@ def _stage_target(
     ROPE_ROW_STRIDE: tl.constexpr, ROPE_COL_STRIDE: tl.constexpr,
     SPLIT_HALF: tl.constexpr, INDEX_ROW_STRIDE: tl.constexpr, INDEX_COL_STRIDE: tl.constexpr,
     FIXED_PREFIX_WINDOW: tl.constexpr = False,
+    PAGE_SLOTS: tl.constexpr = 128,
 ):
     task = tl.program_id(0)
     step, request = task // BATCH, task % BATCH
@@ -34,15 +35,16 @@ def _stage_target(
     tl.store(OUT_Q_LEN + task, ROWS)
     tl.store(OUT_KV_LEN + task, kv_len)
 
-    pages = tl.arange(0, 128)
+    pages = tl.arange(0, PAGE_SLOTS)
     offset = pages * PAGE_SIZE
     request_id = tl.load(REQS + request)
     active = (offset < kv_len) & (offset < TABLE_WIDTH)
-    page_slots = tl.load(
+    slots_for_page = tl.load(
         REQ_TABLE + request_id * TABLE_ROW_STRIDE + offset * TABLE_COL_STRIDE,
         active, 0,
     )
-    tl.store(OUT_PAGES + task * 128 + pages, tl.where(active, page_slots >> PAGE_SHIFT, -1))
+    tl.store(OUT_PAGES + task * PAGE_SLOTS + pages,
+             tl.where(active, slots_for_page >> PAGE_SHIFT, -1))
 
     channels = tl.arange(0, 64)
     # Match the model backend: split halves or adjacent even/odd RoPE pairs.
@@ -96,5 +98,6 @@ def stage_target(
         indices.shape[-1] if indices is not None else 0, positions.stride(0), ids.stride(0),
         table.stride(0), table.stride(1), table.shape[1], page_size, page_size.bit_length() - 1,
         rope.stride(0), rope.stride(1), split_half, index_rope.stride(0), index_rope.stride(1),
+        PAGE_SLOTS=buffers.block_tables.shape[1],
         FIXED_PREFIX_WINDOW=bool(fixed_prefix_window), num_warps=1,
     )
