@@ -44,7 +44,9 @@ _NZ_MATMUL = TiledOperator('QuantBatchMatmulV3', {
     'coarse_keys': {'cube': {**_NZ_CUBE_KEYS, '131088': (5, *_NZ_CUBE_KEYS['131088'])},
                     'mix': {'133904': 32}},
     'independent_cube': True,
-    'allow_sync_all': False,
+    # M>16 verify rows make the SDK emit a MIX (1:2) child that synchronizes
+    # across AIC/AIV; declare it so the mixed linker publishes whole output.
+    'allow_sync_all': True,
     'attribute_values': {**_MX_ATTRIBUTES, 'transpose_x2': (False,)},
     'dimension_divisors': {'scale_group': ('inner', 64)},
     'input_layouts': {'x2': ('FRACTAL_NZ', ['inner', 'column'])},
@@ -58,7 +60,7 @@ _NZ_MATMUL = TiledOperator('QuantBatchMatmulV3', {
 
 _NZ_MATMUL_BF16 = TiledOperator('QuantBatchMatmulV3', {
     **_NZ_MATMUL.contract,
-    'coarse_keys': {'cube': _NZ_CUBE_KEYS},
+    'coarse_keys': {'cube': _NZ_CUBE_KEYS, 'mix': {'133904': 32}},
     'outputs': [['y', 'bfloat16', ['row', 'column']]],
 }, architecture='dav-c310', torch_attributes=None)
 
