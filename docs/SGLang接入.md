@@ -2519,7 +2519,7 @@ sgl-npu-mega/
   pyproject.toml                 # entry point: npu_megakernel = sgl_npu_mega.plugin:register
   CMakeLists.txt                 # 先编 3rdparty/megakernel/blade，再编 operators/ascendc
   launch.sh
-  benchmark/                     # 只有 README，没有脚本
+  benchmark/                     # README + agentx/ 端到端压测脚本
   docs/
   tests/
   3rdparty/
