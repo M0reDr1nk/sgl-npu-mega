@@ -28,7 +28,6 @@ fi
 
 export HCCL_SOCKET_IFNAME="${HCCL_SOCKET_IFNAME:-lo}"
 export GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-lo}"
-export HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-AIV}"
 
 if [[ ! -f "$TEST_SCRIPT" ]]; then
     echo "[run_mtp_tp] test script not found: $TEST_SCRIPT" >&2

@@ -62,8 +62,8 @@
 | BS | CONTEXT_LENGTH | §7.4 最小 MEM | 建议 MEM | 扫描点 | 点数 | 末点 | CONCURRENCY | SWEEP_REQUESTS | 可测模式 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 262,144 | 0.73 | **0.75** | 128…131072 | 12 | 261,120 | 1 | 4 | 全部六模式 |
-| 2 | 131,072 | 0.73 | **0.75** | 128…65536 | 11 | 130,048 | 2 | 4 | 2 个 sglang |
-| 3 | 131,072 | 0.80 | **0.80** | 128…65536 | 11 | 130,048 | 3 | 4 | 2 个 sglang |
+| 2 | 131,072 | 0.73 | **0.75** | 128…65536 | 11 | 130,048 | 2 | 2 | 2 个 sglang |
+| 3 | 131,072 | 0.80 | **0.80** | 128…65536 | 11 | 130,048 | 3 | 3 | 2 个 sglang |
 | 4 | 65,536 | 0.73 | **0.75** | 128…32768 | 10 | 64,512 | 4 | 4 | 2 个 sglang |
 | 5 | 65,536 | 0.76 | **0.76** | 128…32768 | 10 | 64,512 | 5 | 5 | 2 个 sglang |
 | 6 | 65,536 | 0.80 | **0.80** | 128…32768 | 10 | 64,512 | 6 | 6 | 2 个 sglang |
@@ -78,8 +78,10 @@
 | 15 | 16,384 | 0.72 | **0.75** | 128…8192 | 8 | 15,360 | 15 | 15 | 2 个 sglang |
 | 16 | 16,384 | 0.73 | **0.75** | 128…8192 | 8 | 15,360 | 16 | 16 | 2 个 sglang |
 
-- `SWEEP_REQUESTS = max(4, BS)`：保证至少 4 条样本，且请求数不少于并发（能填满一个
-  batch）；warmup 另计。
+- `SWEEP_REQUESTS = BS`，BS=1 仍为 4。请求数等于并发时只有一波在飞；spec 下
+  mixed chunk 关闭且 prefill 优先，多出来的下一波 prefill 会插入仍在 decode 的请求，
+  ITL 和后到请求的 TTFT 不再是纯指标。BS=1 串行，4 条请求不会重叠。样本不够就加长
+  OSL 或把这一波重跑，不要把请求数加到大于并发。warmup 另计。
 - 每个 BS 的完整 ISL 串见 §4.7 的循环脚本，不需要手抄。
 - 表里“254K/130048”等末点均为 `CONTEXT_LENGTH - 1024`，给 OSL 128 与模板留足余量。
 
@@ -213,7 +215,9 @@ for bs in $(seq "${1:-2}" "${2:-16}"); do
     5|10) mem=0.76 ;;
     11) mem=0.78 ;;
     esac
-    req=$(( bs > 4 ? bs : 4 ))
+    req=$bs
+    # BS=1 串行，保留 4 条样本；BS>1 请求数等于并发，避免下一波 prefill 插入 decode。
+    (( bs <= 1 )) && req=4
     isl=$(sweep_points "$ctx")
     echo "=== BS=$bs ctx=$ctx mem=$mem req=$req isl=$isl"
     STEPS=3 MEM=$mem CONTEXT_LENGTH=$ctx CONCURRENCY=$bs SWEEP_REQUESTS=$req \
@@ -339,7 +343,7 @@ MTP 档数：
 | 错误 | `error_request_count` / `FAILED` | 必须为 0；`Input length exceeds` 说明超出池容量 |
 
 曲线形状预期：TTFT 随 ISL 单调上升；ITL 在短 ISL 段平稳，长 ISL 因 host 路径波动；
-BS 增大时 TTFT 受排队影响明显、ITL 受 batch 竞争影响；`mega_spec_fused_draft` 在 ≤16K
+同一波内 TTFT 是并发 prefill，ITL 是这一波的 decode；请求数大于并发时后补 prefill 会插入 decode，ITL 不能再当 decode 比较；`mega_spec_fused_draft` 在 ≤16K
 段 ITL 应低于 `sglang_spec`，超过 16K 后趋同。跨 BS 对比时只比**相同 ISL** 的点。
 
 ---

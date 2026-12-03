@@ -116,7 +116,6 @@ export SGLANG_ENABLE_EMBED_REPLICATION=1 SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0
 plugin=()
 spec=()
 if (( use_plugin )); then
-  export HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-AIV}"
   plugin+=(--enable-npu-megakernel)
 fi
 if (( use_spec )); then

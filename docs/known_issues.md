@@ -400,7 +400,7 @@ dispatch 为 `replay_target_verify_short`。同点 ITL/TTFT 仍高，那是 KI-0
 
 ---
 
-## MK-KI-009（OPEN）显著数据异常点目录（待复测/待定位）
+## MK-KI-009（RESOLVED）显著数据异常点目录——B/C decode 异常由多波请求口径解释
 
 2026-12-03 Plan D 矩阵（159 点）里，以下点的数据不可直接用于性能结论，按性质分三类。
 原始产物在 `benchmark/agentx/results/20261202_matrix_planD/`，报告见
@@ -440,7 +440,8 @@ BS=4 mtp5 ISL=4096。MIX 修好后 verify 进了图（`host_verify=0`），ITL �
 
 同一 BS/上下文下 mtp7 持平（17.7 vs 17.8），BS=1 的 131072 还更快（8.74 vs 10.67），
 所以不是"长上下文必然慢"，更像 MTP 相关的 draft/verify 路径差异。调优时间线已排除
-（这些点都在最后一次 `static_tune` 之后）。待 kernel 级 profile。
+（这些点都在最后一次 `static_tune` 之后）。2026-12-03 后续复测把 65536 定位为
+4 请求下 chunked prefill 与 decode 交错造成的测量放大，见本节末「新版本复测」。
 
 ### C 类：分布异常但吞吐相同（记录，不当作回退）
 
@@ -451,6 +452,62 @@ BS=4 mtp5 ISL=4096。MIX 修好后 verify 进了图（`host_verify=0`），ITL �
 
 结论：这两个点只能用 avg/p99 比较，p50 会得出相反的结论。是否可接受取决于业务对尾延迟
 的要求，先记录。
+
+### 2026-12-03 新版本复测（accept 修复后）
+
+插件 `015ad80` 移除半接线的 `SGLANG_NPU_MK_IDENTITY_HADAMARD` 后，长上下文 accept
+恢复到 2.79–3.05。BS=2 / MTP=3 三个点重测（先做同 ISL 预热排除 `static_tune`）：
+
+| 点 | 本次 ITL avg/p50/p99 | accept | 基线 ITL | 变化 |
+| --- | --- | --- | --- | --- |
+| ISL 32768 | 18.13 / 18.16 / 26.22 | 2.789 | 17.99 / 18.19 / 24.85 | **+0.8%** |
+| ISL 65536 | 44.71 / 35.41 / 97.49 | 2.936 | 31.21 / 29.92 / 53.21 | **+43.3%** |
+| ISL 130048 | 54.67 / 55.59 / 96.20 | 3.045 | 78.15 / 57.68 / 184.02 | **-30.1%** |
+
+- **B 类 ISL 32768 已恢复基线**，不再是回退点。
+- **B 类 ISL 65536 的 4 请求 +43.3% 是测试口径放大，不是纯 decode kernel 回退**。
+  同服务只把请求数从 4 改为 2（ISL/OSL/并发不变），三次结果为
+  29.55/29.59/29.67 ms（p99 48.34/48.39/48.57），已回到基线 31.21 ms。
+  2 请求的前两个 payload hash 与 4 请求相同，`static_tune` 保持 48 行不变。
+  4 请求时后两个 65536 prompt 的 8 个 8192 chunk prefill 会插入前两个请求的 decode，
+  拉高 ITL/p99；该点不再按 kernel 性能回退跟踪。
+- **C 类 ISL 130048 的 decode 已优于基线**，但 TTFT p50 17.6 s vs 11.97 s（+47.2%），
+  需要单独归入 prefill/TTFT 观察项。
+- 65536 / OSL16 profile：draft decode 图几乎全部由一次 HCCL allreduce 组占据
+  （rank0 9.46/11.76 ms，图 wall 10.58/12.86 ms），计算 kernel 均 <0.1 ms；
+  target verify 图也以 allreduce 等待为主。后续 32768 两请求 profile 同样出现
+  38–72 ms 的 allreduce span，说明该等待不是 64K 特有，包含 profile 开销和 rank
+  偏斜，不能单独作为 64K 根因。
+
+完整记录与 profile 路径：
+`benchmark/agentx/reports/2026-12-03-ki009-bc-bs2-mtp3-remeasure.md`。
+
+### 2026-12-04 一波请求全量复测（RESOLVED）
+
+`0875e37` 把 BS>1 的 sweep 请求数改成等于并发（BS=2 时 2 请求），在远端容器
+`l30075062_mega_oss` 重跑 MK 和 `sglang_spec` 基线。MK 先做同 ISL 预热，
+`static_tune` 从 16 行增到 64 行后保持稳定。
+
+| ISL | MK ITL avg | 基线 ITL avg | MK vs 基线 | 昨天 MK vs 基线 |
+| --- | --- | --- | --- | --- |
+| 512 | 8.68 | 10.89 | -20.3% | -0.1% |
+| 1024 | 9.74 | 12.12 | -19.6% | -9.9% |
+| 4096 | 9.64 | 11.24 | -14.3% | -1.6% |
+| 16384 | 11.40 | 12.07 | -5.6% | -5.0% |
+| 32768 | 17.81 | 18.18 | **-2.0%** | **+57.3%** |
+| 65536 | 29.77 | 29.87 | **-0.4%** | **+44.7%** |
+| 130048 | 52.41 | 53.69 | -2.4% | -1.0% |
+
+- **B 类 32768/65536 回退消失**：一波口径下 MK 与基线持平或略快，昨天的
+  +57.3% / +44.7% 来自 `requests > concurrency` 的 prefill/decode 交错。
+- **C 类 130048 也恢复**：MK 52.41 vs 基线 53.69，p99 93.75 vs 94.56。
+- 新 MK 在所有 ISL 上都不慢于同口径基线；短 ISL 快 14–20%。
+- 旧 Plan D 的 BS=2 decode 数据不再用于结论；后续矩阵必须保持
+  `requests == concurrency`（BS=1 仍为 4 条串行）。
+- 新发现短 ISL TTFT 高于基线，单独记录为 **MK-KI-012**。
+
+完整记录：
+`benchmark/agentx/reports/2026-12-04-planD-bs2-mtp3-one-wave.md`。
 
 ---
 
@@ -539,6 +596,32 @@ Plan D 里同一组紧随其后的 1024/16384 已恢复到 +2%~+5%，A 类处理
 
 因此不构成独立 OPEN。数字留在 KI-009 A 的 MIX 复测注记里；要判断进图后的 MK
 是否真慢，仍按 A 类复测。KI-009 B（BS=2 长 ISL）与此无关。
+
+---
+
+## MK-KI-012（OPEN）短 ISL 下 MK TTFT 高于同口径基线
+
+**现象**：2026-12-04 一波请求复测（BS=2 / MTP=3，`requests=concurrency=2`）中，
+MK 的 ITL 全面不慢于基线，但短 ISL 的 TTFT p50 明显更高：
+
+| ISL | MK TTFT p50 | 基线 TTFT p50 | 变化 |
+| --- | --- | --- | --- |
+| 512 | 652 ms | 468 ms | **+39.3%** |
+| 1024 | 637 ms | 440 ms | **+44.8%** |
+| 4096 | 1422 ms | 1148 ms | **+23.9%** |
+| 16384 | 3220 ms | 3049 ms | +5.6% |
+| 32768 | 5320 ms | 5153 ms | +3.2% |
+| 65536 | 9633 ms | 9441 ms | +2.0% |
+| 130048 | 17845 ms | 17748 ms | +0.5% |
+
+**影响**：短 prompt 的端到端首 token 延迟落后基线约 24–45%；长上下文收敛到 2% 以内。
+ITL/accept 正常，因此不是 decode 路径回退，也不影响 KI-009 的 decode 结论。
+
+**已排除**：输入数据与基线同 hash；服务端 `requests=concurrency=2`，没有下一波
+prefill 插入 decode；`static_tune` 已预热完成。
+
+**待查**：首波调度/MK 初始化或 capture 路径、prefill 侧 host 开销、以及 TTFT 统计是否
+只被第一条请求拉高。需要带 host 时间线的 profile 或逐请求 TTFT 分布，而不是只看 p50。
 
 ---
 

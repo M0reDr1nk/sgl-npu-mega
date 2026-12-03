@@ -120,7 +120,6 @@ fi
 ci_bootstrap_npu_test_env
 export HCCL_SOCKET_IFNAME="${HCCL_SOCKET_IFNAME:-lo}"
 export GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-lo}"
-export HCCL_OP_EXPANSION_MODE="${HCCL_OP_EXPANSION_MODE:-AIV}"
 
 if [[ ${#device_ids[@]} -eq 0 ]]; then
     npu_count=$(ci_count_npus)
