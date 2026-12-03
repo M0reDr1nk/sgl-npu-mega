@@ -2,7 +2,8 @@
 
 范围：排除显存类问题（KI-007），聚焦"MK 回退 SGLang"与矩阵里的异常点。
 数据来源：`benchmark/agentx/results/20261202_matrix_planD/`（159 个 ok 点、6 次 quality）。
-问题台账：`docs/known_issues.md` 的 KI-006 / KI-008 / KI-009 / KI-010。
+问题台账：`docs/known_issues.md` 的 KI-009 / KI-010（KI-006 已由 `c0a5eb1` + 移除单位阵开关关闭；
+KI-008 / KI-011 已关闭：`host_verify` 就是 KI-010；MIX 后同点仍慢并回 KI-009 A）。
 
 ## 1. 结论先行
 
@@ -133,5 +134,6 @@ grep -E "MK capture shape=|uses the original graph" logs/server.log
 ## 7. 与既有文档的关系
 
 - `reports/2026-12-03-planD-matrix-paused.md`：本轮矩阵数据与覆盖情况；
-- `docs/known_issues.md`：KI-006（Hadamard capture）、KI-008（host_verify/首点）、
-  KI-009（异常点目录）、KI-010（verify 捕获失败与回退）。
+- `docs/known_issues.md`：KI-006（已关闭：Hadamard capture 由 `c0a5eb1` 修复并移除单位阵开关）、
+  KI-008（已拆入 010/009）、KI-009（异常点目录；A 含 MIX 后 4096 首点复测）、
+  KI-010（verify 捕获失败 → `host_verify`）、KI-011（并入 009 A）。

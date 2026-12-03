@@ -158,19 +158,6 @@ def _round_pow2(value):
 
 
 @lru_cache(None)
-def identity_hadamard():
-    """Skip the indexer rotation on both sides.
-
-    The proper fix applies ``pool.indexer_hadamard_128`` inside MK, but the
-    matrix has to be materialized on the device before capture; today it is
-    created under Blade's meta tracing and aborts with "Cannot copy out of
-    meta tensor". Until that is solved (KI-005), prefill and MK both run
-    unrotated, which keeps the scores self-consistent.
-    """
-    return os.getenv("SGLANG_NPU_MK_IDENTITY_HADAMARD", "0") == "1"
-
-
-@lru_cache(None)
 def page_slots():
     """Block-table width the MK graphs are built with, in pages.
 

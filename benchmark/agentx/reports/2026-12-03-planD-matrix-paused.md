@@ -206,16 +206,15 @@ quality：6 次（每 (mode, MTP) 1 次，ctx=262144，100 题），全部 ok。
    - `ctx=32768/bs8` 的 mtp5/mtp7 能启动但运行期 OOM；
    - 结论：在 MEM 0.80 + 该 ctx 下，MK 的图显存开销已顶到 NPU 上限；
      sglang 同配置可用。**BS≥4 不能按当前方式作为可交付配置。**
-2. **BS=4 的 `host_verify` 与 ISL 512/4096 异常**
-   - BS=1/2 的 dispatch 只有 replay；BS≥4 出现 `host_verify`；
-   - 需要按请求维度统计 dispatch，确认是否每步都回退，以及是哪个 shape/size 未进图。
+2. **BS=4 的 `host_verify` 与 ISL 512/4096 异常**（已拆条）
+   - `host_verify` 即 KI-010：size≥3 建图失败后 `target_route` 回 HOST；MIX 修好后
+     `host_verify=0`（见 `2026-12-03-mix-gate-device-validation.md`）；
+   - ISL 512/4096 的 ITL 暴涨是 KI-009 A（`static_tune` 污染），不是 host 回退本身。
 3. **BS=2 长 ISL（32768/130048）回退**
    - 三个 MTP 表现不一致（+2% ~ +83%），不是统一路径退化；
    - 需要 profile 对比长 prefill 下的 verify/draft 路径。
-4. **Hadamard 旋转仍用单位阵规避**
-   - `SGLANG_NPU_MK_IDENTITY_HADAMARD=1` 让 MK 的 indexer 量化与 sglang prefill 写入的
-     Hadamard 旋转 K 不一致（KI-001 的根因就是该旋转缺失）；本轮 quality 未掉分，但
-     这是数值近似，不是等价实现。需要在 capture 内正确构建设备侧 Hadamard-128 矩阵后去掉该开关。
+4. **Hadamard 旋转仍用单位阵规避**（**已修复**：`c0a5eb1` 已在 `preprocess_weights` 提前完成设备侧 Hadamard-128 构造，`SGLANG_NPU_MK_IDENTITY_HADAMARD` 开关已移除，见 KI-006）
+   - Plan D 当时用 `SGLANG_NPU_MK_IDENTITY_HADAMARD=1` 让两边都跳过旋转；本轮 quality 未掉分，但属数值近似而非等价实现。现已统一走真实 Hadamard-128 旋转。
 5. **`mk_dispatch.txt` 落盘路径缺少 bs 段**（脚本缺陷）
    - `sweep_matrix.sh` 写 `$run_root/$mode/mtp$steps/mk_dispatch.txt`，BS 组之间互相覆盖；
    - 本轮为核对单独 grep 了 serve 日志，修复后再跑可自动留证。
