@@ -31,8 +31,8 @@
 #   --modes LIST    只跑这些模式（默认 sglang_spec,mega_spec_fused_draft；
 #                   "all"/"mk-all" = 六模式）。每组都允许六模式：服务端以
 #                   MAX_RUNNING_REQUESTS=<组 BS> 起，MK 按 batch shape 建图。
-#   --osl N         输出长度（单值，兼容写法），默认 128
-#   --osl-list LIST 输出长度列表，逗号分隔，默认 128,1024,4096,16384；
+#   --osl N         输出长度（单值，兼容写法），默认 1024
+#   --osl-list LIST 输出长度列表，逗号分隔，默认 1024,4096；
 #                   isl+osl+128 超过该组上下文时跳过该组合
 #   --osl-scope S   all（默认，每个 ISL 都跑完整 OSL 列表）| longest（每个组只把
 #                   额外 OSL 跑在该组"能跑得下的最长 ISL"上，其余 ISL 只跑第一个 OSL）
@@ -48,10 +48,10 @@
 #   --quality-scope S     ctx（默认，只在 --quality-ctx 那一档跑一次）| group（每组各跑一次）
 #   --quality-ctx N       quality 跑在哪个上下文档，默认最大档（262144）
 #   --agentx-bs LIST      agentx 覆盖的 BS，默认 1,2,4,8,16
-#   --isl-profile P     长度扫描点：standard（默认，5–9 点：128/512/1024/4096/
-#                      16384/32768/65536/131072/262144 按容量裁剪 + 末点 ctx-1024）、
-#                      full（128 起每个 2 的幂）、
-#                      lean（128/512/4096 + 末点，每档 4 点，最省）。
+#   --isl-profile P     长度扫描点：standard（默认，5–8 点：1024/4096/
+#                      16384/32768/65536/131072/262144 按容量裁剪 + 末点 ctx-OSL-1024）、
+#                      full（512 起每个 2 的幂）、
+#                      lean（1024/4096 + 末点，每档 3–4 点，最省）。
 #   --graph-bs-mode M     捕获的 batch size 策略：hybrid（默认，1..8 逐个 + 10/12/
 #                         14/16）、dense（1..max 全录）、ceil（只录 1,max）。
 #                         服务端 batch 会落在 1..max 任意值，SGLang 补齐到下一个
@@ -62,6 +62,7 @@
 #                         Mooncake 数据集（--max-isl ctx-2048）再回放，可在
 #                         各组的 BS 上跑；--agentic-sessions / --agentic-duration
 #                         控制会话数与时长（默认 50 / 300 s）
+#   --short-ctx     额外跑短上下文档：8192/4096/2048/512，每组 BS=16、MEM=0.75
 #   --mem-check     容量校验：每个 (ctx, MEM, MTP) 只起服务 + 打容量末点，验证
 #                   DESIGN 的 fraction 建议是否够用；--mem-list / --mem-check-mtp
 #                   控制维度（默认 0.75,0.80 × MTP 3,7）。
@@ -94,7 +95,7 @@ MEMS=(0.75 0.80 0.80 0.80 0.75)
 BSS=("1" "2 3" "4 5 6" "7 8 9 10 11 12" "13 14 15 16")
 
 dry_run=0 force=0 no_stop=0
-osl=128 osl_list="128,1024,4096,16384" steps_list="3,4,5,6,7"
+osl=1024 osl_list="1024,4096" steps_list="3,4,5,6,7"
 # all     : 每个组都跑完整 --osl-list
 # longest : 额外 OSL 只在每组"能跑得下的最长 ISL"上跑，其余 ISL 只跑第一个 OSL
 osl_scope=all
@@ -121,6 +122,7 @@ launch_retries=1
 # keeps the decision points (MK sweet spot, index_topk boundary, chunked-prefill
 # boundary, one long-context point) and drops the rest; lean trims further.
 isl_profile=standard
+include_short_ctx=0
 mem_check=0 mem_list="0.75,0.80" mem_check_mtp="3,7" mem_check_mode="mega_spec_fused_draft"
 run_root=""
 bs_filter="1 2 4 8 16"
@@ -150,6 +152,7 @@ while (( $# )); do
     --graph-bs-mode) graph_bs_mode=$2; shift 2 ;;
     --launch-retries) launch_retries=$2; shift 2 ;;
     --isl-profile) isl_profile=$2; shift 2 ;;
+    --short-ctx) include_short_ctx=1; shift ;;
     --mem-check) mem_check=1; shift ;;
     --mem-list) mem_list=$2; shift 2 ;;
     --mem-check-mtp) mem_check_mtp=$2; shift 2 ;;
@@ -160,6 +163,12 @@ while (( $# )); do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+
+if (( include_short_ctx )); then
+    CTXS+=(8192 4096 2048 512)
+    MEMS+=(0.75 0.75 0.75 0.75)
+    BSS+=("16" "16" "16" "16")
+fi
 
 [[ "$quality_scope" == "bs1" ]] && quality_scope=ctx
 if [[ -z "$quality_ctx" ]]; then
@@ -192,22 +201,28 @@ manifest="$run_root/manifest.csv"
 
 url="http://${HOST:-127.0.0.1}:${PORT:-18333}"
 
-# 2 的幂从 128 起，到小于 ctx 的最大幂，末点补 ctx-1024（ISL 必须小于上下文）
+# 2 的幂从 512 起，到小于 ctx 的最大幂，末点补 ctx-OSL-1024（ISL 必须小于上下文）
 sweep_points() {
-    local ctx=$1 last=$((ctx - 1024)) pts=() p
+    local ctx=$1 margin=1024
+    (( ctx <= osl + 2048 )) && margin=128
+    local last=$((ctx - osl - margin)) pts=() p
+    if (( last < 512 )); then
+        echo "[skip] ctx=$ctx cannot fit OSL=$osl plus template margin" >&2
+        return 1
+    fi
     case "$isl_profile" in
     full)
-        p=128
+        p=512
         while (( p < ctx && p <= last )); do
             pts+=("$p")
             p=$((p * 2))
         done
         ;;
     lean)
-        for p in 512 4096; do (( p < ctx && p <= last )) && pts+=("$p"); done
+        for p in 1024 4096; do (( p < ctx && p <= last )) && pts+=("$p"); done
         ;;
     *|standard)
-        for p in 512 1024 4096 16384 32768 65536 131072 262144; do
+        for p in 1024 4096 16384 32768 65536 131072 262144; do
             (( p < ctx && p <= last )) && pts+=("$p")
         done
         ;;
@@ -395,11 +410,11 @@ if (( mem_check )) && selected_mode "$mem_check_mode"; then
     IFS=',' read -r -a mem_arr <<<"$mem_list"
     IFS=',' read -r -a mem_steps <<<"$mem_check_mtp"
     for ctx in "${CTXS[@]}"; do
-        top=$((ctx - 1024))
+        top=$((ctx - osl - 1024))
         for mem in "${mem_arr[@]}"; do
             for st in "${mem_steps[@]}"; do
                 dir="$run_root/$mem_check_mode/bs1/mtp${st}"
-                out="$dir/sweep_isl${top}_osl128"
+                out="$dir/sweep_isl${top}_osl${osl}"
                 serve_dir="$run_root/serve/memcheck_${ctx}_mem${mem}_mtp${st}"
                 if [[ -f "$out/profile_export_aiperf.json" ]] && (( !force )); then
                     skipped=$((skipped + 1))
@@ -408,7 +423,7 @@ if (( mem_check )) && selected_mode "$mem_check_mode"; then
                 fi
                 if (( dry_run )); then
                     echo "[memcheck] STEPS=$st MEM=$mem CONTEXT_LENGTH=$ctx bash serve.sh start $mem_check_mode --run-dir $serve_dir"
-                    echo "  bench_perf --mode $mem_check_mode --mtp $st --isl $top --osl 128 --requests 2 --out $out"
+                    echo "  bench_perf --mode $mem_check_mode --mtp $st --isl $top --osl ${osl} --requests 2 --out $out"
                     launches=$((launches + 1))
                     ran=$((ran + 1))
                     continue
@@ -425,7 +440,7 @@ if (( mem_check )) && selected_mode "$mem_check_mode"; then
                 launches=$((launches + 1))
                 st_ok=0
                 if PERF_EXTRA_INPUTS="temperature:0 top_k:1" bash "$HERE/bench_perf.sh" \
-                    --mode "$mem_check_mode" --scenario synthetic --isl "$top" --osl 128 \
+                    --mode "$mem_check_mode" --scenario synthetic --isl "$top" --osl "$osl" \
                     --requests 2 --out "$out" >/dev/null 2>&1; then
                     st_ok=1; ran=$((ran + 1)); echo "  [ok] mem-check ctx=$ctx mem=$mem mtp=$st"
                 else
@@ -456,7 +471,9 @@ for gi in "${!CTXS[@]}"; do
     for m in "${modes[@]}"; do selected_mode "$m" && run_modes+=("$m"); done
     (( ${#run_modes[@]} )) || continue
 
-    isl_csv=$(sweep_points "$ctx")
+    if ! isl_csv=$(sweep_points "$ctx"); then
+        continue
+    fi
     IFS=, read -r -a isl_arr <<<"$isl_csv"
     echo "[group] ctx=$ctx mem=$mem bs=${bss[*]} points=${#isl_arr[@]} mtp=${steps_arr[*]} modes=${run_modes[*]}"
 
@@ -524,6 +541,11 @@ for gi in "${!CTXS[@]}"; do
         block_down=0
         block_failed=0
         IFS=',' read -r -a osl_arr <<<"$osl_list"
+        extra_128=0
+        if [[ ",$osl_list," != *",128,"* ]]; then
+            osl_arr+=("128")
+            extra_128=1
+        fi
         for bs in "${bss[@]}"; do
             # One wave: request count equals concurrency, so a finished request
             # is not replaced by a new prefill while peers are still decoding.
@@ -535,7 +557,12 @@ for gi in "${!CTXS[@]}"; do
             (( bs <= 1 )) && req=4
             for osl in "${osl_arr[@]}"; do
             isl_run=("${isl_arr[@]}")
-            if [[ "$osl_scope" == "longest" && "$osl" != "${osl_arr[0]}" ]]; then
+            if (( extra_128 )) && [[ "$osl" == "128" ]]; then
+                isl_run=()
+                for isl in "${isl_arr[@]}"; do
+                    [[ "$isl" == "1024" ]] && isl_run=("1024")
+                done
+            elif [[ "$osl_scope" == "longest" && "$osl" != "${osl_arr[0]}" ]]; then
                 # Only the longest ISL this OSL still fits, per group.
                 longest=""
                 for isl in "${isl_arr[@]}"; do

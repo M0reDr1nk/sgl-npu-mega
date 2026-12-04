@@ -79,7 +79,7 @@ class CaptureBackendTests(unittest.TestCase):
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
             patch.object(graph, "forward_context", return_value=nullcontext()),
             patch(
-                "sgl_npu_mega.integration.policy.open_glm_capture",
+                "sgl_npu_mega.integration.policy.open_native_capture",
                 side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
             ),
         ):
@@ -129,7 +129,7 @@ class CaptureBackendTests(unittest.TestCase):
     def test_bind_captured_update_copies_into_capture_buffers(self):
         from types import SimpleNamespace as NS
 
-        from sgl_npu_mega.models.glm52.prewarm import bind_captured_update
+        from sgl_npu_mega.models.glm52.model_args import bind_captured_update
 
         pool = torch.zeros(2, 4)
         bound = NS(
@@ -205,7 +205,7 @@ class CaptureBackendTests(unittest.TestCase):
             patch.object(graph, "get_forward_context"),
             patch.object(graph, "forward_context", return_value=nullcontext()),
             patch(
-                "sgl_npu_mega.integration.policy.open_glm_capture",
+                "sgl_npu_mega.integration.policy.open_native_capture",
                 side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
             ),
             patch.object(graph.NPUCudaGraphBackend, "replay", return_value="npu") as npu,

@@ -1,4 +1,4 @@
-"""Best-effort graph metadata registration for MegaKernel profiling."""
+"""Best-effort graph metadata registration and DAG dumps for MegaKernel profiling."""
 
 from __future__ import annotations
 
@@ -102,6 +102,70 @@ def flush_graph_registry(destination) -> list[Path]:
             flush=True,
         )
         return written
+
+
+def dump_dag_nodes_to_file(
+    nodes,
+    *,
+    model_label: str,
+    filename: str,
+    tp_rank: int = 0,
+    graph_id: int = 0,
+) -> None:
+    """Write captured DAG nodes to a fixed file under ``tools/profile/``.
+
+    Shared by Target and Draft. Reports use ``MK_PROFILE_DIR``, otherwise
+    ``MEGA_KERNEL_DIR/tools/profile`` or ``./tools/profile``. Writing a Native
+    graph report must not require an optional handwritten operator payload.
+
+    ``nodes`` may be either a list of ``OpNode`` objects (pre-fusion) or
+    a list of ``str`` op names (post-fusion from C++ ``Session.getOpNames()``).
+    """
+    profile_dir = os.environ.get("MK_PROFILE_DIR") or os.path.join(
+        os.environ.get("MEGA_KERNEL_DIR") or ".", "tools", "profile"
+    )
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+        dag_file = os.path.join(profile_dir, filename)
+        with open(dag_file, "w", encoding="utf-8") as f:
+            f.write(f"# MODEL={model_label}\n")
+            f.write(f"# GRAPH_ID={int(graph_id)}\n")
+            f.write(f"# TIMESTAMP={datetime.datetime.now().isoformat()}\n")
+            f.write(f"# TP_RANK={tp_rank}\n")
+            f.write(f"# NODE_COUNT={len(nodes)}\n")
+            for op_id, node in enumerate(nodes):
+                if isinstance(node, str):
+                    op_name = node
+                    layer_id = ""
+                    inputs_desc = ""
+                    outputs_desc = ""
+                else:
+                    op_name = node.op_name
+                    layer_id = node.layer_id
+                    inputs_desc = str([(tuple(t.shape), str(t.dtype)) for t in node.inputs])
+                    outputs_desc = str([(tuple(t.shape), str(t.dtype)) for t in node.outputs])
+                f.write(
+                    f"opId={op_id}\t"
+                    f"op={op_name}\t"
+                    f"layer_id={layer_id}\t"
+                    f"inputs={inputs_desc}\t"
+                    f"outputs={outputs_desc}\n"
+                )
+        print(
+            f"[DAG dump] {model_label} DAG nodes ({len(nodes)} ops, "
+            f"graph_id={int(graph_id)}) written to {dag_file}",
+            flush=True,
+        )
+    except OSError as exc:
+        print(
+            f"[DAG dump] WARNING: failed to write {model_label} DAG nodes "
+            f"file: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+_dump_dag_nodes_to_file = dump_dag_nodes_to_file
 
 
 def reset_for_tests() -> None:

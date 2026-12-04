@@ -19,7 +19,7 @@ from blade.graph.capture import current_capture
 from torch import Tensor
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
-from sgl_npu_mega.models.glm52.parallel import ExpertPartition
+from sgl_npu_mega.parallel import ExpertPartition
 from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.layers.linear import Linear

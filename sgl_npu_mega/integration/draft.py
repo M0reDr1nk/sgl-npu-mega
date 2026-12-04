@@ -5,7 +5,7 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from .binding import all_admit
-from .policy import greedy, window_fits
+from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
 
 
 def replicated_draft_decline(npu_binding, batch, forward_batch):
@@ -21,7 +21,12 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
         return True
     if not greedy(batch):
         return True
-    return not window_fits(batch, npu_binding.steps - 1, positive=True)
+    max_window = getattr(
+        npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
+    ).max_window
+    return not window_fits(
+        batch, npu_binding.steps - 1, positive=True, max_window=max_window
+    )
 
 
 class NpuEagleDraftRuntime(EagleDraftRuntime):
@@ -108,7 +113,14 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
         and seed.topk_index.shape == (size, 1)
         and hidden.dtype == torch.bfloat16
         and hidden.shape == (size, npu_binding.bridge.model.config.hidden_size)
-        and window_fits(batch, count, positive=True)
+        and window_fits(
+            batch,
+            count,
+            positive=True,
+            max_window=getattr(
+                npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
+            ).max_window,
+        )
         and forward_batch.out_cache_loc is not None
         and forward_batch.out_cache_loc.numel() == size * npu_binding.steps
     )

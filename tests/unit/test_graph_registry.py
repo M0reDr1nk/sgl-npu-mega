@@ -6,8 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from sgl_npu_mega.models.glm52 import profile_metadata
-from sgl_npu_mega.models.glm52.profile_metadata import (
+from sgl_npu_mega.integration import graph_registry
+from sgl_npu_mega.integration.graph_registry import (
     GRAPH_HISTORY_LIMIT,
     flush_graph_registry,
     record_graph,
@@ -16,10 +16,10 @@ from sgl_npu_mega.models.glm52.profile_metadata import (
 
 class GraphRegistryTests(unittest.TestCase):
     def setUp(self):
-        profile_metadata.reset_for_tests()
+        graph_registry.reset_for_tests()
 
     def tearDown(self):
-        profile_metadata.reset_for_tests()
+        graph_registry.reset_for_tests()
 
     def test_record_graph_does_not_touch_the_filesystem(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(

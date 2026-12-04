@@ -13,13 +13,9 @@ from blade.graph.capture import current_capture
 
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.communicator import AllReduce
-from sgl_npu_mega.layers.layernorm import RMSNorm
+from sgl_npu_mega.layers.layernorm import LayerNorm, RMSNorm, RMSNormDynamicMxFp8
 from sgl_npu_mega.layers.linear import Linear
-from sgl_npu_mega.layers.quant_linear import mxfp8_projection
-
-# ACL_FORMAT_FRACTAL_NZ = 29
-_NZ_FORMAT = 29
-MX_BLOCK_SIZE = 32
+from sgl_npu_mega.layers.quant_linear import NZMXFP8Linear
 
 
 @lru_cache(maxsize=1)
@@ -31,103 +27,6 @@ def _create_hadamard_128_cpu() -> torch.Tensor:
             row + [-value for value in row] for row in matrix
         ]
     return torch.tensor(matrix, dtype=torch.bfloat16, device="cpu")
-
-
-class MxFp8Linear(nn.Module):
-    def __init__(
-            self,
-            in_dim: int,
-            out_dim: int,
-            trans_b: bool = False,
-    ):
-        super().__init__()
-        self.in_dim = in_dim
-        self.out_dim = out_dim
-        self.weight = nn.Parameter(torch.empty(out_dim, in_dim, dtype=torch.float8_e4m3fn), requires_grad=False)
-        self.weight_scale = nn.Parameter(torch.empty(out_dim, in_dim // MX_BLOCK_SIZE, dtype=torch.uint8),
-                                         requires_grad=False)
-        self.trans_b = trans_b
-        self.register_buffer("_native_weight_scale", None, persistent=False)
-
-    def preprocess_weights(self):
-        """Prepare logical [K,N] NZ weights and group-major scales after loading."""
-        if self.trans_b or self._native_weight_scale is not None:
-            return
-        w = self.weight
-        if w.ndim == 2:
-            # ModelSlim can hand off a transposed view of an existing NZ [K,N].
-            # Restore it before format_cast, which reuses already packed storage.
-            logical = w.t()
-            if not logical.is_contiguous():
-                logical = torch_npu._npu_format_cast(w, 2).t().contiguous()
-        elif w.shape == (self.out_dim // 32, self.in_dim // 16, 16, 32):
-            if w.device.type == 'npu' and torch_npu.get_npu_format(w) == _NZ_FORMAT:
-                logical = w.view(self.in_dim, self.out_dim)
-            else:
-                # Older callers supply physically packed NZ bytes in an ND tensor.
-                logical = w.permute(1, 2, 0, 3).reshape(self.in_dim, self.out_dim)
-        else:
-            raise ValueError(f"Unexpected MXFP8 projection weight shape {tuple(w.shape)}")
-
-        # This is the overload used by npu_format_cast on A5. It also has a
-        # Meta kernel, so FX can trace preparation from a fresh checkpoint.
-        # Keep the logical Torch weight. Each child binds the SDK layout to this storage.
-        # 保留 Torch 的逻辑权重，各子函数用自己的布局描述绑定同一存储。
-        nz = logical if torch_npu.get_npu_format(logical) == _NZ_FORMAT else torch_npu._npu_format_cast(logical, _NZ_FORMAT)
-        self.weight = nn.Parameter(nz, requires_grad=False)
-        pairs = self.weight_scale.reshape(self.out_dim, -1, 2)
-        self._native_weight_scale = pairs.transpose(0, 1).contiguous()
-
-    def forward(self, x: torch.Tensor, x_scale: torch.Tensor, *,
-                prefer_bf16: bool = False) -> torch.Tensor:
-        if self.trans_b:
-            scale = self.weight_scale.reshape(self.out_dim, -1, 2).transpose(0, 1)
-            return mxfp8_projection(x, self.weight.t(), x_scale, scale, torch.bfloat16)
-        if self._native_weight_scale is None:
-            self.preprocess_weights()
-        dtype = torch.bfloat16 if prefer_bf16 else torch.float32
-        return mxfp8_projection(
-            x, self.weight, x_scale, self._native_weight_scale, dtype,
-        )
-
-
-class RMSNormDynamicMxFp8(nn.Module):
-    def __init__(
-            self,
-            hidden_size: int,
-            dtype: torch.dtype = torch.bfloat16,
-    ):
-        super().__init__()
-        self.hidden_size = hidden_size
-        self.weight = nn.Parameter(torch.empty(hidden_size, dtype=dtype), requires_grad=False)
-
-    def forward(
-            self, x: torch.Tensor, eps: float
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.weight.dtype == torch.float32:
-            self.weight = nn.Parameter(self.weight.to(torch.bfloat16), requires_grad=False)
-        y, scale, _ = torch_npu.npu_rms_norm_dynamic_mx_quant(
-            x, self.weight, epsilon=eps, dst_type=torch.float8_e4m3fn,
-        )
-        # Keep the model scale ABI; the SDK stores the same E8M0 bytes as uint8.
-        # 保留模型的 scale 接口；SDK 的 uint8 存储仍是同一份 E8M0 字节。
-        return y, scale.view(torch.float8_e8m0fnu).reshape(*x.shape[:-1], -1)
-
-
-class LayerNorm(nn.Module):
-    def __init__(
-            self,
-            normalized_shape: int,
-            dtype: torch.dtype = torch.bfloat16,
-    ):
-        super().__init__()
-        self.weight = nn.Parameter(torch.empty(normalized_shape, dtype=dtype), requires_grad=False)
-        self.bias = nn.Parameter(torch.empty(normalized_shape, dtype=dtype), requires_grad=False)
-
-    def forward(
-            self, x: torch.Tensor, epsilon: float
-    ) -> torch.Tensor:
-        return torch.native_layer_norm(x, self.weight.shape, self.weight, self.bias, epsilon)[0]
 
 
 class DSAIndexer(nn.Module):
@@ -164,7 +63,7 @@ class DSAIndexer(nn.Module):
         self.epsilon = model_args.rms_norm_eps
 
         # wq_b: q_lora_rank → index_n_heads * index_head_dim
-        self.wq_b = MxFp8Linear(
+        self.wq_b = NZMXFP8Linear(
             in_dim=self.q_lora_rank, #2048
             out_dim=self.index_n_heads * self.index_head_dim, # 32*128=4096
             trans_b=True,
@@ -175,7 +74,11 @@ class DSAIndexer(nn.Module):
         self.weights_proj = Linear(self.hidden_size, self.index_n_heads)
 
         # k_norm: layernorm over index_head_dim
-        self.k_norm = LayerNorm(normalized_shape=self.index_head_dim, dtype=torch.float32)
+        self.k_norm = LayerNorm(
+            normalized_shape=self.index_head_dim,
+            eps=self.epsilon,
+            dtype=torch.float32,
+        )
         # Lazily materialized on target device to stay safe under torch.device("meta") init.
         self._hadamard_128: torch.Tensor | None = None
         self._alignment_tensors: dict[str, torch.Tensor] = {}
@@ -248,7 +151,7 @@ class DSAIndexer(nn.Module):
         if short_indices is None:
             idx_q = self.wq_b(q_lora_output, q_scale)
         wk = self.wk(hidden_state) #14
-        idx_k = self.k_norm(wk, self.epsilon)
+        idx_k = self.k_norm(wk)
         idx_k_shape = idx_k.shape
         rows = idx_k.shape[0]
         cos, sin = forward_batch_info.indexer_cos_cache, forward_batch_info.indexer_sin_cache
@@ -368,18 +271,18 @@ class Glm52Attention(nn.Module):
 
         # ── Q projection (low-rank absorbed) ──────────────────────────────
         # q_a_proj: hidden_size → q_lora_rank
-        self.q_a_proj = MxFp8Linear(
+        self.q_a_proj = NZMXFP8Linear(
             in_dim=self.hidden_size, out_dim=self.q_lora_rank
         )
         self.q_a_layernorm = RMSNormDynamicMxFp8(hidden_size=self.q_lora_rank, dtype=torch.float32)
         # q_b_proj: q_lora_rank → num_heads * qk_head_dim
-        self.q_b_proj = MxFp8Linear(
+        self.q_b_proj = NZMXFP8Linear(
             in_dim=self.q_lora_rank, out_dim=self.num_heads * self.qk_head_dim
         )
 
         # ── KV projection (fused latent + MQA k_rope) ─────────────────────
         # kv_a_proj_with_mqa: hidden_size → kv_lora_rank + qk_rope_head_dim
-        self.kv_a_proj_with_mqa = MxFp8Linear(
+        self.kv_a_proj_with_mqa = NZMXFP8Linear(
             in_dim=self.hidden_size, out_dim=self.kv_a_dim
         )
         self.kv_a_layernorm = RMSNorm(hidden_size=self.kv_lora_rank, dtype=torch.float32)
@@ -396,7 +299,7 @@ class Glm52Attention(nn.Module):
 
         # ── Output projection ─────────────────────────────────────────────
         # o_proj: num_heads * v_head_dim → hidden_size
-        self.o_proj = MxFp8Linear(
+        self.o_proj = NZMXFP8Linear(
             in_dim=self.num_heads * self.v_head_dim,
             out_dim=self.hidden_size, #6144
             trans_b=True,

@@ -5,10 +5,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from sgl_npu_mega.integration import profile_follow
+from sgl_npu_mega.integration import graph_registry, profile_follow
+from sgl_npu_mega.integration.graph_registry import record_graph
 from sgl_npu_mega.integration.preflight_log import log_failure
-from sgl_npu_mega.models.glm52 import profile_metadata
-from sgl_npu_mega.models.glm52.profile_metadata import record_graph
 
 
 class _Result:
@@ -19,7 +18,7 @@ class _Result:
 class ProfileFollowTests(unittest.TestCase):
     def setUp(self):
         profile_follow.reset_for_tests()
-        profile_metadata.reset_for_tests()
+        graph_registry.reset_for_tests()
         self._saved = {
             name: os.environ.get(name)
             for name in (
@@ -40,7 +39,7 @@ class ProfileFollowTests(unittest.TestCase):
 
     def tearDown(self):
         profile_follow.reset_for_tests()
-        profile_metadata.reset_for_tests()
+        graph_registry.reset_for_tests()
         for name, value in self._saved.items():
             if value is None:
                 os.environ.pop(name, None)

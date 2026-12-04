@@ -183,6 +183,21 @@ run_perf() { # <mode> <mode_dir> <scenarios>
                     echo "perf sweep isl=$isl rc=$rc_point" >>"$dir/FAILED"
                     FAILED=1
                 fi
+                # 1K ISL with 1K OSL is already a >1K workload; add a 1K/128
+                # point so the short-length tier keeps its nominal total length.
+                if (( isl == 1024 )) && [[ "$PERF_SWEEP_OSL" != "128" ]]; then
+                    local extra_tag="sweep_isl1024_osl128"
+                    bash "$HERE/bench_perf.sh" --mode "$mode" --scenario synthetic \
+                        --isl 1024 --osl 128 --requests "$SWEEP_REQUESTS" \
+                        --tag "$extra_tag" --out "$dir/perf/$extra_tag" \
+                        ${HOST_URL:+--url "$HOST_URL"} ${DRY_ARG[@]+"${DRY_ARG[@]}"}
+                    local rc_extra=$?
+                    if (( rc_extra != 0 )); then
+                        log "sweep point isl=1024 osl=128 failed for $mode (exit $rc_extra)"
+                        echo "perf sweep isl=1024 osl=128 rc=$rc_extra" >>"$dir/FAILED"
+                        FAILED=1
+                    fi
+                fi
             done
             rc=0
             ;;

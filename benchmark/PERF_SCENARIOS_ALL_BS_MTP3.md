@@ -83,7 +83,7 @@
   ITL 和后到请求的 TTFT 不再是纯指标。BS=1 串行，4 条请求不会重叠。样本不够就加长
   OSL 或把这一波重跑，不要把请求数加到大于并发。warmup 另计。
 - 每个 BS 的完整 ISL 串见 §4.7 的循环脚本，不需要手抄。
-- 表里“254K/130048”等末点均为 `CONTEXT_LENGTH - 1024`，给 OSL 128 与模板留足余量。
+- 表里“254K/130048”等末点均为 `CONTEXT_LENGTH - 1024`，给 OSL 1024 与模板留足余量。
 
 ### 3.3 BS=1 明细（MK 结论区）
 
@@ -95,7 +95,7 @@ BS=1 行单独展开，其余行直接按 §3.2 执行：
 | MTP | 3（`STEPS=3`） |
 | `CONTEXT_LENGTH` | 262,144 【§7.4 BS=1 / MTP=3】 |
 | `MEM` | 0.75（最小 0.73；KV 池 ≈316,796 token，见 §7.3） |
-| ISL 点 | 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 261120 |
+| ISL 点 | 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 260096 |
 | 请求数 | `SWEEP_REQUESTS=4` + `WARMUP_REQUESTS=2` |
 
 **MK 活跃区间与 host 区间必须分段报告**：
@@ -128,8 +128,8 @@ curl -s -m2 http://127.0.0.1:18333/health   # 预期失败（无残留服务）
 cd /home/l30075062/sgl-npu-mega/benchmark/agentx
 export STEPS=3 MEM=0.75 CONTEXT_LENGTH=262144 CONCURRENCY=1
 export PERF_EXTRA_INPUTS="temperature:0 top_k:1"
-export PERF_SWEEP_ISL=128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,261120
-export PERF_SWEEP_OSL=128
+export PERF_SWEEP_ISL=128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,260096
+export PERF_SWEEP_OSL=1024
 
 ./run_suite.sh \
   --modes sglang_spec,mega_spec_fused_draft \
@@ -143,7 +143,7 @@ export PERF_SWEEP_OSL=128
 ```bash
 STEPS=3 MEM=0.75 CONTEXT_LENGTH=262144 CONCURRENCY=1 \
 PERF_EXTRA_INPUTS="temperature:0 top_k:1" \
-PERF_SWEEP_ISL=128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,261120 \
+PERF_SWEEP_ISL=128,256,512,1024,2048,4096,8192,16384,32768,65536,131072,260096 \
 ./run_suite.sh --modes all --tests perf --scenarios sweep --full \
     --run-dir results/2026-12-02_bs1_mtp3
 ```
@@ -165,13 +165,13 @@ PERF_SWEEP_ISL=256,512,1024,2048,4096,8192,16384,32768,64512 \
 
 ### 4.5 长点降请求数（可选）
 
-255K/130K 这类单点耗时高时，把末几个点拆到独立 run-dir（`run_suite.sh` 每个 run-dir
+254K/130K 这类单点耗时高时，把末几个点拆到独立 run-dir（`run_suite.sh` 每个 run-dir
 只保留一份 `suite.json`，不要复用同一目录）：
 
 ```bash
 STEPS=3 MEM=0.75 CONTEXT_LENGTH=262144 CONCURRENCY=1 \
 PERF_EXTRA_INPUTS="temperature:0 top_k:1" \
-PERF_SWEEP_ISL=65536,131072,261120 SWEEP_REQUESTS=2 \
+PERF_SWEEP_ISL=65536,131072,260096 SWEEP_REQUESTS=2 \
 ./run_suite.sh --modes all --tests perf --scenarios sweep --full \
     --run-dir results/2026-12-02_bs1_mtp3_long
 ```
@@ -180,7 +180,7 @@ PERF_SWEEP_ISL=65536,131072,261120 SWEEP_REQUESTS=2 \
 
 ```bash
 ./bench_perf.sh --mode mega_spec_fused_draft --scenario synthetic \
-    --isl 16384 --osl 128 --requests 2 \
+    --isl 16384 --osl 1024 --requests 2 \
     --out results/2026-12-02_bs1_mtp3/probe_16k
 ```
 
@@ -257,13 +257,13 @@ done
 
 | profile | 每档取点 | 262144 档 | 总点数（MTP 3–7） |
 | --- | --- | --- | --- |
-| `lean` | 128, 512, 4096 + `ctx-1024` | 4 | 200 |
-| **`standard`（默认）** | 128, 512, 1024, 4096, 16384, 32768, 65536, 131072, 262144（按容量裁剪）+ `ctx-1024` | 9 | 350 |
-| `full` | 128 起每个 2 的幂 + `ctx-1024` | 12 | 500 |
+| `lean` | 128, 512, 4096 + `ctx-OSL-1024` | 4 | 200 |
+| **`standard`（默认）** | 128, 512, 1024, 4096, 16384, 32768, 65536, 131072, 262144（按容量裁剪）+ `ctx-OSL-1024` | 9 | 350 |
+| `full` | 128 起每个 2 的幂 + `ctx-OSL-1024` | 12 | 500 |
 
 `standard` 的点：128（MK 最优区间）、512（短上下文）、1024、4096（中等长度）、
-16384、32768、65536、131072（长上下文形状，2 倍递增）、`ctx-1024`（容量末点，
-256K 档即 261120，预留 OSL 与模板开销）。
+16384、32768、65536、131072（长上下文形状，2 倍递增）、`ctx-OSL-1024`（容量末点，
+256K 档即 260096，预留 OSL 与模板开销）。
 
 注意：这套阶梯**不再包含 2048（`index_topk` / SHORT-GENERIC 分界）和 8192
 （chunked-prefill 边界）**；若要看这两个边界的行为，用 `--isl-profile full`
@@ -282,7 +282,7 @@ MTP 档数：
 
 ### 4.8 矩阵的拓展维度
 
-默认矩阵只做"合成定长 + OSL 128 + 单 MEM"的性能扫描。以下维度按需打开，**都不进默认**：
+默认矩阵只做"合成定长 + OSL 1024 + 单 MEM"的性能扫描。以下维度按需打开，**都不进默认**：
 
 | 维度 | 开关 | 位置 | 成本（MTP 3–7 全量） | 备注 |
 | --- | --- | --- | --- | --- |
@@ -302,7 +302,7 @@ MTP 档数：
   MEM/上下文差异时用 `--quality-scope group`，产物按 `ctx` 分目录；
 - **不提供 accuracy（25 条 greedy diff）**：它是数值门禁，放在 `run_suite.sh` 里按
   L2 执行，不在性能矩阵里重复；
-- `--mem-check` 每个组合只打**容量末点**（`ctx-1024`），验证 §7.4 的 fraction 建议；
+- `--mem-check` 每个组合只打**容量末点**（`ctx-OSL-1024`），验证 §7.4 的 fraction 建议；
 - 每个组都跑默认两模式（`sglang_spec` + `mega_spec_fused_draft`）：MK 按 batch shape
   建图，为此每组以 `MAX_RUNNING_REQUESTS=<组 BS>` 起服务。`CUDA_GRAPH_BS` 默认用
   **`--graph-bs-mode hybrid`**：`1..8` 逐个 + `10,12,14,16`（BS=16 组共 12 个尺寸）。

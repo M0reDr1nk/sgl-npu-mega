@@ -1,15 +1,34 @@
+from dataclasses import dataclass
 import os
+import warnings
 from functools import lru_cache
 
-def open_glm_capture():
+
+@dataclass(frozen=True)
+class ModelConstraints:
+    """Per-model serving admission constraints checked by integration.policy."""
+
+    page_size: int = 128
+    kv_cache_dtype: str = "fp8_e4m3"
+    tp_size: int = 8
+    max_window: int | None = None
+
+
+DEFAULT_MODEL_CONSTRAINTS = ModelConstraints()
+
+def open_native_capture():
     import torch
     from blade.graph.capture import MegaCapture, UnsupportedNativeCapture
     from blade.graph.compile.scheduling import SCHEDULING_MODE
     from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
     if SCHEDULING_MODE != "static" or not torch.npu.get_device_name().startswith("Ascend950"):
-        raise UnsupportedNativeCapture("GLM native tiles require static scheduling on Ascend950")
+        raise UnsupportedNativeCapture("Native tiles require static scheduling on Ascend950")
     return MegaCapture(native_ops=TORCH_CAPTURE)
+
+
+# Deprecated alias kept for one release cycle.
+open_glm_capture = open_native_capture
 
 
 @lru_cache(None)
@@ -51,15 +70,23 @@ def stepwise_mk_draft():
     return mk_draft_enabled() and draft_mode() == "native"
 
 
-def linear_config_failures(args):
+def linear_config_failures(
+    args,
+    *,
+    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+):
     """Every serving gate that rejects this process, in check order."""
     failures = []
     if args.device != "npu":
         failures.append(f"device={args.device!r}, expected 'npu'")
-    if args.page_size != 128:
-        failures.append(f"page_size={args.page_size}, expected 128")
-    if args.kv_cache_dtype != "fp8_e4m3":
-        failures.append(f"kv_cache_dtype={args.kv_cache_dtype!r}, expected 'fp8_e4m3'")
+    if args.page_size != constraints.page_size:
+        failures.append(
+            f"page_size={args.page_size}, expected {constraints.page_size}"
+        )
+    if args.kv_cache_dtype != constraints.kv_cache_dtype:
+        failures.append(
+            f"kv_cache_dtype={args.kv_cache_dtype!r}, expected {constraints.kv_cache_dtype!r}"
+        )
     if args.disaggregation_mode not in ("null", "decode"):
         failures.append(
             f"disaggregation_mode={args.disaggregation_mode!r}, expected 'null' or 'decode'"
@@ -79,8 +106,8 @@ def linear_config_failures(args):
         value = getattr(args, name)
         if value != 1:
             failures.append(f"{name}={value}, expected 1")
-    if args.tp_size != 8:
-        failures.append(f"tp_size={args.tp_size}, expected 8")
+    if args.tp_size != constraints.tp_size:
+        failures.append(f"tp_size={args.tp_size}, expected {constraints.tp_size}")
     for name in (
         "enable_return_hidden_states",
         "enable_return_routed_experts",
@@ -116,8 +143,12 @@ def linear_config_failures(args):
     return failures
 
 
-def linear_config(args):
-    return not linear_config_failures(args)
+def linear_config(
+    args,
+    *,
+    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+):
+    return not linear_config_failures(args, constraints=constraints)
 
 
 def greedy(batch):
@@ -157,7 +188,82 @@ def _round_pow2(value):
     return 1 << max(0, int(value) - 1).bit_length()
 
 
+DEFAULT_PAGE_SIZE = 128
+DEFAULT_CONTEXT_LENGTH = 0
+
+
 @lru_cache(None)
+def _warn_missing_server_args(reason: str) -> None:
+    warnings.warn(
+        "SGLang global server args are unavailable "
+        f"({reason}); falling back to page_size={DEFAULT_PAGE_SIZE}, "
+        f"context_length={DEFAULT_CONTEXT_LENGTH}. Set "
+        "SGLANG_NPU_MK_PAGE_SLOTS to choose the page-table width explicitly.",
+        RuntimeWarning,
+        stacklevel=4,
+    )
+
+
+# Last geometry read from a live server. A failed read must not be stored:
+# page_slots() is consulted before set_server_args() during import and tests,
+# and caching that fallback permanently pins every graph to 128 pages.
+_resolved_geometry: tuple[int, int] | None = None
+
+
+def _slots_for(page: int, context: int) -> int:
+    if context <= 0 or page <= 0:
+        return DEFAULT_PAGE_SIZE
+    return max(DEFAULT_PAGE_SIZE, _round_pow2(-(-context // page)))
+
+
+def _read_server_args():
+    from sglang.srt.runtime_context import get_server_args
+
+    return get_server_args()
+
+
+def _server_geometry() -> tuple[int, int] | None:
+    """Return ``(page_slots, page_size)`` from server args.
+
+    A missing server is not cached. Once a live read succeeds, that geometry is
+    cached so hot-path calls (e.g. ``window_fits`` per decode step) do not
+    re-query SGLang on every step.
+    """
+    global _resolved_geometry
+    if _resolved_geometry is not None:
+        return _resolved_geometry
+    try:
+        args = _read_server_args()
+        if args is None:
+            raise RuntimeError("Global server args is None")
+    except Exception as exc:  # not initialized, older SGLang, or import failure
+        _warn_missing_server_args(str(exc))
+        return None
+    page = int(getattr(args, "page_size", DEFAULT_PAGE_SIZE) or DEFAULT_PAGE_SIZE)
+    context = int(getattr(args, "context_length", DEFAULT_CONTEXT_LENGTH) or 0)
+    _resolved_geometry = (
+        _slots_for(page, context),
+        page if page > 0 else DEFAULT_PAGE_SIZE,
+    )
+    return _resolved_geometry
+
+
+def _reset_page_geometry_cache() -> None:
+    global _resolved_geometry
+    _resolved_geometry = None
+    _warn_missing_server_args.cache_clear()
+
+
+def _override_page_slots() -> int | None:
+    override = os.getenv("SGLANG_NPU_MK_PAGE_SLOTS")
+    if not override:
+        return None
+    value = int(override)
+    if value <= 0 or value & (value - 1):
+        raise ValueError("SGLANG_NPU_MK_PAGE_SLOTS must be a positive power of two")
+    return value
+
+
 def page_slots():
     """Block-table width the MK graphs are built with, in pages.
 
@@ -165,35 +271,38 @@ def page_slots():
     context is ``page_slots() * page_size``.  The default follows the server's
     context length (rounded up to a power of two, which the staging kernel's
     ``tl.arange`` needs); ``SGLANG_NPU_MK_PAGE_SLOTS`` overrides it for
-    experiments.
+    experiments.  Without server args the defaults above are used and a
+    ``RuntimeWarning`` is emitted once.  That fallback is not cached.
     """
-    override = os.getenv("SGLANG_NPU_MK_PAGE_SLOTS")
-    if override:
-        value = int(override)
-        if value <= 0 or value & (value - 1):
-            raise ValueError("SGLANG_NPU_MK_PAGE_SLOTS must be a positive power of two")
-        return value
-    from sglang.srt.runtime_context import get_server_args
-
-    args = get_server_args()
-    page = int(getattr(args, "page_size", 128) or 128)
-    context = int(getattr(args, "context_length", 0) or 0)
-    if context <= 0 or page <= 0:
-        return 128
-    return max(128, _round_pow2(-(-context // page)))
+    override = _override_page_slots()
+    if override is not None:
+        return override
+    geometry = _server_geometry()
+    if geometry is None:
+        return DEFAULT_PAGE_SIZE
+    return geometry[0]
 
 
-def window_fits(batch, ahead, *, positive=False):
+def window_fits(
+    batch,
+    ahead,
+    *,
+    positive=False,
+    max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
+):
     lengths = batch.seq_lens_cpu
     if lengths is None or not len(lengths):
         return False
-    limit = page_slots() * _page_size()
-    return all(int(positive) <= int(length) and int(length) + ahead <= limit
-               for length in lengths)
+    if max_window is None:
+        max_window = page_slots() * _page_size()
+    return all(
+        int(positive) <= int(length) and int(length) + ahead <= max_window
+        for length in lengths
+    )
 
 
-@lru_cache(None)
 def _page_size():
-    from sglang.srt.runtime_context import get_server_args
-
-    return int(getattr(get_server_args(), "page_size", 128) or 128)
+    geometry = _server_geometry()
+    if geometry is None:
+        return DEFAULT_PAGE_SIZE
+    return geometry[1]

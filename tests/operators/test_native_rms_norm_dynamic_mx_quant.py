@@ -12,7 +12,7 @@ class NativeRmsNormDynamicMxQuantTests(unittest.TestCase):
         import torch_npu as npu
         from blade.graph.capture import MegaCapture
         from blade.graph.native import load_native
-        from sgl_npu_mega.models.glm52.glm5_2_attention import RMSNormDynamicMxFp8
+        from sgl_npu_mega.layers.layernorm import RMSNormDynamicMxFp8
         from sgl_npu_mega.layers.quant_linear import mxfp8_projection
         from sgl_npu_mega.operators.native import _TORCH_CAPTURE
 

@@ -21,7 +21,9 @@ def vote(rank, path):
     )
     try:
         parallel = SimpleNamespace(tp_group=SimpleNamespace(cpu_group=dist.group.WORLD))
-        with patch("sglang.srt.runtime_context.get_parallel", return_value=parallel):
+        with patch(
+            "sgl_npu_mega.integration.binding.get_parallel", return_value=parallel
+        ):
             assert all_admit(True)
             assert not all_admit(rank == 0)
             with torch.device("meta"):

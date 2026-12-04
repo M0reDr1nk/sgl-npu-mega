@@ -1,4 +1,4 @@
-"""Process coordinates for the GLM 5.2 EP/TP model path."""
+"""Process coordinates for EP/TP MegaKernel model paths."""
 
 from dataclasses import dataclass
 

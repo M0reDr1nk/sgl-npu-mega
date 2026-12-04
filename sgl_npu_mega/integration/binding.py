@@ -21,6 +21,8 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 from .audit import write_binding, write_metadata
 from .pd_decode import install_handoff_hook
 from .policy import (
+    DEFAULT_MODEL_CONSTRAINTS,
+    ModelConstraints,
     draft_mode,
     greedy,
     linear_config_failures,
@@ -39,7 +41,13 @@ class TargetRoute(IntEnum):
     SHORT = 2
 
 
-def replicated_target_decline(batch, rows, capture):
+def replicated_target_decline(
+    batch,
+    rows,
+    capture,
+    *,
+    max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
+):
     """A HOST decision every TP rank reaches from the same replicated inputs.
 
     Callers use this to skip the collective: when this is true on one rank it
@@ -58,7 +66,7 @@ def replicated_target_decline(batch, rows, capture):
         return True
     if not capture and not greedy(batch):
         return True
-    return not window_fits(batch, rows // batch.batch_size)
+    return not window_fits(batch, rows // batch.batch_size, max_window=max_window)
 
 
 def _minimum_tp_vote(local):
@@ -126,10 +134,12 @@ class Binding:
         *,
         shape_ok=None,
         build_runtime=None,
+        constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
     ):
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
         self.pd_decode = pd_decode
+        self.constraints = constraints
         # replicated (default for non-PD): skip per-step CPU gloo votes because
         # scheduler batches and captured graph availability are replicated across
         # TP ranks. auto: skip only replicated HOST declines. always: vote every
@@ -239,7 +249,11 @@ class Binding:
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == rows
             and self.shape_ok(batch, self.steps)
-            and window_fits(batch, rows // batch.batch_size)
+            and window_fits(
+                batch,
+                rows // batch.batch_size,
+                max_window=self.constraints.max_window,
+            )
         ):
             local = TargetRoute.GENERIC
             if (
@@ -254,7 +268,9 @@ class Binding:
         if (
             self.vote_mode != "always"
             and local == TargetRoute.HOST
-            and replicated_target_decline(batch, rows, capture)
+            and replicated_target_decline(
+                batch, rows, capture, max_window=self.constraints.max_window
+            )
         ):
             return TargetRoute.HOST
         if self.vote_mode == "replicated":
@@ -267,7 +283,16 @@ class Binding:
         return route
 
 
-def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
+def open_role(
+    runner,
+    cfg,
+    role,
+    *,
+    accept,
+    shape_ok,
+    build_runtime,
+    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+):
     """Run the shared install gates, then let this model accept the weights."""
     def decline(reason, *, expected=False):
         return Decline(f"{role}: {reason}", expected=expected)
@@ -279,7 +304,7 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
     backend = "full" if graph_config is None else graph_config.decode.backend
     if backend != "full":
         reasons.append(f"decode.backend={backend!r}, expected 'full'")
-    reasons.extend(linear_config_failures(cfg))
+    reasons.extend(linear_config_failures(cfg, constraints=constraints))
     if not runner.physical_slots:
         reasons.append("request ids are virtual")
     if envs.SGLANG_ENABLE_OVERLAP_PLAN_STREAM.get():
@@ -305,4 +330,5 @@ def open_role(runner, cfg, role, *, accept, shape_ok, build_runtime):
         pd_decode=cfg.disaggregation_mode == "decode",
         shape_ok=shape_ok,
         build_runtime=build_runtime,
+        constraints=constraints,
     )

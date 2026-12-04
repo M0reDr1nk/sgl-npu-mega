@@ -109,7 +109,7 @@
 
 | 负载 | 层级 | 核心参数 | 单模式耗时 |
 | --- | --- | --- | --- |
-| 长度扫描 | L3 | ISL 128…261120，OSL 128，4 请求 | 7–9 min |
+| 长度扫描 | L3 | ISL 1024…260096，OSL 1024，4 请求 | 7–9 min |
 | decode 重点 | L3 | ISL 512 / OSL 1024，8 请求 | ~2.5 min |
 | 数值等价 | L2 | 25 prompt× 160 token，greedy | 2–3 min |
 | spec 行为 | L4 | 随 L3 的 accept 指标 | 随 L3 |
@@ -123,9 +123,9 @@
 - **测什么**：TTFT、ITL、单用户吞吐随输入长度的变化；判断 prefill 是否受
   MK 影响、decode 在哪些长度进入 MK、哪里回落 host。
 - **怎么测**：每个模式独立重启，`PERF_EXTRA_INPUTS="temperature:0 top_k:1"`，
-  `PERF_SWEEP_ISL` 默认 `128,512,2048,8192,32768,65536,131072,261120`（末点为 255K：
+  `PERF_SWEEP_ISL` 默认 `1024,4096,16384,32768,65536,131072,260096`（末点为 254K：
   单请求 ISL 必须小于 `context_length`，留出 OSL 与模板开销），
-  OSL 128，`SWEEP_REQUESTS=4` + 1 条 warmup。
+  OSL 1024，`SWEEP_REQUESTS=4` + 1 条 warmup；ISL=1024 额外跑一个 OSL=128 点。
 - **判读**：TTFT ±5%；MK 活跃区间的 ITL 与基线比 ≤5% 回归；记录每个点的
   accept length 和实际路由（host/ MK）。
 - **产物**：`perf/sweep_isl*/profile_export_aiperf.json`、

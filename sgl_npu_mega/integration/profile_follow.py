@@ -178,8 +178,7 @@ def _convert_profile(output: str, destination: str) -> str:
 
 
 def _flush_graph_registry(output: str) -> None:
-    # Imported lazily so ``sgl_npu_mega.plugin`` stays free of model imports.
-    from sgl_npu_mega.models.glm52.profile_metadata import flush_graph_registry
+    from sgl_npu_mega.integration.graph_registry import flush_graph_registry
 
     flush_graph_registry(output)
 
