@@ -209,7 +209,10 @@ class StepwiseDispatchTests(unittest.TestCase):
         self.assertFalse(draft_step._eligible(runner, binding, self._batch()))
 
     def test_around_forward_runs_one_step_or_defers(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        # "always" exercises the vote path; the default replicated mode skips
+        # the collective and never defers on all_admit.
+        with patch.dict(os.environ, {"SGLANG_ASCEND_TP_VOTE": "always"}):
+            binding = Binding("nextn", "native", 7, Mock())
         runner = self._runner()
         runner.npu_binding = binding
         original = Mock(return_value="stock")

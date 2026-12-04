@@ -87,20 +87,17 @@ class GraphOwnership(unittest.TestCase):
         with self.assertRaises(_StagingAddressChanged):
             direct.sync_inputs(info, x.clone(), x, x, x, [])
 
-    def test_prewarm_update_copies_inputs_and_rejects_pool_move(self):
-        from sgl_npu_mega.models.glm52.prewarm import _make_prewarm_update
+    def test_captured_update_copies_inputs_and_rejects_pool_move(self):
+        from sgl_npu_mega.models.glm52.model_args import bind_captured_update
 
         bound_ids = torch.zeros(1, dtype=torch.int32)
         bound_positions = torch.zeros(1, dtype=torch.int64)
         pool = torch.zeros(2)
-        update = _make_prewarm_update(
-            {"input_ids": bound_ids, "positions": bound_positions},
-            {"k_cache": pool.data_ptr()},
-            [pool],
-        )
-        info = NS(k_cache=pool)
+        bound_info = NS(k_cache=[pool])
+        update = bind_captured_update(bound_info, bound_ids, bound_positions)
+        info = NS(k_cache=[pool])
         update(info, torch.tensor([9], dtype=torch.int32), bound_positions)
         self.assertEqual(bound_ids.item(), 9)
-        info.k_cache = torch.zeros(2)
+        info.k_cache = [torch.zeros(2)]
         with self.assertRaises(RuntimeError):
             update(info, bound_ids, bound_positions)

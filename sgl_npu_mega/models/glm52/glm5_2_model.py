@@ -98,18 +98,15 @@ class _Glm52ModelCore(nn.Module):
 
     def __init__(self, model_args: ModelArgsGLM5,
                  tp_size: int = 1, tp_rank: int = 0,
-                 ep_size: int = 1, ep_rank: int = 0,
-                 vllm_ascend_weights: bool = False):
+                 ep_size: int = 1, ep_rank: int = 0):
         super().__init__()
         self.tp_size = tp_size
         self.tp_rank = tp_rank
         self.ep_size = ep_size
         self.ep_rank = ep_rank
         self.embed_tokens = Embedding(
-            model_args.vocab_size, model_args.hidden_size,
-            tp_size if vllm_ascend_weights else 1,
-            tp_rank if vllm_ascend_weights else 0,
-        )  # vLLM supplies vocabulary shards; SGLang supplies a replicated table.
+            model_args.vocab_size, model_args.hidden_size, 1, 0,
+        )  # SGLang supplies a replicated embedding table.
         self.norm = RMSNorm(
             model_args.hidden_size, model_args.rms_norm_eps, dtype=torch.bfloat16,
         )
@@ -198,7 +195,6 @@ class Glm52MegaModel(nn.Module):
         tp_rank: int = 0,
         ep_size: int = 1,
         ep_rank: int = 0,
-        vllm_ascend_weights: bool = False,
     ):
         super().__init__()
         self.tp_rank = tp_rank
@@ -208,7 +204,6 @@ class Glm52MegaModel(nn.Module):
         self.model = _Glm52ModelCore(
             model_args, tp_size=tp_size, tp_rank=tp_rank,
             ep_size=ep_size, ep_rank=ep_rank,
-            vllm_ascend_weights=vllm_ascend_weights,
         )
         # LM head stays at top level (HF stores it as ``lm_head.weight``).
         self.lm_head = ParallelLinear(

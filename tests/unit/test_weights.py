@@ -21,7 +21,7 @@ class TestWeights(unittest.TestCase):
             kv_a_layernorm=SimpleNamespace(weight=k_weight), q_a_proj=projection(),
             q_b_proj=projection(), kv_a_proj_with_mqa=projection(),
             kv_b_proj=SimpleNamespace(weight=kv_weight), qk_nope_head_dim=2,
-            v_head_dim=4, _host_owned_storages=frozenset())
+            v_head_dim=4, indexer=None, _host_owned_storages=frozenset())
         Glm52Attention.preprocess_weights(attention, {t.data_ptr() for t in originals})
         self.assertEqual(states, [(t.data_ptr(), t.untyped_storage().nbytes()) for t in originals])
         torch.testing.assert_close(attention.q_a_layernorm.weight, q_weight.bfloat16(), rtol=0, atol=0)
@@ -140,10 +140,10 @@ class TestWeights(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from blade.graph import constants
+        from sgl_npu_mega.integration.graph_registry import dump_dag_nodes_to_file
         from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
-        from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import _dump_dag_nodes_to_file
 
-        self.assertIs(Glm52MegaKernel._dump_dag_nodes_to_file, _dump_dag_nodes_to_file)
+        self.assertIs(Glm52MegaKernel._dump_dag_nodes_to_file, dump_dag_nodes_to_file)
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             constants, "operator_home", side_effect=AssertionError("Handwritten payload requested")
@@ -162,7 +162,7 @@ class TestWeights(unittest.TestCase):
                                      "MK_OPERATOR_HOME": "", "MEGA_KERNEL_HOME": ""}
                     ):
                         for role, dump in (("target", Glm52MegaKernel._dump_dag_nodes_to_file),
-                                           ("draft", _dump_dag_nodes_to_file)):
+                                           ("draft", dump_dag_nodes_to_file)):
                             filename = role + ".txt"
                             dump(["AddRmsNorm", "MatMulV3"], model_label=role,
                                  filename=filename, graph_id=7, tp_rank=2)

@@ -9,18 +9,18 @@ from blade.graph.compile.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.glm5_2_model import Embedding, Glm52MegaModel
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
-from sgl_npu_mega.models.glm52.parallel import ParallelTopology
+from sgl_npu_mega.parallel import ParallelTopology
 from blade.graph.cache.model import compute_graph_cache_key, ModelCache
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
     Glm52MTPModel,
     Glm52MTPProposer,
 )
-from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import (
-    Glm52MTPGraphRunner,
-    _dump_dag_nodes_to_file,
+from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
+from sgl_npu_mega.integration.graph_registry import (
+    dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
+    record_graph,
 )
-from sgl_npu_mega.models.glm52.profile_metadata import record_graph
 from blade.graph.capture import layer_scope
 
 def _tensor_to_numpy(t: torch.Tensor):
@@ -318,7 +318,6 @@ class Glm52MegaKernel:
     def __init__(self, model_args: ModelArgsGLM5, weight_dict=None,
                  tp_size: int = 1, tp_rank: int = 0,
                  ep_size: int = 1, ep_rank: int = 0,
-                 vllm_ascend_weights: bool = False,
                  compute_lm_head: bool = True,
                  enable_static_fusion: bool | None = None):
         """Build a GLM5.2 megakernel model.
@@ -345,13 +344,8 @@ class Glm52MegaKernel:
                 f"{self.topology.world_size}, actual={dist.get_rank()}/"
                 f"{dist.get_world_size()}"
             )
-        self.vllm_ascend_weights = vllm_ascend_weights
         self.compute_lm_head = compute_lm_head
         self.enable_static_fusion = enable_static_fusion
-        if vllm_ascend_weights and weight_dict is not None:
-            from sgl_npu_mega.models.glm52.vllm_handoff import normalize_vllm_weights
-
-            weight_dict = normalize_vllm_weights(weight_dict, model_args)
         model_args.ep_size = ep_size
         self._configure_routed_expert_quantization(model_args, weight_dict, tp_size)
         self.weight_dict = weight_dict
@@ -365,19 +359,9 @@ class Glm52MegaKernel:
         self._last_graph = None
         self._runtime_weights_prepared = False
         self._last_forward_batch_info = None
-        # ── Prewarm support (see sgl_npu_mega.models.glm52.prewarm) ──────────
-        # Attached Glm52GraphPrewarmer, or None. When set, every cache HIT in
-        # forward() calls GraphUnit.update on a hit: the prewarmed graph
-        # is bound to the prewarmer's staging buffers, so the caller's fresh
-        # per-step tensors must be copied into them before replay.
-        self._prewarmer = None
         # Key hashes whose "use existing graph" hit log was already printed —
         # hit logging is once-per-key to avoid per-decode-step spam.
         self._hit_logged_keys = set()
-        # One-shot lazy-prewarm trigger flag (driven by the
-        # MK_PREWARM_BATCH_SIZES env var, see _maybe_lazy_prewarm). Set after
-        # the first forward miss; clear_graph_cache() re-arms it.
-        self._lazy_prewarm_done = False
         self.model_cache.set_evict_callback(self._on_graph_evicted)
         if weight_dict is not None:
             self._configure_mlp_quantization_plan(
@@ -390,7 +374,6 @@ class Glm52MegaKernel:
                 model_args, weight_dict,
                 tp_size=tp_size, tp_rank=tp_rank,
                 ep_size=ep_size, ep_rank=ep_rank,
-                vllm_ascend_weights=vllm_ascend_weights,
             )
         device = torch.npu.current_stream().device
         if weight_dict is None:
@@ -463,7 +446,7 @@ class Glm52MegaKernel:
 
     def capture_target_graph(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
         from blade.graph.compile.graph_unit import capture_units
-        from sgl_npu_mega.integration.policy import open_glm_capture
+        from sgl_npu_mega.integration.policy import open_native_capture
 
         self._prepare_runtime_weights()
 
@@ -523,13 +506,13 @@ class Glm52MegaKernel:
             self._last_graph = graph
             return graph
 
-        from sgl_npu_mega.models.glm52.prewarm import bind_captured_update
+        from sgl_npu_mega.models.glm52.model_args import bind_captured_update
 
         return capture_units(
             record, build, outputs=lambda: (self.outs, self.last_hidden_states),
             # Use GraphUnit's once-per-session static calibration on real inputs.
             # 首次回放使用真实输入校准静态队列，后续复用本 Session 的结果。
-            capture_cls=open_glm_capture,
+            capture_cls=open_native_capture,
             update=bind_captured_update(
                 forward_batch_info, input_ids, positions,
             ),
@@ -538,14 +521,6 @@ class Glm52MegaKernel:
     def _on_graph_evicted(self, key_hash: int) -> None:
         """Drop leftover hit-log state. The GraphUnit itself owns outputs."""
         self._hit_logged_keys.discard(key_hash)
-
-    def attach_prewarmer(self, prewarmer) -> None:
-        """Attach a ``Glm52GraphPrewarmer`` (see prewarm.py).
-        Once attached, forward() cache hits consult the prewarmer: managed
-        keys get their staging buffers refreshed from the caller's tensors
-        (unit.update) before replay; on-demand graphs keep a no-op update.
-        """
-        self._prewarmer = prewarmer
 
     def build_graph_for(self, forward_batch_info: ForwardBatchInfo, input_ids,
                         positions, intermediate_tensors=None, inputs_embeds=None):
@@ -568,90 +543,10 @@ class Glm52MegaKernel:
         torch.npu.synchronize()
         return units, key
 
-    def _maybe_lazy_prewarm(self, forward_batch_info, input_ids) -> None:
-        """Lazy prewarm: after the first real forward builds its graph,
-        batch-build the remaining shapes listed in MK_PREWARM_BATCH_SIZES.
-
-        Enabled by the env var (e.g. "8,16,...,128" — the verify num_tokens
-        space under speculative decoding; sizes not divisible by
-        tokens_per_request are skipped automatically). When unset this
-        short-circuits immediately with zero impact on existing behavior.
-        Designed for integration paths whose caller cannot be modified
-        (SGLang): the first real request provides a perfect template (real
-        KV pool references, real num_blocks/mask_type), and the build window
-        lands inside the server's warmup phase.
-
-        Safety constraints:
-        * one-shot per instance (_lazy_prewarm_done; clear_graph_cache
-          re-arms it);
-        * skipped when an explicit prewarmer is already attached (never
-          overwrite it, or its managed entries would go stale);
-        * warm_run is forced off: the replay is collective (TP lockstep
-          cannot be guaranteed for a lazily triggered build) and writes
-          garbage into KV slots;
-        * the whole body is try/except: a prewarm failure is logged and
-          never affects this forward — serving availability first; unbuilt
-          shapes fall back to on-demand construction.
-        """
-        if self._lazy_prewarm_done:
-            return
-        self._lazy_prewarm_done = True
-        if self._prewarmer is not None:
-            return
-        import os
-        spec = os.getenv("MK_PREWARM_BATCH_SIZES", "").strip()
-        if not spec:
-            return
-        try:
-            from sgl_npu_mega.models.glm52.prewarm import (
-                Glm52GraphPrewarmer,
-                parse_batch_size_spec,
-            )
-            n0 = int(input_ids.shape[0])
-            sizes = [n for n in parse_batch_size_spec(spec) if n != n0]
-            if not sizes:
-                return
-            try:
-                min_free_mb = int(os.getenv("MK_PREWARM_MIN_FREE_MB", "4096"))
-            except ValueError:
-                min_free_mb = 4096
-            trigger_key = compute_graph_cache_key(forward_batch_info, input_ids)
-            prewarmer = Glm52GraphPrewarmer(
-                self, forward_batch_info, template_num_tokens=n0)
-            print(f"[PREWARM-LAZY] triggered by first forward "
-                  f"(N0={n0}, trigger key hash={trigger_key.hash()}, "
-                  f"tokens_per_request={prewarmer.tokens_per_request}), "
-                  f"building {sizes} ...", flush=True)
-            # 先 attach：随后建成的每个 shape 把刷新逻辑放在 GraphUnit.update 上。
-            self.attach_prewarmer(prewarmer)
-            report = prewarmer.prewarm(
-                sizes, warm_run=False, min_free_mb=min_free_mb)
-            print(f"[PREWARM-LAZY] {report.summary()}", flush=True)
-        except Exception as exc:
-            print(f"[PREWARM-LAZY][ERROR] lazy prewarm failed: {exc!r}",
-                  flush=True)
-
     def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
         from blade.graph.capture import current_capture
 
         self._last_forward_batch_info = forward_batch_info
-        from sgl_npu_mega.models.glm52.execute_only import execute_only_active
-
-        if execute_only_active():
-            hidden_states = self.model.model(
-                forward_batch_info,
-                input_ids,
-                positions,
-                intermediate_tensors,
-                inputs_embeds,
-            )
-            self.last_hidden_states = hidden_states
-            self.outs = (
-                self.model.lm_head(hidden_states)
-                if self.compute_lm_head
-                else hidden_states
-            )
-            return self.outs
         if current_capture() is not None:
             self._record_target(
                 current_capture(), forward_batch_info, input_ids,
@@ -671,7 +566,6 @@ class Glm52MegaKernel:
                 intermediate_tensors, inputs_embeds,
             )
             print("[forward]cached graph", flush=True)
-            self._maybe_lazy_prewarm(forward_batch_info, input_ids)
         elif graph_output_key not in self._hit_logged_keys:
             self._hit_logged_keys.add(graph_output_key)
             print("[forward]use existing graph", flush=True)
@@ -1500,7 +1394,6 @@ class Glm52MegaKernel:
     def clear_graph_cache(self) -> None:
         self.model_cache.clear()
         self._hit_logged_keys.clear()
-        self._lazy_prewarm_done = False
         self.outs = None
         self.last_hidden_states = None
 
@@ -1695,12 +1588,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             skip_steps=2 if num_experts else 0,
             cache_capacity=16,
         )
-        # Prewarm the other MTP shapes from inside the runner's capture path
-        # (after the graph is built + synchronised, before this call's replay),
-        # mirroring Glm52MegaKernel._maybe_lazy_prewarm for the target model.
-        self._mtp_graph_runner._prewarm_hook = self._maybe_lazy_mtp_prewarm
         self._all_token_indices = {}
-        self._mtp_lazy_prewarm_done = False
 
     def _map_sglang_mtp_weight_name(self, name: str) -> str | None:
         """Map post-processed SGLang NextN names to this runtime's names."""
@@ -1903,404 +1791,9 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             )
         finally:
             self._mtp_graph_runner._in_sequence_call = False
-        # The prewarm normally runs inside the runner, after the triggering
-        # call's graph is captured and the device is synchronised, but before
-        # that call's replay (same timing as the target model's lazy prewarm).
-        # Fall back to the old post-call trigger only if the very first call was
-        # already a cache hit, in which case the hook never ran.
-        if not self._mtp_lazy_prewarm_done and not self._mtp_graph_runner._last_call_was_miss:
-            torch.npu.synchronize()
-            try:
-                self._maybe_lazy_mtp_prewarm(
-                    first_batch_info, input_ids, positions,
-                    target_hidden_states, token_indices_to_sample,
-                    num_spec_steps, next_batch_infos,
-                )
-            except Exception as exc:
-                print(
-                    f"[PREWARM-MTP][WARN] fallback prewarm failed: {exc!r}",
-                    flush=True,
-                )
         return output
 
     sglang_fused_extend_abi = 2
-
-    @staticmethod
-    def _tile_template_field(
-        value: torch.Tensor,
-        m: int,
-    ) -> torch.Tensor:
-        """Tile a template tensor's rows up to ``m`` rows.
-
-        C++ tiling for paged/attention kernels reads per-row values (e.g.
-        ``block_tables`` page ids, ``kv_seq_len``) at graph build time, so a
-        synthesized capture input must carry realistic (non-zero) values, not
-        ``torch.zeros`` — otherwise the compiled graph bakes an illegal
-        geometry that faults on the first real replay (``scalar to access GM
-        is invalid``).  Rows cycle the template; fields wider than ``m`` rows
-        are truncated.
-        """
-        tpl = value
-        if tpl.dim() < 1 or tpl.shape[0] == 0 or m <= 0:
-            return tpl
-        if m <= tpl.shape[0]:
-            return tpl[:m].contiguous()
-        nrows = tpl.shape[0]
-        repeats = (m + nrows - 1) // nrows
-        flat = tpl.repeat(repeats, *([1] * (tpl.dim() - 1)))
-        return flat[:m].contiguous()
-
-    @staticmethod
-    def _synthesize_upper_geometry(
-        template_fbi: ForwardBatchInfo,
-        kv_upper: int,
-        n: int,
-        bs_n: int,
-        device,
-    ) -> dict[str, torch.Tensor]:
-        """Geometry-consistent upper-bound capture inputs (MK_PREWARM_KV_UPPER).
-
-        The compiled MTP DAG bakes workspace / loop bounds from the paging
-        field values at build time, so a synthesized capture must both (a)
-        declare a large enough ``kv_seq_len`` and (b) provide page-table and
-        slot geometry derived from the SAME page table as that KV depth.
-        Raising ``kv_seq_len`` alone (previous attempt) makes the indexer/FAI
-        iterate ``ceil(K/128)`` pages while the synthesized ``block_tables``
-        still holds only the template's single valid page — the rest are ``-1``
-        padding, so replay dereferences negative block indices (``scalar to
-        access GM is invalid``).
-
-        Returns ``{field_name: tensor}`` covering ``kv_seq_len`` / ``block_tables``
-        / ``slot_mapping`` / ``index_rope_positions``, all self-consistent and
-        clamped inside the pool capacity (uses the smallest of the
-        ``index_k_buffer`` / ``k_cache`` row counts as the slot ceiling).
-        """
-        page = 128  # indexer block size (index_k_buffer reshaped [-1,128,...])
-        pool_rows: int | None = None
-        for attr in ("index_k_buffer", "k_cache"):
-            pool = getattr(template_fbi, attr, None)
-            if (
-                isinstance(pool, (list, tuple))
-                and pool
-                and isinstance(pool[0], torch.Tensor)
-            ):
-                rows = int(pool[0].shape[0])
-                pool_rows = rows if pool_rows is None else min(pool_rows, rows)
-        bt = getattr(template_fbi, "block_tables", None)
-        bt_cols = (
-            int(bt.shape[1])
-            if isinstance(bt, torch.Tensor) and bt.dim() == 2
-            else 1
-        )
-        pages_needed = max(1, (kv_upper + page - 1) // page)
-        if pool_rows is not None and pool_rows > 0:
-            pages_needed = min(pages_needed, max(1, pool_rows // page))
-        kv_eff = pages_needed * page
-        # 骨架收敛到真实形态：真实首次 MTP 请求的页表是 [1, -1, -1, ...]
-        # （仅第 1 页持有块号 1，其余页 -1 占位）。tiling 会把「正数页必访 /
-        # -1 页需检查」固化进编译产物，因此合成值必须与真实骨架一致 —— 只有
-        # 第 1 页正数、其余全 -1。若沿用 v2 的 [1..pages_needed, -1...]
-        # （前 32 页全正数），replay 遇到真实第 2 页的 -1 却按「必访页」直接
-        # 寻址 → AICore trap（log11 崩溃现场）。
-        row = [1] + [-1] * max(0, bt_cols - 1)
-        block_tables = (
-            torch.tensor([row] * bs_n, dtype=torch.int32, device=device)
-            if bs_n > 0
-            else torch.empty((0, bt_cols), dtype=torch.int32, device=device)
-        )
-
-        slot = torch.zeros((n,), dtype=torch.int64, device=device)
-        if n > 0:
-            for k in range(n):
-                slot[k] = page + (k % page)
-        slot_mapping = slot.unsqueeze(-1)
-
-        return {
-            "kv_seq_len": torch.full(
-                (bs_n,), kv_eff, dtype=torch.int32, device=device
-            ),
-            "block_tables": block_tables,
-            "slot_mapping": slot_mapping,
-            "index_rope_positions": torch.full(
-                (n,), kv_eff - 1, dtype=torch.int64, device=device
-            ),
-        }
-
-    def _synthesize_fbi_like(
-        self,
-        template_fbi: ForwardBatchInfo,
-        n: int,
-        device,
-    ) -> ForwardBatchInfo:
-        """Synthesize one ForwardBatchInfo for a target token count ``n``.
-
-        Field walk mirroring ``Glm52GraphPrewarmer._synthesize``: per-token
-        fields scale to ``n``, per-request fields scale to the request count
-        derived from the template (``tokens_per_request = N0/bs0``), persistent
-        pools (KV/rope) reference the template objects so a prewarmed graph
-        binds the same pool addresses a real forward of that shape would.
-        Used only for graph capture (warm_run=False), never for replay.
-        """
-        import dataclasses
-        import os
-        from sgl_npu_mega.models.glm52.prewarm import (
-            _classify_tensor_field,
-            _IGNORED_FIELDS,
-            _OVERRIDE_FIELDS,
-        )
-        # 未显式设置时默认 128：保证合成图与其后的当场验真（verify 现场 replay）
-        # 都使用同一套合成上界几何（block_tables=[1,-1,...]、slot=128+k、
-        # kv_seq_len=128、index_rope_positions=127），即“现场 replay 的数据直接
-        # 使用合成图（bs=2）的那套数据”，且不混入模板真实请求的 KV 布局值。
-        kv_upper = int(os.getenv("MK_PREWARM_KV_UPPER", "128") or "128")
-        n0 = int(getattr(template_fbi, "num_tokens", 0) or 0)
-        qsl = getattr(template_fbi, "q_seq_len", None)
-        bs0 = (
-            int(qsl.shape[0])
-            if isinstance(qsl, torch.Tensor) and qsl.dim() >= 1
-            else max(1, n0)
-        )
-        tokens_per_request = max(1, n0 // bs0)
-        if n % tokens_per_request != 0:
-            raise ValueError(
-                f"batch size {n} is not divisible by tokens_per_request="
-                f"{tokens_per_request}; not a valid per-request shape"
-            )
-        bs_n = n // tokens_per_request
-
-        upper_fields = (
-            self._synthesize_upper_geometry(
-                template_fbi, kv_upper, n, bs_n, device
-            )
-            if kv_upper > 0
-            else None
-        )
-
-        fbi = object.__new__(ForwardBatchInfo)
-        for field in dataclasses.fields(template_fbi):
-            name = field.name
-            if not hasattr(template_fbi, name):
-                continue
-            value = getattr(template_fbi, name)
-            if name in _OVERRIDE_FIELDS or name in _IGNORED_FIELDS:
-                setattr(fbi, name, None)
-                continue
-            if upper_fields is not None and name in upper_fields:
-                setattr(fbi, name, upper_fields[name])
-                continue
-            if (
-                value is None
-                or isinstance(value, (list, tuple))
-                or not isinstance(value, torch.Tensor)
-            ):
-                setattr(fbi, name, value)
-                continue
-            if value.ndim == 0:
-                setattr(fbi, name, value)
-                continue
-            category = _classify_tensor_field(
-                name, int(value.shape[0]), n0, bs0
-            )
-            if category == "token":
-                # Per-token index fields (slot_mapping, index_rope_positions)
-                # are read by C++ tiling during graph build too; zeros would
-                # again bake an illegal geometry.  Tile template rows to n.
-                setattr(
-                    fbi, name,
-                    self._tile_template_field(value, n),
-                )
-            elif category == "request":
-                # Per-request fields (block_tables, kv_seq_len, q_seq_len) are
-                # read by C++ tiling during graph build, so the synthesized fbi
-                # must carry template-realistic values (not zeros): a real
-                # forward of this shape builds from real values, and B/on-demand
-                # showed zeros produce an illegal-tiling AICore crash at replay
-                # (``scalar to access GM is invalid``).  Tile the template rows
-                # up to bs_n so the captured graph matches a real one.
-                setattr(
-                    fbi, name,
-                    self._tile_template_field(value, bs_n),
-                )
-            else:
-                setattr(fbi, name, value)
-        if hasattr(fbi, "num_tokens"):
-            fbi.num_tokens = n
-        return fbi
-
-    def _synthesize_mtp_inputs(
-        self,
-        template_fbi: ForwardBatchInfo,
-        n: int,
-        input_ids_dtype: torch.dtype,
-        positions_dtype: torch.dtype,
-        hidden_dtype: torch.dtype,
-        hidden_dim: int,
-        device,
-    ) -> tuple[ForwardBatchInfo, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Synthesize MTP capture inputs for a single-step forward of size ``n``.
-
-        Used for the BS=1 / one-step MTP family (``forward_mtp_phase``).  For
-        the recurrent sequence family use ``_synthesize_mtp_sequence_inputs``,
-        which also synthesizes every ``next_batch_infos`` step.
-        """
-        fbi = self._synthesize_fbi_like(template_fbi, n, device)
-        input_ids = torch.zeros((n,), dtype=input_ids_dtype, device=device)
-        positions = torch.zeros((n,), dtype=positions_dtype, device=device)
-        target_hidden_states = torch.zeros(
-            (n, hidden_dim), dtype=hidden_dtype, device=device
-        )
-        token_indices_to_sample = torch.arange(
-            n, dtype=torch.int64, device=device
-        )
-        return (
-            fbi, input_ids, positions, target_hidden_states,
-            token_indices_to_sample,
-        )
-
-    def _synthesize_mtp_sequence_inputs(
-        self,
-        template_first: ForwardBatchInfo,
-        template_next: Sequence[ForwardBatchInfo] | None,
-        n: int,
-        input_ids_dtype: torch.dtype,
-        positions_dtype: torch.dtype,
-        hidden_dtype: torch.dtype,
-        hidden_dim: int,
-        device,
-    ) -> tuple[
-        ForwardBatchInfo,
-        tuple[ForwardBatchInfo, ...] | None,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-    ]:
-        """Synthesize inputs for a recurrent MTP sequence of batch size ``n``.
-
-        Mirrors SGLang's sequence handoff, where every step carries exactly one
-        token per request (``num_tokens == batch_size``): the first
-        ``ForwardBatchInfo`` and each of the ``num_spec_steps-1`` recurrent
-        steps are scaled to ``n`` so a real forward of that batch hits the
-        prewarmed graph.  Persistent pools stay bound to the template's.
-        """
-        first = self._synthesize_fbi_like(template_first, n, device)
-        next_fbis = None
-        if template_next:
-            next_fbis = tuple(
-                self._synthesize_fbi_like(t, n, device) for t in template_next
-            )
-        input_ids = torch.zeros((n,), dtype=input_ids_dtype, device=device)
-        positions = torch.zeros((n,), dtype=positions_dtype, device=device)
-        target_hidden_states = torch.zeros(
-            (n, hidden_dim), dtype=hidden_dtype, device=device
-        )
-        token_indices_to_sample = torch.arange(
-            n, dtype=torch.int64, device=device
-        )
-        return (
-            first, next_fbis, input_ids, positions,
-            target_hidden_states, token_indices_to_sample,
-        )
-
-    def _maybe_lazy_mtp_prewarm(
-        self,
-        first_batch_info,
-        input_ids,
-        positions,
-        target_hidden_states,
-        token_indices_to_sample,
-        num_spec_steps,
-        next_batch_infos,
-    ) -> None:
-        """Lazy MTP graph prewarm driven by ``MK_PREWARM_MTP``.
-
-        After the first real ``run_mtp_sequence`` builds its graph (that real
-        request is the template: it carries the true KV-pool addresses, so
-        prewarmed graphs bind the same pools), pre-capture the remaining
-        batch sizes listed in the env var (e.g. ``"1,2,4,8,16"`` or ``"1-16"``).
-
-        Every prewarmed graph is captured with ``warm_run=False``: it is only
-        compiled and cached, never replayed, so no garbage is written into the
-        real KV slots.  Later forwards of those shapes are pure cache hits —
-        the stage-1 staging layer refreshes bound inputs on each hit.
-
-        Safety: one-shot per instance; unset env is a zero-cost return; the
-        body is best-effort (each shape independently try/except + the whole
-        loop try/except), so a failure only logs and the shape falls back to
-        on-demand building at first real forward.
-        """
-        if self._mtp_lazy_prewarm_done:
-            return
-        self._mtp_lazy_prewarm_done = True
-        import os
-        spec = os.getenv("MK_PREWARM_MTP", "").strip()
-        if not spec:
-            return
-        try:
-            from sgl_npu_mega.models.glm52.prewarm import parse_batch_size_spec
-            batch0 = int(token_indices_to_sample.numel())
-            sizes = [n for n in parse_batch_size_spec(spec) if n != batch0]
-            if not sizes:
-                return
-            runner = self._mtp_graph_runner
-            runner.graph_cache.set_capacity(
-                max(runner.graph_cache.capacity, len(sizes) + 1)
-            )
-            hidden_dim = int(target_hidden_states.shape[1])
-            is_sequence = num_spec_steps > 1 and bool(next_batch_infos)
-            print(
-                f"[PREWARM-MTP] triggered by first MTP forward "
-                f"(batch0={batch0}, steps={num_spec_steps}, "
-                f"sequence={is_sequence}), building {sizes} ...",
-                flush=True,
-            )
-            for n in sizes:
-                try:
-                    if is_sequence:
-                        fbi, nxt, inp, pos, hidden, idx = (
-                            self._synthesize_mtp_sequence_inputs(
-                                first_batch_info, next_batch_infos, n,
-                                input_ids_dtype=input_ids.dtype,
-                                positions_dtype=positions.dtype,
-                                hidden_dtype=target_hidden_states.dtype,
-                                hidden_dim=hidden_dim,
-                                device=input_ids.device,
-                            )
-                        )
-                    else:
-                        fbi, inp, pos, hidden, idx = self._synthesize_mtp_inputs(
-                            first_batch_info, n,
-                            input_ids_dtype=input_ids.dtype,
-                            positions_dtype=positions.dtype,
-                            hidden_dtype=target_hidden_states.dtype,
-                            hidden_dim=hidden_dim,
-                            device=input_ids.device,
-                        )
-                        nxt = None
-                    runner(
-                        first_batch_info=fbi, input_ids=inp, positions=pos,
-                        target_hidden_states=hidden,
-                        token_indices_to_sample=idx,
-                        num_spec_steps=num_spec_steps,
-                        next_batch_infos=nxt,
-                        return_step_logits=False, warm_run=False,
-                    )
-                    torch.npu.synchronize()
-                    print(
-                        f"[PREWARM-MTP] built batch={n} (build only)",
-                        flush=True,
-                    )
-                except Exception as exc:
-                    print(
-                        f"[PREWARM-MTP][WARN] batch={n} failed: {exc!r}",
-                        flush=True,
-                    )
-            print("[PREWARM-MTP] done", flush=True)
-        except Exception as exc:
-            print(
-                f"[PREWARM-MTP][ERROR] lazy MTP prewarm failed: {exc!r}",
-                flush=True,
-            )
 
     def forward_mtp_sequence(
         self,

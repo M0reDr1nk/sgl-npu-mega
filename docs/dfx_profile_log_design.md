@@ -133,6 +133,25 @@ bash tools/profile/mega_profile.sh --platform A5 --dump-dir "$MEGA_PROFILE_OUTPU
 
 需求是：继续用 sglang 现有的 curl 开关，让它同时控制 megakernel。本期实施 C1。C2 不实施。
 
+### 本版 SGLang 的 admin 鉴权
+
+这版 SGLang 的 `utils/auth_levels.json` 把 `/start_profile`、`/stop_profile` 标为
+`admin_force`。服务未带 `--admin-api-key` 时，两接口直接返回 403；只配 `api_key`
+也解不开，必须用 admin key。启动和 curl 都要带：
+
+```bash
+./serve.sh start mega_spec_fused_draft --admin-api-key "$KEY"
+curl -sf -X POST http://127.0.0.1:18333/start_profile \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" \
+  -d '{"activities":["CPU","GPU"]}'
+curl -sf -X POST http://127.0.0.1:18333/stop_profile \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{}'
+```
+
+只设置 admin key 时，普通推理接口仍按 `normal` 级别放行，不需要额外鉴权。没带 key
+的现象是 `curl` 退出码 22、服务日志出现 `POST /start_profile 403 Forbidden`，
+这是鉴权失败，不是 MK 采集失败。
+
 C0 不在进程内写这些变量。C1 与 C2 的写入必须发生在执行 `Session.run` 的 scheduler 线程上，并且落在上一次 launch 返回之后、下一次 launch 之前。tokenizer 进程或其他线程里改 `os.environ` 看不见，而且 POSIX `setenv` 与 `getenv` 不能并发：`HOST_PROF_INIT` 在 `g_mutex` 之外就 `getenv`，`staticProfileFlags` 在锁内再读一次。锁盖不住 Python 侧的写入。服务循环今天在同一线程上处理 `ProfileReq` 和 forward，这个间隔成立。有别的线程同时 launch 时，这次更新是未定义行为，不能写成「下一次 launch 一定读到」。
 
 `runtimeProfileOptions()` 在每次 launch 重新读取。服务回放走 `Session::run` → `aclrtLaunchStatic`，相位是 `Execute`，每次 forward 都会进来。从开到关时，host buffer 要等下一次 `host_prof_configure()` 才 dump；stop 当次要拿到 host 文件，必须再调 `mkDumpHostProfile()`。target、verify、short verify、nextn 各自有 `graphId`，共用进程环境和 host buffer。标志变化不会在 curl 当时把它们一起重建，而是每份已准备的静态状态在自己下一次 `Execute` 上重建。

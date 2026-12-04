@@ -79,7 +79,7 @@ mem=0.75
 bs=4
 graph_bs="1,2,3,4"
 isl=4096
-osl=128
+osl=1024
 requests=8
 concurrency=4
 

@@ -199,12 +199,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def _capture_unit(self, build, role):
         """Record the model build and keep it only if it forms one segment."""
         from blade.graph.capture import UnsupportedNativeCapture
-        from sgl_npu_mega.integration.policy import open_glm_capture
+        from sgl_npu_mega.integration.policy import open_native_capture
 
         # The SGLang graph is already captured and remains usable if an SDK
         # tile contract cannot describe the MK session.
         try:
-            with open_glm_capture() as capture:
+            with open_native_capture() as capture:
                 return self._session_or_none(capture, build(), role)
         except UnsupportedNativeCapture as exc:
             logger.warning("Ascend MK %s uses the original graph: %s", role, exc)

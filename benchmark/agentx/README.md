@@ -90,7 +90,7 @@ curl -s -m2 http://127.0.0.1:18333/health      # 应失败
 | `MEM` / `CONTEXT_LENGTH` | 显存 fraction、单请求上下文上限（默认 0.75 / 262144） |
 | `CORE_MODES` | 默认全测的模式（默认 `sglang_spec,mega_spec_fused_draft`） |
 | `STEPS` | MTP steps（默认 7） |
-| `PERF_SWEEP_ISL` | 长度扫描点（默认 128…261120，2 的幂 + 255K） |
+| `PERF_SWEEP_ISL` | 长度扫描点（默认 1024…260096，2 的幂 + 254K） |
 | `ACC_PROMPTS` | 精度 prompt 集（默认 `prompts/accuracy_prompts.jsonl`，25 条） |
 | `QUALITY_*` | 质量评测（默认 GSM8K 200，0-shot） |
 | `AGENTX_*` / `AGENTIC_DATASET` | 真实 AgentX / agentic-code 数据集与时长 |
@@ -135,7 +135,7 @@ cd <repo>/benchmark/agentx
 
 ```bash
 ./bench_perf.sh --mode <mode> --scenario synthetic \
-    --isl 8192 --osl 128 --requests 4 --out results/probe
+    --isl 8192 --osl 1024 --requests 4 --out results/probe
 ./bench_accuracy.py --url http://127.0.0.1:18333 --tag <mode> \
     --prompts prompts/accuracy_prompts.jsonl --out results/<mode>/accuracy.json
 ./bench_quality.sh --mode <mode> --out results/q

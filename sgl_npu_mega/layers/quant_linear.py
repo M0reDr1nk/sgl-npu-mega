@@ -78,3 +78,85 @@ class MXFP8Linear(nn.Module):
         return mxfp8_projection(
             x, self.weight.t(), x_scale, weight_scale.transpose(0, 1), torch.bfloat16,
         )
+
+
+# ACL_FORMAT_FRACTAL_NZ = 29
+_NZ_FORMAT = 29
+MX_BLOCK_SIZE = 32
+
+
+class NZMXFP8Linear(nn.Module):
+    """MXFP8 linear layer with optional FRACTAL_NZ weight preprocessing.
+
+    Used by attention/indexer projections that either run with pre-packed NZ
+    ``[K, N]`` weights (``trans_b=False``) or logical transposed ND weights
+    (``trans_b=True``).
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        out_dim: int,
+        trans_b: bool = False,
+    ):
+        super().__init__()
+        self.in_dim = in_dim
+        self.out_dim = out_dim
+        self.weight = nn.Parameter(
+            torch.empty(out_dim, in_dim, dtype=torch.float8_e4m3fn),
+            requires_grad=False,
+        )
+        self.weight_scale = nn.Parameter(
+            torch.empty(out_dim, in_dim // MX_BLOCK_SIZE, dtype=torch.uint8),
+            requires_grad=False,
+        )
+        self.trans_b = trans_b
+        self.register_buffer("_native_weight_scale", None, persistent=False)
+
+    def preprocess_weights(self):
+        """Prepare logical [K,N] NZ weights and group-major scales after loading."""
+        import torch_npu
+
+        if self.trans_b or self._native_weight_scale is not None:
+            return
+        w = self.weight
+        if w.ndim == 2:
+            # ModelSlim can hand off a transposed view of an existing NZ [K,N].
+            # Restore it before format_cast, which reuses already packed storage.
+            logical = w.t()
+            if not logical.is_contiguous():
+                logical = torch_npu._npu_format_cast(w, 2).t().contiguous()
+        elif w.shape == (self.out_dim // 32, self.in_dim // 16, 16, 32):
+            if w.device.type == "npu" and torch_npu.get_npu_format(w) == _NZ_FORMAT:
+                logical = w.view(self.in_dim, self.out_dim)
+            else:
+                # Older callers supply physically packed NZ bytes in an ND tensor.
+                logical = w.permute(1, 2, 0, 3).reshape(self.in_dim, self.out_dim)
+        else:
+            raise ValueError(f"Unexpected MXFP8 projection weight shape {tuple(w.shape)}")
+
+        nz = (
+            logical
+            if torch_npu.get_npu_format(logical) == _NZ_FORMAT
+            else torch_npu._npu_format_cast(logical, _NZ_FORMAT)
+        )
+        self.weight = nn.Parameter(nz, requires_grad=False)
+        pairs = self.weight_scale.reshape(self.out_dim, -1, 2)
+        self._native_weight_scale = pairs.transpose(0, 1).contiguous()
+
+    def forward(
+        self,
+        x: Tensor,
+        x_scale: Tensor,
+        *,
+        prefer_bf16: bool = False,
+    ) -> Tensor:
+        if self.trans_b:
+            scale = self.weight_scale.reshape(self.out_dim, -1, 2).transpose(0, 1)
+            return mxfp8_projection(x, self.weight.t(), x_scale, scale, torch.bfloat16)
+        if self._native_weight_scale is None:
+            self.preprocess_weights()
+        dtype = torch.bfloat16 if prefer_bf16 else torch.float32
+        return mxfp8_projection(
+            x, self.weight, x_scale, self._native_weight_scale, dtype,
+        )

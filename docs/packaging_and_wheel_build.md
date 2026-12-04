@@ -6,6 +6,10 @@
 
 ---
 
+> 当前分支暂不包含手写 AscendC/Triton 算子：`scripts/build.sh` 只打纯 Python
+> wheel，不配置 CMake，也不需要 SHMEM/Catlass。下文兼容平台 wheel 的内容保留为
+> 后续设计，等 `operators/ascendc` 重新加入后再启用。
+
 ## 1. 包边界
 
 | | `blade` | `sgl_npu_mega` |

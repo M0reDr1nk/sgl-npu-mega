@@ -19,9 +19,9 @@
 模型只通过 `blade.graph.capture.current_capture()` 和 `layer_scope()` 查询或标注录图。
 上下文 token、张量身份实现和私有 registry 留在 Blade 内部。
 
-`operators/ascendc/` 与 `operators/python/` 只保留尚有旧 EP、独立 MLA、分片 Embedding
-调用方的手写内核与包装；调用方替换并验证后，接口、实现、构建项一起删除。
-`operators/triton/` 是 Triton 实现与适配，不把手写实现放到 native 契约目录。
+`operators/native/` 是服务路径的唯一算子契约目录。手写 `operators/ascendc/` 与
+`operators/triton/` 暂未随本分支加入；服务路径不依赖 `blockrt_ops.so`，也不需要
+CMake、Catlass 或 SHMEM。`operators/python/` 已撤销。
 
 ## 回放和输出所有权
 

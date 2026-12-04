@@ -30,10 +30,10 @@ bash "$PLUGIN/scripts/launch.sh" mega_spec_fused_draft
 `SCHEDULING_MODE=static` does not register or load the AICPU package. Dynamic scheduling registers it when `ASCEND_HOME_PATH` is set; `mk-install-cann` remains the explicit installation entry.
 Native GLM serving needs the matching Blade wheel and Python-only plugin wheel;
 its CANN children are compiled and cached on the serving machine. It does not
-require Catlass, SHMEM or `blockrt_ops.so`. The optional legacy platform build
-packages handwritten objects under `sgl_npu_mega/operators/runtime/` and sources
-under `sgl_npu_mega/operators/ascendc/`; only its callers resolve
-`MK_OPERATOR_HOME` and `MK_OPERATOR_SOURCE_DIR` from those directories.
+require Catlass, SHMEM or `blockrt_ops.so`. The handwritten `operators/ascendc/`
+and `operators/triton/` trees are not part of this branch yet, so the wheel is
+pure Python and does not resolve `MK_OPERATOR_HOME` / `MK_OPERATOR_SOURCE_DIR`
+for a packaged operator payload.
 Rebuild and reinstall the plugin wheel on all TP ranks when upgrading to the
 matching SGLang version with NPU provider entry-point discovery.
 
@@ -179,8 +179,8 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 | 变量 | 默认 | 谁读取 | 覆盖方式 |
 | --- | --- | --- | --- |
 | `SCHEDULING_MODE` | `static` | `blade/graph/compile/scheduling.py`（import 一次） | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期跨算子融合 |
-| `MK_OPERATOR_HOME` | 初始化运行时时指向 `sgl_npu_mega/operators/runtime` | `paths.py`；`blade/graph/constants.py`；`graph.cpp` | 该目录或其中的 `lib/` 已有 `blockrt_ops.so`，且和 wheel 不同时，预先 export 的值会盖住 wheel，并发出 `RuntimeWarning` |
-| `MK_OPERATOR_SOURCE_DIR` | 初始化运行时时指向包内 `operators/ascendc` | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 显式 export 指向另一份算子源码 |
+| `MK_OPERATOR_HOME` | 本分支未包含手写算子载荷，当前不使用 | `paths.py`；`blade/graph/constants.py`；`graph.cpp` | 后续加入 `operators/runtime` 时，该目录已有 `blockrt_ops.so` 会覆盖 wheel 并发 `RuntimeWarning` |
+| `MK_OPERATOR_SOURCE_DIR` | 本分支未包含手写算子源码，当前不使用 | 运行期融合 `kernel_fusion.cpp`（环境变量优先于编译期宏） | 后续加入 `operators/ascendc` 时指向另一份算子源码 |
 | `MK_SOURCE_DIR` | 不导出。`libmk_system_builder.so` 位于 `blade/lib` 或 `output/lib` 时，上溯到包含 `blade/` 的目录；`import blade` 且包内有 `blade/` 时写入同一路径 | `project_path.h` | 显式 export 优先，用于布局不符合上述两种目录的情况 |
 
 ### 可选开关（不设即用默认）
@@ -241,7 +241,7 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 
 ### 服务进程不读取
 
-服务进程不读 `CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`operators/ascendc` 下的独立脚本还会读 `DEVICE_ID` 和 `GEN_DATA_QUANT_BACKEND`，那不是服务路径。
+服务进程不读 `CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。手写算子目录暂未随本分支加入；其独立脚本的 `DEVICE_ID`、`GEN_DATA_QUANT_BACKEND` 不属于服务路径。
 
 ## Dispatch
 

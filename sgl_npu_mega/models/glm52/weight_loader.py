@@ -21,7 +21,7 @@ import torch_npu
 from safetensors import safe_open
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
-from sgl_npu_mega.models.glm52.parallel import ExpertPartition, ParallelTopology
+from sgl_npu_mega.parallel import ExpertPartition, ParallelTopology
 
 __all__ = [
     "WeightLoader",

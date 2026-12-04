@@ -116,3 +116,92 @@ class DistConfig:
     tp_size = 1
     device_id = 0
     rank_id = 0
+
+
+_TOKEN_SCALED_FIELDS = frozenset({
+    "indexer_cos_cache",
+    "indexer_sin_cache",
+    "mla_cos_cache",
+    "mla_sin_cache",
+    "slot_mapping",
+    "index_rope_positions",
+})
+
+_REQUEST_FIELDS = frozenset({
+    "q_seq_len",
+    "kv_seq_len",
+    "block_tables",
+})
+
+_IGNORED_FIELDS = frozenset({
+    "mask",
+})
+
+_PERSISTENT_FIELDS = frozenset({
+    "sin_cos_cache",
+    "index_cos_sin_cache",
+    "k_cache",
+    "v_cache",
+    "index_k_buffer",
+    "index_k_scale_buffer",
+})
+
+_OVERRIDE_FIELDS = frozenset({
+    "attention_output_overrides",
+    "mlp_input_overrides",
+    "gate_up_output_overrides",
+    "swiglu_output_overrides",
+    "decoder_input_overrides",
+    "decoder_residual_overrides",
+    "moe_router_logits_overrides",
+    "moe_topk_ids_overrides",
+    "moe_topk_weights_overrides",
+    "moe_routed_output_overrides",
+    "moe_shared_output_overrides",
+    "moe_shared_gate_up_output_overrides",
+    "moe_shared_swiglu_output_overrides",
+})
+
+
+def classify_tensor_field(name: str, dim0: int, n0: int, bs0: int) -> str:
+    """Classify one ``ForwardBatchInfo`` tensor field as token/request/persistent."""
+    if name in _PERSISTENT_FIELDS:
+        return "persistent"
+    if name in _TOKEN_SCALED_FIELDS:
+        return "token"
+    if name in _REQUEST_FIELDS:
+        return "request"
+    if n0 != bs0:
+        if dim0 == n0:
+            return "token"
+        if dim0 == bs0:
+            return "request"
+        return "persistent"
+    if dim0 != n0:
+        return "persistent"
+    return "token"
+
+
+def bind_captured_update(bound_info, bound_ids, bound_positions):
+    """Copy a later step into the tensors this graph was captured on."""
+    from sgl_npu_mega.integration.tensor_bind import FieldBinder, copy_into
+
+    binder = FieldBinder.bind_inplace(
+        bound_info,
+        ignored_fields=_IGNORED_FIELDS | _OVERRIDE_FIELDS,
+        persistent_fields=_PERSISTENT_FIELDS,
+        copy_prefix="tensor_bind",
+    )
+
+    def update(forward_batch_info, input_ids, positions):
+        binder.sync(
+            forward_batch_info,
+            check_persistent=True,
+            skip_missing_dynamic=True,
+        )
+        copy_into(bound_ids, input_ids, "input_ids", prefix="tensor_bind")
+        copy_into(bound_positions, positions, "positions", prefix="tensor_bind")
+        return True
+
+    update.persistent_refs = binder.persistent_refs
+    return update

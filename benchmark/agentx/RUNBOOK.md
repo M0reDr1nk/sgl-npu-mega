@@ -96,12 +96,12 @@ cd <repo>/benchmark/agentx
 ### 3.3 性能
 
 ```bash
-# 长度扫描 128 -> 261120（255K）
+# 长度扫描 1024 -> 260096（254K）
 ./run_suite.sh --modes <m1>,<m2> --scenarios sweep
 
 # 单个点
 ./bench_perf.sh --mode <模式> --scenario synthetic \
-    --isl 8192 --osl 128 --requests 4 --out results/probe
+    --isl 8192 --osl 1024 --requests 4 --out results/probe
 ```
 
 ### 3.4 精度（门禁，必跑）
@@ -154,6 +154,47 @@ PERF_EXTRA_INPUTS="temperature:0 top_k:1" ./run_suite.sh --scenarios sweep
 python3 report.py --run-dir results/<run-id> --baseline-mode sglang_spec
 ```
 
+### 3.8 Profile 采集（只留 bladert）
+
+默认顺序：**一次服务内先把该配置的全部性能点跑完，再在同一个服务上开 profile
+窗口**。不要为 profile 单独重启服务。多组配置（例如不同 ctx）时按组顺序处理：
+第 1 组性能点 → 第 1 组 profile → 第 2 组性能点 → 第 2 组 profile。
+
+这版 SGLang 把 `/start_profile`、`/stop_profile` 定为 `admin_force`：服务必须带
+`--admin-api-key`，curl 必须带 Bearer，否则返回 403（`curl` 退出码 22）。只设 admin
+key 不影响普通推理接口。
+
+blade 需要包含 `4dd050f`（AIV 检查挂在独立 `_aiv_group` 上）。旧 wheel 会打印
+`MK SDK collectives: ... aiv_allreduce=False`，随后所有 MK 图退到
+`uses the original graph: A5 static AllReduce requires a supported tensor and HCCL AIV policy`，
+此时 profile 会成功开窗但 `captures=0`。正常日志应出现
+`MK SDK AIV AllReduce enabled: ranks=8, aiv_mode=1`。
+
+```bash
+export SGLANG_TORCH_PROFILER_DIR=/path/to/profile_raw   # SGLang 与 bladert 的根目录
+KEY=mkprofile
+./serve.sh start mega_spec_fused_draft --admin-api-key "$KEY"
+
+curl -sf -X POST http://127.0.0.1:18333/start_profile \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" \
+  -d '{"activities":["CPU","GPU"]}'
+# aiperf 的 warmup_request_count 必须 > 0。服务启动前 export
+# MK_PROFILE_MAX_STEPS=16，放大每个图的采集额度，让窗口内正式 launch 仍能被采到。
+MK_PROFILE_MAX_STEPS=16 WARMUP_REQUESTS=1 ./bench_perf.sh --mode mega_spec_fused_draft \
+  --isl 24 --osl 16 --requests 2 --concurrency 2 --tag profile_isl24_osl16 \
+  --out results/<run-id>/points/profile_isl24_osl16
+curl -sf -m 1800 -X POST http://127.0.0.1:18333/stop_profile \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d '{}'
+
+./serve.sh stop
+```
+
+每个 rank 的 MK 数据在
+`$SGLANG_TORCH_PROFILER_DIR/<capture>_ascend_pt/bladert/`：`bladert_status.json`、
+`bladert_trace_view.json.gz`、`graph_registry_*.jsonl`、`device_*/`、`host/`。
+只要 MK 时间线时，保留每个 `bladert/`，同级的 `FRAMEWORK/`、`PROF_*` 是 SGLang
+torch trace，可以直接删。
+
 ---
 
 ## 4. 常用命令
@@ -166,7 +207,7 @@ python3 report.py --run-dir results/<run-id> --baseline-mode sglang_spec
 | 强制全量 | `./run_suite.sh --modes <mode> --full` |
 | 只性能 | `--tests perf` |
 | 加准确率 | `--tests perf,accuracy,quality` |
-| 自定义扫描点 | `PERF_SWEEP_ISL=256,1024,4096,16384,65536 ./run_suite.sh --scenarios sweep` |
+| 自定义扫描点 | `PERF_SWEEP_ISL=1024,4096,16384,65536 ./run_suite.sh --scenarios sweep` |
 | 对着已有服务测 | `./run_suite.sh --attach http://IP:PORT --mode-label <名字> --tests perf,accuracy` |
 | 只看计划不执行 | 任意命令加 `--dry-run` |
 | 等空卡自动跑 | `./wait_and_run.sh [--modes ...]`（`--check` 只看状态） |
@@ -183,10 +224,10 @@ python3 report.py --run-dir results/<run-id> --baseline-mode sglang_spec
 | 阶段 | 内容 | 耗时 |
 | --- | --- | --- |
 | 启动 | 权重 + 图捕获 | 5.5–8 min（256K/首次 JIT 偏慢） |
-| `sweep` | 8 个 ISL 点（128…261120，OSL 128，4 请求+2 warmup） | 9–11 min（255K 点约 3 min） |
+| `sweep` | 7 个 ISL 点（1024…260096，OSL 1024，4 请求+2 warmup）+ 1024/128 补充点 | 9–11 min（254K 点约 3 min） |
 | `decode` | 512 / 1024，8 请求 | 2–3 min |
 | `short` | 2048 / 256 × 32 | ~2 min |
-| `long` | 261120 / 128 × 2 | ~2 min |
+| `long` | 260096 / 1024 × 2 | ~2 min |
 | `accuracy` | 25 prompt × 160 token | 1.5–2 min |
 | `quality` | GSM8K 200（默认，0-shot） | 8–12 min |
 | 停止 | 进程组回收 | 20–80 s |

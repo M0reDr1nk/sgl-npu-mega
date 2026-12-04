@@ -39,3 +39,52 @@ class RMSNorm(nn.Module):
         if self.with_bias:
             y = torch.add(y, self.bias)
         return y, residual
+
+
+class RMSNormDynamicMxFp8(nn.Module):
+    def __init__(
+        self,
+        hidden_size: int,
+        dtype: torch.dtype = torch.bfloat16,
+    ):
+        super().__init__()
+        self.hidden_size = hidden_size
+        self.weight = nn.Parameter(
+            torch.empty(hidden_size, dtype=dtype), requires_grad=False
+        )
+
+    def forward(
+        self, x: torch.Tensor, eps: float
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        import torch_npu
+
+        if self.weight.dtype == torch.float32:
+            self.weight = nn.Parameter(self.weight.to(torch.bfloat16), requires_grad=False)
+        y, scale, _ = torch_npu.npu_rms_norm_dynamic_mx_quant(
+            x, self.weight, epsilon=eps, dst_type=torch.float8_e4m3fn,
+        )
+        # Keep the model scale ABI; the SDK stores the same E8M0 bytes as uint8.
+        return y, scale.view(torch.float8_e8m0fnu).reshape(*x.shape[:-1], -1)
+
+
+class LayerNorm(nn.Module):
+    def __init__(
+        self,
+        normalized_shape: int,
+        eps: float = 1e-6,
+        dtype: torch.dtype = torch.bfloat16,
+    ):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(
+            torch.empty(normalized_shape, dtype=dtype), requires_grad=False
+        )
+        self.bias = nn.Parameter(
+            torch.empty(normalized_shape, dtype=dtype), requires_grad=False
+        )
+
+    def forward(
+        self, x: torch.Tensor, epsilon: float | None = None
+    ) -> torch.Tensor:
+        eps = self.eps if epsilon is None else epsilon
+        return torch.native_layer_norm(x, self.weight.shape, self.weight, self.bias, eps)[0]

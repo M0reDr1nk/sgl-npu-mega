@@ -38,8 +38,8 @@ for slots in "${slots_list[@]}"; do
     fi
     for isl in $points; do
         ./bench_perf.sh --mode mega_spec_fused_draft --scenario synthetic \
-            --isl "$isl" --osl 128 --requests 4 \
-            --out "$mode_dir/perf/sweep_isl${isl}_osl128" >>"$out_root/log.txt" 2>&1
+            --isl "$isl" --osl 1024 --requests 4 \
+            --out "$mode_dir/perf/sweep_isl${isl}_osl1024" >>"$out_root/log.txt" 2>&1
     done
     "$PYTHON" bench_accuracy.py --url "$(server_url)" --tag "slots${slots}" \
         --prompts prompts/accuracy_prompts.jsonl \
