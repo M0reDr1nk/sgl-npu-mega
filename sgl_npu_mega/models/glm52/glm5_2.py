@@ -628,10 +628,10 @@ class Glm52MegaKernel:
         if not capture_stats.get("tensor_dump_enabled", False):
             raise RuntimeError(
                 "Cannot dump MegaKernel graph intermediates because this graph "
-                "was built by an ascendmk_rt library without tensor-dump "
+                "was built by a blade_rt library without tensor-dump "
                 "support. Clean-rebuild with `./build.sh -c -t Dump`, verify "
-                "`python3 -c \"import ascendmk_rt; print(ascendmk_rt.__file__, "
-                "ascendmk_rt.TENSOR_DUMP_ENABLED)\"`, and restart serving."
+                "`python3 -c \"import blade; import blade_rt; print(blade_rt.__file__, "
+                "blade_rt.TENSOR_DUMP_ENABLED)\"`, and restart serving."
             )
         torch.npu.synchronize()
         os.makedirs(dump_dir, exist_ok=True)

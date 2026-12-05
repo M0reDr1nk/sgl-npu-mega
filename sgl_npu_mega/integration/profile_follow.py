@@ -163,12 +163,12 @@ def open_window(result, manager) -> bool:
 
 
 def _dump_host_profile() -> int:
-    import sys
-
     from blade.graph.native import load_pybind_module
 
-    load_pybind_module("ascendmk_rt")
-    return int(sys.modules["ascendmk_rt"].dump_host_profile())
+    load_pybind_module("blade_rt")
+    import blade_rt
+
+    return int(blade_rt.dump_host_profile())
 
 
 def _convert_profile(output: str, destination: str) -> str:
