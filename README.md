@@ -209,7 +209,7 @@ per-capture 算子表（`static_ops_*.txt`）时才出现，服务路径通常�
 | `MK_MTP_VALUE_HASH` | `0` | `1` 时把 paged/indexer 字段值折进 MTP 图哈希 |
 | `MK_MTP_VALUE_HASH_FIELDS` | 空 | 参与哈希的字段子集 |
 | `MK_MTP_DEBUG` | 空 | 非空开启 MTP 调试日志 |
-| `MK_DUMP_ENABLE` | 空 | `1` / `true` / `yes` / `on` 要求 tensor dump。加载的 `ascendmk_rt` 必须是 Dump 构建 |
+| `MK_DUMP_ENABLE` | 空 | `1` / `true` / `yes` / `on` 要求 tensor dump。加载的 `blade_runtime` 必须是 Dump 构建 |
 | `MK_DUMP_MODE` | `semantic` | `semantic` / `ops` / `both` |
 | `MK_DUMP_LAYERS` | 空 | 层过滤 |
 | `MK_DUMP_NAME_REGEX` | 空 | 算子名正则 |

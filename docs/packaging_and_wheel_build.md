@@ -11,7 +11,7 @@
 | | `blade` | `sgl_npu_mega` |
 | --- | --- | --- |
 | 仓库 | `megakernel` | `sgl-npu-mega` |
-| 拥有 | 图构建、`libmega.so`、`libmk_system_builder.so`、`ascendmk_rt` / `ascendmk_dp`、callback、AICPU tar、头文件、`megakernelConfig.cmake` | 插件入口、模型、Native 契约；兼容包另含手写源码、`blockrt_ops.so`、`kernels/*.o`、`artifacts.json`、Catlass 头文件 |
+| 拥有 | 图构建、`libmega.so`、`libmk_system_builder.so`、`blade_runtime` / `blade_schema`、callback、AICPU tar、头文件、`megakernelConfig.cmake` | 插件入口、模型、Native 契约；兼容包另含手写源码、`blockrt_ops.so`、`kernels/*.o`、`artifacts.json`、Catlass 头文件 |
 | 不拥有 | 算子 `.o`、`blockrt_ops.so`、SGLang 模型 | Blade 运行库、CANN、SHMEM 源码、Catlass 以外的第三方运行库 |
 | 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 原生包仅需 Python / setuptools；兼容手写包另需 `blade`、CANN、SHMEM 源码和 Catlass 子模块 |
 | 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前的搜索路径里 | `blade==0.3.1`，以及进程启动前能找到 `blade/lib` |
@@ -105,7 +105,7 @@ site-packages/blade/
 ├── env.py cann.py native.py artifacts.py constants.py scheduling.py
 └── blade/
     ├── lib/          # libmega.so libmk_system_builder.so libbuildGraph.so
-    │                 # ascendmk_rt*.so ascendmk_dp*.so callback .so
+    │                 # blade_runtime*.so blade_schema*.so callback .so
     ├── builder/include  runtime/include  callbacks
     ├── cmake/megakernelConfig.cmake
     └── cann/         # install.sh 与 Ascend-aicpu_pk.tar.gz
@@ -161,7 +161,7 @@ site-packages/sgl_npu_mega/
 
 ### 4.3 显式加载
 
-`blade.load_native()` 按绝对路径打开 `blade/lib` 里的 `lib*.so`（`RTLD_GLOBAL`），再加载 `ascendmk_rt`。同目录兄弟库靠 `$ORIGIN`。这一步**不会**先于 `import sgl_npu_mega.operators.python` 发生。算子模块自己用绝对路径打开 `blockrt_ops.so`。
+`blade.load_native()` 按绝对路径打开 `blade/lib` 里的 `lib*.so`（`RTLD_GLOBAL`），再加载 `blade_runtime` 和 `blade_schema`。同目录兄弟库靠 `$ORIGIN`。这一步**不会**先于 `import sgl_npu_mega.operators.python` 发生。算子模块自己用绝对路径打开 `blockrt_ops.so`。
 
 ### 4.4 运行期可选
 
