@@ -165,10 +165,10 @@ def open_window(result, manager) -> bool:
 def _dump_host_profile() -> int:
     from blade.graph.native import load_pybind_module
 
-    load_pybind_module("blade_runtime")
-    import blade_runtime
+    load_pybind_module("blade_rt")
+    import blade_rt
 
-    return int(blade_runtime.dump_host_profile())
+    return int(blade_rt.dump_host_profile())
 
 
 def _convert_profile(output: str, destination: str) -> str:
