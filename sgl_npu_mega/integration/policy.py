@@ -291,7 +291,7 @@ def window_fits(
     max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
 ):
     lengths = batch.seq_lens_cpu
-    if lengths is None or not len(lengths):
+    if lengths is None or len(lengths) == 0:
         return False
     if max_window is None:
         max_window = page_slots() * _page_size()

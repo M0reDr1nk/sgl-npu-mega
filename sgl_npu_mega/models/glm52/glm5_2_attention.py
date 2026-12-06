@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from functools import lru_cache
-import os
 
 import torch
-import torch.nn as nn
+from torch import nn
 import torch_npu
 import torch.nn.functional as F
 import torch.distributed as dist
@@ -103,7 +102,11 @@ class DSAIndexer(nn.Module):
         flat = rotated.reshape(-1, self.index_head_dim)
         hadamard = self._hadamard_128
         if hadamard is None or hadamard.device != flat.device or hadamard.dtype != flat.dtype:
-            hadamard = (_create_hadamard_128_cpu().to(device=flat.device, dtype=flat.dtype) / (128 ** 0.5)).contiguous()
+            hadamard = (
+                _create_hadamard_128_cpu().to(
+                    device=flat.device, dtype=flat.dtype
+                ) / (128 ** 0.5)
+            ).contiguous()
             self._hadamard_128 = hadamard
         # Hadamard is symmetric (H == H^T); F.linear uses the colmajor MatMulV3 capture contract.
         mixed = F.linear(flat, hadamard)
@@ -127,7 +130,9 @@ class DSAIndexer(nn.Module):
         # All layers share the expanded table. Each position buffer selects its own rows.
         # 各层共用展开后的系数表，按各自的位置缓冲选择对应行。
         if table not in shared:
-            shared[table] = tuple(half.repeat_interleave(2, dim=-1) for half in table.chunk(2, dim=-1))
+            shared[table] = tuple(
+                half.repeat_interleave(2, dim=-1) for half in table.chunk(2, dim=-1)
+            )
         inputs = (table, positions)
         if inputs not in shared:
             shared[inputs] = tuple(F.embedding(positions, half) for half in shared[table])
@@ -165,7 +170,9 @@ class DSAIndexer(nn.Module):
             layout="BSND", rotary_mode="interleave",
         )
         if short_indices is None:
-            idx_q, idx_q_scale = self._quantize_indexer(rotated_q.reshape(rows, -1), self.index_n_heads)
+            idx_q, idx_q_scale = self._quantize_indexer(
+                rotated_q.reshape(rows, -1), self.index_n_heads
+            )
         idx_k, idx_k_scale = self._quantize_indexer(rotated_k.reshape(rows, -1), 1)
         idx_k = idx_k.reshape(idx_k_shape)
 
@@ -187,9 +194,14 @@ class DSAIndexer(nn.Module):
         weights = self.weights_proj(hidden_state) #21
         weights_for_alignment = weights
 
-        # todo
-        idx_q = idx_q.reshape(forward_batch_info.q_seq_len.shape[0], -1, self.index_n_heads, self.index_head_dim)
-        idx_q_scale = idx_q_scale.reshape(forward_batch_info.q_seq_len.shape[0], -1, self.index_n_heads)
+        # BSND query layout: [batch, tokens, heads, dim]; scale and weights:
+        # [batch, tokens, heads].
+        idx_q = idx_q.reshape(
+            forward_batch_info.q_seq_len.shape[0], -1, self.index_n_heads, self.index_head_dim
+        )
+        idx_q_scale = idx_q_scale.reshape(
+            forward_batch_info.q_seq_len.shape[0], -1, self.index_n_heads
+        )
         weights = weights.reshape(forward_batch_info.q_seq_len.shape[0], -1, self.index_n_heads)
         topk_indices = torch_npu.npu_quant_lightning_indexer(
             idx_q,
@@ -290,7 +302,10 @@ class Glm52Attention(nn.Module):
         #    into w_kc + w_vc in post_load (apply_nz=False because the
         #    split / transpose must happen before NZ conversion).
         # kv_b_proj: kv_lora_rank → num_heads * (qk_nope_head_dim + v_head_dim)
-        self.kv_b_proj = Linear(self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim))
+        self.kv_b_proj = Linear(
+            self.kv_lora_rank,
+            self.num_heads * (self.qk_nope_head_dim + self.v_head_dim),
+        )
 
         # w_kc / w_vc are *derived* tensors (not in state_dict).
         # Set as plain attributes in post_load.
@@ -402,7 +417,10 @@ class Glm52Attention(nn.Module):
         if key not in capture.shared_inputs:
             capture.shared_inputs[key] = (
                 torch.arange(first_width, dtype=torch.int32, device=projected.device),
-                torch.arange(first_width, projected.shape[-1], dtype=torch.int32, device=projected.device),
+                torch.arange(
+                    first_width, projected.shape[-1], dtype=torch.int32,
+                    device=projected.device,
+                ),
             )
         return tuple(projected.index_select(2, columns) for columns in capture.shared_inputs[key])
 
@@ -416,8 +434,12 @@ class Glm52Attention(nn.Module):
         )
         q_quant, q_scale = torch_npu.npu_dynamic_mx_quant(q_lora, dst_type=fp8)
         q_b = self.q_b_proj(q_quant, q_scale, prefer_bf16=True)
-        kv = torch_npu.npu_dtype_cast(self.kv_a_proj_with_mqa(hidden_quant, hidden_scale), torch.bfloat16)
-        q_nope, q_pe = self._split_projection(q_b.view(rows, self.num_heads, -1), self.qk_nope_head_dim)
+        kv = torch_npu.npu_dtype_cast(
+            self.kv_a_proj_with_mqa(hidden_quant, hidden_scale), torch.bfloat16
+        )
+        q_nope, q_pe = self._split_projection(
+            q_b.view(rows, self.num_heads, -1), self.qk_nope_head_dim
+        )
         k_nope, k_pe = self._split_projection(kv.view(rows, 1, -1), self.kv_lora_rank)
         k_nope, _ = torch_npu.npu_rms_norm(
             k_nope.reshape(rows, self.kv_lora_rank), self.kv_a_layernorm.weight,
@@ -433,8 +455,10 @@ class Glm52Attention(nn.Module):
         )
         info.kv_pool.set_kv_buffer(self, info.slot_mapping, k_nope, k_pe)
         cache, _ = info.kv_pool.get_kv_buffer(self.layer_id)
-        query = torch.cat((q_absorbed.view(-1, self.kv_lora_rank),
-                           q_pe.view(-1, self.qk_rope_head_dim)), dim=1).view(rows, self.num_heads, -1)
+        query = torch.cat(
+            (q_absorbed.view(-1, self.kv_lora_rank), q_pe.view(-1, self.qk_rope_head_dim)),
+            dim=1,
+        ).view(rows, self.num_heads, -1)
         alignment = {
             "attention_q_input_quantized": hidden_quant,
             "attention_q_input_scale": hidden_scale,
@@ -450,7 +474,11 @@ class Glm52Attention(nn.Module):
         # Multiple requests use BSND lengths; a single request keeps its TND plan.
         # 多请求使用 BSND 的逐请求长度，单请求保留已验证的 TND 编排。
         requests = info.q_seq_len.shape[0]
-        q_out = query if requests == 1 else query.view(requests, -1, self.num_heads, query.shape[-1])
+        q_out = (
+            query
+            if requests == 1
+            else query.view(requests, -1, self.num_heads, query.shape[-1])
+        )
         return q_out, cache, q_quant, q_scale, alignment
 
     def _prepare_packed_mla(self, hidden, info, *, query_norm):
@@ -486,7 +514,10 @@ class Glm52Attention(nn.Module):
             "attention_q_absorbed": query.reshape(hidden.shape[0], self.num_heads, -1),
         }
         if query_norm:
-            alignment.update(attention_q_a_norm_quantized=q_norm, attention_q_a_norm_scale=q_norm_scale)
+            alignment.update(
+                attention_q_a_norm_quantized=q_norm,
+                attention_q_a_norm_scale=q_norm_scale,
+            )
         return q_out, cache, q_norm, q_norm_scale, alignment
 
     def forward(
@@ -499,22 +530,38 @@ class Glm52Attention(nn.Module):
         reuse_topk = force_reuse_topk or self.indexer is None
         if forward_batch_info.packed_rope_split_half:
             query_norm = not reuse_topk and forward_batch_info.short_context_indices is None
-            q_out, kvkr_cache, q_a_normed_out, q_a_normed_scale, alignment_tensors = self._prepare_packed_mla(
+            (
+                q_out,
+                kvkr_cache,
+                q_a_normed_out,
+                q_a_normed_scale,
+                alignment_tensors,
+            ) = self._prepare_packed_mla(
                 hidden_state, forward_batch_info, query_norm=query_norm,
             )
         elif forward_batch_info.kv_pool is not None:
-            q_out, kvkr_cache, q_a_normed_out, q_a_normed_scale, alignment_tensors = self._prepare_interleaved_mla(
+            (
+                q_out,
+                kvkr_cache,
+                q_a_normed_out,
+                q_a_normed_scale,
+                alignment_tensors,
+            ) = self._prepare_interleaved_mla(
                 hidden_state, forward_batch_info,
             )
         else:
-            raise ValueError("Glm52Attention requires packed_rope_split_half or kv_pool for native MLA")
+            raise ValueError(
+                "Glm52Attention requires packed_rope_split_half or kv_pool for native MLA"
+            )
 
         topk_indices = prev_topk_indices if reuse_topk else self.indexer(
             forward_batch_info, hidden_state, q_a_normed_out, q_a_normed_scale,
         )
         if forward_batch_info.short_context_indices is not None:
             topk_indices = forward_batch_info.short_context_indices
-        alignment_tensors["attention_topk_indices"] = topk_indices.reshape(-1, topk_indices.shape[-1])
+        alignment_tensors["attention_topk_indices"] = topk_indices.reshape(
+            -1, topk_indices.shape[-1]
+        )
         if self.indexer is not None and not reuse_topk:
             alignment_tensors.update(self.indexer._alignment_tensors)
 
@@ -538,13 +585,13 @@ class Glm52Attention(nn.Module):
         )
         alignment_tensors["attention_value_output"] = attn_mm_output
 
-        # todo
+        # Flatten heads x v_head_dim so o_proj consumes one row per token.
         attn_mm_output = attn_mm_output.reshape(attn_mm_output.shape[0], -1)
 
         attn_mm_fp8_out, attn_mm_fp8_scale = torch_npu.npu_dynamic_mx_quant(
             attn_mm_output, dst_type=torch_npu.float8_e4m3fn,
         )
-        # todo
+        # Flatten MX scale blocks to [tokens, blocks] for o_proj.
         attn_mm_fp8_scale = attn_mm_fp8_scale.reshape(attn_mm_fp8_scale.shape[0], -1)
 
         o_proj_local_output = self.o_proj(

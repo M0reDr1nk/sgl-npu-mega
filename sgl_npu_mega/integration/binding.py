@@ -221,7 +221,7 @@ class Binding:
             if self.role == "target"
             else EAGLEDraftCudaGraphRunner
         )
-        if type(runner) is not expected or enable_memory_saver:
+        if not isinstance(runner, expected) or enable_memory_saver:
             return None
         if self.role == "nextn" and self.mode != "decode_loop":
             # Stepwise MK draft: SGLang keeps its own backend and drives the

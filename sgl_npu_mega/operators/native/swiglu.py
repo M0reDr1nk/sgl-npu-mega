@@ -48,7 +48,8 @@ _MX_CONTRACT = {
 # A smaller compile budget avoids over-partitioning wide Verify activations.
 # 宽通道 Verify 的 token 数增长时，限制编译核数以减少分块和调度开销。
 _MX_WIDE_VERIFY = TiledOperator(
-    'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310', core_num=32, torch_attributes=_MX_ATTRIBUTES,
+    'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310',
+    core_num=32, torch_attributes=_MX_ATTRIBUTES,
 )
 SwigluMxQuant = TiledOperator(
     'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310', torch_attributes=_MX_ATTRIBUTES,

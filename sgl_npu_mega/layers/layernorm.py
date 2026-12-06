@@ -1,5 +1,5 @@
 import torch
-import torch.nn as nn
+from torch import nn
 
 class RMSNorm(nn.Module):
     def __init__(self,
@@ -26,14 +26,21 @@ class RMSNorm(nn.Module):
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         if residual is None:
             if x.device.type != "npu":
-                return torch.nn.functional.rms_norm(x, self.weight.shape, self.weight, self.variance_epsilon), x
+                return (
+                    torch.nn.functional.rms_norm(
+                        x, self.weight.shape, self.weight, self.variance_epsilon
+                    ),
+                    x,
+                )
             import torch_npu
 
             y, _ = torch_npu.npu_rms_norm(x, self.weight, epsilon=self.variance_epsilon)
             return y, x
 
         import torch_npu
-        y, rstd, residual = torch_npu.npu_add_rms_norm(x, residual, self.weight, epsilon=self.variance_epsilon)
+        y, rstd, residual = torch_npu.npu_add_rms_norm(
+            x, residual, self.weight, epsilon=self.variance_epsilon
+        )
         # Keep the captured tensor for semantic accuracy dumps.
         self._last_add_rms_norm_rstd = rstd
         if self.with_bias:

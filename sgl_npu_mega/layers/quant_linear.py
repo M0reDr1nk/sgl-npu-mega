@@ -11,10 +11,8 @@ Forward::
     w_fp8 (FP8)  ↑
 """
 
-from typing import Tuple
-
 import torch
-import torch.nn as nn
+from torch import nn
 from torch import Tensor
 
 

@@ -29,7 +29,8 @@ QuantLightningIndexer = {
         },
         "inputs": [
             ["query", "float8_e4m3fn", [*axes, "heads", 128]], ["key", "float8_e4m3fn", _KEY],
-            ["weights", "bfloat16", [*axes, "heads"]], ["query_dequant_scale", "float32", [*axes, "heads"]],
+            ["weights", "bfloat16", [*axes, "heads"]],
+            ["query_dequant_scale", "float32", [*axes, "heads"]],
             ["key_dequant_scale", "float32", _KEY_SCALE],
             ["actual_seq_lengths_query", "int32", ["batch"]],
             ["actual_seq_lengths_key", "int32", ["batch"]],
@@ -39,7 +40,8 @@ QuantLightningIndexer = {
                           "key_dequant_scale": ("ND", _KEY_SCALE)},
         "outputs": [["sparse_indices", "int32", [*axes, 1, 2048]]],
     }, architecture="dav-c310", torch_attributes=(
-        "query_quant_mode", "key_quant_mode", "layout_query", "layout_key", "sparse_count", "sparse_mode",
+        "query_quant_mode", "key_quant_mode", "layout_query", "layout_key",
+        "sparse_count", "sparse_mode",
         "pre_tokens", "next_tokens", "key_stride0", "key_dequant_scale_stride0",
     ))
     # TND packs query rows and CANN reads cumulative offsets from the length tensor.

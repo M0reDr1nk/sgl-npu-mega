@@ -216,7 +216,11 @@ class FieldBinder:
             if name in ignored:
                 setattr(staged, name, value)
                 continue
-            if value is None or isinstance(value, (list, tuple)) or not isinstance(value, torch.Tensor):
+            if (
+                value is None
+                or isinstance(value, (list, tuple))
+                or not isinstance(value, torch.Tensor)
+            ):
                 if isinstance(value, (list, tuple)):
                     persistent_addrs[name] = snapshot_fn(value)
                     persistent_refs.append(value)

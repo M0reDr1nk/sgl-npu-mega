@@ -1,5 +1,5 @@
 import torch
-import torch.nn as nn
+from torch import nn
 import torch.distributed as dist
 
 class AllReduce(nn.Module):

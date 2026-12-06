@@ -33,8 +33,11 @@ _ROUTE_COUNTS = TiledOperator('MoeInitRoutingV3', {
 _ROUTE = TiledOperator('MoeInitRoutingV3', {
     **_ROUTE_COUNTS.contract,
     'dimension_minimums': {'tokens': 6},
-    'attribute_values': dict(_ROUTE_COUNTS.contract['attribute_values'], expert_tokens_num_type=(0,)),
-}, architecture='dav-c310', retained_outputs=_ROW_MAP, reuse_workspace=False, torch_attributes=_ROUTE_COUNTS.torch_attributes)
+    'attribute_values': dict(
+        _ROUTE_COUNTS.contract['attribute_values'], expert_tokens_num_type=(0,)
+    ),
+}, architecture='dav-c310', retained_outputs=_ROW_MAP, reuse_workspace=False,
+   torch_attributes=_ROUTE_COUNTS.torch_attributes)
 
 
 MoeInitRoutingV3 = [_ROUTE_COUNTS, _ROUTE]

@@ -13,7 +13,10 @@ _GATEUP = {
     'dimension_divisors': {'k64': ('inner', 64), 'column': ('gate_up', 2), 'n64': ('column', 64)},
     'input_layouts': {'weight_scale': ('ND', ['experts', 'gate_up', 'k64', 2])},
     'input_storage_dtypes': {'weight_scale': 'uint8', 'x_scale': 'uint8'},
-    'outputs': [['y', 'float8_e4m3fn', ['row', 'column']], ['y_scale', 'float8_e8m0', ['row', 'n64', 2]]],
+    'outputs': [
+        ['y', 'float8_e4m3fn', ['row', 'column']],
+        ['y_scale', 'float8_e8m0', ['row', 'n64', 2]],
+    ],
 }
 
 # Both public overload spellings dispatch here. CANN supplies the concrete ABI.
@@ -35,7 +38,8 @@ GroupedMatmulSwigluQuantV2 = [
         'inputs': [['x', 'float8_e4m3fn', ['row', 'inner']],
                    ['weight', 'float4_e2m1', ['experts', 'gate_up', 'k_bytes']],
                    ['weight_scale', 'float8_e8m0', ['experts', 'gate_up', 'k64', 2]],
-                   ['x_scale', 'float8_e8m0', ['row', 'k64', 2]], ['group_list', 'int64', ['experts']]],
+                   ['x_scale', 'float8_e8m0', ['row', 'k64', 2]],
+                   ['group_list', 'int64', ['experts']]],
     }, architecture='dav-c310', torch_attributes=None),
     TiledOperator('GroupedMatmulSwigluQuantV2', {
         **_GATEUP,
@@ -46,6 +50,7 @@ GroupedMatmulSwigluQuantV2 = [
         'inputs': [['x', 'float8_e4m3fn', ['row', 'inner']],
                    ['weight', 'float8_e4m3fn', ['experts', 'gate_up', 'inner']],
                    ['weight_scale', 'float8_e8m0', ['experts', 'gate_up', 'k64', 2]],
-                   ['x_scale', 'float8_e8m0', ['row', 'k64', 2]], ['group_list', 'int64', ['experts']]],
+                   ['x_scale', 'float8_e8m0', ['row', 'k64', 2]],
+                   ['group_list', 'int64', ['experts']]],
     }, architecture='dav-c310', torch_attributes=None),
 ]

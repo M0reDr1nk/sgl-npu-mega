@@ -31,7 +31,10 @@ MoeFinalizeRoutingV2 = [
             'zero_expert_range': ((),), 'copy_expert_range': ((),), 'constant_expert_range': ((),),
         },
         'omitted_optional_inputs': ('x2', 'bias') if with_skip1 else ('x1', 'x2', 'bias'),
-        'fixed_attributes': {'zero_expert_range': (), 'copy_expert_range': (), 'constant_expert_range': ()},
+        'fixed_attributes': {
+            'zero_expert_range': (), 'copy_expert_range': (),
+            'constant_expert_range': (),
+        },
         'inputs': [
             ['expanded_x', 'bfloat16', ['routes', 'hidden']],
             *([['x1', 'bfloat16', ['rows', 'hidden']]] if with_skip1 else []),

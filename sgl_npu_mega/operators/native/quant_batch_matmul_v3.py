@@ -28,8 +28,11 @@ _COLUMN_MATMUL = TiledOperator('QuantBatchMatmulV3', {
     'aggregate_tiling': 'DequantBmm::QuantBatchMatmulV3TensorAPIWithoutBatchTilingData',
     'extents': {'row': 'm', 'column': 'n', 'inner': 'k'},
     'steps': {'row': 'baseM', 'column': 'baseN'},
-    'tiling_checks': {'mTailTile': 1, 'nTailTile': 1, 'mBaseTailSplitCnt': 1, 'nBaseTailSplitCnt': 1,
-                      'groupSizeM': 1, 'groupSizeN': 1, 'groupSizeK': 32, 'isBias': 0},
+    'tiling_checks': {
+        'mTailTile': 1, 'nTailTile': 1, 'mBaseTailSplitCnt': 1,
+        'nBaseTailSplitCnt': 1, 'groupSizeM': 1, 'groupSizeN': 1,
+        'groupSizeK': 32, 'isBias': 0,
+    },
     'reads': {'x1': ['row', None], 'x2': ['column', None],
               'scale': ['column', None, None], 'pertoken_scale': ['row', None, None]},
 }, architecture='dav-c310', torch_attributes=None, core_num=32)

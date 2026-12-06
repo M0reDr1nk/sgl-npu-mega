@@ -71,11 +71,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         ):
             self._capture_session(shape_key, batch, short=True)
         memory_after = self._device_module.memory_allocated()
-        logger.info("MK capture shape=%s: %.3fs, allocated_delta_bytes=%s, host=%s generic=%s short=%s",
-                    shape_key, perf_counter() - started,
-                    memory_after - memory_before if isinstance(memory_before, int) and isinstance(memory_after, int) else None,
-                    shape_key in self._graphs, shape_key in self._sessions,
-                    shape_key in self._short_verify_sessions)
+        allocated_delta = (
+            memory_after - memory_before
+            if isinstance(memory_before, int) and isinstance(memory_after, int)
+            else None
+        )
+        logger.info(
+            "MK capture shape=%s: %.3fs, allocated_delta_bytes=%s, host=%s generic=%s short=%s",
+            shape_key, perf_counter() - started, allocated_delta,
+            shape_key in self._graphs, shape_key in self._sessions,
+            shape_key in self._short_verify_sessions,
+        )
 
     def _build_target_step(self, batch, ids, positions, *, short):
         bridge = self.npu_binding.bridge

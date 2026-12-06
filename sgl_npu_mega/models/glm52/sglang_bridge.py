@@ -375,7 +375,10 @@ class Glm52PackedDecodeBridge:
         buffers = _DecodeBuffers(
             # The suffix seed is also the first row of the Draft output.
             # 后缀的 seed 输入和 Draft 输出首行共用同一地址。
-            input_ids=torch.zeros(num_tokens * (steps + (phase == "suffix")), dtype=torch.int32, device=device),
+            input_ids=torch.zeros(
+                num_tokens * (steps + (phase == "suffix")),
+                dtype=torch.int32, device=device,
+            ),
             positions=torch.empty(steps * num_tokens, dtype=torch.int64, device=device),
             block_tables=torch.empty(
                 (steps * batch_size, block_table_width),
@@ -393,8 +396,12 @@ class Glm52PackedDecodeBridge:
             mla_sin_cache=torch.empty(
                 (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
             ),
-            indexer_cos_cache=torch.empty((steps * num_tokens, 64), dtype=torch.bfloat16, device=device),
-            indexer_sin_cache=torch.empty((steps * num_tokens, 64), dtype=torch.bfloat16, device=device),
+            indexer_cos_cache=torch.empty(
+                (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
+            ),
+            indexer_sin_cache=torch.empty(
+                (steps * num_tokens, 64), dtype=torch.bfloat16, device=device
+            ),
             page_starts=torch.arange(block_table_width, device=device) * page_size,
         )
         self._buffers_by_signature[signature] = buffers
@@ -589,7 +596,9 @@ class NextNBridge(Glm52PackedDecodeBridge):
             if b.short_context_indices is not None:
                 index = torch.arange(self.index_topk, device=positions.device)
                 if fixed_prefix:
-                    visible = positions.clamp_min(1).reshape(1, size, 1, 1).expand(count, size, 1, 1)
+                    visible = positions.clamp_min(1).reshape(
+                        1, size, 1, 1
+                    ).expand(count, size, 1, 1)
                 else:
                     visible = b.positions.reshape(count, size, 1, 1) + 1
                 b.short_context_indices.copy_(torch.where(index < visible, index, -1))

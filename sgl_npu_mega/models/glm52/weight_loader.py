@@ -9,7 +9,6 @@ fused routed expert names such as ``model.layers.{i}.mlp.experts.w13_weight``.
 """
 
 import json
-import math
 import os
 import re
 from glob import glob
@@ -175,7 +174,7 @@ class WeightLoader:
         if not index_path:
             return {}
 
-        with open(index_path, "r") as f:
+        with open(index_path, "r", encoding="utf-8") as f:
             index = json.load(f)
 
         weight_map = index.get("weight_map", {})
@@ -324,7 +323,10 @@ class WeightLoader:
                 prefix + f"{first}.gate_proj.weight_scale" in weight_dict
                 and prefix + f"{first}.up_proj.weight_scale" in weight_dict
             )
-            gs0 = weight_dict[prefix + f"{first}.gate_proj.weight_scale"] if has_sep_scales else None
+            gs0 = (
+                weight_dict[prefix + f"{first}.gate_proj.weight_scale"]
+                if has_sep_scales else None
+            )
             us0 = weight_dict[prefix + f"{first}.up_proj.weight_scale"]
             w2s0 = weight_dict[prefix + f"{first}.down_proj.weight_scale"]
 
@@ -362,19 +364,21 @@ class WeightLoader:
                     fused_w13_weight_scale[local_id] = us
 
                 fused_w2_weight[local_id] = weight_dict[prefix + f"{e}.down_proj.weight"]
-                fused_w2_weight_scale[local_id] = weight_dict[prefix + f"{e}.down_proj.weight_scale"]
+                fused_w2_weight_scale[local_id] = weight_dict[
+                    prefix + f"{e}.down_proj.weight_scale"
+                ]
 
             with ThreadPoolExecutor(max_workers=16) as pool:
                 list(pool.map(_fill_expert, range(partition.start, partition.stop)))
-            
-            shared_up_weight_key = shared_prefix + f"up_proj.weight"
-            shared_up_weight_scale_key = shared_prefix + f"up_proj.weight_scale"
-            shared_gate_weight_key = shared_prefix + f"gate_proj.weight"
-            shared_gate_weight_scale_key = shared_prefix + f"gate_proj.weight_scale"
-            shared_gate_up_weight_key  = shared_prefix + f"gate_up_proj.weight"
-            shared_gate_up_weight_scale_key = shared_prefix + f"gate_up_proj.weight_scale"
-            shared_down_weight_key = shared_prefix + f"down_proj.weight"
-            shared_down_weight_scale_key = shared_prefix + f"down_proj.weight_scale"
+
+            shared_up_weight_key = shared_prefix + "up_proj.weight"
+            shared_up_weight_scale_key = shared_prefix + "up_proj.weight_scale"
+            shared_gate_weight_key = shared_prefix + "gate_proj.weight"
+            shared_gate_weight_scale_key = shared_prefix + "gate_proj.weight_scale"
+            shared_gate_up_weight_key  = shared_prefix + "gate_up_proj.weight"
+            shared_gate_up_weight_scale_key = shared_prefix + "gate_up_proj.weight_scale"
+            shared_down_weight_key = shared_prefix + "down_proj.weight"
+            shared_down_weight_scale_key = shared_prefix + "down_proj.weight_scale"
 
             shared_gate_weight = weight_dict[shared_gate_weight_key]
             shared_gate_weight_scale = weight_dict[shared_gate_weight_scale_key]
@@ -483,23 +487,43 @@ class WeightLoader:
                         f"expected={expected}"
                     )
 
-            fused_w13_weight_scale = fused_w13_weight_scale.reshape([fused_w13_weight_scale.shape[0], fused_w13_weight_scale.shape[1], fused_w13_weight_scale.shape[2] // 2, 2])
-            fused_w2_weight_scale = fused_w2_weight_scale.reshape([fused_w2_weight_scale.shape[0], fused_w2_weight_scale.shape[1], fused_w2_weight_scale.shape[2] // 2, 2])
+            fused_w13_weight_scale = fused_w13_weight_scale.reshape(
+                [*fused_w13_weight_scale.shape[:2], fused_w13_weight_scale.shape[2] // 2, 2]
+            )
+            fused_w2_weight_scale = fused_w2_weight_scale.reshape(
+                [*fused_w2_weight_scale.shape[:2], fused_w2_weight_scale.shape[2] // 2, 2]
+            )
 
-            shared_gate_up_weight_scale = torch.cat((shared_gate_weight_scale, shared_up_weight_scale), 0)
-            # shared_gate_up_weight_scale = shared_gate_up_weight_scale.reshape([shared_gate_up_weight_scale.shape[0], shared_gate_up_weight_scale.shape[1] // 2, 2])
-            # shared_down_weight_scale = shared_down_weight_scale.reshape([shared_down_weight_scale.shape[0], shared_down_weight_scale.shape[1] // 2, 2])
+            shared_gate_up_weight_scale = torch.cat(
+                (shared_gate_weight_scale, shared_up_weight_scale), 0
+            )
+            # shared_gate_up_weight_scale = shared_gate_up_weight_scale.reshape(
+            #     [shared_gate_up_weight_scale.shape[0],
+            #      shared_gate_up_weight_scale.shape[1] // 2, 2]
+            # )
+            # shared_down_weight_scale = shared_down_weight_scale.reshape(
+            #     [shared_down_weight_scale.shape[0],
+            #      shared_down_weight_scale.shape[1] // 2, 2]
+            # )
 
 
             if tp_size > 1 and not self._experts_pre_sharded:
                 _n = fused_w13_weight_scale.shape[1] // tp_size
-                fused_w13_weight_scale = fused_w13_weight_scale[:, tp_rank * _n:(tp_rank + 1) * _n, :, :].clone()
+                fused_w13_weight_scale = fused_w13_weight_scale[
+                    :, tp_rank * _n:(tp_rank + 1) * _n, :, :
+                ].clone()
                 _n = fused_w2_weight_scale.shape[2] // tp_size
-                fused_w2_weight_scale = fused_w2_weight_scale[:, :, tp_rank * _n:(tp_rank + 1) * _n, :].clone()
+                fused_w2_weight_scale = fused_w2_weight_scale[
+                    :, :, tp_rank * _n:(tp_rank + 1) * _n, :
+                ].clone()
                 _n = shared_gate_up_weight_scale.shape[0] // tp_size
-                shared_gate_up_weight_scale = shared_gate_up_weight_scale[tp_rank * _n:(tp_rank + 1) * _n, ...].clone()
+                shared_gate_up_weight_scale = shared_gate_up_weight_scale[
+                    tp_rank * _n:(tp_rank + 1) * _n, ...
+                ].clone()
                 _n = shared_down_weight_scale.shape[1] // tp_size
-                shared_down_weight_scale = shared_down_weight_scale[:, tp_rank * _n:(tp_rank + 1) * _n].clone()
+                shared_down_weight_scale = shared_down_weight_scale[
+                    :, tp_rank * _n:(tp_rank + 1) * _n
+                ].clone()
 
             final_weight_dict[fused_w13_weight_out] = fused_w13_weight.to(device)
             final_weight_dict[fused_w13_scale_out]  = fused_w13_weight_scale.to(device)
@@ -509,7 +533,9 @@ class WeightLoader:
             # print(f"{shared_down_weight_key=}")
             final_weight_dict[shared_gate_up_weight_key] = shared_gate_up_weight.to(device)
             final_weight_dict[shared_down_weight_key] = shared_down_weight.to(device)
-            final_weight_dict[shared_gate_up_weight_scale_key] = shared_gate_up_weight_scale.to(device)
+            final_weight_dict[shared_gate_up_weight_scale_key] = (
+                shared_gate_up_weight_scale.to(device)
+            )
             final_weight_dict[shared_down_weight_scale_key] = shared_down_weight_scale.to(device)
 
             # Remove the now-fused per-expert keys to avoid stale duplicates.
@@ -574,11 +600,6 @@ def load_glm5_2_weights(
     n_dense = min(model_args.first_k_dense_replace, n_layers)
 
     # ── TP splitting (before format_cast) ────────────────────────────────
-    def safe_clone(t):
-        try:
-            return t.clone()
-        except Exception:
-            return t
     if tp_size > 1:
         # lm_head: column parallel (split dim 0 = vocab_size)
         w_key = "lm_head.weight"
@@ -723,7 +744,7 @@ def load_glm5_2_weights(
                     )
                 kg_part = s.shape[1] // tp_size
                 weight_dict[s_key] = s[:, tp_rank * kg_part:(tp_rank + 1) * kg_part].clone()
-                
+
 
         # Expert & shared-expert TP split is done inside WeightLoader.load()
         # (early split after NZ format-cast) to avoid OOM from holding the
@@ -762,7 +783,10 @@ def load_glm5_2_weights(
                 f"layer={layer_idx}, gate={tuple(gate_ws.shape)}, "
                 f"up={tuple(up_ws.shape)}"
             )
-        fused_s =  torch.empty([gate_ws.shape[0] * 2, gate_ws.shape[1]], dtype=gate_ws.dtype, device=gate_ws.device)
+        fused_s = torch.empty(
+            [gate_ws.shape[0] * 2, gate_ws.shape[1]],
+            dtype=gate_ws.dtype, device=gate_ws.device,
+        )
         # print(f"{gate_ws.shape=} {fused.shape=}", flush=True)
         fused_s[:gate_ws.shape[0],:] = gate_ws
         fused_s[gate_ws.shape[0]:,:] = up_ws

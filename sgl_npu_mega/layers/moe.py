@@ -1,6 +1,5 @@
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
+from torch import nn
 import torch_npu
 
 
@@ -31,7 +30,7 @@ class MoeGating(nn.Module):
             requires_grad=False,
         )
         self.num_experts = num_experts
-    
+
     def forward(self, x, router_logits_override=None):
         if self.e_score_correction_bias is None:
             self.e_score_correction_bias = torch.zeros(

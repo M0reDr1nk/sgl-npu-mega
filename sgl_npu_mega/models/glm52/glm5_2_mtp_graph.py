@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-import torch.nn as nn
+from torch import nn
 
 from sgl_npu_mega.models.glm52.model_args import (
     ForwardBatchInfo,
@@ -422,7 +422,6 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         self.num_experts = num_experts
         self.skip_steps = skip_steps if num_experts else 0
-        import os
         capacity_env = os.getenv("MK_MTP_GRAPH_CAPACITY", "").strip()
         if capacity_env:
             try:
@@ -586,7 +585,11 @@ class Glm52MTPGraphRunner(nn.Module):
         draft_token_ids_tensor = draft_output_buffer
         if draft_token_ids_tensor is None:
             draft_token_ids_tensor = torch.zeros(
-                (num_spec_steps + int(getattr(self.proposer, "include_seed_in_output", False)), batch_size),
+                (
+                    num_spec_steps
+                    + int(getattr(self.proposer, "include_seed_in_output", False)),
+                    batch_size,
+                ),
                 dtype=torch.int,
                 device=input_ids.device,
             )

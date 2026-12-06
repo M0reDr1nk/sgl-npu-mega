@@ -28,7 +28,7 @@ Reference: vLLM ``DeepseekV2ForCausalLM`` / ``DeepseekV2Model``.
 from typing import Dict, Optional, Tuple
 
 import torch
-import torch.nn as nn
+from torch import nn
 import torch.nn.functional as F
 from torch import Tensor
 

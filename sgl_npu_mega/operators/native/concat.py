@@ -37,7 +37,9 @@ ConcatD = TiledOperator('ConcatD', {
     'extents': {'row': 'ubFactorDim0', 'column': 'catDim1',
                 'left_width': 'sameShapeTensorDim1', 'right_width': 'sameShapeTensorDim1'},
     'steps': {'row': 'ubFactorDim0'},
-    'loop_partitions': {'column': ('blockFactor', 'tailBlockFactor', 'ubFactorDim1', 'tailUbFactorDim1')},
+    'loop_partitions': {
+        'column': ('blockFactor', 'tailBlockFactor', 'ubFactorDim1', 'tailUbFactorDim1')
+    },
     'tiling_checks': {'dim': 1, 'tensorNum': 2, 'dtypeSize': 2, 'isNonContiguous': 0,
                       'isFP4Type': 0, 'tailUbFactorDim0': 'ubFactorDim0', 'uoDim0': 1},
     'reads': {'left': ['row', None], 'right': ['row', None]},

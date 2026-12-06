@@ -272,7 +272,9 @@ def _write_profile_status(
             "started_at": started_at,
             "finished_at": time.time() if state != "running" else None,
             "trace_path": str(trace_file) if trace_file else None,
-            "trace_size_bytes": trace_file.stat().st_size if trace_file and trace_file.is_file() else None,
+            "trace_size_bytes": (
+                trace_file.stat().st_size if trace_file and trace_file.is_file() else None
+            ),
             "error": error,
             "counts": {
                 "captures": len(metadata),
@@ -369,7 +371,6 @@ def _after_start(result, manager, *args, **kwargs):
         open_window(result, manager)
     except Exception:
         logger.exception("[sgl_npu_mega] profile follow start hook failed")
-    return None
 
 
 def _after_stop(result, manager, *args, **kwargs):
@@ -380,7 +381,6 @@ def _after_stop(result, manager, *args, **kwargs):
         close_window(result, manager, stage)
     except Exception:
         logger.exception("[sgl_npu_mega] profile follow stop hook failed")
-    return None
 
 
 def install_profile_follow() -> bool:

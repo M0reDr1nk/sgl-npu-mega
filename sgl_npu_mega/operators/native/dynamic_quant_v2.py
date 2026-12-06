@@ -21,7 +21,9 @@ DynamicQuantV2 = TiledOperator('DynamicQuantV2', {
                 ['scale', 'float32', ['row']],
                 ['offset', 'float32', ['row']]],
     'reads': {'x': ['row', None]},
-}, architecture='dav-c310', torch_attributes=('dst_type', 'is_symmetrical', 'quant_mode', 'dst_type_max'))
+}, architecture='dav-c310', torch_attributes=(
+    'dst_type', 'is_symmetrical', 'quant_mode', 'dst_type_max',
+))
 
 
 # The SDK ABI keeps an offset pointer even for the two-output Torch overload.

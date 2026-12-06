@@ -7,8 +7,11 @@ Muls = TiledOperator('Muls', {
     'coarse_keys': {'vector': {'0': tuple(range(1, 65))}},
     'linear_partitions': {'0': {
         'tiling_prefix': 'MulsTilingData', 'leading_member': ('EleBaseTilingData', 'baseTiling'),
-        'block_fields': ('blockNum', 'dim0', 'blockFormer', 'ubFormer',
-                         'ubLoopOfFormerBlock', 'ubLoopOfTailBlock', 'ubTailOfFormerBlock', 'ubTailOfTailBlock'),
+        'block_fields': (
+            'blockNum', 'dim0', 'blockFormer', 'ubFormer',
+            'ubLoopOfFormerBlock', 'ubLoopOfTailBlock',
+            'ubTailOfFormerBlock', 'ubTailOfTailBlock',
+        ),
         'elements_per_unit': 1,
     }},
     'reads': {'x': ['rows', 'columns']},

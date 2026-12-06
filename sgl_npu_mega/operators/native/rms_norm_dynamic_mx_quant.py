@@ -25,4 +25,6 @@ RmsNormDynamicMxQuant = TiledOperator('RmsNormDynamicMxQuant', {
                 ['mxscale', 'float8_e8m0', ['row', 'scale_group', 2]],
                 ['rstd', 'float32', ['row', 1]]],
     'reads': {'x': ['row', None], 'gamma': [None]},
-}, architecture='dav-c310', torch_attributes=('epsilon', 'scale_alg', 'round_mode', 'dst_type', 'output_rstd'))
+}, architecture='dav-c310', torch_attributes=(
+    'epsilon', 'scale_alg', 'round_mode', 'dst_type', 'output_rstd',
+))
