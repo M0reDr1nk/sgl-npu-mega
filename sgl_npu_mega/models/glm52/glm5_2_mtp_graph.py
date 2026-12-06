@@ -267,17 +267,19 @@ class _MTPGraphStaging:
         # and sample indices), so bind them directly and only verify the address
         # on every hit; prewarm builds (synthetic tensors) keep staging copies.
         self._top_bound: dict[str, tuple] = {}
-        for name, src in (
-            ("input_ids", input_ids),
-            ("positions", positions),
-            ("target_hidden_states", target_hidden_states),
-            ("token_indices_to_sample", token_indices_to_sample),
-        ):
+
+        def _top(name, src):
             if bind_direct:
                 self._top_bound[name] = _tensor_meta(src)
-                setattr(self, name, src)
-            else:
-                setattr(self, name, _alloc_staging(src))
+                return src
+            return _alloc_staging(src)
+
+        self.input_ids = _top("input_ids", input_ids)
+        self.positions = _top("positions", positions)
+        self.target_hidden_states = _top("target_hidden_states", target_hidden_states)
+        self.token_indices_to_sample = _top(
+            "token_indices_to_sample", token_indices_to_sample
+        )
         # Per-step staged ForwardBatchInfo + their token/request staging.
         self.staged_first = _MTPStagedFBI(first_batch_info, bind_direct=bind_direct)
         self.staged_next: list[_MTPStagedFBI] = []
