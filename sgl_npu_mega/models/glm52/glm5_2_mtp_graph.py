@@ -11,6 +11,10 @@ from typing import Any
 import torch
 from torch import nn
 
+from blade.graph.cache.model import ModelCache
+from blade.graph.compile.graph_unit import GraphUnit
+from blade.graph.compile.scheduling import moe_callback_options
+
 from sgl_npu_mega.models.glm52.model_args import (
     ForwardBatchInfo,
     classify_tensor_field as _classify_tensor_field,
@@ -27,9 +31,6 @@ from sgl_npu_mega.integration.tensor_bind import (
     tensor_meta as _tensor_meta,
     verify_bound_tensor as _verify_bound_tensor,
 )
-from blade.graph.compile.graph_unit import GraphUnit
-from blade.graph.cache.model import ModelCache
-from blade.graph.compile.scheduling import moe_callback_options
 from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,

@@ -1,16 +1,18 @@
 """GLM-5.2 multi-token prediction (MTP) proposer and draft head."""
 
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+
 import torch
 from torch import nn
 import torch_npu
-from dataclasses import dataclass, replace
-from collections.abc import Callable, Sequence
+
+from blade.graph.capture import current_capture
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
 from sgl_npu_mega.layers.linear import Linear, ParallelLinear
-from blade.graph.capture import current_capture
 
 _DRAFT_SEGMENTS = {1: 8, 2: 8, 3: 16, 4: 16}
 _DRAFT_VOCAB = 154880

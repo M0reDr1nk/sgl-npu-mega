@@ -4,9 +4,9 @@ from functools import lru_cache
 
 import torch
 from torch import nn
-import torch_npu
-import torch.nn.functional as F
 import torch.distributed as dist
+import torch.nn.functional as F
+import torch_npu
 
 from blade.graph.capture import current_capture
 

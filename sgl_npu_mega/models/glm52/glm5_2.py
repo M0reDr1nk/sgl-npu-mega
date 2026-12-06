@@ -3,15 +3,17 @@
 from dataclasses import dataclass
 
 import torch
+import torch.distributed as dist
 from torch import nn
 import torch_npu
-import torch.distributed as dist
+
+from blade.graph.cache.model import compute_graph_cache_key, ModelCache
+from blade.graph.capture import layer_scope
 from blade.graph.compile.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.glm5_2_model import Embedding, Glm52MegaModel
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.parallel import ParallelTopology
-from blade.graph.cache.model import compute_graph_cache_key, ModelCache
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
     Glm52MTPModel,
@@ -22,7 +24,6 @@ from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
 )
-from blade.graph.capture import layer_scope
 
 def _tensor_to_numpy(t: torch.Tensor):
     """Copy a device tensor to host as a numpy array, casting non-numpy dtypes

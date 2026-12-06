@@ -3,10 +3,10 @@
 from blade.graph.ops import TiledOperator
 
 
-DYNAMIC_MX_QUANT_ATTRIBUTES = dict(
-    axis=-1, round_mode='rint', dst_type=36, blocksize=32,
-    scale_alg=0, dst_type_max=0.0, max_low_bound=0.0,
-)
+DYNAMIC_MX_QUANT_ATTRIBUTES = {
+    'axis': -1, 'round_mode': 'rint', 'dst_type': 36, 'blocksize': 32,
+    'scale_alg': 0, 'dst_type_max': 0.0, 'max_low_bound': 0.0,
+}
 
 DynamicMxQuant = TiledOperator('DynamicMxQuant', {  # pylint: disable=invalid-name
     # The regular and full-mantissa algorithms use the same tile fields.

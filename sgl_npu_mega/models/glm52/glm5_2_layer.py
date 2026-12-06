@@ -10,10 +10,11 @@ https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/deepse
 
 import torch
 from torch import nn
+from torch import Tensor
 import torch_npu
 
 from blade.graph.capture import current_capture
-from torch import Tensor
+from blade.graph.capture import layer_scope
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.parallel import ExpertPartition
@@ -23,7 +24,6 @@ from sgl_npu_mega.layers.linear import Linear
 from sgl_npu_mega.layers.quant_linear import MXFP8Linear
 from sgl_npu_mega.layers.moe import MoeGating
 from sgl_npu_mega.layers.communicator import AllReduce
-from blade.graph.capture import layer_scope
 
 # ============================================================================
 
@@ -322,11 +322,11 @@ class Glm52MoEExpert(nn.Module):
         k = x.shape[1]
         weight_scale = [weight_scale.view(experts, columns, k // 64, 2).transpose(1, 2)]
         if self.routed_mxfp8:
-            quantization = dict(scale=weight_scale, scale_dtype=torch_npu.float8_e8m0fnu)
+            quantization = {"scale": weight_scale, "scale_dtype": torch_npu.float8_e8m0fnu}
         else:
             weight = weight.view(experts, columns, k // 2)
-            quantization = dict(antiquant_scale=weight_scale, x_dtype=torch.float8_e4m3fn,
-                                weight_dtype=torch_npu.float4_e2m1fn_x2)
+            quantization = {"antiquant_scale": weight_scale, "x_dtype": torch.float8_e4m3fn,
+                            "weight_dtype": torch_npu.float4_e2m1fn_x2}
         return torch_npu.npu_grouped_matmul(
             x=[x], weight=[weight.transpose(1, 2)], per_token_scale=[scale],
             per_token_scale_dtype=torch_npu.float8_e8m0fnu,

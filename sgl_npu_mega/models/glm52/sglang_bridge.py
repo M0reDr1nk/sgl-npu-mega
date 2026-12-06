@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import torch
-from sgl_npu_mega.integration.policy import page_slots
 from sglang.srt.model_executor.forward_context import (
     get_req_to_token_pool,
     get_token_to_kv_pool,
 )
+
+from sgl_npu_mega.integration.policy import page_slots
 
 
 @dataclass
