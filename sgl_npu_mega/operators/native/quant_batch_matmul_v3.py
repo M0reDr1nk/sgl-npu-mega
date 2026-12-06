@@ -76,4 +76,4 @@ _ND_MATMUL = TiledOperator('QuantBatchMatmulV3', {
     (dict(row=range(1, 33), inner=6144, column=512), _SHARED_GATE_UP),
 ))
 
-QuantBatchMatmulV3 = [_ND_MATMUL, _NZ_MATMUL, _NZ_MATMUL_BF16]
+QuantBatchMatmulV3 = [_ND_MATMUL, _NZ_MATMUL, _NZ_MATMUL_BF16]  # pylint: disable=invalid-name

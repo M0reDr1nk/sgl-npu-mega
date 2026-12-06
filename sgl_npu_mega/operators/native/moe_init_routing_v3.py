@@ -40,4 +40,4 @@ _ROUTE = TiledOperator('MoeInitRoutingV3', {
    torch_attributes=_ROUTE_COUNTS.torch_attributes)
 
 
-MoeInitRoutingV3 = [_ROUTE_COUNTS, _ROUTE]
+MoeInitRoutingV3 = [_ROUTE_COUNTS, _ROUTE]  # pylint: disable=invalid-name

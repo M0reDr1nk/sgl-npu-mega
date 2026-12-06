@@ -1,5 +1,5 @@
 # pylint inspection report
-# generated: 2026-12-06 00:18:17 UTC
+# generated: 2026-12-06 00:31:46 UTC
 # command: PYTHONPATH=<site-packages>:<megakernel/output/lib> pylint --recursive=y sgl_npu_mega setup.py
 # pylint: pylint 4.1.5
 
@@ -26,7 +26,6 @@ sgl_npu_mega/integration/policy.py:24:4: E0611: No name 'MegaCapture' in module 
 sgl_npu_mega/integration/policy.py:24:4: E0611: No name 'UnsupportedNativeCapture' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/integration/policy.py:25:4: C0415: Import outside toplevel (blade.graph.compile.scheduling.SCHEDULING_MODE) (import-outside-toplevel)
 sgl_npu_mega/integration/policy.py:26:4: C0415: Import outside toplevel (sgl_npu_mega.operators.native.TORCH_CAPTURE) (import-outside-toplevel)
-sgl_npu_mega/integration/policy.py:216:0: C0103: Constant name "_resolved_geometry" doesn't conform to UPPER_CASE naming style (invalid-name)
 sgl_npu_mega/integration/policy.py:226:4: C0415: Import outside toplevel (sglang.srt.runtime_context.get_server_args) (import-outside-toplevel)
 sgl_npu_mega/integration/policy.py:238:4: W0603: Using the global statement (global-statement)
 sgl_npu_mega/integration/policy.py:245:11: W0718: Catching too general exception Exception (broad-exception-caught)
@@ -71,10 +70,6 @@ sgl_npu_mega/integration/graph_registry.py:20:0: R0913: Too many arguments (6/5)
 sgl_npu_mega/integration/graph_registry.py:57:11: W0718: Catching too general exception Exception (broad-exception-caught)
 sgl_npu_mega/integration/graph_registry.py:97:11: W0718: Catching too general exception Exception (broad-exception-caught)
 ************* Module sgl_npu_mega.integration.profile_follow
-sgl_npu_mega/integration/profile_follow.py:36:0: C0103: Constant name "_snapshot" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/integration/profile_follow.py:37:0: C0103: Constant name "_window_open" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/integration/profile_follow.py:38:0: C0103: Constant name "_window_started_at" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/integration/profile_follow.py:39:0: C0103: Constant name "_installed" doesn't conform to UPPER_CASE naming style (invalid-name)
 sgl_npu_mega/integration/profile_follow.py:92:4: W0603: Using the global statement (global-statement)
 sgl_npu_mega/integration/profile_follow.py:131:4: W0603: Using the global statement (global-statement)
 sgl_npu_mega/integration/profile_follow.py:169:4: C0415: Import outside toplevel (blade.graph.native.load_pybind_module) (import-outside-toplevel)
@@ -154,42 +149,6 @@ sgl_npu_mega/models/glm52/glm5_2_mtp.py:6:0: C0411: standard import "dataclasses
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:7:0: C0411: standard import "collections.abc.Callable" should be placed before third party imports "torch", "torch.nn", "torch_npu" (wrong-import-order)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:13:0: C0411: third party import "blade.graph.capture.current_capture" should be placed before first party imports "sgl_npu_mega.models.glm52.model_args.ModelArgsGLM5", "sgl_npu_mega.layers.layernorm.RMSNorm", "sgl_npu_mega.models.glm52.glm5_2_layer.Glm52DecoderLayer", "sgl_npu_mega.layers.linear.Linear"  (wrong-import-order)
 ************* Module sgl_npu_mega.models.glm52.target_metadata
-sgl_npu_mega/models/glm52/target_metadata.py:9:4: C0103: Argument name "IDS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:9:9: C0103: Argument name "POS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:9:14: C0103: Argument name "SLOTS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:9:21: C0103: Argument name "REQS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:9:27: C0103: Argument name "REQ_TABLE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:9:38: C0103: Argument name "ROPE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:9:44: C0103: Argument name "INDEX_ROPE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:10:4: C0103: Argument name "OUT_IDS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:10:13: C0103: Argument name "OUT_POS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:10:22: C0103: Argument name "OUT_SLOTS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:10:33: C0103: Argument name "OUT_PAGES" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:10:44: C0103: Argument name "OUT_KV_LEN" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:10:56: C0103: Argument name "OUT_Q_LEN" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:11:4: C0103: Argument name "OUT_COS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:11:13: C0103: Argument name "OUT_SIN" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:11:22: C0103: Argument name "OUT_INDEX_COS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:11:37: C0103: Argument name "OUT_INDEX_SIN" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:11:52: C0103: Argument name "OUT_SHORT_INDICES" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:12:4: C0103: Argument name "BATCH" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:12:25: C0103: Argument name "ROWS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:12:45: C0103: Argument name "BLOCK_ROWS" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:12:71: C0103: Argument name "SHORT_INDICES" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:13:4: C0103: Argument name "POS_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:13:30: C0103: Argument name "IDS_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:14:4: C0103: Argument name "TABLE_ROW_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:14:36: C0103: Argument name "TABLE_COL_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:15:4: C0103: Argument name "TABLE_WIDTH" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:15:31: C0103: Argument name "PAGE_SIZE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:15:56: C0103: Argument name "PAGE_SHIFT" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:16:4: C0103: Argument name "ROPE_ROW_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:16:35: C0103: Argument name "ROPE_COL_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:17:4: C0103: Argument name "SPLIT_HALF" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:17:30: C0103: Argument name "INDEX_ROW_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:17:62: C0103: Argument name "INDEX_COL_STRIDE" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:18:4: C0103: Argument name "FIXED_PREFIX_WINDOW" doesn't conform to snake_case naming style (invalid-name)
-sgl_npu_mega/models/glm52/target_metadata.py:19:4: C0103: Argument name "PAGE_SLOTS" doesn't conform to snake_case naming style (invalid-name)
 sgl_npu_mega/models/glm52/target_metadata.py:8:0: R0913: Too many arguments (36/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/target_metadata.py:8:0: R0917: Too many positional arguments (36/5) (too-many-positional-arguments)
 sgl_npu_mega/models/glm52/target_metadata.py:8:0: R0914: Too many local variables (65/15) (too-many-locals)
@@ -467,70 +426,21 @@ sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0917: Too many positional arg
 sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0914: Too many local variables (27/15) (too-many-locals)
 sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0912: Too many branches (25/12) (too-many-branches)
 sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0915: Too many statements (98/50) (too-many-statements)
-************* Module sgl_npu_mega.operators.native.concat
-sgl_npu_mega/operators/native/concat.py:33:0: C0103: Constant name "ConcatD" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/operators/native/concat.py:51:0: C0103: Constant name "ConcatDKVBytes" doesn't conform to UPPER_CASE naming style (invalid-name)
 ************* Module sgl_npu_mega.operators.native.dynamic_mx_quant
 sgl_npu_mega/operators/native/dynamic_mx_quant.py:6:30: R1735: Consider using '{"axis": -1, "round_mode": 'rint', "dst_type": 36, "blocksize": 32, ... }' instead of a call to 'dict'. (use-dict-literal)
-sgl_npu_mega/operators/native/dynamic_mx_quant.py:11:0: C0103: Constant name "DynamicMxQuant" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.dynamic_quant_v2
-sgl_npu_mega/operators/native/dynamic_quant_v2.py:6:0: C0103: Constant name "DynamicQuantV2" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/operators/native/dynamic_quant_v2.py:31:0: C0103: Constant name "DynamicQuant" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.gather_elements
-sgl_npu_mega/operators/native/gather_elements.py:6:0: C0103: Constant name "GatherElements" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.gather_v2
-sgl_npu_mega/operators/native/gather_v2.py:57:0: C0103: Constant name "GatherColumns" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.grouped_matmul
-sgl_npu_mega/operators/native/grouped_matmul.py:56:0: C0103: Constant name "GroupedMatmul" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.grouped_matmul_swiglu_quant_v2
-sgl_npu_mega/operators/native/grouped_matmul_swiglu_quant_v2.py:24:0: C0103: Constant name "GroupedMatmulSwigluQuantV2" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.layer_norm_v4
-sgl_npu_mega/operators/native/layer_norm_v4.py:6:0: C0103: Constant name "LayerNormV4" doesn't conform to UPPER_CASE naming style (invalid-name)
 ************* Module sgl_npu_mega.operators.native.matmul_v3
 sgl_npu_mega/operators/native/matmul_v3.py:35:5: R1735: Consider using '{"row": range(1, 1025), "inner": 128, "column": 128}' instead of a call to 'dict'. (use-dict-literal)
 sgl_npu_mega/operators/native/matmul_v3.py:36:5: R1735: Consider using '{"row": range(1, 33), "inner": 6144, "column": (32, 128)}' instead of a call to 'dict'. (use-dict-literal)
 sgl_npu_mega/operators/native/matmul_v3.py:37:5: R1735: Consider using '{"row": range(1, 33), "inner": 6144, "column": 256}' instead of a call to 'dict'. (use-dict-literal)
 sgl_npu_mega/operators/native/matmul_v3.py:38:5: R1735: Consider using '{"row": range(1, 33), "inner": 6144, "column": (19360, 38720, 77440, 154880), ... }' instead of a call to 'dict'. (use-dict-literal)
 sgl_npu_mega/operators/native/matmul_v3.py:39:5: R1735: Consider using '{"row": range(1, 33), "inner": 12288, "column": 6144}' instead of a call to 'dict'. (use-dict-literal)
-sgl_npu_mega/operators/native/matmul_v3.py:59:0: C0103: Constant name "MatMulV3" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.mla_prolog_v3
-sgl_npu_mega/operators/native/mla_prolog_v3.py:76:0: C0103: Constant name "MlaPrologV3" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.moe_init_routing_v3
-sgl_npu_mega/operators/native/moe_init_routing_v3.py:43:0: C0103: Constant name "MoeInitRoutingV3" doesn't conform to UPPER_CASE naming style (invalid-name)
 ************* Module sgl_npu_mega.operators.native.quant_batch_matmul_v3
 sgl_npu_mega/operators/native/quant_batch_matmul_v3.py:75:5: R1735: Consider using '{"row": range(1, 33), "inner": (256, 2048), "column": 6144}' instead of a call to 'dict'. (use-dict-literal)
 sgl_npu_mega/operators/native/quant_batch_matmul_v3.py:76:5: R1735: Consider using '{"row": range(1, 33), "inner": 6144, "column": 512}' instead of a call to 'dict'. (use-dict-literal)
-sgl_npu_mega/operators/native/quant_batch_matmul_v3.py:79:0: C0103: Constant name "QuantBatchMatmulV3" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.rms_norm
-sgl_npu_mega/operators/native/rms_norm.py:17:0: C0103: Constant name "RmsNorm" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.rms_norm_dynamic_mx_quant
-sgl_npu_mega/operators/native/rms_norm_dynamic_mx_quant.py:6:0: C0103: Constant name "RmsNormDynamicMxQuant" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.select_v2
-sgl_npu_mega/operators/native/select_v2.py:6:0: C0103: Constant name "SelectV2" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.swiglu
-sgl_npu_mega/operators/native/swiglu.py:6:0: C0103: Constant name "SwiGlu" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/operators/native/swiglu.py:54:0: C0103: Constant name "SwigluMxQuant" doesn't conform to UPPER_CASE naming style (invalid-name)
 ************* Module sgl_npu_mega.operators.native.transpose_batch_matmul
-sgl_npu_mega/operators/native/transpose_batch_matmul.py:46:0: C0103: Constant name "TransposeBatchMatMul" doesn't conform to UPPER_CASE naming style (invalid-name)
 sgl_npu_mega/operators/native/transpose_batch_matmul.py:50:5: R1735: Consider using '{"row": range(1, 33), "head": 8, "inner": 512, "column": 256}' instead of a call to 'dict'. (use-dict-literal)
-************* Module sgl_npu_mega.operators.native.abs
-sgl_npu_mega/operators/native/abs.py:6:0: C0103: Constant name "Abs" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.add
-sgl_npu_mega/operators/native/add.py:7:0: C0103: Constant name "Add" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.add_rms_norm
-sgl_npu_mega/operators/native/add_rms_norm.py:8:0: C0103: Constant name "AddRmsNorm" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.apply_rotary_pos_emb
-sgl_npu_mega/operators/native/apply_rotary_pos_emb.py:6:0: C0103: Constant name "ApplyRotaryPosEmb" doesn't conform to UPPER_CASE naming style (invalid-name)
 ************* Module sgl_npu_mega.operators.native.argmax_v2
-sgl_npu_mega/operators/native/argmax_v2.py:6:0: C0103: Constant name "ArgMaxV2" doesn't conform to UPPER_CASE naming style (invalid-name)
-sgl_npu_mega/operators/native/argmax_v2.py:32:0: C0103: Constant name "ArgMaxWithValue" doesn't conform to UPPER_CASE naming style (invalid-name)
 sgl_npu_mega/operators/native/argmax_v2.py:35:5: R1735: Consider using '{"rows": 8, "width": 19360}' instead of a call to 'dict'. (use-dict-literal)
-************* Module sgl_npu_mega.operators.native.moe_gating_topk
-sgl_npu_mega/operators/native/moe_gating_topk.py:6:0: C0103: Constant name "MoeGatingTopK" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.muls
-sgl_npu_mega/operators/native/muls.py:6:0: C0103: Constant name "Muls" doesn't conform to UPPER_CASE naming style (invalid-name)
-************* Module sgl_npu_mega.operators.native.transpose
-sgl_npu_mega/operators/native/transpose.py:6:0: C0103: Constant name "Transpose" doesn't conform to UPPER_CASE naming style (invalid-name)
 ************* Module setup
 setup.py:1:0: R0801: Similar lines in 2 files
 ==sgl_npu_mega.models.glm52.glm5_2:[1504:1516]
@@ -546,10 +456,7 @@ setup.py:1:0: R0801: Similar lines in 2 files
                 later_sample_indices=later_sample_indices,
                 position_zero=position_zero,
                 return_step_logits=return_step_logits,
-            )
-            # These tensors cross the MegaKernel/SGLang ABI.  They are graph
-            # outputs even when no later captured op consumes them, and their
-            # eager storage must stay alive for SGLang's tree construction. (duplicate-code)
+            ) (duplicate-code)
 setup.py:1:0: R0801: Similar lines in 2 files
 ==sgl_npu_mega.models.glm52.glm5_2:[1815:1823]
 ==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[727:735]
@@ -593,6 +500,6 @@ setup.py:1:0: R0401: Cyclic import (sgl_npu_mega.integration.binding -> sgl_npu_
 setup.py:1:0: R0401: Cyclic import (sgl_npu_mega.integration.binding -> sgl_npu_mega.integration.draft) (cyclic-import)
 setup.py:1:0: R0401: Cyclic import (sgl_npu_mega.integration.binding -> sgl_npu_mega.integration.graph_backend -> sgl_npu_mega.integration.draft) (cyclic-import)
 
-------------------------------------------------------------------
-Your code has been rated at 8.19/10 (previous run: 8.54/10, -0.35)
+-------------------------------------------------------------------
+Your code has been rated at 8.35/10 (previous run: 10.00/10, -1.65)
 

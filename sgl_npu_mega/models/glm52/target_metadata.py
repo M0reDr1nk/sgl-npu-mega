@@ -5,7 +5,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _stage_target(
+def _stage_target(  # pylint: disable=invalid-name
     IDS, POS, SLOTS, REQS, REQ_TABLE, ROPE, INDEX_ROPE,
     OUT_IDS, OUT_POS, OUT_SLOTS, OUT_PAGES, OUT_KV_LEN, OUT_Q_LEN,
     OUT_COS, OUT_SIN, OUT_INDEX_COS, OUT_INDEX_SIN, OUT_SHORT_INDICES,

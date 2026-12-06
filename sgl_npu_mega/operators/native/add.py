@@ -4,7 +4,7 @@ from blade.graph.ops import TiledOperator
 
 
 _AXES = ['row', 'column']
-Add = TiledOperator('Add', {
+Add = TiledOperator('Add', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'8': tuple(range(1, 65))}},
     'linear_partitions': {'8': {
         'tiling_prefix': 'BroadcastOneDimTilingDataAdvance',

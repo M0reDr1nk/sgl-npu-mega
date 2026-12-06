@@ -213,7 +213,7 @@ def _warn_missing_server_args(reason: str) -> None:
 # Last geometry read from a live server. A failed read must not be stored:
 # page_slots() is consulted before set_server_args() during import and tests,
 # and caching that fallback permanently pins every graph to 128 pages.
-_resolved_geometry: tuple[int, int] | None = None
+_resolved_geometry: tuple[int, int] | None = None  # pylint: disable=invalid-name
 
 
 def _slots_for(page: int, context: int) -> int:

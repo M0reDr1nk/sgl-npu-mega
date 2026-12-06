@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-Muls = TiledOperator('Muls', {
+Muls = TiledOperator('Muls', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'0': tuple(range(1, 65))}},
     'linear_partitions': {'0': {
         'tiling_prefix': 'MulsTilingData', 'leading_member': ('EleBaseTilingData', 'baseTiling'),

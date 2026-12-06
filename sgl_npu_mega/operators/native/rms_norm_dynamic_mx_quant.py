@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-RmsNormDynamicMxQuant = TiledOperator('RmsNormDynamicMxQuant', {
+RmsNormDynamicMxQuant = TiledOperator('RmsNormDynamicMxQuant', {  # pylint: disable=invalid-name
     'tail_by_key': {'0': None},
     'omitted_optional_inputs': ('beta',),
     'fixed_attributes': {'output_rstd': False},

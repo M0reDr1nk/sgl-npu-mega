@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-SwiGlu = TiledOperator('SwiGlu', {
+SwiGlu = TiledOperator('SwiGlu', {  # pylint: disable=invalid-name
     'tail_by_key': {'27': None},
     'attribute_values': {'dim': (-1, 1)},
     'extents': {'row': 'rowLen', 'column': 'colLen'},
@@ -51,7 +51,7 @@ _MX_WIDE_VERIFY = TiledOperator(
     'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310',
     core_num=32, torch_attributes=_MX_ATTRIBUTES,
 )
-SwigluMxQuant = TiledOperator(
+SwigluMxQuant = TiledOperator(  # pylint: disable=invalid-name
     'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310', torch_attributes=_MX_ATTRIBUTES,
     variants=(({'gate_up_column': 3072, 'row': range(9, 33)}, _MX_WIDE_VERIFY),),
 )

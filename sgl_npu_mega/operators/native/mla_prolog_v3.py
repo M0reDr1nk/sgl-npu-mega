@@ -73,4 +73,7 @@ _TORCH_MLA_PROLOG_WITH_NORM = TiledOperator('MlaPrologV3', {
 }, architecture='dav-c310', torch_attributes=_TORCH_MLA_PROLOG.torch_attributes)
 
 
-MlaPrologV3 = {False: _TORCH_MLA_PROLOG, True: _TORCH_MLA_PROLOG_WITH_NORM}
+MlaPrologV3 = {  # pylint: disable=invalid-name
+    False: _TORCH_MLA_PROLOG,
+    True: _TORCH_MLA_PROLOG_WITH_NORM,
+}

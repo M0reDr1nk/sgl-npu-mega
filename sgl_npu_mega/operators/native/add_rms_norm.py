@@ -5,7 +5,7 @@ from blade.graph.ops import TiledOperator
 
 # Both Vector bodies assign block i the rows starting at i * blockFactor.
 # Key 2000 processes the columns in chunks within the same block.
-AddRmsNorm = TiledOperator('AddRmsNorm', {
+AddRmsNorm = TiledOperator('AddRmsNorm', {  # pylint: disable=invalid-name
     'tail_by_key': {'1000': None, '2000': None},
     'extents': {'row': 'numRow', 'column': 'numCol'},
     'axis': 'row', 'step': 'blockFactor',

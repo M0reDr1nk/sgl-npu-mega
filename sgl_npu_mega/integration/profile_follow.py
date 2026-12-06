@@ -33,10 +33,10 @@ _WRITTEN = (
 _SNAPSHOT_NAMES = _WRITTEN + ("PROFILE_FILTER_LEVEL",)
 _UINT64_MAX = (1 << 64) - 1
 
-_snapshot: dict[str, str | None] | None = None
-_window_open = False
-_window_started_at = 0.0
-_installed = False
+_snapshot: dict[str, str | None] | None = None  # pylint: disable=invalid-name
+_window_open = False  # pylint: disable=invalid-name
+_window_started_at = 0.0  # pylint: disable=invalid-name
+_installed = False  # pylint: disable=invalid-name
 
 
 def _flag(name: str) -> str | None:

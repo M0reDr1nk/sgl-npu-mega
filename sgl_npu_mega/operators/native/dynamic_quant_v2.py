@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-DynamicQuantV2 = TiledOperator('DynamicQuantV2', {
+DynamicQuantV2 = TiledOperator('DynamicQuantV2', {  # pylint: disable=invalid-name
     'attribute_values': {'dst_type': (36,), 'is_symmetrical': (False,),
                          'quant_mode': ('pertoken',), 'dst_type_max': (0,)},
     'fixed_attributes': {'is_symmetrical': False},
@@ -28,7 +28,7 @@ DynamicQuantV2 = TiledOperator('DynamicQuantV2', {
 
 # The SDK ABI keeps an offset pointer even for the two-output Torch overload.
 # 对称量化的 Torch 重载返回两个张量，SDK 仍保留 offset 参数。
-DynamicQuant = TiledOperator('DynamicQuantV2', {
+DynamicQuant = TiledOperator('DynamicQuantV2', {  # pylint: disable=invalid-name
     **DynamicQuantV2.contract,
     'attribute_values': dict(DynamicQuantV2.contract['attribute_values'], is_symmetrical=(True,)),
     'fixed_attributes': {'is_symmetrical': True},

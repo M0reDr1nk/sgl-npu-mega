@@ -53,4 +53,4 @@ _GROUPED_MATMUL_MXFP8 = TiledOperator('GroupedMatmul', {
 }, architecture='dav-c310', torch_attributes=None)
 
 
-GroupedMatmul = [_GROUPED_MATMUL, _GROUPED_MATMUL_MXFP8]
+GroupedMatmul = [_GROUPED_MATMUL, _GROUPED_MATMUL_MXFP8]  # pylint: disable=invalid-name

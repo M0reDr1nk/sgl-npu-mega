@@ -21,7 +21,7 @@ _GATEUP = {
 
 # Both public overload spellings dispatch here. CANN supplies the concrete ABI.
 # Torch 的两个公开入口共用此注册项，具体参数布局由 CANN 导出。
-GroupedMatmulSwigluQuantV2 = [
+GroupedMatmulSwigluQuantV2 = [  # pylint: disable=invalid-name
     TiledOperator('GroupedMatmulSwigluQuantV2', {
         **_GATEUP,
         'dimension_divisors': {

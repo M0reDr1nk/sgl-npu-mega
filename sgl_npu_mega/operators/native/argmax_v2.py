@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-ArgMaxV2 = TiledOperator('ArgMaxV2', {
+ArgMaxV2 = TiledOperator('ArgMaxV2', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'10001': (1, 2)}},
     'input_constants': {'dimension': [1]},
     'fixed_attributes': {'dtype': 9},
@@ -29,7 +29,7 @@ _MAX_CONTRACT = {
 _MAX_ONE_CORE = TiledOperator('ArgMaxWithValue', {
     **_MAX_CONTRACT, 'coarse_keys': {'vector': {'10001': 2}},
 }, architecture='dav-c310', core_num=2, torch_attributes=_MAX_ATTRS)
-ArgMaxWithValue = TiledOperator('ArgMaxWithValue', {
+ArgMaxWithValue = TiledOperator('ArgMaxWithValue', {  # pylint: disable=invalid-name
     **_MAX_CONTRACT, 'coarse_keys': {'vector': {'10001': 16}},
 }, architecture='dav-c310', core_num=16, torch_attributes=_MAX_ATTRS, variants=(
     (dict(rows=8, width=19360), _MAX_ONE_CORE),
