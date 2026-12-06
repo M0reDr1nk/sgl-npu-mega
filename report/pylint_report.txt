@@ -1,5 +1,5 @@
 # pylint inspection report
-# generated: 2026-12-06 11:00:52 UTC
+# generated: 2026-12-06 11:07:52 UTC
 # command: PYTHONPATH=<site-packages>:<megakernel/output/lib> pylint --recursive=y sgl_npu_mega setup.py
 # pylint: pylint 4.1.5
 
@@ -68,7 +68,6 @@ sgl_npu_mega/integration/profile_follow.py:92:4: W0603: Using the global stateme
 sgl_npu_mega/integration/profile_follow.py:131:4: W0603: Using the global statement (global-statement)
 sgl_npu_mega/integration/profile_follow.py:169:4: C0415: Import outside toplevel (blade.graph.native.load_pybind_module) (import-outside-toplevel)
 sgl_npu_mega/integration/profile_follow.py:172:4: C0415: Import outside toplevel (blade_rt) (import-outside-toplevel)
-sgl_npu_mega/integration/profile_follow.py:174:15: I1101: Module 'blade_rt' has no 'dump_host_profile' member, but source is unavailable. Consider adding this module to extension-pkg-allow-list if you want to perform analysis based on run-time introspection of living objects. (c-extension-no-member)
 sgl_npu_mega/integration/profile_follow.py:178:4: C0415: Import outside toplevel (blade.graph.profiling.convert_profile_dir) (import-outside-toplevel)
 sgl_npu_mega/integration/profile_follow.py:184:4: C0415: Import outside toplevel (sgl_npu_mega.integration.graph_registry.flush_graph_registry) (import-outside-toplevel)
 sgl_npu_mega/integration/profile_follow.py:191:4: C0415: Import outside toplevel (shutil) (import-outside-toplevel)
@@ -96,11 +95,8 @@ sgl_npu_mega/layers/communicator.py:28:15: W0212: Access to a protected member _
 ************* Module sgl_npu_mega.layers.layernorm
 sgl_npu_mega/layers/layernorm.py:12:17: W0613: Unused argument 'var_hidden_size' (unused-argument)
 sgl_npu_mega/layers/layernorm.py:40:12: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
-sgl_npu_mega/layers/layernorm.py:42:19: E1101: Module 'torch_npu' has no 'npu_rms_norm' member (no-member)
 sgl_npu_mega/layers/layernorm.py:45:8: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
-sgl_npu_mega/layers/layernorm.py:46:28: E1101: Module 'torch_npu' has no 'npu_add_rms_norm' member (no-member)
 sgl_npu_mega/layers/layernorm.py:74:8: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
-sgl_npu_mega/layers/layernorm.py:78:22: E1101: Module 'torch_npu' has no 'npu_rms_norm_dynamic_mx_quant' member (no-member)
 ************* Module sgl_npu_mega.layers.linear
 sgl_npu_mega/layers/linear.py:32:4: R0913: Too many arguments (6/5) (too-many-arguments)
 sgl_npu_mega/layers/linear.py:32:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
@@ -109,19 +105,12 @@ sgl_npu_mega/layers/linear.py:75:19: W0212: Access to a protected member _c10d_f
 ************* Module sgl_npu_mega.layers.moe
 sgl_npu_mega/layers/moe.py:11:4: R0913: Too many arguments (7/5) (too-many-arguments)
 sgl_npu_mega/layers/moe.py:11:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
-sgl_npu_mega/layers/moe.py:65:33: E1101: Module 'torch_npu' has no 'npu_moe_gating_top_k' member (no-member)
 sgl_npu_mega/layers/moe.py:46:8: W0201: Attribute '_alignment_router_logits' defined outside __init__ (attribute-defined-outside-init)
 ************* Module sgl_npu_mega.layers.quant_linear
 sgl_npu_mega/layers/quant_linear.py:21:4: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
-sgl_npu_mega/layers/quant_linear.py:31:20: E1101: Module 'torch_npu' has no 'float8_e8m0fnu' member (no-member)
-sgl_npu_mega/layers/quant_linear.py:31:67: E1101: Module 'torch_npu' has no 'float8_e8m0fnu' member (no-member)
 sgl_npu_mega/layers/quant_linear.py:118:8: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
 sgl_npu_mega/layers/quant_linear.py:128:26: W0212: Access to a protected member _npu_format_cast of a client class (protected-access)
-sgl_npu_mega/layers/quant_linear.py:128:26: E1101: Module 'torch_npu' has no '_npu_format_cast' member (no-member)
-sgl_npu_mega/layers/quant_linear.py:130:42: E1101: Module 'torch_npu' has no 'get_npu_format' member (no-member)
-sgl_npu_mega/layers/quant_linear.py:140:15: E1101: Module 'torch_npu' has no 'get_npu_format' member (no-member)
 sgl_npu_mega/layers/quant_linear.py:141:17: W0212: Access to a protected member _npu_format_cast of a client class (protected-access)
-sgl_npu_mega/layers/quant_linear.py:141:17: E1101: Module 'torch_npu' has no '_npu_format_cast' member (no-member)
 ************* Module sgl_npu_mega.models.glm52.build
 sgl_npu_mega/models/glm52/build.py:8:4: C0415: Import outside toplevel (blade.graph.compile.shmem.init_shmem) (import-outside-toplevel)
 sgl_npu_mega/models/glm52/build.py:20:4: C0415: Import outside toplevel (torch) (import-outside-toplevel)
@@ -164,10 +153,7 @@ sgl_npu_mega/models/glm52/glm5_2.py:847:4: R0913: Too many arguments (6/5) (too-
 sgl_npu_mega/models/glm52/glm5_2.py:864:8: C0415: Import outside toplevel (os) (import-outside-toplevel)
 sgl_npu_mega/models/glm52/glm5_2.py:898:4: R0914: Too many local variables (21/15) (too-many-locals)
 sgl_npu_mega/models/glm52/glm5_2.py:898:4: R0912: Too many branches (13/12) (too-many-branches)
-sgl_npu_mega/models/glm52/glm5_2.py:1023:15: E1101: Module 'torch_npu' has no 'get_npu_format' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2.py:1029:28: E1101: Module 'torch_npu' has no 'npu_format_cast' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2.py:1181:4: R0911: Too many return statements (8/6) (too-many-return-statements)
-sgl_npu_mega/models/glm52/glm5_2.py:1284:32: E1101: Module 'torch_npu' has no 'get_npu_format' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2.py:1328:4: R0914: Too many local variables (18/15) (too-many-locals)
 sgl_npu_mega/models/glm52/glm5_2.py:1371:16: R0916: Too many boolean expressions in if statement (6/5) (too-many-boolean-expressions)
 sgl_npu_mega/models/glm52/glm5_2.py:418:12: W0201: Attribute '_moe_finalize_workspace' defined outside __init__ (attribute-defined-outside-init)
@@ -194,68 +180,28 @@ sgl_npu_mega/models/glm52/glm5_2.py:1953:12: W0201: Attribute '_fused_extend_bin
 ************* Module sgl_npu_mega.models.glm52.glm5_2_attention
 sgl_npu_mega/models/glm52/glm5_2_attention.py:11:0: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:31:0: R0902: Too many instance attributes (16/7) (too-many-instance-attributes)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:113:23: E1101: Module 'torch_npu' has no 'npu_dynamic_quant' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:141:4: R0914: Too many local variables (26/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:166:31: E1101: Module 'torch_npu' has no 'npu_apply_rotary_pos_emb' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:175:25: E1101: Module 'torch_npu' has no 'npu_scatter_nd_update_' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:178:31: E1101: Module 'torch_npu' has no 'npu_scatter_nd_update_' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:206:23: E1101: Module 'torch_npu' has no 'npu_quant_lightning_indexer' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:227:0: R0902: Too many instance attributes (31/7) (too-many-instance-attributes)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:428:4: R0914: Too many local variables (23/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:431:37: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:433:20: E1101: Module 'torch_npu' has no 'npu_rms_norm' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:436:27: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:438:13: E1101: Module 'torch_npu' has no 'npu_dtype_cast' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:445:20: E1101: Module 'torch_npu' has no 'npu_rms_norm' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:449:21: E1101: Module 'torch_npu' has no 'npu_transpose_batchmatmul' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:452:21: E1101: Module 'torch_npu' has no 'npu_apply_rotary_pos_emb' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:485:4: R0914: Too many local variables (20/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:490:23: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:493:45: E1101: Module 'torch_npu' has no 'npu_mla_prolog_v3' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:524:4: R0914: Too many local variables (20/15) (too-many-locals)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:568:37: W0212: Access to a protected member _alignment_tensors of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:573:22: E1101: Module 'torch_npu' has no 'npu_kv_quant_sparse_flash_attention' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:585:25: E1101: Module 'torch_npu' has no 'npu_transpose_batchmatmul' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:593:45: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_attention.py:594:37: E1101: Module 'torch_npu' has no 'float8_e4m3fn' member (no-member)
 ************* Module sgl_npu_mega.models.glm52.glm5_2_layer
 sgl_npu_mega/models/glm52/glm5_2_layer.py:16:0: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:17:0: E0611: No name 'layer_scope' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:33:0: R0902: Too many instance attributes (10/7) (too-many-instance-attributes)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:53:4: R0913: Too many arguments (6/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:53:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:120:26: E1101: Module 'torch_npu' has no 'npu_swiglu' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:151:25: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:151:68: E1101: Module 'torch_npu' has no 'float8_e4m3fn' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:160:26: E1101: Module 'torch_npu' has no 'npu_swiglu' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:165:25: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:166:33: E1101: Module 'torch_npu' has no 'float8_e4m3fn' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:199:8: W0613: Unused argument 'quantized' (unused-argument)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:221:29: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:222:36: E1101: Module 'torch_npu' has no 'float8_e4m3fn' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:225:24: W0212: Access to a protected member _use_override of a client class (protected-access)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:231:12: R0916: Too many boolean expressions in if statement (6/5) (too-many-boolean-expressions)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:232:16: W0212: Access to a protected member _release_intermediate_storage of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:238:39: E1101: Module 'torch_npu' has no 'npu_swiglu_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:242:30: E1101: Module 'torch_npu' has no 'npu_swiglu' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:243:33: W0212: Access to a protected member _use_override of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:246:39: E1101: Module 'torch_npu' has no 'npu_dynamic_mx_quant' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:247:45: E1101: Module 'torch_npu' has no 'float8_e4m3fn' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:264:0: R0902: Too many instance attributes (10/7) (too-many-instance-attributes)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:267:4: R0913: Too many arguments (6/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:267:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:272:8: W0613: Unused argument 'quantized' (unused-argument)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:325:66: E1101: Module 'torch_npu' has no 'float8_e8m0fnu' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:329:44: E1101: Module 'torch_npu' has no 'float4_e2m1fn_x2' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:330:15: E1101: Module 'torch_npu' has no 'npu_grouped_matmul' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:332:34: E1101: Module 'torch_npu' has no 'float8_e8m0fnu' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:337:4: R0914: Too many local variables (18/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:338:43: E1101: Module 'torch_npu' has no 'npu_moe_init_routing_v2' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:354:33: E1101: Module 'torch_npu' has no 'npu_grouped_matmul_swiglu_quant_v2' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:358:56: E1101: Module 'torch_npu' has no 'float4_e2m1fn_x2' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:359:31: E1101: Module 'torch_npu' has no 'float8_e8m0fnu' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:359:71: E1101: Module 'torch_npu' has no 'float8_e8m0fnu' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_layer.py:369:17: E1101: Module 'torch_npu' has no 'npu_moe_finalize_routing' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:394:0: R0902: Too many instance attributes (10/7) (too-many-instance-attributes)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:410:4: R0913: Too many arguments (7/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_layer.py:410:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
@@ -308,8 +254,6 @@ sgl_npu_mega/models/glm52/target_metadata.py:8:0: R0914: Too many local variable
 sgl_npu_mega/models/glm52/target_metadata.py:79:0: R0913: Too many arguments (12/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/target_metadata.py:79:0: R0917: Too many positional arguments (8/5) (too-many-positional-arguments)
 ************* Module sgl_npu_mega.models.glm52.weight_loader
-sgl_npu_mega/models/glm52/weight_loader.py:43:13: E1101: Module 'torch_npu' has no 'npu_format_cast' member (no-member)
-sgl_npu_mega/models/glm52/weight_loader.py:45:20: E1101: Module 'torch_npu' has no 'float4_e2m1fn_x2' member (no-member)
 sgl_npu_mega/models/glm52/weight_loader.py:98:4: R0913: Too many arguments (6/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/weight_loader.py:98:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
 sgl_npu_mega/models/glm52/weight_loader.py:98:4: R0914: Too many local variables (20/15) (too-many-locals)
@@ -348,17 +292,11 @@ sgl_npu_mega/models/glm52/glm5_2_model.py:196:8: W0613: Unused argument 'weights
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:10:0: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:27:4: C0415: Import outside toplevel (blade.graph.compile.scheduling.SCHEDULING_MODE) (import-outside-toplevel)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:30:8: R0916: Too many boolean expressions in if statement (6/5) (too-many-boolean-expressions)
-sgl_npu_mega/models/glm52/glm5_2_mtp.py:45:15: E1101: Module 'torch_npu' has no 'npu_dtype_cast' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp.py:47:11: E1101: Module 'torch_npu' has no 'npu_dtype_cast' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp.py:54:16: E1101: Module 'torch_npu' has no 'npu_dtype_cast' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp.py:55:11: E1101: Module 'torch_npu' has no 'npu_scatter_nd_update_' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp.py:69:16: E1101: Module 'torch_npu' has no 'npu_dtype_cast' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:165:4: R0913: Too many arguments (8/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:165:4: R0917: Too many positional arguments (8/5) (too-many-positional-arguments)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:171:8: W0613: Unused argument 'position_zero' (unused-argument)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:266:4: R0913: Too many arguments (9/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:266:4: R0917: Too many positional arguments (9/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp.py:308:22: E1101: Module 'torch_npu' has no 'npu_dtype_cast' member (no-member)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:321:4: R0913: Too many arguments (11/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:321:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:321:4: R0914: Too many local variables (40/15) (too-many-locals)
@@ -444,12 +382,12 @@ setup.py:1:0: R0801: Similar lines in 2 files
 setup.py:1:0: R0801: Similar lines in 2 files
 ==sgl_npu_mega.models.glm52.glm5_2:[1513:1518]
 ==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[845:850]
-                first_batch_info=first_batch_info,
-                input_ids=input_ids,
-                positions=positions,
-                target_hidden_states=target_hidden_states,
-                token_indices_to_sample=token_indices_to_sample, (duplicate-code)
+                    first_batch_info=first_batch_info,
+                    input_ids=input_ids,
+                    positions=positions,
+                    target_hidden_states=target_hidden_states,
+                    token_indices_to_sample=token_indices_to_sample, (duplicate-code)
 
 ------------------------------------------------------------------
-Your code has been rated at 8.48/10 (previous run: 8.40/10, +0.08)
+Your code has been rated at 9.16/10 (previous run: 8.48/10, +0.68)
 
