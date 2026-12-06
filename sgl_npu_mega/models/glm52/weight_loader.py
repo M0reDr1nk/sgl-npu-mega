@@ -628,6 +628,8 @@ def load_glm5_2_weights(
                 # leaving weight_scale in its checkpoint [out, in/32] order.
                 # Non-square TP shards (for example TP4 [4096, 2048]) already
                 # have an unambiguous, validated orientation and are unchanged.
+                # Shared runtime invariant: see
+                # glm5_2_state_dict.fix_q_b_square_orientation.
                 if local_w.shape[0] == local_w.shape[1]:
                     local_w = local_w.transpose(0, 1).contiguous()
                     _weight_debug(

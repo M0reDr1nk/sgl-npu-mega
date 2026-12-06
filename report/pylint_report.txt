@@ -1,5 +1,5 @@
 # pylint inspection report
-# generated: 2026-12-06 11:07:52 UTC
+# generated: 2026-12-06 13:54:49 UTC
 # command: PYTHONPATH=<site-packages>:<megakernel/output/lib> pylint --recursive=y sgl_npu_mega setup.py
 # pylint: pylint 4.1.5
 
@@ -108,9 +108,9 @@ sgl_npu_mega/layers/moe.py:11:4: R0917: Too many positional arguments (7/5) (too
 sgl_npu_mega/layers/moe.py:46:8: W0201: Attribute '_alignment_router_logits' defined outside __init__ (attribute-defined-outside-init)
 ************* Module sgl_npu_mega.layers.quant_linear
 sgl_npu_mega/layers/quant_linear.py:21:4: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
-sgl_npu_mega/layers/quant_linear.py:118:8: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
-sgl_npu_mega/layers/quant_linear.py:128:26: W0212: Access to a protected member _npu_format_cast of a client class (protected-access)
-sgl_npu_mega/layers/quant_linear.py:141:17: W0212: Access to a protected member _npu_format_cast of a client class (protected-access)
+sgl_npu_mega/layers/quant_linear.py:119:8: C0415: Import outside toplevel (torch_npu) (import-outside-toplevel)
+sgl_npu_mega/layers/quant_linear.py:129:26: W0212: Access to a protected member _npu_format_cast of a client class (protected-access)
+sgl_npu_mega/layers/quant_linear.py:142:17: W0212: Access to a protected member _npu_format_cast of a client class (protected-access)
 ************* Module sgl_npu_mega.models.glm52.build
 sgl_npu_mega/models/glm52/build.py:8:4: C0415: Import outside toplevel (blade.graph.compile.shmem.init_shmem) (import-outside-toplevel)
 sgl_npu_mega/models/glm52/build.py:20:4: C0415: Import outside toplevel (torch) (import-outside-toplevel)
@@ -122,61 +122,6 @@ sgl_npu_mega/models/glm52/build.py:66:4: C0415: Import outside toplevel (sgl_npu
 sgl_npu_mega/models/glm52/build.py:67:4: C0415: Import outside toplevel (sgl_npu_mega.paths.ensure_operator_home) (import-outside-toplevel)
 sgl_npu_mega/models/glm52/build.py:72:4: C0415: Import outside toplevel (sgl_npu_mega.models.glm52.adapter.NextN, sgl_npu_mega.models.glm52.adapter.Target) (import-outside-toplevel)
 sgl_npu_mega/models/glm52/build.py:121:8: W0212: Access to a protected member _prepare_runtime_weights of a client class (protected-access)
-************* Module sgl_npu_mega.models.glm52.glm5_2
-sgl_npu_mega/models/glm52/glm5_2.py:1:0: C0302: Too many lines in module (1960/1000) (too-many-lines)
-sgl_npu_mega/models/glm52/glm5_2.py:11:0: E0611: No name 'layer_scope' in module 'blade.graph.capture' (no-name-in-module)
-sgl_npu_mega/models/glm52/glm5_2.py:45:15: W0718: Catching too general exception Exception (broad-exception-caught)
-sgl_npu_mega/models/glm52/glm5_2.py:52:0: R0902: Too many instance attributes (18/7) (too-many-instance-attributes)
-sgl_npu_mega/models/glm52/glm5_2.py:75:4: R0914: Too many local variables (19/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:208:4: R0914: Too many local variables (19/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:326:4: R0913: Too many arguments (8/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:326:4: R0917: Too many positional arguments (8/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:432:4: R0913: Too many arguments (6/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:432:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:464:8: C0415: Import outside toplevel (blade.graph.compile.graph_unit.capture_units) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:465:8: C0415: Import outside toplevel (sgl_npu_mega.integration.policy.open_native_capture) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:525:8: C0415: Import outside toplevel (sgl_npu_mega.models.glm52.model_args.bind_captured_update) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:544:8: C0415: Import outside toplevel (blade.graph.compile.graph_unit.GraphUnit, blade.graph.compile.graph_unit.noop_update) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:571:8: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:571:8: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
-sgl_npu_mega/models/glm52/glm5_2.py:609:4: R0914: Too many local variables (45/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:649:8: C0415: Import outside toplevel (os) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:650:8: C0415: Import outside toplevel (re) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:716:36: W0212: Access to a protected member _semantic_dump_tensors of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2.py:752:27: W0212: Access to a protected member _semantic_dump_tensors of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2.py:609:4: R0912: Too many branches (23/12) (too-many-branches)
-sgl_npu_mega/models/glm52/glm5_2.py:609:4: R0915: Too many statements (82/50) (too-many-statements)
-sgl_npu_mega/models/glm52/glm5_2.py:837:8: C0415: Import outside toplevel (numpy) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:840:15: W0718: Catching too general exception Exception (broad-exception-caught)
-sgl_npu_mega/models/glm52/glm5_2.py:841:12: C0415: Import outside toplevel (sys) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:847:4: R0913: Too many arguments (6/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:864:8: C0415: Import outside toplevel (os) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2.py:898:4: R0914: Too many local variables (21/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:898:4: R0912: Too many branches (13/12) (too-many-branches)
-sgl_npu_mega/models/glm52/glm5_2.py:1181:4: R0911: Too many return statements (8/6) (too-many-return-statements)
-sgl_npu_mega/models/glm52/glm5_2.py:1328:4: R0914: Too many local variables (18/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:1371:16: R0916: Too many boolean expressions in if statement (6/5) (too-many-boolean-expressions)
-sgl_npu_mega/models/glm52/glm5_2.py:418:12: W0201: Attribute '_moe_finalize_workspace' defined outside __init__ (attribute-defined-outside-init)
-sgl_npu_mega/models/glm52/glm5_2.py:434:8: W0201: Attribute '_capture_inputs' defined outside __init__ (attribute-defined-outside-init)
-sgl_npu_mega/models/glm52/glm5_2.py:453:8: W0201: Attribute '_capture_inputs' defined outside __init__ (attribute-defined-outside-init)
-sgl_npu_mega/models/glm52/glm5_2.py:1493:4: R0913: Too many arguments (11/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1493:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1493:4: R0914: Too many local variables (16/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:1577:0: R0902: Too many instance attributes (12/7) (too-many-instance-attributes)
-sgl_npu_mega/models/glm52/glm5_2.py:1639:4: R0911: Too many return statements (12/6) (too-many-return-statements)
-sgl_npu_mega/models/glm52/glm5_2.py:1688:4: R0914: Too many local variables (22/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2.py:1736:16: R0916: Too many boolean expressions in if statement (9/5) (too-many-boolean-expressions)
-sgl_npu_mega/models/glm52/glm5_2.py:1688:4: R0912: Too many branches (15/12) (too-many-branches)
-sgl_npu_mega/models/glm52/glm5_2.py:1799:4: R0913: Too many arguments (8/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1799:4: R0917: Too many positional arguments (8/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1825:8: W0212: Access to a protected member _in_sequence_call of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2.py:1838:12: W0212: Access to a protected member _in_sequence_call of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2.py:1843:4: R0913: Too many arguments (7/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1843:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1893:4: R0913: Too many arguments (7/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1893:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2.py:1952:12: W0201: Attribute '_fused_extend_graph_runner' defined outside __init__ (attribute-defined-outside-init)
-sgl_npu_mega/models/glm52/glm5_2.py:1953:12: W0201: Attribute '_fused_extend_bindings' defined outside __init__ (attribute-defined-outside-init)
 ************* Module sgl_npu_mega.models.glm52.glm5_2_attention
 sgl_npu_mega/models/glm52/glm5_2_attention.py:11:0: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/models/glm52/glm5_2_attention.py:31:0: R0902: Too many instance attributes (16/7) (too-many-instance-attributes)
@@ -282,6 +227,52 @@ sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0917: Too many positional arg
 sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0914: Too many local variables (27/15) (too-many-locals)
 sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0912: Too many branches (25/12) (too-many-branches)
 sgl_npu_mega/models/glm52/weight_loader.py:565:0: R0915: Too many statements (98/50) (too-many-statements)
+************* Module sgl_npu_mega.models.glm52.glm5_2_debug
+sgl_npu_mega/models/glm52/glm5_2_debug.py:33:15: W0718: Catching too general exception Exception (broad-exception-caught)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:51:11: W0718: Catching too general exception Exception (broad-exception-caught)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:125:28: W0212: Access to a protected member _semantic_dump_tensors of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:159:11: W0212: Access to a protected member _semantic_dump_tensors of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:196:24: W0212: Access to a protected member _last_forward_batch_info of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:235:7: W0212: Access to a protected member _last_graph of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:237:28: W0212: Access to a protected member _last_graph of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_debug.py:287:19: W0212: Access to a protected member _last_graph of a client class (protected-access)
+************* Module sgl_npu_mega.models.glm52.glm5_2_weights
+sgl_npu_mega/models/glm52/glm5_2_weights.py:11:0: R0914: Too many local variables (20/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_weights.py:11:0: R0912: Too many branches (13/12) (too-many-branches)
+sgl_npu_mega/models/glm52/glm5_2_weights.py:293:0: R0911: Too many return statements (8/6) (too-many-return-statements)
+************* Module sgl_npu_mega.models.glm52.glm5_2_kernel
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:14:0: E0611: No name 'layer_scope' in module 'blade.graph.capture' (no-name-in-module)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:28:0: R0902: Too many instance attributes (18/7) (too-many-instance-attributes)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:51:4: R0914: Too many local variables (19/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:184:4: R0914: Too many local variables (19/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:302:4: R0913: Too many arguments (8/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:302:4: R0917: Too many positional arguments (8/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:408:4: R0913: Too many arguments (6/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:408:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:440:8: C0415: Import outside toplevel (blade.graph.compile.graph_unit.capture_units) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:441:8: C0415: Import outside toplevel (sgl_npu_mega.integration.policy.open_native_capture) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:501:8: C0415: Import outside toplevel (sgl_npu_mega.models.glm52.model_args.bind_captured_update) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:520:8: C0415: Import outside toplevel (blade.graph.compile.graph_unit.GraphUnit, blade.graph.compile.graph_unit.noop_update) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:547:8: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:547:8: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:394:12: W0201: Attribute '_moe_finalize_workspace' defined outside __init__ (attribute-defined-outside-init)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:410:8: W0201: Attribute '_capture_inputs' defined outside __init__ (attribute-defined-outside-init)
+sgl_npu_mega/models/glm52/glm5_2_kernel.py:429:8: W0201: Attribute '_capture_inputs' defined outside __init__ (attribute-defined-outside-init)
+************* Module sgl_npu_mega.models.glm52.glm5_2_mtp_runtime
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:83:4: R0913: Too many arguments (11/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:83:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:83:4: R0914: Too many local variables (16/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:203:0: R0902: Too many instance attributes (12/7) (too-many-instance-attributes)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:327:4: R0913: Too many arguments (8/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:327:4: R0917: Too many positional arguments (8/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:353:8: W0212: Access to a protected member _in_sequence_call of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:366:12: W0212: Access to a protected member _in_sequence_call of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:371:4: R0913: Too many arguments (7/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:371:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:421:4: R0913: Too many arguments (7/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:421:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:480:12: W0201: Attribute '_fused_extend_graph_runner' defined outside __init__ (attribute-defined-outside-init)
+sgl_npu_mega/models/glm52/glm5_2_mtp_runtime.py:481:12: W0201: Attribute '_fused_extend_bindings' defined outside __init__ (attribute-defined-outside-init)
 ************* Module sgl_npu_mega.models.glm52.glm5_2_model
 sgl_npu_mega/models/glm52/glm5_2_model.py:35:0: E0611: No name 'layer_scope' in module 'blade.graph.capture' (no-name-in-module)
 sgl_npu_mega/models/glm52/glm5_2_model.py:48:0: R0902: Too many instance attributes (8/7) (too-many-instance-attributes)
@@ -303,39 +294,35 @@ sgl_npu_mega/models/glm52/glm5_2_mtp.py:321:4: R0914: Too many local variables (
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:321:4: R0912: Too many branches (19/12) (too-many-branches)
 sgl_npu_mega/models/glm52/glm5_2_mtp.py:321:4: R0915: Too many statements (67/50) (too-many-statements)
 ************* Module sgl_npu_mega.models.glm52.glm5_2_mtp_graph
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:233:0: R0902: Too many instance attributes (9/7) (too-many-instance-attributes)
 sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:251:4: R0913: Too many arguments (8/5) (too-many-arguments)
 sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:251:4: R0917: Too many positional arguments (7/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:300:4: R0913: Too many arguments (6/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:300:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:329:0: R0903: Too few public methods (1/2) (too-few-public-methods)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:412:0: R0902: Too many instance attributes (9/7) (too-many-instance-attributes)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:486:8: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:486:8: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:514:4: R0913: Too many arguments (11/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:514:4: R0917: Too many positional arguments (11/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:514:4: R0914: Too many local variables (20/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:528:8: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:528:8: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:564:12: C0415: Import outside toplevel (sgl_npu_mega.integration.policy.open_native_capture) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:578:4: R0913: Too many arguments (13/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:578:4: R0914: Too many local variables (32/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:650:19: E1101: Instance of '_MTPGraphStaging' has no 'input_ids' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:682:12: E1101: Instance of '_MTPGraphStaging' has no 'input_ids' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:683:12: E1101: Instance of '_MTPGraphStaging' has no 'positions' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:684:12: E1101: Instance of '_MTPGraphStaging' has no 'target_hidden_states' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:685:12: E1101: Instance of '_MTPGraphStaging' has no 'token_indices_to_sample' member (no-member)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:706:53: W0212: Access to a protected member _run_with_static_tuning of a client class (protected-access)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:720:4: R0913: Too many arguments (11/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:720:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:754:4: R0913: Too many arguments (13/5) (too-many-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:754:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:754:4: R0914: Too many local variables (25/15) (too-many-locals)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:817:12: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
-sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:817:12: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:302:4: R0913: Too many arguments (6/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:302:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:331:0: R0903: Too few public methods (1/2) (too-few-public-methods)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:414:0: R0902: Too many instance attributes (9/7) (too-many-instance-attributes)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:488:8: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:488:8: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:516:4: R0913: Too many arguments (11/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:516:4: R0917: Too many positional arguments (11/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:516:4: R0914: Too many local variables (20/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:530:8: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:530:8: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:566:12: C0415: Import outside toplevel (sgl_npu_mega.integration.policy.open_native_capture) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:580:4: R0913: Too many arguments (13/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:580:4: R0914: Too many local variables (32/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:708:53: W0212: Access to a protected member _run_with_static_tuning of a client class (protected-access)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:722:4: R0913: Too many arguments (11/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:722:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:756:4: R0913: Too many arguments (13/5) (too-many-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:756:4: R0917: Too many positional arguments (6/5) (too-many-positional-arguments)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:756:4: R0914: Too many local variables (25/15) (too-many-locals)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:819:12: C0415: Import outside toplevel (blade.graph.capture.current_capture) (import-outside-toplevel)
+sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:819:12: E0611: No name 'current_capture' in module 'blade.graph.capture' (no-name-in-module)
 ************* Module setup
 setup.py:1:0: R0801: Similar lines in 2 files
-==sgl_npu_mega.models.glm52.glm5_2:[1513:1525]
-==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[534:549]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[536:551]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_runtime:[103:115]
                 first_batch_info=first_batch_info,
                 input_ids=input_ids,
                 positions=positions,
@@ -349,29 +336,19 @@ setup.py:1:0: R0801: Similar lines in 2 files
                 return_step_logits=return_step_logits,
             ) (duplicate-code)
 setup.py:1:0: R0801: Similar lines in 2 files
-==sgl_npu_mega.models.glm52.glm5_2:[1827:1835]
-==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[737:745]
-            first_batch_info=first_batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=num_spec_steps,
-            next_batch_infos=next_batch_infos,
-            return_step_logits=return_step_logits, (duplicate-code)
+==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[739:747]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_runtime:[355:363]
+                first_batch_info=first_batch_info,
+                input_ids=input_ids,
+                positions=positions,
+                target_hidden_states=target_hidden_states,
+                token_indices_to_sample=token_indices_to_sample,
+                num_spec_steps=num_spec_steps,
+                next_batch_infos=next_batch_infos,
+                return_step_logits=return_step_logits, (duplicate-code)
 setup.py:1:0: R0801: Similar lines in 2 files
-==sgl_npu_mega.models.glm52.glm5_2:[1513:1520]
-==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[618:625]
-            first_batch_info=first_batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=num_spec_steps,
-            next_batch_infos=next_batch_infos, (duplicate-code)
-setup.py:1:0: R0801: Similar lines in 2 files
-==sgl_npu_mega.models.glm52.glm5_2:[1827:1834]
-==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[534:541]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[620:627]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_runtime:[103:110]
                 first_batch_info=first_batch_info,
                 input_ids=input_ids,
                 positions=positions,
@@ -380,14 +357,24 @@ setup.py:1:0: R0801: Similar lines in 2 files
                 num_spec_steps=num_spec_steps,
                 next_batch_infos=next_batch_infos, (duplicate-code)
 setup.py:1:0: R0801: Similar lines in 2 files
-==sgl_npu_mega.models.glm52.glm5_2:[1513:1518]
-==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[845:850]
-                    first_batch_info=first_batch_info,
-                    input_ids=input_ids,
-                    positions=positions,
-                    target_hidden_states=target_hidden_states,
-                    token_indices_to_sample=token_indices_to_sample, (duplicate-code)
+==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[536:543]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_runtime:[355:362]
+                first_batch_info=first_batch_info,
+                input_ids=input_ids,
+                positions=positions,
+                target_hidden_states=target_hidden_states,
+                token_indices_to_sample=token_indices_to_sample,
+                num_spec_steps=num_spec_steps,
+                next_batch_infos=next_batch_infos, (duplicate-code)
+setup.py:1:0: R0801: Similar lines in 2 files
+==sgl_npu_mega.models.glm52.glm5_2_mtp_graph:[847:852]
+==sgl_npu_mega.models.glm52.glm5_2_mtp_runtime:[103:108]
+                first_batch_info=first_batch_info,
+                input_ids=input_ids,
+                positions=positions,
+                target_hidden_states=target_hidden_states,
+                token_indices_to_sample=token_indices_to_sample, (duplicate-code)
 
 ------------------------------------------------------------------
-Your code has been rated at 9.16/10 (previous run: 8.48/10, +0.68)
+Your code has been rated at 9.24/10 (previous run: 9.19/10, +0.05)
 

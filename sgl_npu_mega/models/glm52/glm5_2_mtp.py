@@ -333,7 +333,13 @@ class Glm52MTPProposer(nn.Module):
         position_zero: torch.Tensor | None = None,
         return_step_logits: bool = False,
     ) -> Glm52MTPDraftOutput:
-        """Generate draft tokens over ``num_spec_steps`` and package the output."""
+        """Generate draft tokens over ``num_spec_steps`` and package the output.
+
+        The keyword list above is an explicit data-flow contract: the graph
+        and serving call sites re-expand it on purpose instead of hiding it
+        behind ``**kwargs`` (see the R0801 note in
+        ``docs/models_glm52_pylint_refactor_plan.md``).
+        """
         if num_spec_steps < 0:
             raise ValueError("num_spec_steps must be non-negative")
         batch_size = token_indices_to_sample.numel()
