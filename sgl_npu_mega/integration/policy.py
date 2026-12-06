@@ -1,3 +1,5 @@
+"""Serving admission policy and native-capture gating for the MegaKernel plugin."""
+
 from dataclasses import dataclass
 import os
 import warnings
@@ -17,6 +19,7 @@ class ModelConstraints:
 DEFAULT_MODEL_CONSTRAINTS = ModelConstraints()
 
 def open_native_capture():
+    """Create a MegaCapture for native tiles, rejecting non-static/A5 setups."""
     import torch
     from blade.graph.capture import MegaCapture, UnsupportedNativeCapture
     from blade.graph.compile.scheduling import SCHEDULING_MODE
@@ -33,6 +36,7 @@ open_glm_capture = open_native_capture
 
 @lru_cache(None)
 def draft_mode():
+    """Return the configured draft mode: ``decode_loop`` (fused) or ``native``."""
     for name in ("MK_FUSED_DRAFT", "SGLANG_ASCEND_DRAFT_MODE"):
         if name in os.environ:
             raise ValueError(
@@ -148,10 +152,12 @@ def linear_config(
     *,
     constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
 ):
+    """Return ``True`` when the linear layout passes the model's admission checks."""
     return not linear_config_failures(args, constraints=constraints)
 
 
 def greedy(batch):
+    """Return ``True`` when the batch is greedy-only and has no logit edits."""
     sampling = batch.sampling_info
     if (
         sampling is None
@@ -290,6 +296,7 @@ def window_fits(
     positive=False,
     max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
 ):
+    """Return ``True`` when every sequence fits the paged window after ``ahead`` tokens."""
     lengths = batch.seq_lens_cpu
     if lengths is None or len(lengths) == 0:
         return False

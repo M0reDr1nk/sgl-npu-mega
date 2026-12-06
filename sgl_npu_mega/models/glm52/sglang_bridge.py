@@ -14,6 +14,8 @@ from sglang.srt.model_executor.forward_context import (
 
 @dataclass
 class StepInputs:
+    """Token ids, positions and hidden state for one decode/verify/draft step."""
+
     info: object
     ids: torch.Tensor
     positions: torch.Tensor
@@ -104,6 +106,8 @@ def accept(model, pool, *, draft: bool):
 
 @dataclass
 class _SharedFp8Cache:
+    """Per-pool FP8 KV and indexer buffers shared across steps."""
+
     k_cache: list[torch.Tensor]
     index_k_buffer: list[torch.Tensor]
     index_k_scale_buffer: list[torch.Tensor]
@@ -111,6 +115,8 @@ class _SharedFp8Cache:
 
 @dataclass
 class _DecodeBuffers:
+    """Reusable device buffers for one packed decode/verify shape."""
+
     input_ids: torch.Tensor
     positions: torch.Tensor
     block_tables: torch.Tensor
@@ -128,6 +134,8 @@ class _DecodeBuffers:
 
 
 class Glm52PackedDecodeBridge:
+    """Builds packed decode/verify step inputs from an SGLang ``ForwardBatch``."""
+
     def __init__(self, model, *, packed_rope_split_half=True):
         self.model = model
         self._packed_rope_split_half = packed_rope_split_half
@@ -511,10 +519,12 @@ class Glm52PackedDecodeBridge:
         )
 
     def build(self, forward_batch, input_ids, positions):
+        """Build step inputs for one decode iteration."""
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
     def build_target_verify(self, forward_batch, input_ids, positions, *, short=False):
+        """Build step inputs for a target-verify iteration, optionally short-context."""
         if short and not self.short_verify:
             raise ValueError("Short target verify requires a supported index width and head count")
         phase = "verify_short" if short else "verify"
@@ -523,7 +533,10 @@ class Glm52PackedDecodeBridge:
 
 
 class NextNBridge(Glm52PackedDecodeBridge):
+    """Bridge that stages NextN/MTP suffix steps on top of the packed decode bridge."""
+
     def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
+        """Stage the suffix seed and return per-step decode inputs."""
         size = batch.batch_size
         if (
             size < 1 or batch.req_pool_indices.numel() != size

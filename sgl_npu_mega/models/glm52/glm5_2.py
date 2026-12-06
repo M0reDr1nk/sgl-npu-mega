@@ -1,3 +1,5 @@
+"""GLM-5.2 MegaKernel target model: graph capture, replay and weight loading."""
+
 from dataclasses import dataclass
 
 import torch
@@ -47,6 +49,12 @@ def _tensor_to_numpy(t: torch.Tensor):
     return t.numpy()
 
 class Glm52MegaKernel:
+    """Target-side GLM-5.2 MegaKernel runtime.
+
+    Owns capture/replay, host-weight hand-over and preprocessing for the
+    target model, including per-op and semantic tensor dumps.
+    """
+
     BF16 = "bf16"
     W4A8_MXFP = "w4a8_mxfp"
     W8A8_MXFP8 = "w8a8_mxfp8"
@@ -451,6 +459,7 @@ class Glm52MegaKernel:
         intermediate_tensors,
         inputs_embeds=None,
     ):
+        """Capture the target graph and return its graph units and cache key."""
         from blade.graph.compile.graph_unit import capture_units
         from sgl_npu_mega.integration.policy import open_native_capture
 
@@ -557,6 +566,7 @@ class Glm52MegaKernel:
         intermediate_tensors,
         inputs_embeds=None,
     ):
+        """Run the target model, recording during capture and replaying cached graphs otherwise."""
         from blade.graph.capture import current_capture
 
         self._last_forward_batch_info = forward_batch_info
@@ -1315,6 +1325,7 @@ class Glm52MegaKernel:
         return adapted
 
     def load_weights(self, weights_dict) -> None:
+        """Load and normalize GLM-5.2 checkpoint weights into the native model."""
         weights_dict = dict(weights_dict)
         target_sd = self.model.state_dict()
 
@@ -1412,6 +1423,7 @@ class Glm52MegaKernel:
         self.model.load_state_dict(new_sd, strict=True, assign=True)
 
     def clear_graph_cache(self) -> None:
+        """Drop cached graphs and replay output references."""
         self.model_cache.clear()
         self._hit_logged_keys.clear()
         self.outs = None
@@ -1547,6 +1559,8 @@ class _Glm52SGLangMTPProposer(Glm52MTPProposer):
 
 @dataclass
 class Glm52MTPPhaseOutput:
+    """Hidden states and DSA top-k indices produced by one MTP phase."""
+
     hidden_states: torch.Tensor
     dsa_topk_indices: torch.Tensor | None
 
@@ -1781,6 +1795,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         next_batch_infos: tuple[ForwardBatchInfo, ...] | None = None,
         return_step_logits: bool = False,
     ) -> Glm52MTPDraftOutput:
+        """Run all MTP steps eagerly and return the draft output."""
         if num_spec_steps <= 0:
             raise ValueError(
                 f"num_spec_steps must be positive, got {num_spec_steps}."
@@ -1873,6 +1888,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         prev_dsa_topk_indices: torch.Tensor | None = None,
         capture_dsa_topk_indices: bool = False,
     ) -> Glm52MTPPhaseOutput:
+        """Run one MTP phase and return hidden states plus optional DSA top-k indices."""
         del phase, prev_dsa_topk_indices
         if (
             previous_hidden_states.ndim != 2
@@ -1925,6 +1941,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             self._fused_extend_bindings = {}
 
     def close(self) -> None:
+        """Release graph caches and MTP helpers."""
         self.clear_graph_cache()
         self._all_token_indices.clear()
         self._mtp_proposer = None

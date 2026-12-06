@@ -31,6 +31,7 @@ _MODEL_FORWARD = "sglang.srt.model_executor.model_runner.ModelRunner.forward"
 
 
 def stepwise_enabled() -> bool:
+    """Return whether stepwise MK draft is enabled; ``False`` on inconsistent switches."""
     from .policy import stepwise_mk_draft
 
     try:

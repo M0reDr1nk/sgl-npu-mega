@@ -1,3 +1,5 @@
+"""GLM-5.2 multi-token prediction (MTP) proposer and draft head."""
+
 import torch
 from torch import nn
 import torch_npu
@@ -121,14 +123,18 @@ class Glm52MTPSharedHead(nn.Module):
         )
 
     def normalize(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Apply the shared final norm."""
         normalized, _ = self.norm(hidden_states)
         return normalized
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Normalize hidden states and project them to logits."""
         return self.head(self.normalize(hidden_states))
 
 
 class Glm52MTPDecoderLayer(nn.Module):
+    """One MTP decoder layer with attention, MoE and a shared output head."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -165,6 +171,7 @@ class Glm52MTPDecoderLayer(nn.Module):
         force_reuse_topk: bool | None = None,
         mask_position_zero: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Run one MTP layer and return hidden states, recurrent hidden and top-k."""
         if token_hidden.shape != previous_hidden_states.shape:
             raise ValueError(
                 "token_hidden and previous_hidden_states must have the same "
@@ -208,6 +215,8 @@ class Glm52MTPDecoderLayer(nn.Module):
 
 
 class Glm52MTPModel(nn.Module):
+    """MTP model holding the NextN layers and their shared final norm."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -248,6 +257,7 @@ class Glm52MTPModel(nn.Module):
         hidden_states: torch.Tensor,
         spec_step_idx: int = 0,
     ) -> torch.Tensor:
+        """Project hidden states with the selected MTP layer's shared head."""
         current_step_idx = spec_step_idx % self.num_mtp_layers
         return self.layers[current_step_idx].shared_head(hidden_states)
 
@@ -263,6 +273,7 @@ class Glm52MTPModel(nn.Module):
         force_reuse_topk: bool | None = None,
         mask_position_zero: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Run the MTP layer selected by ``spec_step_idx``."""
         current_step_idx = spec_step_idx % self.num_mtp_layers
         layer = self.layers[current_step_idx]
         return layer(
@@ -320,7 +331,7 @@ class Glm52MTPProposer(nn.Module):
         position_zero: torch.Tensor | None = None,
         return_step_logits: bool = False,
     ) -> Glm52MTPDraftOutput:
-
+        """Generate draft tokens over ``num_spec_steps`` and package the output."""
         if num_spec_steps < 0:
             raise ValueError("num_spec_steps must be non-negative")
         batch_size = token_indices_to_sample.numel()

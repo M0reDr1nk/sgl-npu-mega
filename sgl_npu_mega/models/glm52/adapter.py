@@ -8,6 +8,8 @@ Target = Glm52MegaKernel
 
 
 class SuffixProposer(Glm52MTPProposer):
+    """MTP proposer variant used by the fused NextN suffix graph."""
+
     positions_are_metadata = True
     include_seed_in_output = True
     identity_recurrent_sampling = True
@@ -15,10 +17,13 @@ class SuffixProposer(Glm52MTPProposer):
 
 
 class NextN(Glm52MTPMegaKernel):
+    """NextN provider that records and replays the fused MTP suffix graph."""
+
     sglang_postprocessed_layout = True
     suffix_proposer = SuffixProposer
 
     def capture_suffix_graph(self, **inputs):
+        """Record the fused MTP suffix graph for the given serving inputs."""
         return self._mtp_graph_runner.record_suffix(
             bind_serving_inputs=getattr(
                 inputs["first_batch_info"], "_packed_suffix_storage", False
@@ -28,6 +33,7 @@ class NextN(Glm52MTPMegaKernel):
         )
 
     def build_open_draft_capture(self):
+        """Build a draft capture that the surrounding ``run_once`` walk can replay."""
         return self._mtp_graph_runner.build_open_draft_capture()
 
     def __init__(self, *args, **kwargs):

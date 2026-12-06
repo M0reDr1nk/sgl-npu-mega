@@ -80,6 +80,7 @@ def stage_target(
     buffers, ids, positions, slots, request_indices, table, rope, page_size, *,
     steps=1, split_half=True, index_rope=None, fixed_prefix_window=False,
 ):
+    """Stage ids, positions, slots and KV metadata into the fixed target buffers."""
     batch = request_indices.numel()
     if not batch or ids.numel() % batch:
         raise ValueError("Target staging requires equal query widths per request")

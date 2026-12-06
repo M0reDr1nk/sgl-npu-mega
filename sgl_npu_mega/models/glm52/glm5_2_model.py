@@ -71,6 +71,7 @@ class Embedding(nn.Module):
             self.all_reduce = AllReduce(tp_size)
 
     def forward(self, indices: Tensor) -> Tensor:
+        """Look up embeddings, all-reducing across TF-sharded vocabularies."""
         if self.tp_size == 1:
             return F.embedding(indices, self.weight)
 
@@ -130,6 +131,7 @@ class _Glm52ModelCore(nn.Module):
         intermediate_tensors: Optional[Dict[str, Tensor]] = None,
         inputs_embeds: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor]:
+        """Run the decoder stack and return the final-normalized hidden states."""
         if intermediate_tensors is not None:
             hidden_states = intermediate_tensors["hidden_states"]
             residual = intermediate_tensors["residual"]
@@ -221,6 +223,7 @@ class Glm52MegaModel(nn.Module):
         intermediate_tensors: Optional[Dict[str, Tensor]] = None,
         inputs_embeds: Optional[Tensor] = None,
     ) -> Tensor:
+        """Run the model and LM head to produce next-token logits."""
         hidden_states = self.model(
             forward_batch_info, input_ids, positions,
             intermediate_tensors, inputs_embeds,

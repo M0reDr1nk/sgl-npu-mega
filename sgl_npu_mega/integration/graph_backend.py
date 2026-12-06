@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
+    """NPU graph backend that keeps the host graph plus MegaKernel sessions per bucket."""
+
     uses_capture_batch = True
 
     def __init__(self, runner, npu_binding):
@@ -310,6 +312,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return inputs
 
     def get_draft_graph(self, shape_key, *, short=False):
+        """Return the recorded draft session for ``shape_key``, preferring the short variant."""
         if short:
             unit = self._short_verify_sessions.get(shape_key)
             if unit is not None:
@@ -317,6 +320,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return self._sessions.get(shape_key)
 
     def execute_draft_graph(self, unit, batch, shape_key):
+        """Replay one draft session with the current seed and return its token ids."""
         # The caller has already agreed to this Session across TP ranks.
         seed = batch.spec_info
         inputs = self._draft_inputs(

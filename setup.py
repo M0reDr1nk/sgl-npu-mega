@@ -60,6 +60,8 @@ def _ascendc_payload() -> tuple[Path, Path, Path | None] | None:
 
 
 class BuildPyWithAscendc(build_py):
+    """Copy the prebuilt AscendC runtime and kernel objects into the wheel."""
+
     def run(self) -> None:
         super().run()
         payload = _ascendc_payload()
@@ -95,7 +97,10 @@ class BuildPyWithAscendc(build_py):
 
 
 class BinaryDistribution(Distribution):
+    """Mark the wheel as platform-specific when an AscendC payload is bundled."""
+
     def has_ext_modules(self) -> bool:
+        """Report the wheel as non-pure when an AscendC payload is bundled."""
         return _ascendc_payload() is not None
 
 

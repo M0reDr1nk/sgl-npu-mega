@@ -48,6 +48,7 @@ def _flag(name: str) -> str | None:
 
 
 def follow_enabled() -> bool:
+    """Return whether profile-follow is enabled (default: on)."""
     value = _flag("MK_PROFILE_FOLLOW_SGLANG")
     if value is None:
         return True
@@ -64,6 +65,7 @@ def follow_enabled() -> bool:
 
 
 def profile_v2_enabled() -> bool:
+    """Return whether SGLang profile v2 is enabled, which profile-follow does not support."""
     value = _flag("SGLANG_PROFILE_V2")
     return value in _V2_ON
 
@@ -104,6 +106,7 @@ def _stage_name(stage) -> str:
 
 
 def trace_path(output_dir: str, stage=None) -> str:
+    """Return the trace output path for a profiling window and optional stage."""
     stage_name = _stage_name(stage)
     suffix = f"_{stage_name}" if stage_name else ""
     return str(Path(output_dir) / f"bladert_trace_view{suffix}.json.gz")
@@ -420,6 +423,7 @@ def install_profile_follow() -> bool:
 
 
 def reset_for_tests() -> None:
+    """Reset module-level profile-follow state (test isolation only)."""
     global _snapshot, _window_open, _window_started_at, _installed
     _snapshot = None
     _window_open = False

@@ -169,5 +169,6 @@ _dump_dag_nodes_to_file = dump_dag_nodes_to_file
 
 
 def reset_for_tests() -> None:
+    """Clear all recorded graph metadata (test isolation only)."""
     with _lock:
         _records.clear()

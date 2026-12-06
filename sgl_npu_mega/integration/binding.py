@@ -36,6 +36,8 @@ _VOTE_TIMING = os.getenv("SGLANG_ASCEND_VOTE_TIMING") == "1"
 
 
 class TargetRoute(IntEnum):
+    """Execution route for a target bucket: host fallback, generic MK, or short-context."""
+
     HOST = 0
     GENERIC = 1
     SHORT = 2
@@ -84,10 +86,12 @@ def _minimum_tp_vote(local):
 
 
 def agree_target_route(local):
+    """Return the MIN-voted target route across all TP ranks."""
     return TargetRoute(_minimum_tp_vote(local))
 
 
 def all_admit(local):
+    """Return ``True`` only when every TP rank admits the step."""
     return bool(_minimum_tp_vote(local))
 
 
@@ -124,6 +128,12 @@ def _assert_host_weights_intact(model, before):
 
 
 class Binding:
+    """MegaKernel binding shared by Target and NextN roles.
+
+    Holds admission constraints, TP vote mode, runtime construction and
+    route/dispatch counters for one installed provider.
+    """
+
     def __init__(
         self,
         role,
@@ -177,10 +187,12 @@ class Binding:
             )
 
     def record(self, route, infos, select=None):
+        """Record routed step metadata when audit output is enabled."""
         if self.audit:
             write_metadata(self, route, infos, select)
 
     def hit(self, route):
+        """Count and log dispatches for one route."""
         counts = self.dispatch_counts
         counts[route] = counts.get(route, 0) + 1
         if self.dispatch_log_every and sum(counts.values()) % self.dispatch_log_every == 0:
@@ -199,6 +211,7 @@ class Binding:
             )
 
     def build(self, model):
+        """Build the MegaKernel runtime and verify host weight storage stayed intact."""
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
         before = _weight_storages(model)
@@ -208,6 +221,7 @@ class Binding:
             write_binding(self, model)
 
     def draft_runtime(self, worker):
+        """Create the draft runtime wrapper, installing the PD handoff hook if needed."""
         # .draft imports this module at top level, so this cannot move up.
         from .draft import NpuEagleDraftRuntime
 
@@ -216,6 +230,7 @@ class Binding:
         return NpuEagleDraftRuntime(worker, self)
 
     def graph_backend(self, runner, enable_memory_saver):
+        """Return a ``MegaGraphBackend`` when this runner and mode are eligible."""
         expected = (
             DecodeCudaGraphRunner
             if self.role == "target"

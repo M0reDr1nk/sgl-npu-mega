@@ -109,6 +109,7 @@ class Glm52DenseMLP(nn.Module):
         gate_up_override: Tensor | None = None,
         swiglu_override: Tensor | None = None,
     ) -> Tensor:
+        """Run the dense SwiGLU MLP with optional stage overrides."""
         mlp_input = x
         if self.quantized:
             return self._forward_quant(x, gate_up_override, swiglu_override)
@@ -188,6 +189,8 @@ class Glm52DenseMLP(nn.Module):
 
 
 class Glm52MoESharedExpert(nn.Module):
+    """Single shared-expert MLP executed alongside the routed experts."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -213,6 +216,7 @@ class Glm52MoESharedExpert(nn.Module):
         gate_up_override: Tensor | None = None,
         swiglu_override: Tensor | None = None,
     ) -> Tensor:
+        """Run the quantized shared-expert SwiGLU MLP."""
         shared_input = hidden_states
         quantized, x_scale = torch_npu.npu_dynamic_mx_quant(
             hidden_states, dst_type=torch_npu.float8_e4m3fn
@@ -258,6 +262,8 @@ class Glm52MoESharedExpert(nn.Module):
         return output
 
 class Glm52MoEExpert(nn.Module):
+    """Routed-expert MLP holding local expert weights and running native grouped matmuls."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -378,6 +384,7 @@ class Glm52MoEExpert(nn.Module):
 
     def forward(self, hidden_states: Tensor, topk_out: Tensor, expert_idx_out: Tensor,
                 skip1: Tensor | None = None) -> Tensor:
+        """Apply routed expert matmuls using the top-k weights and expert ids."""
         return self._forward_native(hidden_states, topk_out, expert_idx_out, skip1)
 
 # ============================================================================
@@ -443,6 +450,7 @@ class Glm52MoE(nn.Module):
         return Glm52DenseMLP._use_override(name, computed, override)
 
     def forward(self, hidden_states: Tensor, forward_batch_info=None) -> Tensor:
+        """Run router, routed experts and shared expert, returning the MoE output."""
         router_override = self._layer_override(
             forward_batch_info, "moe_router_logits_overrides", self.layer_idx
         )
@@ -539,6 +547,8 @@ class Glm52MoE(nn.Module):
 # ============================================================================
 
 class Glm52DecoderLayer(nn.Module):
+    """One GLM-5.2 decoder layer: attention, dense/shared/routed MLP and residual."""
+
     def __init__(
             self,
             model_args: ModelArgsGLM5,
@@ -596,6 +606,7 @@ class Glm52DecoderLayer(nn.Module):
         prev_topk_indices=None,
         force_reuse_topk: bool | None = None,
     ):
+        """Run one decoder layer and return hidden state, residual and top-k indices."""
         # Tag all ops captured inside this layer with a ``layer{N}`` stage label
         # so their output tensors can be dumped per-layer after ``graph.run()``.
         with layer_scope(f"layer{self.layer_idx}"):

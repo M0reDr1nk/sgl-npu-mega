@@ -59,6 +59,7 @@ def _rank_local_weights(model):
 
 
 def build_runtime(model, *, draft):
+    """Load native operators and build the Target or NextN runtime for ``model``."""
     from blade.graph.native import load_native
     from sglang.srt.runtime_context import get_parallel
 

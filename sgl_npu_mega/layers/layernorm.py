@@ -1,7 +1,11 @@
+"""RMSNorm variants used by the GLM-5.2 native model, including fused MXFP8 quant."""
+
 import torch
 from torch import nn
 
 class RMSNorm(nn.Module):
+    """RMSNorm with optional residual fusion through ``npu_add_rms_norm``."""
+
     def __init__(self,
                  hidden_size: int,
                  eps: float = 1e-6,
@@ -24,6 +28,7 @@ class RMSNorm(nn.Module):
             x: torch.Tensor,
             residual: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        """Normalize ``x``, optionally fusing the residual add and returning it."""
         if residual is None:
             if x.device.type != "npu":
                 return (
@@ -49,6 +54,8 @@ class RMSNorm(nn.Module):
 
 
 class RMSNormDynamicMxFp8(nn.Module):
+    """Fused RMSNorm + MXFP8 quantization returning FP8 output and E8M0 scales."""
+
     def __init__(
         self,
         hidden_size: int,
@@ -63,6 +70,7 @@ class RMSNormDynamicMxFp8(nn.Module):
     def forward(
         self, x: torch.Tensor, eps: float
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Normalize ``x`` and return FP8 values with packed E8M0 scales."""
         import torch_npu
 
         if self.weight.dtype == torch.float32:
@@ -75,6 +83,8 @@ class RMSNormDynamicMxFp8(nn.Module):
 
 
 class LayerNorm(nn.Module):
+    """LayerNorm wrapper backed by ``torch.native_layer_norm``."""
+
     def __init__(
         self,
         normalized_shape: int,
@@ -93,5 +103,6 @@ class LayerNorm(nn.Module):
     def forward(
         self, x: torch.Tensor, epsilon: float | None = None
     ) -> torch.Tensor:
+        """Apply layer normalization with an optional per-call epsilon."""
         eps = self.eps if epsilon is None else epsilon
         return torch.native_layer_norm(x, self.weight.shape, self.weight, self.bias, eps)[0]

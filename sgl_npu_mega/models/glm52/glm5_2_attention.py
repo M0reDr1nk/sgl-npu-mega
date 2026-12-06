@@ -1,4 +1,4 @@
-from __future__ import annotations
+"""GLM-5.2 MLA attention with the DSA quantized indexer."""
 
 from functools import lru_cache
 
@@ -398,6 +398,7 @@ class Glm52Attention(nn.Module):
             source.resize_(0)
 
     def dsa_layer_skips_topk(self, layer_id: int, num_hidden_layers : int) -> bool:
+        """Return whether the DSA indexer skips top-k for this layer."""
         if layer_id >= num_hidden_layers:
             return (layer_id - num_hidden_layers) != 0
         return (
@@ -527,6 +528,7 @@ class Glm52Attention(nn.Module):
             prev_topk_indices: torch.Tensor | None = None,
             force_reuse_topk: bool | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run MLA attention and return the attention output plus top-k indices."""
         reuse_topk = force_reuse_topk or self.indexer is None
         if forward_batch_info.packed_rope_split_half:
             query_norm = not reuse_topk and forward_batch_info.short_context_indices is None

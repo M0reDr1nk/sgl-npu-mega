@@ -7,6 +7,7 @@ import torch
 
 
 def directory(npu_binding):
+    """Return (and create) the per-TP-rank audit directory."""
     from sglang.srt.runtime_context import get_parallel
 
     dest = Path(npu_binding.audit) / f"tp{get_parallel().tp_rank}"
@@ -15,6 +16,7 @@ def directory(npu_binding):
 
 
 def write_metadata(npu_binding, route, infos, select):
+    """Persist routed step metadata and optional selected rows for offline audit."""
     number = npu_binding.counters.get(route, 0)
     if number >= int(os.getenv("SGLANG_ASCEND_AUDIT_ROUNDS", "4")):
         return
@@ -36,6 +38,7 @@ def write_metadata(npu_binding, route, infos, select):
 
 
 def write_binding(npu_binding, model):
+    """Write host and runtime weight layouts for zero-copy binding checks."""
     import json
 
     def layout(tensor):

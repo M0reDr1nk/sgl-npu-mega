@@ -1,9 +1,13 @@
+"""MoE gating and expert-routing helpers for the GLM-5.2 native model."""
+
 import torch
 from torch import nn
 import torch_npu
 
 
 class MoeGating(nn.Module):
+    """Top-k router gating for MoE layers using the native ``MoeGatingTopK`` flow."""
+
     def __init__(
         self,
         prefix="",
@@ -32,6 +36,7 @@ class MoeGating(nn.Module):
         self.num_experts = num_experts
 
     def forward(self, x, router_logits_override=None):
+        """Compute router logits and return top-k ids and normalized weights."""
         if self.e_score_correction_bias is None:
             self.e_score_correction_bias = torch.zeros(
                 self.num_experts, dtype=torch.float32, device=x.device)
