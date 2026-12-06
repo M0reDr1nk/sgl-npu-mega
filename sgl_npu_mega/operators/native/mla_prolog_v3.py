@@ -29,14 +29,16 @@ _TORCH_MLA_PROLOG = TiledOperator('MlaPrologV3', {
         ['weight_dkv_kr', 'float8_e4m3fn', [18, 384, 16, 32]],
         ['rmsnorm_gamma_cq', 'bfloat16', [2048]], ['rmsnorm_gamma_ckv', 'bfloat16', [512]],
         ['rope_sin', 'bfloat16', ['tokens', 64]], ['rope_cos', 'bfloat16', ['tokens', 64]],
-        ['kv_cache', 'float8_e4m3fn', ['pages', 128, 1, 656]], ['kr_cache', 'bfloat16', [1, 1, 1, 0]],
+        ['kv_cache', 'float8_e4m3fn', ['pages', 128, 1, 656]],
+        ['kr_cache', 'bfloat16', [1, 1, 1, 0]],
         ['cache_index', 'int64', ['tokens']], ['dequant_scale_x', 'float8_e8m0', ['tokens', 192]],
         ['dequant_scale_w_dq', 'float8_e8m0', [2048, 192]],
         ['dequant_scale_w_uq_qr', 'float8_e8m0', ['q_width', 64]],
         ['dequant_scale_w_dkv_kr', 'float8_e8m0', [576, 192]],
     ],
     'outputs': [
-        ['query', 'bfloat16', ['tokens', 'heads', 512]], ['query_rope', 'bfloat16', ['tokens', 'heads', 64]],
+        ['query', 'bfloat16', ['tokens', 'heads', 512]],
+        ['query_rope', 'bfloat16', ['tokens', 'heads', 64]],
         ['kv_cache_out', 'float8_e4m3fn', ['pages', 128, 1, 656]],
         ['kr_cache_out', 'bfloat16', [1, 1, 1, 0]], ['dequant_scale_q_nope', 'float32', [0]],
         ['query_norm', 'float8_e4m3fn', [0]], ['dequant_scale_q_norm', 'float8_e8m0', [0]],
@@ -58,7 +60,9 @@ _TORCH_MLA_PROLOG = TiledOperator('MlaPrologV3', {
 
 _TORCH_MLA_PROLOG_WITH_NORM = TiledOperator('MlaPrologV3', {
     **_TORCH_MLA_PROLOG.contract,
-    'attribute_values': dict(_TORCH_MLA_PROLOG.contract['attribute_values'], query_norm_flag=(True,)),
+    'attribute_values': dict(
+        _TORCH_MLA_PROLOG.contract['attribute_values'], query_norm_flag=(True,)
+    ),
     'empty_sdk_slots': ('kr_cache', 'kr_cache_out', 'dequant_scale_q_nope'),
     'empty_torch_outputs': (4,),
     'outputs': [
@@ -69,4 +73,7 @@ _TORCH_MLA_PROLOG_WITH_NORM = TiledOperator('MlaPrologV3', {
 }, architecture='dav-c310', torch_attributes=_TORCH_MLA_PROLOG.torch_attributes)
 
 
-MlaPrologV3 = {False: _TORCH_MLA_PROLOG, True: _TORCH_MLA_PROLOG_WITH_NORM}
+MlaPrologV3 = {  # pylint: disable=invalid-name
+    False: _TORCH_MLA_PROLOG,
+    True: _TORCH_MLA_PROLOG_WITH_NORM,
+}

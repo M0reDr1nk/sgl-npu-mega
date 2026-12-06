@@ -32,10 +32,12 @@ def _prepare(label, runner, cfg):
 
 
 def prepare_target(runner, cfg):
+    """Prepare the Target provider for the runner configuration."""
     return _prepare("target", runner, cfg)
 
 
 def prepare_nextn(runner, cfg):
+    """Prepare the NextN provider for the runner configuration."""
     return _prepare("nextn", runner, cfg)
 
 TARGET = MegakernelSpec("target", prepare_target)

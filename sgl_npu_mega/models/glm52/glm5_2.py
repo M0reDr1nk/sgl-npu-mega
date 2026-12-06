@@ -1,8 +1,9 @@
-from collections.abc import Sequence
+"""GLM-5.2 MegaKernel target model: graph capture, replay and weight loading."""
+
 from dataclasses import dataclass
 
 import torch
-import torch.nn as nn
+from torch import nn
 import torch_npu
 import torch.distributed as dist
 from blade.graph.compile.scheduling import moe_callback_options
@@ -32,7 +33,6 @@ def _tensor_to_numpy(t: torch.Tensor):
     tensors are first ``npu_format_cast`` back to ``ACL_FORMAT_ND`` (2) so the
     host copy sees a plain dense layout.
     """
-    import numpy as np
     t = t.detach()
     # NPU internal-format tensors (FRACTAL_NZ etc.) must be cast to ND before
     # the host copy; otherwise torch_npu raises "copy_ do not support internal
@@ -49,6 +49,12 @@ def _tensor_to_numpy(t: torch.Tensor):
     return t.numpy()
 
 class Glm52MegaKernel:
+    """Target-side GLM-5.2 MegaKernel runtime.
+
+    Owns capture/replay, host-weight hand-over and preprocessing for the
+    target model, including per-op and semantic tensor dumps.
+    """
+
     BF16 = "bf16"
     W4A8_MXFP = "w4a8_mxfp"
     W8A8_MXFP8 = "w8a8_mxfp8"
@@ -310,7 +316,8 @@ class Glm52MegaKernel:
             actual.add(cls.W8A8_MXFP8 if is_fp8 else cls.W4A8_MXFP)
         if len(actual) > 1 or (configured != "auto" and actual and actual != {configured}):
             raise ValueError(
-                f"Routed expert quantization {configured} does not match loaded weights {sorted(actual)}"
+                f"Routed expert quantization {configured} does not match "
+                f"loaded weights {sorted(actual)}"
             )
         if configured == "auto":
             model_args.routed_expert_quantization = next(iter(actual), cls.W4A8_MXFP)
@@ -444,7 +451,15 @@ class Glm52MegaKernel:
         """Clear staged capture metadata before recording a new shape."""
         self._capture_inputs = None
 
-    def capture_target_graph(self, forward_batch_info:ForwardBatchInfo, input_ids:torch.Tensor, positions, intermediate_tensors, inputs_embeds = None):
+    def capture_target_graph(
+        self,
+        forward_batch_info: ForwardBatchInfo,
+        input_ids: torch.Tensor,
+        positions,
+        intermediate_tensors,
+        inputs_embeds=None,
+    ):
+        """Capture the target graph and return its graph units and cache key."""
         from blade.graph.compile.graph_unit import capture_units
         from sgl_npu_mega.integration.policy import open_native_capture
 
@@ -543,7 +558,15 @@ class Glm52MegaKernel:
         torch.npu.synchronize()
         return units, key
 
-    def forward(self, forward_batch_info:ForwardBatchInfo, input_ids, positions, intermediate_tensors, inputs_embeds=None):
+    def forward(
+        self,
+        forward_batch_info: ForwardBatchInfo,
+        input_ids,
+        positions,
+        intermediate_tensors,
+        inputs_embeds=None,
+    ):
+        """Run the target model, recording during capture and replaying cached graphs otherwise."""
         from blade.graph.capture import current_capture
 
         self._last_forward_batch_info = forward_batch_info
@@ -582,7 +605,9 @@ class Glm52MegaKernel:
         unit.replay()
         return self.outs
 
-    def dump_layer_outputs(self, dump_dir: str, *, dump_mode=None, layers=None, name_regex=None) -> None:
+    def dump_layer_outputs(
+        self, dump_dir: str, *, dump_mode=None, layers=None, name_regex=None
+    ) -> None:
         """Dump Native-compatible anchors or captured graph op tensors.
 
         ``MK_DUMP_MODE=semantic`` (the default) writes per-layer tensors at
@@ -594,7 +619,8 @@ class Glm52MegaKernel:
         filled with real results by ``graph.run()``.  Each tensor is saved
         as a ``.npy`` file under ``dump_dir`` named::
 
-            {stage}_{op_name}_{idx}_output{j}.npy   # outputs (multi-output ops only use _output{j} suffix)
+            # outputs (multi-output ops only use the _output{j} suffix)
+            {stage}_{op_name}_{idx}_output{j}.npy
             {stage}_{op_name}_{idx}_input{j}.npy     # inputs
 
         where ``stage`` is the region label stamped on the OpNode
@@ -620,7 +646,6 @@ class Glm52MegaKernel:
             dump_dir: Output directory (created if missing).
         """
         import os
-        import numpy as np
         import re
         if self._last_graph is None:
             raise RuntimeError("forward() must be called before dump_layer_outputs().")
@@ -655,11 +680,15 @@ class Glm52MegaKernel:
                 "MK_DUMP_MODE must be one of semantic, ops, both; "
                 f"got {dump_mode!r}"
             )
-        layer_filter_value = (layers if layers is not None else os.getenv("MK_DUMP_LAYERS", "")).strip()
+        layer_filter_value = (
+            layers if layers is not None else os.getenv("MK_DUMP_LAYERS", "")
+        ).strip()
         selected_layers = (
             parse_ranges(layer_filter_value) if layer_filter_value else None
         )
-        name_filter_value = (name_regex if name_regex is not None else os.getenv("MK_DUMP_NAME_REGEX", "")).strip()
+        name_filter_value = (
+            name_regex if name_regex is not None else os.getenv("MK_DUMP_NAME_REGEX", "")
+        ).strip()
         name_filter = re.compile(name_filter_value) if name_filter_value else None
         dump_inputs = os.getenv("MK_DUMP_INPUTS", "1").strip().lower() not in {
             "0", "false", "no", "off",
@@ -833,7 +862,8 @@ class Glm52MegaKernel:
         """
         import os
         if is_parameter is None:
-            is_parameter = lambda _tensor: False
+            def is_parameter(_tensor):
+                return False
         for j, t in enumerate(node.outputs):
             suffix = f"_output{j}" if len(node.outputs) > 1 else ""
             fname = f"embed_{node.op_name}_{idx}{suffix}.npy"
@@ -1295,6 +1325,7 @@ class Glm52MegaKernel:
         return adapted
 
     def load_weights(self, weights_dict) -> None:
+        """Load and normalize GLM-5.2 checkpoint weights into the native model."""
         weights_dict = dict(weights_dict)
         target_sd = self.model.state_dict()
 
@@ -1392,6 +1423,7 @@ class Glm52MegaKernel:
         self.model.load_state_dict(new_sd, strict=True, assign=True)
 
     def clear_graph_cache(self) -> None:
+        """Drop cached graphs and replay output references."""
         self.model_cache.clear()
         self._hit_logged_keys.clear()
         self.outs = None
@@ -1527,6 +1559,8 @@ class _Glm52SGLangMTPProposer(Glm52MTPProposer):
 
 @dataclass
 class Glm52MTPPhaseOutput:
+    """Hidden states and DSA top-k indices produced by one MTP phase."""
+
     hidden_states: torch.Tensor
     dsa_topk_indices: torch.Tensor | None
 
@@ -1658,8 +1692,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             flush=True,
         )
 
-        import os
-
         fix_fused_q_b_layout = getattr(self, "sglang_postprocessed_layout", False)
         sglang_postprocessed_weight_keys = (
             {
@@ -1763,6 +1795,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         next_batch_infos: tuple[ForwardBatchInfo, ...] | None = None,
         return_step_logits: bool = False,
     ) -> Glm52MTPDraftOutput:
+        """Run all MTP steps eagerly and return the draft output."""
         if num_spec_steps <= 0:
             raise ValueError(
                 f"num_spec_steps must be positive, got {num_spec_steps}."
@@ -1855,6 +1888,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         prev_dsa_topk_indices: torch.Tensor | None = None,
         capture_dsa_topk_indices: bool = False,
     ) -> Glm52MTPPhaseOutput:
+        """Run one MTP phase and return hidden states plus optional DSA top-k indices."""
         del phase, prev_dsa_topk_indices
         if (
             previous_hidden_states.ndim != 2
@@ -1907,6 +1941,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             self._fused_extend_bindings = {}
 
     def close(self) -> None:
+        """Release graph caches and MTP helpers."""
         self.clear_graph_cache()
         self._all_token_indices.clear()
         self._mtp_proposer = None

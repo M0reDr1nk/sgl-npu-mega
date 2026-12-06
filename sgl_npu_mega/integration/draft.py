@@ -30,11 +30,14 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
 
 
 class NpuEagleDraftRuntime(EagleDraftRuntime):
+    """Draft runtime that replays the fused MegaKernel suffix graph when enabled."""
+
     def __init__(self, worker, npu_binding):
         self.worker = worker
         self.npu_binding = npu_binding
 
     def replay_draft_graph(self, *, runner, batch, forward_batch, shape_key):
+        """Replay the fused MTP suffix graph, or return ``None`` to let the host run."""
         if self.npu_binding.mode != "decode_loop":
             # Stepwise mode: the fused suffix graph does not exist. SGLang drives
             # the loop and integration/draft_step.py runs each MK draft step.
@@ -99,6 +102,7 @@ def forward_ready(forward_batch):
 
 
 def can_decode(npu_binding, batch, forward_batch, hot_token_id):
+    """Check that the draft seed and window can use the fused decode graph."""
     if not forward_ready(forward_batch):
         return False
     seed = forward_batch.spec_info

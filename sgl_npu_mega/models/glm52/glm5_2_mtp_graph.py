@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-import torch.nn as nn
+from torch import nn
 
 from sgl_npu_mega.models.glm52.model_args import (
     ForwardBatchInfo,
@@ -287,11 +287,13 @@ class _MTPGraphStaging:
         self._synced = True
 
     def next_infos(self):
+        """Return staged info objects for the recurrent steps, if any."""
         if not self.staged_next:
             return None
         return tuple(s.info for s in self.staged_next)
 
     def first_info(self):
+        """Return the staged info for the first MTP step."""
         return self.staged_first.info
 
     def sync_inputs(
@@ -380,6 +382,8 @@ class _MTPStagedFBI:
 
 @dataclass(frozen=True)
 class Glm52MTPGraphCacheKey:
+    """Immutable identity of a recorded MTP draft graph."""
+
     batch_size: int
     first_num_tokens: int
     num_spec_steps: int
@@ -389,6 +393,7 @@ class Glm52MTPGraphCacheKey:
     return_step_logits: bool
 
     def hash(self) -> int:
+        """Return a stable hash of all cache-key fields."""
         value = 0
         for item in (
             self.batch_size,
@@ -422,7 +427,6 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         self.num_experts = num_experts
         self.skip_steps = skip_steps if num_experts else 0
-        import os
         capacity_env = os.getenv("MK_MTP_GRAPH_CAPACITY", "").strip()
         if capacity_env:
             try:
@@ -586,7 +590,11 @@ class Glm52MTPGraphRunner(nn.Module):
         draft_token_ids_tensor = draft_output_buffer
         if draft_token_ids_tensor is None:
             draft_token_ids_tensor = torch.zeros(
-                (num_spec_steps + int(getattr(self.proposer, "include_seed_in_output", False)), batch_size),
+                (
+                    num_spec_steps
+                    + int(getattr(self.proposer, "include_seed_in_output", False)),
+                    batch_size,
+                ),
                 dtype=torch.int,
                 device=input_ids.device,
             )
@@ -750,6 +758,7 @@ class Glm52MTPGraphRunner(nn.Module):
         tune_serving_capture: bool = False,
         draft_output_buffer: torch.Tensor | None = None,
     ) -> Glm52MTPDraftOutput | GraphUnit:
+        """Record the suffix graph on a miss, then replay it and return the draft output."""
         if capture_only:
             return self.record_suffix(
                 first_batch_info=first_batch_info,

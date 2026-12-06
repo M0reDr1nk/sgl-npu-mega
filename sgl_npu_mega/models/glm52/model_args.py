@@ -10,6 +10,7 @@ __all__ = [
 
 
 class ModelArgsGLM5():
+    """GLM-5.2 model hyperparameters and architecture defaults."""
 
     architectures: list[str] = ["GlmMoeDsaForCausalLM"]
     attention_bias: bool = False
@@ -68,6 +69,8 @@ class ModelArgsGLM5():
 
 @dataclass
 class ForwardBatchInfo:
+    """Per-step tensors and accuracy overrides handed into the native graph."""
+
     sin_cos_cache:torch.Tensor
     k_cache:list[torch.Tensor]
     v_cache:list[torch.Tensor]
@@ -113,6 +116,8 @@ class ForwardBatchInfo:
 
 @dataclass
 class DistConfig:
+    """Static distributed coordinates for a single worker."""
+
     tp_size = 1
     device_id = 0
     rank_id = 0

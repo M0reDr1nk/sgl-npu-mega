@@ -8,11 +8,8 @@ Reference: vLLM ``DeepseekV2Attention`` / ``DeepseekV2MoE``
 https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/deepseek_v2.py
 """
 
-import os
-from typing import Dict, Optional, Tuple
-
 import torch
-import torch.nn as nn
+from torch import nn
 import torch_npu
 
 from blade.graph.capture import current_capture
@@ -112,6 +109,7 @@ class Glm52DenseMLP(nn.Module):
         gate_up_override: Tensor | None = None,
         swiglu_override: Tensor | None = None,
     ) -> Tensor:
+        """Run the dense SwiGLU MLP with optional stage overrides."""
         mlp_input = x
         if self.quantized:
             return self._forward_quant(x, gate_up_override, swiglu_override)
@@ -164,7 +162,9 @@ class Glm52DenseMLP(nn.Module):
             "swiglu_output", computed_swiglu, swiglu_override
         )
 
-        h_fp8, h_scale = torch_npu.npu_dynamic_mx_quant(down_input, dst_type=torch_npu.float8_e4m3fn)
+        h_fp8, h_scale = torch_npu.npu_dynamic_mx_quant(
+            down_input, dst_type=torch_npu.float8_e4m3fn
+        )
         # Row parallel: partial [M, hidden_size], then allreduce
         out = self.down_proj(h_fp8, h_scale)
         local_out = out
@@ -189,6 +189,8 @@ class Glm52DenseMLP(nn.Module):
 
 
 class Glm52MoESharedExpert(nn.Module):
+    """Single shared-expert MLP executed alongside the routed experts."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -198,7 +200,7 @@ class Glm52MoESharedExpert(nn.Module):
     ):
         super().__init__()
         n_shared_experts = model_args.n_shared_experts
-        assert(n_shared_experts == 1)
+        assert n_shared_experts == 1
         self.prefix = prefix
         up_in_features = model_args.hidden_size
         up_out_features = int(model_args.moe_intermediate_size / tp_size)
@@ -214,17 +216,25 @@ class Glm52MoESharedExpert(nn.Module):
         gate_up_override: Tensor | None = None,
         swiglu_override: Tensor | None = None,
     ) -> Tensor:
+        """Run the quantized shared-expert SwiGLU MLP."""
         shared_input = hidden_states
-        quantized, x_scale = torch_npu.npu_dynamic_mx_quant(hidden_states, dst_type=torch_npu.float8_e4m3fn)
+        quantized, x_scale = torch_npu.npu_dynamic_mx_quant(
+            hidden_states, dst_type=torch_npu.float8_e4m3fn
+        )
         computed_gate_up = self.gate_up_proj(quantized, x_scale)
         gate_up_input = Glm52DenseMLP._use_override(
             "shared_expert_gate_up_output", computed_gate_up, gate_up_override
         )
         capture = current_capture()
         computed_swiglu = None
-        if (capture is not None and capture._release_intermediate_storage and swiglu_override is None
-                and gate_up_input.ndim == 2 and 0 < gate_up_input.shape[0] <= 32
-                and gate_up_input.shape[1] in (512, 1024, 2048, 3072, 4096)):
+        if (
+            capture is not None
+            and capture._release_intermediate_storage
+            and swiglu_override is None
+            and gate_up_input.ndim == 2
+            and 0 < gate_up_input.shape[0] <= 32
+            and gate_up_input.shape[1] in (512, 1024, 2048, 3072, 4096)
+        ):
             down_input, swiglu_scale = torch_npu.npu_swiglu_mx_quant(
                 gate_up_input, activate_left=True, dst_type=torch.float8_e4m3fn,
             )
@@ -252,6 +262,8 @@ class Glm52MoESharedExpert(nn.Module):
         return output
 
 class Glm52MoEExpert(nn.Module):
+    """Routed-expert MLP holding local expert weights and running native grouped matmuls."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -333,7 +345,11 @@ class Glm52MoEExpert(nn.Module):
         # 与 SGLang 一样使用原生 MXFP 专家投影融合，保留 FP32 epilogue 的数值语义。
         experts, columns = self.w13_weight_scale.shape[:2]
         k = expanded.shape[1]
-        weight = self.w13_weight if self.routed_mxfp8 else self.w13_weight.view(experts, columns, k // 2)
+        weight = (
+            self.w13_weight
+            if self.routed_mxfp8
+            else self.w13_weight.view(experts, columns, k // 2)
+        )
         weight_scale = self.w13_weight_scale.view(experts, columns, k // 64, 2).transpose(1, 2)
         quantized, quant_scale = torch_npu.npu_grouped_matmul_swiglu_quant_v2(
             x=expanded, weight=[weight.transpose(1, 2)], weight_scale=[weight_scale],
@@ -342,7 +358,9 @@ class Glm52MoEExpert(nn.Module):
             weight_dtype=None if self.routed_mxfp8 else torch_npu.float4_e2m1fn_x2,
             weight_scale_dtype=torch_npu.float8_e8m0fnu, x_scale_dtype=torch_npu.float8_e8m0fnu,
         )
-        down = self._native_grouped_matmul(quantized, quant_scale, groups, self.w2_weight, self.w2_weight_scale)
+        down = self._native_grouped_matmul(
+            quantized, quant_scale, groups, self.w2_weight, self.w2_weight_scale
+        )
         # Mode 2 consumes the token-major inverse map from the SDK routing call.
         # Routed scaling is folded into MoeGatingTopK, and shared_output is added
         # directly via skip1 to eliminate tail Muls + Add on the critical path.
@@ -366,6 +384,7 @@ class Glm52MoEExpert(nn.Module):
 
     def forward(self, hidden_states: Tensor, topk_out: Tensor, expert_idx_out: Tensor,
                 skip1: Tensor | None = None) -> Tensor:
+        """Apply routed expert matmuls using the top-k weights and expert ids."""
         return self._forward_native(hidden_states, topk_out, expert_idx_out, skip1)
 
 # ============================================================================
@@ -431,6 +450,7 @@ class Glm52MoE(nn.Module):
         return Glm52DenseMLP._use_override(name, computed, override)
 
     def forward(self, hidden_states: Tensor, forward_batch_info=None) -> Tensor:
+        """Run router, routed experts and shared expert, returning the MoE output."""
         router_override = self._layer_override(
             forward_batch_info, "moe_router_logits_overrides", self.layer_idx
         )
@@ -527,6 +547,8 @@ class Glm52MoE(nn.Module):
 # ============================================================================
 
 class Glm52DecoderLayer(nn.Module):
+    """One GLM-5.2 decoder layer: attention, dense/shared/routed MLP and residual."""
+
     def __init__(
             self,
             model_args: ModelArgsGLM5,
@@ -575,7 +597,16 @@ class Glm52DecoderLayer(nn.Module):
         # They point at graph buffers and are materialized after graph.run().
         self._semantic_dump_tensors: dict[str, Tensor] = {}
 
-    def forward(self, forward_batch_info:ForwardBatchInfo, positions, hidden_state, residual, prev_topk_indices=None, force_reuse_topk: bool | None=None,):
+    def forward(
+        self,
+        forward_batch_info: ForwardBatchInfo,
+        positions,
+        hidden_state,
+        residual,
+        prev_topk_indices=None,
+        force_reuse_topk: bool | None = None,
+    ):
+        """Run one decoder layer and return hidden state, residual and top-k indices."""
         # Tag all ops captured inside this layer with a ``layer{N}`` stage label
         # so their output tensors can be dumped per-layer after ``graph.run()``.
         with layer_scope(f"layer{self.layer_idx}"):

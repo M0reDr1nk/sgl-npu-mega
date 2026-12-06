@@ -14,4 +14,7 @@ _TILE_CONTRACT = {
     'reads': {'x': ['row', None], 'gamma': [None]},
 }
 
-RmsNorm = TiledOperator('RmsNorm', _TILE_CONTRACT, architecture='dav-c310', torch_attributes=('epsilon',))
+RmsNorm = TiledOperator(  # pylint: disable=invalid-name
+    'RmsNorm', _TILE_CONTRACT, architecture='dav-c310',
+    torch_attributes=('epsilon',),
+)

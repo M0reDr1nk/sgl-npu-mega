@@ -33,10 +33,10 @@ _WRITTEN = (
 _SNAPSHOT_NAMES = _WRITTEN + ("PROFILE_FILTER_LEVEL",)
 _UINT64_MAX = (1 << 64) - 1
 
-_snapshot: dict[str, str | None] | None = None
-_window_open = False
-_window_started_at = 0.0
-_installed = False
+_snapshot: dict[str, str | None] | None = None  # pylint: disable=invalid-name
+_window_open = False  # pylint: disable=invalid-name
+_window_started_at = 0.0  # pylint: disable=invalid-name
+_installed = False  # pylint: disable=invalid-name
 
 
 def _flag(name: str) -> str | None:
@@ -48,6 +48,7 @@ def _flag(name: str) -> str | None:
 
 
 def follow_enabled() -> bool:
+    """Return whether profile-follow is enabled (default: on)."""
     value = _flag("MK_PROFILE_FOLLOW_SGLANG")
     if value is None:
         return True
@@ -64,6 +65,7 @@ def follow_enabled() -> bool:
 
 
 def profile_v2_enabled() -> bool:
+    """Return whether SGLang profile v2 is enabled, which profile-follow does not support."""
     value = _flag("SGLANG_PROFILE_V2")
     return value in _V2_ON
 
@@ -104,6 +106,7 @@ def _stage_name(stage) -> str:
 
 
 def trace_path(output_dir: str, stage=None) -> str:
+    """Return the trace output path for a profiling window and optional stage."""
     stage_name = _stage_name(stage)
     suffix = f"_{stage_name}" if stage_name else ""
     return str(Path(output_dir) / f"bladert_trace_view{suffix}.json.gz")
@@ -272,7 +275,9 @@ def _write_profile_status(
             "started_at": started_at,
             "finished_at": time.time() if state != "running" else None,
             "trace_path": str(trace_file) if trace_file else None,
-            "trace_size_bytes": trace_file.stat().st_size if trace_file and trace_file.is_file() else None,
+            "trace_size_bytes": (
+                trace_file.stat().st_size if trace_file and trace_file.is_file() else None
+            ),
             "error": error,
             "counts": {
                 "captures": len(metadata),
@@ -369,7 +374,6 @@ def _after_start(result, manager, *args, **kwargs):
         open_window(result, manager)
     except Exception:
         logger.exception("[sgl_npu_mega] profile follow start hook failed")
-    return None
 
 
 def _after_stop(result, manager, *args, **kwargs):
@@ -380,7 +384,6 @@ def _after_stop(result, manager, *args, **kwargs):
         close_window(result, manager, stage)
     except Exception:
         logger.exception("[sgl_npu_mega] profile follow stop hook failed")
-    return None
 
 
 def install_profile_follow() -> bool:
@@ -420,6 +423,7 @@ def install_profile_follow() -> bool:
 
 
 def reset_for_tests() -> None:
+    """Reset module-level profile-follow state (test isolation only)."""
     global _snapshot, _window_open, _window_started_at, _installed
     _snapshot = None
     _window_open = False

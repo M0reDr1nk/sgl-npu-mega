@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-LayerNormV4 = TiledOperator('LayerNormV4', {
+LayerNormV4 = TiledOperator('LayerNormV4', {  # pylint: disable=invalid-name
     'tail_by_key': {'520': None},
     'extents': {'row': 'a', 'column': 'r'},
     'steps': {'row': 'aBlockFactor'},

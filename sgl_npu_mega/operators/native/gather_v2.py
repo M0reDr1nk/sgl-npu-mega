@@ -54,7 +54,7 @@ GatherRows = {
 }
 
 
-GatherColumns = TiledOperator('GatherV2', {
+GatherColumns = TiledOperator('GatherV2', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'10000000000000000010': tuple(range(1, 65)),
                                '2000000002': tuple(range(1, 65))}},
     'workspace_count': 1,

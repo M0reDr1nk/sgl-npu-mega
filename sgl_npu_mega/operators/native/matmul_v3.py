@@ -56,4 +56,4 @@ _ROW_MAJOR = TiledOperator('MatMulV3', {
 }, architecture='dav-c310', torch_attributes=None, core_num=32)
 
 
-MatMulV3 = [_COLMAJOR, _ROUTER, _ROW_MAJOR]
+MatMulV3 = [_COLMAJOR, _ROUTER, _ROW_MAJOR]  # pylint: disable=invalid-name

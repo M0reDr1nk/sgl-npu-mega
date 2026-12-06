@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import torch
 import torch.distributed as dist
-import torch.nn as nn
+from torch import nn
 import torch.nn.functional as F
 from torch import Tensor
 
@@ -22,6 +22,7 @@ class Linear(nn.Module):
         )
 
     def forward(self, x: Tensor) -> Tensor:
+        """Apply the dense projection ``x @ weight.T``."""
         return F.linear(x, self.weight)
 
 
@@ -58,6 +59,7 @@ class ParallelLinear(nn.Module):
         self.dtype = dtype
 
     def forward(self, hidden_states: Tensor) -> Tensor:
+        """Project inputs and all-gather the TP-partitioned output."""
         if self.dtype != torch.bfloat16:
             raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
         # Preserve the checkpoint layout; Torch handles its transpose view.

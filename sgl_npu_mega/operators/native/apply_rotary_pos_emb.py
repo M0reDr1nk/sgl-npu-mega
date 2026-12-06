@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-ApplyRotaryPosEmb = TiledOperator('ApplyRotaryPosEmb', {
+ApplyRotaryPosEmb = TiledOperator('ApplyRotaryPosEmb', {  # pylint: disable=invalid-name
     'attribute_values': {'layout': (1,), 'rotary_mode': ('interleave',)},
     'torch_attribute_enums': {'layout': {'BSND': 1}},
     # TorchNPU returns the two inputs after writing them in place.

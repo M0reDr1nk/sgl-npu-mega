@@ -12,6 +12,7 @@ _TRANSFER_COMMIT = (
 
 @cache
 def install_handoff_hook():
+    """Install the AFTER hook that observes successful PD transfers (idempotent)."""
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
     if _TRANSFER_COMMIT in HookRegistry._patched:

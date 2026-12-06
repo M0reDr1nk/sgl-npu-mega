@@ -11,10 +11,8 @@ Forward::
     w_fp8 (FP8)  ↑
 """
 
-from typing import Tuple
-
 import torch
-import torch.nn as nn
+from torch import nn
 from torch import Tensor
 
 
@@ -151,6 +149,7 @@ class NZMXFP8Linear(nn.Module):
         *,
         prefer_bf16: bool = False,
     ) -> Tensor:
+        """Run the MXFP8 projection on quantized activations."""
         if self.trans_b:
             scale = self.weight_scale.reshape(self.out_dim, -1, 2).transpose(0, 1)
             return mxfp8_projection(x, self.weight.t(), x_scale, scale, torch.bfloat16)

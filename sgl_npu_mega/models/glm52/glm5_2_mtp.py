@@ -1,5 +1,7 @@
+"""GLM-5.2 multi-token prediction (MTP) proposer and draft head."""
+
 import torch
-import torch.nn as nn
+from torch import nn
 import torch_npu
 from dataclasses import dataclass, replace
 from collections.abc import Callable, Sequence
@@ -25,12 +27,15 @@ def _draft_argmax(logits):
     segments = _DRAFT_SEGMENTS.get(logits.shape[0]) if logits.ndim == 2 else None
     if (SCHEDULING_MODE == 'static' and segments is not None
             and logits.shape[1] == _DRAFT_VOCAB and logits.dtype == torch.bfloat16
-            and logits.is_contiguous() and torch.npu.get_device_name(logits.device).startswith('Ascend950')):
+            and logits.is_contiguous()
+            and torch.npu.get_device_name(logits.device).startswith('Ascend950')):
         batch, width = logits.shape
         segment_width = width // segments
         offsets = torch.arange(0, width, segment_width, dtype=torch.int64, device=logits.device)
         values, indices = torch.max(logits.reshape(batch * segments, segment_width), dim=1)
-        absolute = (indices.reshape(-1, 1) + offsets.repeat(batch).reshape(-1, 1)).reshape(batch, segments)
+        absolute = (
+            indices.reshape(-1, 1) + offsets.repeat(batch).reshape(-1, 1)
+        ).reshape(batch, segments)
         # Select the first winning segment to preserve Torch's tie behavior.
         # 取最早的获胜分段，保留 Torch 的并列选择规则。
         winner = values.reshape(batch, segments).argmax(dim=1).reshape(batch, 1)
@@ -118,14 +123,18 @@ class Glm52MTPSharedHead(nn.Module):
         )
 
     def normalize(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Apply the shared final norm."""
         normalized, _ = self.norm(hidden_states)
         return normalized
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Normalize hidden states and project them to logits."""
         return self.head(self.normalize(hidden_states))
 
 
 class Glm52MTPDecoderLayer(nn.Module):
+    """One MTP decoder layer with attention, MoE and a shared output head."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -162,6 +171,7 @@ class Glm52MTPDecoderLayer(nn.Module):
         force_reuse_topk: bool | None = None,
         mask_position_zero: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Run one MTP layer and return hidden states, recurrent hidden and top-k."""
         if token_hidden.shape != previous_hidden_states.shape:
             raise ValueError(
                 "token_hidden and previous_hidden_states must have the same "
@@ -180,11 +190,11 @@ class Glm52MTPDecoderLayer(nn.Module):
         previous_hidden_states, _ = self.hnorm(previous_hidden_states)
 
         xx = torch.cat((token_hidden, previous_hidden_states), dim=-1)
-        
+
         hidden_states = self.eh_proj(
             xx
         )
-        
+
         if isinstance(hidden_states, tuple):
             hidden_states = hidden_states[0]
 
@@ -205,6 +215,8 @@ class Glm52MTPDecoderLayer(nn.Module):
 
 
 class Glm52MTPModel(nn.Module):
+    """MTP model holding the NextN layers and their shared final norm."""
+
     def __init__(
         self,
         model_args: ModelArgsGLM5,
@@ -220,10 +232,11 @@ class Glm52MTPModel(nn.Module):
         if self.num_mtp_layers <= 0:
             raise ValueError("num_nextn_predict_layers must be greater than zero")
         self.tp_rank = tp_rank
+        # MTP layer ids continue after the target model's layers.
         self.layers = nn.ModuleList([
             Glm52MTPDecoderLayer(
                 model_args,
-                layer_id=self.mtp_start_layer_idx + offset,  # todo self.mtp_start_layer_idx
+                layer_id=self.mtp_start_layer_idx + offset,
                 tp_size=tp_size,
                 tp_rank=tp_rank,
             )
@@ -244,6 +257,7 @@ class Glm52MTPModel(nn.Module):
         hidden_states: torch.Tensor,
         spec_step_idx: int = 0,
     ) -> torch.Tensor:
+        """Project hidden states with the selected MTP layer's shared head."""
         current_step_idx = spec_step_idx % self.num_mtp_layers
         return self.layers[current_step_idx].shared_head(hidden_states)
 
@@ -259,6 +273,7 @@ class Glm52MTPModel(nn.Module):
         force_reuse_topk: bool | None = None,
         mask_position_zero: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Run the MTP layer selected by ``spec_step_idx``."""
         current_step_idx = spec_step_idx % self.num_mtp_layers
         layer = self.layers[current_step_idx]
         return layer(
@@ -300,7 +315,7 @@ class Glm52MTPProposer(nn.Module):
     ) -> torch.Tensor:
         selected = self._select_rows(topk_indices, indices)
         return selected.unsqueeze(1)
-    
+
     def forward(
         self,
         first_batch_info: ForwardBatchInfo,
@@ -316,7 +331,7 @@ class Glm52MTPProposer(nn.Module):
         position_zero: torch.Tensor | None = None,
         return_step_logits: bool = False,
     ) -> Glm52MTPDraftOutput:
-        
+        """Generate draft tokens over ``num_spec_steps`` and package the output."""
         if num_spec_steps < 0:
             raise ValueError("num_spec_steps must be non-negative")
         batch_size = token_indices_to_sample.numel()
@@ -325,18 +340,22 @@ class Glm52MTPProposer(nn.Module):
         seed_columns = int(getattr(self, "include_seed_in_output", False))
         expected = (num_spec_steps + seed_columns, batch_size)
         if draft_token_ids_tensor.shape != expected:
-            raise ValueError(f"Expected token buffer {expected}, got {draft_token_ids_tensor.shape}")
+            raise ValueError(
+                f"Expected token buffer {expected}, got {draft_token_ids_tensor.shape}"
+            )
         if num_spec_steps == 0: #不运行mtp
             return Glm52MTPDraftOutput(
                 token_ids=torch.empty(
                     batch_size, 0, dtype=torch.int32, device=input_ids.device
                 ), # [batch_size, 0]
-                final_hidden_states=self._select_rows(target_hidden_states, token_indices_to_sample),
+                final_hidden_states=self._select_rows(
+                    target_hidden_states, token_indices_to_sample
+                ),
                 final_positions=self._select_rows(positions, token_indices_to_sample),
                 first_topk_indices=None,
                 step_logits=() if return_step_logits else None,
             )
-        
+
         if num_spec_steps > 1:
             if later_sample_indices is None:
                 raise ValueError("later_sample_indices is required!")
@@ -348,7 +367,7 @@ class Glm52MTPProposer(nn.Module):
                 raise ValueError(
                     "next_batch_infos does not contain every later MTP step"
                 )
-        
+
         step_logits: list[torch.Tensor] = [] #保存历史计算得到的
         current_info = first_batch_info
         current_input_ids = input_ids #下一步计算需要
@@ -375,7 +394,9 @@ class Glm52MTPProposer(nn.Module):
         if seed_columns and capture is not None and not seed_bound:
             rows = None
         if seed_columns and not seed_bound:
-            draft_token_ids_tensor = _record_draft_token(draft_token_ids_tensor, rows, 0, input_ids, capture)
+            draft_token_ids_tensor = _record_draft_token(
+                draft_token_ids_tensor, rows, 0, input_ids, capture
+            )
 
         for step in range(num_spec_steps):
             token_hidden = self.token_embedder(current_input_ids)
@@ -383,9 +404,12 @@ class Glm52MTPProposer(nn.Module):
             # Shared QLI indices describe the first step's KV window. Short
             # contexts instead carry per-step prefix indices and real lengths.
             # 长上下文复用首步索引时保持其可见窗口；短上下文逐步包含新 token。
-            attention_info = (replace(current_info, kv_seq_len=first_batch_info.kv_seq_len)
-                              if reuse_topk and getattr(current_info, "short_context_indices", None) is None
-                              else current_info)
+            attention_info = (
+                replace(current_info, kv_seq_len=first_batch_info.kv_seq_len)
+                if reuse_topk
+                and getattr(current_info, "short_context_indices", None) is None
+                else current_info
+            )
             logits_hidden, recycle_hidden, topk_indices = self.mtp_model(
                 attention_info,
                 current_positions,
@@ -405,7 +429,7 @@ class Glm52MTPProposer(nn.Module):
             logits = self.mtp_model.compute_logits(sampled_logits_hidden, step)
             if return_step_logits and capture is not None:
                 capture.retain_output(logits)
-            
+
             token = _draft_argmax(logits)
 
             draft_token_ids_tensor = _record_draft_token(
@@ -432,7 +456,7 @@ class Glm52MTPProposer(nn.Module):
                 ) #还是四维的
                 if capture is not None:
                     capture.retain_output(first_topk_indices)
-                
+
             if step + 1 == num_spec_steps:
                 current_hidden = selected_recycle
                 current_positions = selected_positions
@@ -440,7 +464,7 @@ class Glm52MTPProposer(nn.Module):
 
             if step + 1 < num_spec_steps:
                 current_info = next_batch_infos[step]
-            
+
             current_input_ids = token
             current_hidden = selected_recycle
             # Fused decode already supplies stable metadata for every recurrent
@@ -450,13 +474,15 @@ class Glm52MTPProposer(nn.Module):
                 current_positions = current_info.index_rope_positions
             else:
                 position_rows = selected_positions.reshape(-1, 1)
-                current_positions = torch.add(position_rows, torch.ones_like(position_rows)).reshape(-1)
+                current_positions = torch.add(
+                    position_rows, torch.ones_like(position_rows)
+                ).reshape(-1)
 
             # sample_indices = torch.arange(batch_size, device=token.device)在外定义好了
             sample_indices = later_sample_indices # batch > 1的时候使用，每个batch对应的当前位置的tensor
             #第一步输入[T,H]，sample_indices只取每个请求末尾，第二步[B,H]每行都是一个请求。
             #每个batch只有一个draft token，所以一维存储的时候每一步都一样[0,1,2,3...],B个
-        
+
         draft_token_ids_tensor = _finish_draft_tokens(
             draft_token_ids_tensor, rows, capture, start=seed_columns if seed_bound else 0,
         )

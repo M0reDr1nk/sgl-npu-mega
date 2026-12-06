@@ -625,6 +625,35 @@ prefill 插入 decode；`static_tune` 已预热完成。
 
 ---
 
+## MK-KI-013（OPEN）`_Glm52ModelCore.forward` 类型注解与实际返回不一致
+
+**现象**：`sgl_npu_mega/models/glm52/glm5_2_model.py` 的 `_Glm52ModelCore.forward`
+标注返回 `Tuple[Tensor, Tensor]`，实际只返回 final norm 后的 `hidden_states`
+（单个 `Tensor`）。唯一调用方 `Glm52MegaModel.forward` 也按单值接收。
+
+**证据**：
+
+- `glm5_2_model.py:132`：`-> Tuple[Tensor, Tensor]`
+- `glm5_2_model.py:155`：`return hidden_states`
+- `glm5_2_model.py:227`：`hidden_states = self.model(...)`
+
+**影响**：无运行时影响；但类型检查器和读者会误以为需要解包两个值。这类注解偏差
+不在 pylint 现有规则覆盖范围内，是 2026-12-06 补 docstring 时人工核对的副产物。
+
+**扫描范围**：同日对 `sgl_npu_mega` 做 AST 扫描，检查两类偏差：
+
+1. 标注 `Tuple[...]` / `tuple[...]`，但所有 `return` 都不是元组；
+2. 标注非 `Optional`，却存在裸 `return` / `return None`。
+
+仅确认本条目为真实偏差；`policy._server_geometry` 返回的是元组变量，
+`Glm52MTPModel.forward` 转发的是元组返回值，均属扫描误报。
+
+**后续**：将注解改为 `-> Tensor`（行为与调用方都按单值）；若设计上本应返回
+`(hidden_states, residual)`，则需先改实现和调用方。修改时同步检查 `Tuple`
+import 是否变为未使用。
+
+---
+
 ## 附：基准测试必须用 greedy
 
 `binding.py` 的 `target_route` 用 `greedy(batch)` 做门控。temperature > 0 时

@@ -9,12 +9,17 @@ _GROUPED_MATMUL = TiledOperator('GroupedMatmul', {
     'attribute_values': {'split_item': (3,), 'transpose_weight': (True,), 'transpose_x': (False,),
                          'group_type': (0,), 'group_list_type': (0, 1), 'act_type': (0,)},
     'input_list_slots': ('x', 'weight', 'antiquant_scale'),
-    'empty_input_lists': {'bias': 'bfloat16', 'scale': 'uint64', 'offset': 'float32', 'antiquant_offset': 'bfloat16'},
+    'empty_input_lists': {
+        'bias': 'bfloat16', 'scale': 'uint64', 'offset': 'float32',
+        'antiquant_offset': 'bfloat16',
+    },
     'output_list_slots': ('y',),
     'dimension_divisors': {'k_bytes': ('inner', 2), 'k32': ('inner', 32), 'k64': ('inner', 64),
                            'n16': ('columns', 16)},
     'input_storage_formats': {'weight': ('FRACTAL_NZ_C0_16',)},
-    'input_storage_dtypes': {'weight': 'uint8', 'antiquant_scale': 'uint8', 'per_token_scale': 'uint8'},
+    'input_storage_dtypes': {
+        'weight': 'uint8', 'antiquant_scale': 'uint8', 'per_token_scale': 'uint8',
+    },
     'input_layouts': {'weight': ('FRACTAL_NZ', ['experts', 'columns', 'inner']),
                       'antiquant_scale': ('ND', ['experts', 'columns', 'k64', 2])},
     'packed_input_shapes': {'weight': ['experts', 'k32', 'n16', 16, 32]},
@@ -48,4 +53,4 @@ _GROUPED_MATMUL_MXFP8 = TiledOperator('GroupedMatmul', {
 }, architecture='dav-c310', torch_attributes=None)
 
 
-GroupedMatmul = [_GROUPED_MATMUL, _GROUPED_MATMUL_MXFP8]
+GroupedMatmul = [_GROUPED_MATMUL, _GROUPED_MATMUL_MXFP8]  # pylint: disable=invalid-name

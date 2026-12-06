@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
+    """NPU graph backend that keeps the host graph plus MegaKernel sessions per bucket."""
+
     uses_capture_batch = True
 
     def __init__(self, runner, npu_binding):
@@ -71,11 +73,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         ):
             self._capture_session(shape_key, batch, short=True)
         memory_after = self._device_module.memory_allocated()
-        logger.info("MK capture shape=%s: %.3fs, allocated_delta_bytes=%s, host=%s generic=%s short=%s",
-                    shape_key, perf_counter() - started,
-                    memory_after - memory_before if isinstance(memory_before, int) and isinstance(memory_after, int) else None,
-                    shape_key in self._graphs, shape_key in self._sessions,
-                    shape_key in self._short_verify_sessions)
+        allocated_delta = (
+            memory_after - memory_before
+            if isinstance(memory_before, int) and isinstance(memory_after, int)
+            else None
+        )
+        logger.info(
+            "MK capture shape=%s: %.3fs, allocated_delta_bytes=%s, host=%s generic=%s short=%s",
+            shape_key, perf_counter() - started, allocated_delta,
+            shape_key in self._graphs, shape_key in self._sessions,
+            shape_key in self._short_verify_sessions,
+        )
 
     def _build_target_step(self, batch, ids, positions, *, short):
         bridge = self.npu_binding.bridge
@@ -304,6 +312,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return inputs
 
     def get_draft_graph(self, shape_key, *, short=False):
+        """Return the recorded draft session for ``shape_key``, preferring the short variant."""
         if short:
             unit = self._short_verify_sessions.get(shape_key)
             if unit is not None:
@@ -311,6 +320,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return self._sessions.get(shape_key)
 
     def execute_draft_graph(self, unit, batch, shape_key):
+        """Replay one draft session with the current seed and return its token ids."""
         # The caller has already agreed to this Session across TP ranks.
         seed = batch.spec_info
         inputs = self._draft_inputs(

@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-GatherElements = TiledOperator('GatherElements', {
+GatherElements = TiledOperator('GatherElements', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'201': 1}},
     'dimension_maximums': {'batch': 4, 'segments': 16},
     'attribute_values': {'dim': (1,)},

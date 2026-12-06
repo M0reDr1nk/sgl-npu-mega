@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-SwiGlu = TiledOperator('SwiGlu', {
+SwiGlu = TiledOperator('SwiGlu', {  # pylint: disable=invalid-name
     'tail_by_key': {'27': None},
     'attribute_values': {'dim': (-1, 1)},
     'extents': {'row': 'rowLen', 'column': 'colLen'},
@@ -48,9 +48,10 @@ _MX_CONTRACT = {
 # A smaller compile budget avoids over-partitioning wide Verify activations.
 # 宽通道 Verify 的 token 数增长时，限制编译核数以减少分块和调度开销。
 _MX_WIDE_VERIFY = TiledOperator(
-    'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310', core_num=32, torch_attributes=_MX_ATTRIBUTES,
+    'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310',
+    core_num=32, torch_attributes=_MX_ATTRIBUTES,
 )
-SwigluMxQuant = TiledOperator(
+SwigluMxQuant = TiledOperator(  # pylint: disable=invalid-name
     'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310', torch_attributes=_MX_ATTRIBUTES,
     variants=(({'gate_up_column': 3072, 'row': range(9, 33)}, _MX_WIDE_VERIFY),),
 )

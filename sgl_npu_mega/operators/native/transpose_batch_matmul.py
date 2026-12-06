@@ -32,15 +32,18 @@ _MATMUL_HEADS = TiledOperator('TransposeBatchMatMul', {
     'extents': {'row': _CUBE + 'M', 'column': _CUBE + 'N',
                 'inner': _CUBE + 'Ka', 'head': 'cBatchDimAll'},
     'steps': {'row': 'mL1', 'column': 'nL1', 'head': 'batchSplitFactor'},
-    'tiling_checks': {'batchSplitFactor': 1, 'aBatchDimAll': 8, 'bBatchDimAll': 8, 'cBatchDimAll': 8,
-                      'matMulTilingData.mBaseTailSplitCnt': 1, 'matMulTilingData.nBaseTailSplitCnt': 1,
-                      'matMulTilingData.mTailCnt': 1, 'matMulTilingData.nTailCnt': 1,
-                      'srcNdStride': 1, 'innerBatch': 0},
+    'tiling_checks': {
+        'batchSplitFactor': 1, 'aBatchDimAll': 8, 'bBatchDimAll': 8,
+        'cBatchDimAll': 8, 'matMulTilingData.mBaseTailSplitCnt': 1,
+        'matMulTilingData.nBaseTailSplitCnt': 1,
+        'matMulTilingData.mTailCnt': 1, 'matMulTilingData.nTailCnt': 1,
+        'srcNdStride': 1, 'innerBatch': 0,
+    },
     'reads': {'x1': ['row', 'head', None], 'x2': ['head', None, 'column']},
 }, architecture='dav-c310', core_num=8, torch_attributes=_ATTRIBUTES)
 
 
-TransposeBatchMatMul = TiledOperator('TransposeBatchMatMul', {
+TransposeBatchMatMul = TiledOperator('TransposeBatchMatMul', {  # pylint: disable=invalid-name
     **_TENSORS,
     'coarse_keys': {'cube': {'8193': 32}},
 }, architecture='dav-c310', torch_attributes=_ATTRIBUTES, variants=(

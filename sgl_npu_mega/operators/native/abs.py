@@ -3,7 +3,7 @@
 from blade.graph.ops import TiledOperator
 
 
-Abs = TiledOperator('Abs', {
+Abs = TiledOperator('Abs', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'102': 1}},
     'inputs': [['x', 'int32', ['rows']]],
     'outputs': [['y', 'int32', ['rows']]],

@@ -5,7 +5,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _stage_target(
+def _stage_target(  # pylint: disable=invalid-name
     IDS, POS, SLOTS, REQS, REQ_TABLE, ROPE, INDEX_ROPE,
     OUT_IDS, OUT_POS, OUT_SLOTS, OUT_PAGES, OUT_KV_LEN, OUT_Q_LEN,
     OUT_COS, OUT_SIN, OUT_INDEX_COS, OUT_INDEX_SIN, OUT_SHORT_INDICES,
@@ -80,6 +80,7 @@ def stage_target(
     buffers, ids, positions, slots, request_indices, table, rope, page_size, *,
     steps=1, split_half=True, index_rope=None, fixed_prefix_window=False,
 ):
+    """Stage ids, positions, slots and KV metadata into the fixed target buffers."""
     batch = request_indices.numel()
     if not batch or ids.numel() % batch:
         raise ValueError("Target staging requires equal query widths per request")
@@ -92,7 +93,8 @@ def stage_target(
         ids, positions, slots, request_indices, table, rope, index_rope,
         buffers.input_ids, buffers.positions, buffers.slot_mapping,
         buffers.block_tables, buffers.kv_seq_len, buffers.q_seq_len,
-        buffers.mla_cos_cache, buffers.mla_sin_cache, buffers.indexer_cos_cache, buffers.indexer_sin_cache,
+        buffers.mla_cos_cache, buffers.mla_sin_cache,
+        buffers.indexer_cos_cache, buffers.indexer_sin_cache,
         indices if indices is not None else buffers.q_seq_len,
         batch, rows, triton.next_power_of_2(rows),
         indices.shape[-1] if indices is not None else 0, positions.stride(0), ids.stride(0),

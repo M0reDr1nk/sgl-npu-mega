@@ -30,14 +30,16 @@ _CONCAT_PURE_COPY = TiledOperator('ConcatD', {
     'workspace_count': 1,
 }, architecture='dav-c310', core_num=8, torch_attributes=('concat_dim', 'N'))
 
-ConcatD = TiledOperator('ConcatD', {
+ConcatD = TiledOperator('ConcatD', {  # pylint: disable=invalid-name
     **_CONCAT_TENSORS,
     'tail_by_key': {'32112': None},
     'constexpr_tiling': 'ConcatTilingDataCompact',
     'extents': {'row': 'ubFactorDim0', 'column': 'catDim1',
                 'left_width': 'sameShapeTensorDim1', 'right_width': 'sameShapeTensorDim1'},
     'steps': {'row': 'ubFactorDim0'},
-    'loop_partitions': {'column': ('blockFactor', 'tailBlockFactor', 'ubFactorDim1', 'tailUbFactorDim1')},
+    'loop_partitions': {
+        'column': ('blockFactor', 'tailBlockFactor', 'ubFactorDim1', 'tailUbFactorDim1')
+    },
     'tiling_checks': {'dim': 1, 'tensorNum': 2, 'dtypeSize': 2, 'isNonContiguous': 0,
                       'isFP4Type': 0, 'tailUbFactorDim0': 'ubFactorDim0', 'uoDim0': 1},
     'reads': {'left': ['row', None], 'right': ['row', None]},
@@ -46,7 +48,7 @@ ConcatD = TiledOperator('ConcatD', {
               ({'row': range(14, 33), 'left_width': 6144, 'right_width': 6144}, _CONCAT_PURE_COPY)))
 
 
-ConcatDKVBytes = TiledOperator('ConcatD', {
+ConcatDKVBytes = TiledOperator('ConcatD', {  # pylint: disable=invalid-name
     'coarse_keys': {'vector': {'22221': 1, '32221': tuple(range(1, 9))}},
     'workspace_count': 1,
     'attribute_values': {'concat_dim': (-1, 1)},
