@@ -4,8 +4,8 @@ import torch
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
-from .binding import all_admit
 from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
+from .routing import all_admit
 
 
 def replicated_draft_decline(npu_binding, batch, forward_batch):

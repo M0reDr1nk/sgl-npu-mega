@@ -47,5 +47,5 @@ TransposeBatchMatMul = TiledOperator('TransposeBatchMatMul', {  # pylint: disabl
     **_TENSORS,
     'coarse_keys': {'cube': {'8193': 32}},
 }, architecture='dav-c310', torch_attributes=_ATTRIBUTES, variants=(
-    (dict(row=range(1, 33), head=8, inner=512, column=256), _MATMUL_HEADS),
+    ({'row': range(1, 33), 'head': 8, 'inner': 512, 'column': 256}, _MATMUL_HEADS),
 ))

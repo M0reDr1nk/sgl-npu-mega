@@ -72,8 +72,8 @@ _ND_MATMUL = TiledOperator('QuantBatchMatmulV3', {
     'independent_cube': True,
     'coarse_keys': {'cube': {'131092': (26, 28, 32), '131348': 32}},
 }, architecture='dav-c310', torch_attributes=None, variants=(
-    (dict(row=range(1, 33), inner=(256, 2048), column=6144), _COLUMN_MATMUL),
-    (dict(row=range(1, 33), inner=6144, column=512), _SHARED_GATE_UP),
+    ({'row': range(1, 33), 'inner': (256, 2048), 'column': 6144}, _COLUMN_MATMUL),
+    ({'row': range(1, 33), 'inner': 6144, 'column': 512}, _SHARED_GATE_UP),
 ))
 
 QuantBatchMatmulV3 = [_ND_MATMUL, _NZ_MATMUL, _NZ_MATMUL_BF16]  # pylint: disable=invalid-name

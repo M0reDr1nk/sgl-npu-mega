@@ -22,7 +22,7 @@ def vote(rank, path):
     try:
         parallel = SimpleNamespace(tp_group=SimpleNamespace(cpu_group=dist.group.WORLD))
         with patch(
-            "sgl_npu_mega.integration.binding.get_parallel", return_value=parallel
+            "sgl_npu_mega.integration.routing.get_parallel", return_value=parallel
         ):
             assert all_admit(True)
             assert not all_admit(rank == 0)

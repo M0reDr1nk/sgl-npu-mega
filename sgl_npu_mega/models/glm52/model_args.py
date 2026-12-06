@@ -1,7 +1,8 @@
 """Model arguments and hyperparameters."""
-import torch
 from dataclasses import dataclass
 from typing import Dict, Literal, Optional
+
+import torch
 
 
 __all__ = [

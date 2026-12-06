@@ -16,7 +16,7 @@ from sglang.srt.model_executor.forward_context import (
 )
 from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
-from sgl_npu_mega.integration.binding import TargetRoute, agree_target_route, all_admit
+from .routing import TargetRoute, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
 
@@ -299,14 +299,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         )
         if size not in self._selected_rows:
             self._selected_rows[size] = torch.arange(size, dtype=torch.int64, device=ids.device)
-        inputs = dict(
-            first_batch_info=info,
-            input_ids=ids,
-            positions=positions,
-            target_hidden_states=hidden,
-            token_indices_to_sample=self._selected_rows[size],
-            next_batch_infos=later,
-        )
+        inputs = {
+            "first_batch_info": info,
+            "input_ids": ids,
+            "positions": positions,
+            "target_hidden_states": hidden,
+            "token_indices_to_sample": self._selected_rows[size],
+            "next_batch_infos": later,
+        }
         if bind_output:
             inputs["draft_output_buffer"] = first.draft_tokens
         return inputs

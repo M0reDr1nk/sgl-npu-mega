@@ -11,6 +11,10 @@ from typing import Any
 import torch
 from torch import nn
 
+from blade.graph.cache.model import ModelCache
+from blade.graph.compile.graph_unit import GraphUnit
+from blade.graph.compile.scheduling import moe_callback_options
+
 from sgl_npu_mega.models.glm52.model_args import (
     ForwardBatchInfo,
     classify_tensor_field as _classify_tensor_field,
@@ -27,9 +31,6 @@ from sgl_npu_mega.integration.tensor_bind import (
     tensor_meta as _tensor_meta,
     verify_bound_tensor as _verify_bound_tensor,
 )
-from blade.graph.compile.graph_unit import GraphUnit
-from blade.graph.cache.model import ModelCache
-from blade.graph.compile.scheduling import moe_callback_options
 from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
@@ -441,6 +442,15 @@ class Glm52MTPGraphRunner(nn.Module):
         self._full_staging_keys: set[int] = set()
         self._last_call_was_miss = False
         self._in_sequence_call = False
+        self._pending_draft: (
+            tuple[
+                _MTPGraphStaging,
+                Glm52MTPDraftOutput,
+                torch.Tensor,
+                torch.Tensor | None,
+            ]
+            | None
+        ) = None
     def _build_recorded(self, capture, shape=None):
         graph = capture.build(
             device_id=self.device_id,
@@ -475,7 +485,7 @@ class Glm52MTPGraphRunner(nn.Module):
         """Build the Session recorded by the surrounding run_once walk."""
         from blade.graph.capture import current_capture
 
-        pending = getattr(self, "_pending_draft", None)
+        pending = self._pending_draft
         capture = current_capture()
         if pending is None or capture is None:
             raise RuntimeError("Draft run_once did not record an open capture")

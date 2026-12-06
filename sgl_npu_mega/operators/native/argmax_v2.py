@@ -32,5 +32,5 @@ _MAX_ONE_CORE = TiledOperator('ArgMaxWithValue', {
 ArgMaxWithValue = TiledOperator('ArgMaxWithValue', {  # pylint: disable=invalid-name
     **_MAX_CONTRACT, 'coarse_keys': {'vector': {'10001': 16}},
 }, architecture='dav-c310', core_num=16, torch_attributes=_MAX_ATTRS, variants=(
-    (dict(rows=8, width=19360), _MAX_ONE_CORE),
+    ({'rows': 8, 'width': 19360}, _MAX_ONE_CORE),
 ))

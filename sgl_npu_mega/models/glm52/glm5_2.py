@@ -3,15 +3,17 @@
 from dataclasses import dataclass
 
 import torch
+import torch.distributed as dist
 from torch import nn
 import torch_npu
-import torch.distributed as dist
+
+from blade.graph.cache.model import compute_graph_cache_key, ModelCache
+from blade.graph.capture import layer_scope
 from blade.graph.compile.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.glm5_2_model import Embedding, Glm52MegaModel
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.parallel import ParallelTopology
-from blade.graph.cache.model import compute_graph_cache_key, ModelCache
 from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPDraftOutput,
     Glm52MTPModel,
@@ -22,7 +24,6 @@ from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
 )
-from blade.graph.capture import layer_scope
 
 def _tensor_to_numpy(t: torch.Tensor):
     """Copy a device tensor to host as a numpy array, casting non-numpy dtypes
@@ -1456,6 +1457,14 @@ class _Glm52MTPRuntimeModel(nn.Module):
             tp_rank=tp_rank,
         )
 
+    def forward(self, *args, **kwargs) -> None:
+        """Reject direct calls: this module only groups the MTP submodules."""
+        del args, kwargs
+        raise NotImplementedError(
+            "_Glm52MTPRuntimeModel is a container; call embed_tokens or "
+            "mtp_model instead."
+        )
+
 
 class _Glm52SGLangMTPProposer(Glm52MTPProposer):
     """One-step proposer that leaves logits and sampling to SGLang.
@@ -1575,7 +1584,10 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
     embedding allocation.
     """
 
-    def __init__(
+    # Deliberately skip Glm52MegaKernel.__init__: it builds the target
+    # body/final norm/LM head and its weight plan, which this runtime must
+    # never construct. The MTP state below is initialized independently.
+    def __init__(  # pylint: disable=super-init-not-called
         self,
         model_args: ModelArgsGLM5,
         weight_dict,
