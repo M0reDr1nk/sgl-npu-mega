@@ -110,6 +110,8 @@ class NZMXFP8Linear(nn.Module):
         )
         self.trans_b = trans_b
         self.register_buffer("_native_weight_scale", None, persistent=False)
+        # Explicit binding so static analysis sees the attribute definition.
+        self._native_weight_scale: Tensor | None = None
 
     def preprocess_weights(self):
         """Prepare logical [K,N] NZ weights and group-major scales after loading."""

@@ -16,7 +16,7 @@ from sglang.srt.model_executor.forward_context import (
 )
 from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
-from sgl_npu_mega.integration.binding import TargetRoute, agree_target_route, all_admit
+from .routing import TargetRoute, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
 

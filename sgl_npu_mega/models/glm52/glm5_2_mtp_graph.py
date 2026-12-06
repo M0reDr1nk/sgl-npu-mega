@@ -441,6 +441,15 @@ class Glm52MTPGraphRunner(nn.Module):
         self._full_staging_keys: set[int] = set()
         self._last_call_was_miss = False
         self._in_sequence_call = False
+        self._pending_draft: (
+            tuple[
+                _MTPGraphStaging,
+                Glm52MTPDraftOutput,
+                torch.Tensor,
+                torch.Tensor | None,
+            ]
+            | None
+        ) = None
     def _build_recorded(self, capture, shape=None):
         graph = capture.build(
             device_id=self.device_id,
@@ -475,7 +484,7 @@ class Glm52MTPGraphRunner(nn.Module):
         """Build the Session recorded by the surrounding run_once walk."""
         from blade.graph.capture import current_capture
 
-        pending = getattr(self, "_pending_draft", None)
+        pending = self._pending_draft
         capture = current_capture()
         if pending is None or capture is None:
             raise RuntimeError("Draft run_once did not record an open capture")

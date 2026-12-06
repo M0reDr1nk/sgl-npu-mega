@@ -169,10 +169,6 @@ class DSAIndexer(nn.Module):
             cos.reshape(1, rows, 1, -1), sin.reshape(1, rows, 1, -1),
             layout="BSND", rotary_mode="interleave",
         )
-        if short_indices is None:
-            idx_q, idx_q_scale = self._quantize_indexer(
-                rotated_q.reshape(rows, -1), self.index_n_heads
-            )
         idx_k, idx_k_scale = self._quantize_indexer(rotated_k.reshape(rows, -1), 1)
         idx_k = idx_k.reshape(idx_k_shape)
 
@@ -190,6 +186,10 @@ class DSAIndexer(nn.Module):
                 "attention_indexer_kv_seq_len": forward_batch_info.kv_seq_len,
             }
             return short_indices
+
+        idx_q, idx_q_scale = self._quantize_indexer(
+            rotated_q.reshape(rows, -1), self.index_n_heads
+        )
 
         weights = self.weights_proj(hidden_state) #21
         weights_for_alignment = weights

@@ -1456,6 +1456,14 @@ class _Glm52MTPRuntimeModel(nn.Module):
             tp_rank=tp_rank,
         )
 
+    def forward(self, *args, **kwargs) -> None:
+        """Reject direct calls: this module only groups the MTP submodules."""
+        del args, kwargs
+        raise NotImplementedError(
+            "_Glm52MTPRuntimeModel is a container; call embed_tokens or "
+            "mtp_model instead."
+        )
+
 
 class _Glm52SGLangMTPProposer(Glm52MTPProposer):
     """One-step proposer that leaves logits and sampling to SGLang.
@@ -1575,7 +1583,10 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
     embedding allocation.
     """
 
-    def __init__(
+    # Deliberately skip Glm52MegaKernel.__init__: it builds the target
+    # body/final norm/LM head and its weight plan, which this runtime must
+    # never construct. The MTP state below is initialized independently.
+    def __init__(  # pylint: disable=super-init-not-called
         self,
         model_args: ModelArgsGLM5,
         weight_dict,
