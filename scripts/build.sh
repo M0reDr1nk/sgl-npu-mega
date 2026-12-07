@@ -39,14 +39,8 @@ if [[ "$clean" -eq 1 ]]; then
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-# The Blade runtime comes from an installed blade wheel. Only A5 needs headers here.
-module=3rdparty/catlass_a5
-git -C "$root" submodule update --init --recursive "$module"
-revision=$(git -C "$root" rev-parse "HEAD:$module")
-if [[ $(git -C "$root/$module" rev-parse HEAD) != "$revision" ]]; then
-    echo "Submodule $module not at $revision after submodule update" >&2
-    exit 1
-fi
+# The Blade runtime comes from an installed blade wheel. Catlass is no longer
+# vendored: kernels resolve headers from CANN's built-in catlass include.
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 \
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
 cmake --build "$root/build" --parallel "${JOBS:-8}"
