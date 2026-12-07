@@ -1,0 +1,10 @@
+workload:
+  name: decode
+  scenario: synthetic
+  isl: [512]
+  osl: [1024]
+  requests: 8
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1

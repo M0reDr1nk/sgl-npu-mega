@@ -1,0 +1,276 @@
+"""Execute a plan: one server per group, isolated points, resumable output."""
+
+from __future__ import annotations
+
+import json
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Iterable
+
+import yaml
+
+from .config import Config
+from .metrics import dump_json, is_ok, load_json
+from .plan import Plan
+from .report import generate_report
+from .schemas import Group, Point
+from .stacks import SGLangStack
+from .suites import perf, quality
+from .util import log
+
+
+def _selected_points(
+    group: Group,
+    suites: set[str] | None,
+    only: str | None,
+    loadgen_override: str | None,
+) -> tuple[list[Point], list[Point]]:
+    def keep(point: Point) -> bool:
+        if suites is not None and point.suite not in suites:
+            return False
+        if only and only not in point.id:
+            return False
+        return True
+
+    perf_points = [point for point in group.perf_points if keep(point)]
+    quality_points = [point for point in group.quality_points if keep(point)]
+    if loadgen_override:
+        perf_points = [
+            Point(
+                id=point.id,
+                suite=point.suite,
+                server=point.server,
+                workload=point.workload,
+                loadgen=loadgen_override,
+                reporting_scope=point.reporting_scope,
+                quality=point.quality,
+            )
+            for point in perf_points
+        ]
+    return perf_points, quality_points
+
+
+def _done(path: Path, resume: bool) -> bool:
+    if not resume or not path.exists():
+        return False
+    try:
+        payload = load_json(path)
+    except (OSError, json.JSONDecodeError):
+        return False
+    return is_ok(payload) or payload.get("status") == "ok"
+
+
+def execute(
+    plan: Plan,
+    cfg: Config,
+    *,
+    suites: Iterable[str] | None = None,
+    resume: bool = False,
+    dry_run: bool = False,
+    no_stop: bool = False,
+    loadgen_override: str | None = None,
+    evaluator_override: str | None = None,
+    only: str | None = None,
+    run_id: str | None = None,
+    results_root: str | None = None,
+    quality_limit: int | None = None,
+) -> Path:
+    bench_root = Path(cfg.get("paths.bench_root", "."))
+    root = Path(results_root) if results_root else Path(cfg.get("results_root", "results"))
+    if not root.is_absolute():
+        root = (bench_root / root).resolve()
+    effective_run_id = run_id or plan.run_id
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    run_dir = root / f"{stamp}_{effective_run_id}"
+    if resume:
+        existing = sorted(
+            root.glob(f"*_{effective_run_id}"),
+            key=lambda path: path.stat().st_mtime,
+        )
+        if existing:
+            run_dir = existing[-1]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.yml").write_text(
+        yaml.safe_dump(plan.config, sort_keys=False), encoding="utf-8"
+    )
+    (run_dir / "plan.json").write_text(
+        json.dumps(plan.to_dict(), indent=2) + "\n", encoding="utf-8"
+    )
+
+    selected_suites = set(suites) if suites else None
+    state: dict[str, Any] = {
+        "schema": "bench.run.v1",
+        "run_id": run_id or plan.run_id,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "status": "running",
+        "tools": {},
+        "groups": [],
+    }
+    dump_json(run_dir / "run.json", state)
+
+    stack = SGLangStack(cfg)
+    if dry_run:
+        for group in plan.groups:
+            perf_points, quality_points = _selected_points(
+                group, selected_suites, only, loadgen_override
+            )
+            for point in perf_points:
+                from .loadgen import get_loadgen
+
+                cmd = get_loadgen(point.loadgen).command(cfg, point)
+                print(f"[dry-run] {point.id}")
+                print("  " + " ".join(cmd))
+            for point in quality_points:
+                from .evaluators import get_evaluator
+
+                spec = dict(point.quality or {})
+                if quality_limit is not None:
+                    spec["limit"] = quality_limit
+                evaluator = get_evaluator(evaluator_override or spec.get("evaluator", "ais_bench"))
+                cmd = evaluator.command(cfg, spec)  # type: ignore[attr-defined]
+                print(f"[dry-run] {point.id}")
+                print("  " + " ".join(cmd))
+        state["status"] = "dry_run"
+        dump_json(run_dir / "run.json", state)
+        return run_dir
+
+    try:
+        for group in plan.groups:
+            perf_points, quality_points = _selected_points(
+                group, selected_suites, only, loadgen_override
+            )
+            if not perf_points and not quality_points:
+                continue
+
+            pending_perf = [
+                point
+                for point in perf_points
+                if not _done(run_dir / "points" / point.id / "metrics.json", resume)
+            ]
+            pending_quality = [
+                point
+                for point in quality_points
+                if not _done(run_dir / "quality" / point.id / "quality.json", resume)
+            ]
+            if not pending_perf and not pending_quality:
+                log(f"skip group {group.server.key}: all points already done")
+                continue
+
+            server_dir = run_dir / "servers" / group.server.key
+            group_state: dict[str, Any] = {
+                "server": group.server.to_dict(),
+                "status": "starting",
+                "server_dir": str(server_dir),
+                "points": {},
+            }
+            state["groups"].append(group_state)
+            dump_json(run_dir / "run.json", state)
+
+            process = None
+            try:
+                process = stack.start(group.server, server_dir, cfg)
+                group_state["status"] = "running"
+                log(f"server ready: {group.server.key}")
+            except Exception as exc:  # noqa: BLE001 - failure isolation
+                group_state["status"] = "server_down"
+                group_state["error"] = str(exc)
+                log(f"server failed for {group.server.key}: {exc}")
+                for point in pending_perf:
+                    point_dir = run_dir / "points" / point.id
+                    point_dir.mkdir(parents=True, exist_ok=True)
+                    dump_json(
+                        point_dir / "status.json",
+                        {"status": "server_down", "error": str(exc)},
+                    )
+                    group_state["points"][point.id] = "server_down"
+                for point in pending_quality:
+                    point_dir = run_dir / "quality" / point.id
+                    point_dir.mkdir(parents=True, exist_ok=True)
+                    dump_json(
+                        point_dir / "status.json",
+                        {"status": "server_down", "error": str(exc)},
+                    )
+                    group_state["points"][point.id] = "server_down"
+                dump_json(run_dir / "run.json", state)
+                continue
+
+            try:
+                for point in pending_perf:
+                    point_dir = run_dir / "points" / point.id
+                    log(f"perf {point.id}")
+                    try:
+                        payload = perf.run_point(
+                            cfg, point, point_dir, loadgen_name=loadgen_override
+                        )
+                        status = payload.get("status", "error")
+                    except Exception as exc:  # noqa: BLE001 - failure isolation
+                        status = "error"
+                        dump_json(
+                            point_dir / "status.json",
+                            {"status": status, "error": str(exc), "traceback": traceback.format_exc()},
+                        )
+                        log(f"perf failed {point.id}: {exc}")
+                    group_state["points"][point.id] = status
+                    dump_json(run_dir / "run.json", state)
+
+                for point in pending_quality:
+                    point_dir = run_dir / "quality" / point.id
+                    spec = dict(point.quality or {})
+                    if quality_limit is not None:
+                        spec["limit"] = quality_limit
+                    log(f"quality {point.id}")
+                    try:
+                        payload = quality.run_point(
+                            cfg,
+                            Point(
+                                id=point.id,
+                                suite=point.suite,
+                                server=point.server,
+                                workload=point.workload,
+                                loadgen=point.loadgen,
+                                reporting_scope=point.reporting_scope,
+                                quality=spec,
+                            ),
+                            point_dir,
+                            evaluator_name=evaluator_override,
+                        )
+                        status = payload.get("status", "error")
+                    except Exception as exc:  # noqa: BLE001 - failure isolation
+                        status = "error"
+                        dump_json(
+                            point_dir / "status.json",
+                            {"status": status, "error": str(exc), "traceback": traceback.format_exc()},
+                        )
+                        log(f"quality failed {point.id}: {exc}")
+                    group_state["points"][point.id] = status
+                    dump_json(run_dir / "run.json", state)
+
+                dispatch = stack.dispatch_summary(server_dir / "server.log")
+                (server_dir / "dispatch.json").write_text(
+                    json.dumps(dispatch, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+                )
+            finally:
+                if process is not None and not no_stop:
+                    process.stop()
+                group_state["status"] = "done"
+
+        point_statuses = [
+            status
+            for group in state["groups"]
+            for status in group.get("points", {}).values()
+        ]
+        state["status"] = (
+            "ok" if point_statuses and all(status == "ok" for status in point_statuses) else "partial"
+        )
+    except KeyboardInterrupt:
+        state["status"] = "interrupted"
+        raise
+    finally:
+        state["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        dump_json(run_dir / "run.json", state)
+        try:
+            generate_report(run_dir)
+        except Exception:  # noqa: BLE001 - keep the run artifacts
+            log(f"report generation failed:\n{traceback.format_exc()}")
+    return run_dir

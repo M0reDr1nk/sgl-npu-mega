@@ -1,0 +1,10 @@
+workload:
+  name: sweep
+  scenario: synthetic
+  isl: [1024, 4096, 16384, 32768, 65536, 131072, 260096]
+  osl: [1024]
+  requests: 4
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1
