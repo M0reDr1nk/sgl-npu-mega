@@ -121,7 +121,17 @@ echo "CI stages: build=${run_build} ops=${run_ops} forward=${run_forward}"
 rc=0
 if [[ "$run_build" -eq 1 ]]; then
     echo "=== build ==="
-    python3 -m pip install --no-build-isolation --no-deps "$root" || rc=1
+    build_python=$(ci_resolve_python) || {
+        echo "python3 with blade installed is required" >&2
+        rc=1
+    }
+    if [[ "$rc" -eq 0 ]]; then
+        if [[ ${#build_args[@]} -eq 0 ]]; then
+            PYTHON="$build_python" bash "$root/scripts/build.sh" || rc=1
+        else
+            PYTHON="$build_python" bash "$root/scripts/build.sh" "${build_args[@]}" || rc=1
+        fi
+    fi
 fi
 
 if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then

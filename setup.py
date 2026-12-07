@@ -63,6 +63,13 @@ class BuildPyWithAscendc(build_py):
     """Copy the prebuilt AscendC runtime and kernel objects into the wheel."""
 
     def run(self) -> None:
+        # Rebuild the staging tree so removed operators stay out of the wheel.
+        package = Path(self.build_lib) / "sgl_npu_mega"
+        source_package = ROOT / "sgl_npu_mega"
+        if package.resolve() == source_package:
+            raise ValueError("The wheel staging directory overlaps the package source")
+        if package.exists():
+            shutil.rmtree(package)
         super().run()
         payload = _ascendc_payload()
         if payload is None:

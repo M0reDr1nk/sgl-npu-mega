@@ -15,10 +15,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# shellcheck disable=SC1091
-source "$root/scripts/set_env.sh"
 python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
+# set_env.sh probes `python3` for blade.env; make it see the same interpreter.
+PATH="$(dirname "$python"):$PATH"
+export PATH
+# shellcheck disable=SC1091
+source "$root/scripts/set_env.sh"
 : "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
 : "${SHMEM_HOME_PATH:?Set SHMEM_HOME_PATH to the shmem source tree}"
 if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shmem/include/shmem.h" ]]; then
