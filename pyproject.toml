@@ -17,6 +17,3 @@ include-package-data = false
 [tool.setuptools.packages.find]
 include = ["sgl_npu_mega*"]
 namespaces = false
-
-[tool.setuptools.package-data]
-"sgl_npu_mega.operators.native" = ["direct_moe_route.cpp"]

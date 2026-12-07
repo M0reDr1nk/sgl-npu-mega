@@ -490,7 +490,7 @@ class Glm52MoE(nn.Module):
         routing = None
         capture = current_capture()
         if capture is not None and routed_ids is expert_idx_out:
-            from sgl_npu_mega.operators.native.direct_moe_route import try_direct_route
+            from sgl_npu_mega.operators.ascendc.moe_init_routing import try_direct_route
 
             routing = try_direct_route(hidden_states, routed_ids, self.experts.num_experts, capture)
 
