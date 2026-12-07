@@ -1,0 +1,25 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+run:
+  id: quality_full_mtp7
+  suites: [quality]
+  perf_scope: npu_external
+  modes: [sglang_spec, mega_spec_fused_draft]
+  matrix:
+    - {steps: 7, concurrency: 1, context_length: 262144, mem: 0.75}
+
+quality:
+  enabled: true
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  # Full GSM8K test split.
+  limit: 1319
+  max_out_len: 1024
+  few_shot_num: 4
+  generation_kwargs:
+    temperature: 0
+    top_k: 1

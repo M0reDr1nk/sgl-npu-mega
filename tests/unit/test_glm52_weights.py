@@ -5,6 +5,7 @@ import unittest
 import torch
 
 from sgl_npu_mega.models.glm52 import glm5_2_weights as weights
+from sgl_npu_mega.models.glm52 import glm5_2_state_dict
 from sgl_npu_mega.models.glm52.glm5_2_mtp_runtime import map_sglang_mtp_weight_name
 
 
@@ -178,6 +179,31 @@ class ExpandSglangFusedQkvAWeights(unittest.TestCase):
         kv = weights_dict["model.layers.0.self_attn.kv_a_proj_with_mqa.weight_scale"]
         self.assertTrue(torch.equal(q, weight[:2]))
         self.assertTrue(torch.equal(kv, weight[2:]))
+
+    def test_weight_scale_inv_split(self):
+        # SGLang's post-ModelSlim state dict commonly exposes the fused
+        # projection scale as ``weight_scale_inv``.  It must be split before
+        # ``normalize_scale_inv_names`` renames the per-tensor keys.
+        weight = torch.arange(35, dtype=torch.float32).reshape(5, 7)
+        weights_dict = {
+            "model.layers.0.self_attn.fused_qkv_a_proj_with_mqa.weight_scale_inv": weight
+        }
+        target_sd = {
+            "model.layers.0.self_attn.q_a_proj.weight_scale": torch.empty(2, 4),
+            "model.layers.0.self_attn.kv_a_proj_with_mqa.weight_scale": torch.empty(3, 4),
+        }
+        weights.expand_sglang_fused_qkv_a_weights(weights_dict, target_sd)
+        q = weights_dict["model.layers.0.self_attn.q_a_proj.weight_scale_inv"]
+        kv = weights_dict[
+            "model.layers.0.self_attn.kv_a_proj_with_mqa.weight_scale_inv"
+        ]
+        self.assertTrue(torch.equal(q, weight[:2]))
+        self.assertTrue(torch.equal(kv, weight[2:]))
+        state_dict = glm5_2_state_dict.normalize_scale_inv_names(weights_dict)
+        self.assertIn("model.layers.0.self_attn.q_a_proj.weight_scale", state_dict)
+        self.assertIn(
+            "model.layers.0.self_attn.kv_a_proj_with_mqa.weight_scale", state_dict
+        )
 
     def test_incomplete_pair_raises(self):
         weights_dict = {

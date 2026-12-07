@@ -1,0 +1,40 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+  - configs/workloads/sweep.yml
+
+run:
+  id: planD_mtp7_bs12_external
+  suites: [perf, quality]
+  perf_scope: npu_external
+  baseline: sglang_spec
+  quality_scope: per_server
+  matrix:
+    # BS=1: 256K context, single captured lane.
+    # AISBench's token-id dataset decodes random ids and lets the server
+    # re-encode them; the measured ISL runs ~4% above the requested size.  The
+    # top point leaves that drift plus OSL inside the 256K window.
+    - {steps: 7, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [1024, 4096, 16384, 32768, 65536, 131072, 245760]}
+    # BS=2: 128K context.  120K requested + ~4% drift + OSL fits.
+    - {steps: 7, concurrency: 2, context_length: 131072, mem: 0.80,
+       isl: [1024, 4096, 16384, 32768, 65536, 122880]}
+  osl: [1024]
+  requests: 4
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1
+
+quality:
+  enabled: true
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  limit: 100
+  max_out_len: 1024
+  few_shot_num: 0
+  generation_kwargs:
+    temperature: 0
+    top_k: 1
