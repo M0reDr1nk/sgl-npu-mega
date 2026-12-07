@@ -22,15 +22,21 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd):
         prefix, suffix = fused_key.split(marker, 1)
         q_key = f"{prefix}.q_a_proj.{suffix}"
         kv_key = f"{prefix}.kv_a_proj_with_mqa.{suffix}"
-        if q_key not in target_sd and kv_key not in target_sd:
+        # ``weight_scale_inv`` is the SGLang/ModelSlim name for the target's
+        # ``weight_scale``; the split writes the original suffix and the
+        # caller's normalize_scale_inv_names renames it afterwards.
+        target_suffix = "weight_scale" if suffix == "weight_scale_inv" else suffix
+        q_target_key = f"{prefix}.q_a_proj.{target_suffix}"
+        kv_target_key = f"{prefix}.kv_a_proj_with_mqa.{target_suffix}"
+        if q_target_key not in target_sd and kv_target_key not in target_sd:
             continue
-        if q_key not in target_sd or kv_key not in target_sd:
+        if q_target_key not in target_sd or kv_target_key not in target_sd:
             raise RuntimeError(
                 f"Incomplete q_a/kv_a target pair for {fused_key}"
             )
 
-        q_meta = target_sd[q_key]
-        kv_meta = target_sd[kv_key]
+        q_meta = target_sd[q_target_key]
+        kv_meta = target_sd[kv_target_key]
         q_size = int(q_meta.shape[0])
         kv_size = int(kv_meta.shape[0])
         fused_size = q_size + kv_size
@@ -72,7 +78,7 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd):
             )
             continue
 
-        if suffix != "weight_scale":
+        if suffix not in ("weight_scale", "weight_scale_inv"):
             continue
 
         if weight.ndim == 2 and int(weight.shape[0]) == fused_size:
