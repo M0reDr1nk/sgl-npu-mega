@@ -132,7 +132,8 @@ message(STATUS "MK_SOURCE_DIR = ${MK_SOURCE_DIR}")
 
 set(MK_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/output")
 file(MAKE_DIRECTORY ${MK_OUTPUT_DIR})
-# catlass stays in this repo. megakernel no longer vendors it.
+# Catlass is no longer vendored here or in megakernel; kernels use CANN's
+# built-in catlass include. 3RDPARTY_SRC_DIR stays for downstream fallbacks.
 set(3RDPARTY_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty")
 set(MK_OPERATOR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sgl_npu_mega/operators/ascendc/src")
 

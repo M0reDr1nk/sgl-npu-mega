@@ -593,8 +593,6 @@ endfunction()
 
 message(STATUS "OP SHMEM includes: ${SHMEM_INCLUDE_DIRS}")
 
-set(CATLASS_DIR ${3RDPARTY_SRC_DIR}/catlass_a5)
-
 # Blade roots precede the toolkit. Device kernels include "pk_kernel_args.h"
 # and headers that say "graph/blade_graph.h"; colliding names were renamed.
 set(MK_CCE_COMMON_INCLUDES
@@ -614,7 +612,6 @@ set(MK_CCE_COMMON_INCLUDES
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn/opdev
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/tikcpp/tikcfw
-    -I${CATLASS_DIR}/include
     -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/graph/
     ${SHMEM_INC_FLAGS}
