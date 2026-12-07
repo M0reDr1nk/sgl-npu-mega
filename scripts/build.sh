@@ -69,10 +69,25 @@ env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
 # Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
 (cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
 import importlib.util
+import json
+import os
 from blade.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
-assert paths.packaged_ascendc_root(), "wheel missing sgl_npu_mega/operators/runtime"
+payload = paths.packaged_ascendc_root()
+assert payload, "wheel missing sgl_npu_mega/operators/runtime"
+home = paths.ensure_operator_home()
+assert os.environ.get("MK_OPERATOR_HOME") == str(home), (
+    f"MK_OPERATOR_HOME={os.environ.get('MK_OPERATOR_HOME')} != {home}"
+)
+so_path = paths.blockrt_ops_so()
+assert so_path.parent in (home, home / "lib"), (
+    f"blockrt_ops.so={so_path} does not belong to operator home {home}"
+)
+manifest = json.loads((payload / "artifacts.json").read_text())
+assert "moe_init_routing" in manifest.get("kernels", {}), (
+    "wheel payload is missing the moe_init_routing kernel"
+)
 from sgl_npu_mega import operators
 if importlib.util.find_spec("sglang") is not None:
     from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
