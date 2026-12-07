@@ -72,25 +72,14 @@ def resolve_operator_home() -> Path:
 
 
 def blockrt_ops_so() -> Path:
-    """Locate the AscendC ``blockrt_ops.so`` payload for this process."""
-    candidates: list[Path] = []
-    packaged = packaged_ascendc_root()
-    if packaged is not None:
-        candidates.append(packaged / "blockrt_ops.so")
-    for key in ("MK_OPERATOR_HOME", "MEGA_KERNEL_HOME"):
-        raw = os.environ.get(key, "").strip()
-        if raw:
-            home = Path(raw).expanduser()
-            candidates.extend(
-                (home / "blockrt_ops.so", home / "lib" / "blockrt_ops.so")
-            )
-    dev = _PKG_ROOT.parent / "output" / "ascendc"
-    candidates.extend(
-        (
-            dev / "blockrt_ops.so",
-            _PKG_ROOT / "operators" / "runtime" / "blockrt_ops.so",
-        )
-    )
+    """Locate the AscendC ``blockrt_ops.so`` payload for this process.
+
+    The selected directory must match ``resolve_operator_home()`` so the
+    Python extension cannot come from one payload while ``blockrt`` resolves
+    kernels from another.
+    """
+    home = resolve_operator_home()
+    candidates = (home / "blockrt_ops.so", home / "lib" / "blockrt_ops.so")
     for path in candidates:
         if path.is_file():
             return path.resolve()
