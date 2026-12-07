@@ -48,3 +48,28 @@ run:
     plan = build_plan(load_config(config), str(config))
     assert len(plan.groups) == 2
     assert {group.server.concurrency for group in plan.groups} == {1, 2}
+
+
+def test_quality_only_plan_has_no_perf_points(tmp_path):
+    config = tmp_path / "quality.yml"
+    config.write_text(
+        """
+include:
+  - configs/defaults.yml
+model: {served_name: m, tokenizer: /tmp/t}
+run:
+  id: q
+  suites: [quality]
+  modes: [sglang_spec]
+  matrix:
+    - {steps: 5, concurrency: 1, context_length: 16384, mem: 0.75}
+quality:
+  enabled: true
+  benchmark: gsm8k
+""",
+        encoding="utf-8",
+    )
+    plan = build_plan(load_config(config), str(config))
+    assert len(plan.groups) == 1
+    assert plan.groups[0].perf_points == []
+    assert len(plan.groups[0].quality_points) == 1
