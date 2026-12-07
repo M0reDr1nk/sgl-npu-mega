@@ -130,6 +130,7 @@ def build_plan(cfg: Config, config_path: str) -> Plan:
     quality_cfg = cfg.get("quality") or {}
     if not isinstance(quality_cfg, dict):
         raise ConfigError("quality must be a mapping")
+    want_perf = "perf" in suites
     want_quality = "quality" in suites and bool(quality_cfg.get("enabled", False))
     quality_spec = None
     if want_quality:
@@ -174,27 +175,28 @@ def build_plan(cfg: Config, config_path: str) -> Plan:
                 groups[server.key] = Group(server=server)
                 order.append(server.key)
 
-            for isl in isls:
-                for osl in osls:
-                    if int(isl) + int(osl) + reserve > context_length:
-                        continue
-                    workload = _workload(
-                        cfg, entry, run, workload_cfg, int(isl), int(osl)
-                    )
-                    point_id = (
-                        f"perf__{mode}__mtp{steps}__ctx{context_length}"
-                        f"__bs{concurrency}__isl{workload.isl}_osl{workload.osl}"
-                    )
-                    groups[server.key].perf_points.append(
-                        Point(
-                            id=point_id,
-                            suite="perf",
-                            server=server,
-                            workload=workload,
-                            loadgen=default_loadgen,
-                            reporting_scope=scope,
+            if want_perf:
+                for isl in isls:
+                    for osl in osls:
+                        if int(isl) + int(osl) + reserve > context_length:
+                            continue
+                        workload = _workload(
+                            cfg, entry, run, workload_cfg, int(isl), int(osl)
                         )
-                    )
+                        point_id = (
+                            f"perf__{mode}__mtp{steps}__ctx{context_length}"
+                            f"__bs{concurrency}__isl{workload.isl}_osl{workload.osl}"
+                        )
+                        groups[server.key].perf_points.append(
+                            Point(
+                                id=point_id,
+                                suite="perf",
+                                server=server,
+                                workload=workload,
+                                loadgen=default_loadgen,
+                                reporting_scope=scope,
+                            )
+                        )
 
             if quality_spec is not None:
                 quality_id = (

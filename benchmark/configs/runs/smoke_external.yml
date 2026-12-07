@@ -23,7 +23,7 @@ quality:
   model_config: configs/aisbench/quality_gsm8k_4shot.py
   limit: 4
   max_out_len: 256
-  few_shot_num: 0
+  few_shot_num: 4
   generation_kwargs:
     temperature: 0
     top_k: 1

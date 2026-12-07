@@ -88,5 +88,5 @@ results/<timestamp>_<run-id>/
 
 - 点失败：`points/<id>/status.json` 有 `error` 和 `traceback`，`metrics.json.status` 非 `ok`。
 - 服务失败：`run.json.groups[].status == "server_down"`，`servers/<key>/server.log` 末尾是启动错误。
-- 指标缺失：先看 `raw/` 下工具是否真正产出，再看 `metrics.json.raw` 指向的路径。
+- 指标缺失：`metrics.json.status == "missing_metrics"` 时，`raw.missing_metrics` 会列出 TTFT/TPOT/out_tok_s/accept_length 中缺失的项；先看 `raw/` 下工具是否真正产出。
 - MK 是否生效：`servers/<key>/dispatch.json` 为空说明 MK 没接到流量。

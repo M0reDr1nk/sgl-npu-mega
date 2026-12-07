@@ -60,3 +60,17 @@ def test_spec_aggregation_missing(tmp_path):
     assert result["accept_length"] is None
     assert result["accept_rate"] is None
     assert result["requests"] == 0
+
+
+def test_aisbench_missing_accept_marks_status(aisbench_tree):
+    details = (
+        aisbench_tree
+        / "20260101_000000"
+        / "performances"
+        / "sglang-perf"
+        / "synthetic_details.jsonl"
+    )
+    details.unlink()
+    payload = AISBenchLoadGen().parse(aisbench_tree, _point("ais_bench"), Config({}, {}))
+    assert payload["status"] == "missing_metrics"
+    assert "accept_length" in payload["raw"]["missing_metrics"]

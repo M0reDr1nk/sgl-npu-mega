@@ -4,9 +4,10 @@
 
 ```bash
 cd benchmark
-./bench plan -c configs/runs/planD_mtp7_bs12.yml
-./bench run  -c configs/runs/planD_mtp7_bs12.yml --dry-run
-./bench run  -c configs/runs/planD_mtp7_bs12.yml
+./bench plan -c configs/runs/sglang_perf_mtp5.yml
+./bench plan -c configs/runs/mega_perf_mtp5.yml
+./bench run  -c configs/runs/sglang_perf_mtp5.yml --dry-run
+./bench run  -c configs/runs/sglang_perf_mtp5.yml
 ./bench report results/<run-dir>
 ```
 

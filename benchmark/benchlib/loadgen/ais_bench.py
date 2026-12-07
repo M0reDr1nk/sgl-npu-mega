@@ -187,7 +187,16 @@ class AISBenchLoadGen:
         completed = number(common.get("Success Requests"))
         failed = number(common.get("Failed Requests"))
         out_tok_s = number(common.get("Output Token Throughput"))
+        required = {
+            "ttft_ms": ttft,
+            "decode_tpot_ms": tpot,
+            "out_tok_s": out_tok_s,
+            "accept_length": spec["accept_length"],
+        }
+        missing = [name for name, value in required.items() if value is None]
         status = "ok" if completed and (failed is None or failed == 0) else "error"
+        if missing:
+            status = "missing_metrics"
         payload = perf_metrics(
             tool=self.name,
             tool_version_value=package_version("ais-bench-benchmark"),
@@ -225,4 +234,6 @@ class AISBenchLoadGen:
             "details": str(details_path),
             "spec": spec,
         }
+        if missing:
+            payload["raw"]["missing_metrics"] = missing
         return payload
