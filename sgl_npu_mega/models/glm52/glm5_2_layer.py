@@ -334,12 +334,17 @@ class Glm52MoEExpert(nn.Module):
             output_dtype=torch.bfloat16, **quantization,
         )[0]
 
-    def _forward_native(self, hidden_states, topk_weights, expert_ids, shared_output):
-        expanded, row_map, groups, scale = torch_npu.npu_moe_init_routing_v2(
-            hidden_states, expert_ids, active_num=expert_ids.numel(), expert_num=self.num_experts,
-            expert_tokens_num_type=1, expert_tokens_num_flag=True,
-            active_expert_range=[0, self.num_experts], quant_mode=3,
-        )
+    def _forward_native(
+        self, hidden_states, topk_weights, expert_ids, shared_output, *, routing=None
+    ):
+        if routing is None:
+            routing = torch_npu.npu_moe_init_routing_v2(
+                hidden_states, expert_ids, active_num=expert_ids.numel(),
+                expert_num=self.num_experts,
+                expert_tokens_num_type=1, expert_tokens_num_flag=True,
+                active_expert_range=[0, self.num_experts], quant_mode=3,
+            )
+        expanded, row_map, groups, scale = routing
         scale = scale.reshape(expanded.shape[0], -1, 2)
         # Match SGLang's fused MXFP expert projection and its FP32 epilogue.
         # 与 SGLang 一样使用原生 MXFP 专家投影融合，保留 FP32 epilogue 的数值语义。
@@ -382,10 +387,19 @@ class Glm52MoEExpert(nn.Module):
         }
         return output
 
-    def forward(self, hidden_states: Tensor, topk_out: Tensor, expert_idx_out: Tensor,
-                skip1: Tensor | None = None) -> Tensor:
+    def forward(
+        self,
+        hidden_states: Tensor,
+        topk_out: Tensor,
+        expert_idx_out: Tensor,
+        skip1: Tensor | None = None,
+        *,
+        routing: tuple[Tensor, Tensor, Tensor, Tensor] | None = None,
+    ) -> Tensor:
         """Apply routed expert matmuls using the top-k weights and expert ids."""
-        return self._forward_native(hidden_states, topk_out, expert_idx_out, skip1)
+        return self._forward_native(
+            hidden_states, topk_out, expert_idx_out, skip1, routing=routing
+        )
 
 # ============================================================================
 #  MoE  (Mixture of Experts)
@@ -473,6 +487,13 @@ class Glm52MoE(nn.Module):
             ),
         )
 
+        routing = None
+        capture = current_capture()
+        if capture is not None and routed_ids is expert_idx_out:
+            from sgl_npu_mega.operators.ascendc.moe_init_routing import try_direct_route
+
+            routing = try_direct_route(hidden_states, routed_ids, self.experts.num_experts, capture)
+
         computed_shared = self.shared_experts(
             hidden_states,
             gate_up_override=self._layer_override(
@@ -504,6 +525,7 @@ class Glm52MoE(nn.Module):
         computed_routed = self.experts(
             hidden_states, routed_weights, routed_ids,
             skip1=shared_for_add if fuse_shared else None,
+            routing=routing,
         )
         routed_for_add = self._use_override(
             "moe_routed_output", computed_routed, routed_override

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Build, package and install the pure Python sgl-npu-mega wheel.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -9,7 +8,7 @@ while [[ $# -gt 0 ]]; do
         -c|--clean) clean=1; shift ;;
         -h|--help)
             echo "Usage: scripts/build.sh [-c|--clean]"
-            echo "  -c, --clean  Remove build, output, dist and egg-info trees, then rebuild."
+            echo "  -c, --clean  Remove CMake, output, and wheel trees, then rebuild."
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -18,14 +17,46 @@ done
 
 python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
+# set_env.sh probes `python3` for blade.env; make it see the same interpreter.
+PATH="$(dirname "$python"):$PATH"
+export PATH
+# shellcheck disable=SC1091
+source "$root/scripts/set_env.sh"
+: "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
+: "${SHMEM_HOME_PATH:?Set SHMEM_HOME_PATH to the shmem source tree}"
+if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shmem/include/shmem.h" ]]; then
+    echo "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} does not contain include/shmem.h" >&2
+    exit 1
+fi
+export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
+export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
 export PIP_DISABLE_PIP_VERSION_CHECK=${PIP_DISABLE_PIP_VERSION_CHECK:-1}
-
+# CMake installs here. Not exported: setup.py already defaults to this
+# directory, and a sourced set_env.sh must not point serving at it.
+operator_home="$root/output/ascendc"
 if [[ "$clean" -eq 1 ]]; then
-    echo "Removing build, install and wheel trees"
+    echo "Removing CMake, install, and wheel build trees"
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-
+# The Blade runtime comes from an installed blade wheel. Only A5 needs headers here.
+module=3rdparty/catlass_a5
+git -C "$root" submodule update --init --recursive "$module"
+revision=$(git -C "$root" rev-parse "HEAD:$module")
+if [[ $(git -C "$root/$module" rev-parse HEAD) != "$revision" ]]; then
+    echo "Submodule $module not at $revision after submodule update" >&2
+    exit 1
+fi
+cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 \
+    -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
+cmake --build "$root/build" --parallel "${JOBS:-8}"
+# Refresh the installed kernel list when operators are removed between builds.
+rm -rf "$operator_home/kernels"
+cmake --install "$root/build"
+# libmega / libaicpu_manager now come from the blade wheel, not from this build.
+for path in blockrt_ops.so kernels/moe_init_routing.o; do
+    test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
+done
 wheels=$(mktemp -d)
 trap 'rm -rf "$wheels"' EXIT
 wheel_args=(--no-build-isolation --no-deps)
@@ -35,14 +66,28 @@ fi
 env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
     "$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
-
 # Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
 (cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
 import importlib.util
+import json
+import os
 from blade.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
-assert paths.packaged_ascendc_root() is None, "unexpected AscendC payload in pure Python wheel"
+payload = paths.packaged_ascendc_root()
+assert payload, "wheel missing sgl_npu_mega/operators/runtime"
+home = paths.ensure_operator_home()
+assert os.environ.get("MK_OPERATOR_HOME") == str(home), (
+    f"MK_OPERATOR_HOME={os.environ.get('MK_OPERATOR_HOME')} != {home}"
+)
+so_path = paths.blockrt_ops_so()
+assert so_path.parent in (home, home / "lib"), (
+    f"blockrt_ops.so={so_path} does not belong to operator home {home}"
+)
+manifest = json.loads((payload / "artifacts.json").read_text())
+assert "moe_init_routing" in manifest.get("kernels", {}), (
+    "wheel payload is missing the moe_init_routing kernel"
+)
 from sgl_npu_mega import operators
 if importlib.util.find_spec("sglang") is not None:
     from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
