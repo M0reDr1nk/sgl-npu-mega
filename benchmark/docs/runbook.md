@@ -5,9 +5,10 @@
 ## 1. 查看配置与计划
 
 ```bash
-./bench config show -c configs/runs/planD_mtp7_bs12.yml
-./bench plan       -c configs/runs/planD_mtp7_bs12.yml
-./bench run        -c configs/runs/planD_mtp7_bs12.yml --dry-run
+./bench config show -c configs/runs/sglang_perf_mtp5.yml
+./bench plan       -c configs/runs/sglang_perf_mtp5.yml
+./bench plan       -c configs/runs/mega_perf_mtp5.yml
+./bench run        -c configs/runs/sglang_perf_mtp5.yml --dry-run
 ```
 
 `config show` 末尾列出字段来源；`plan` 按 server group 展开点；`--dry-run` 只打印外部命令，不起服务。
@@ -27,23 +28,24 @@
 ## 3. 跑一个 run
 
 ```bash
-# 全部 suite（perf + quality）
-./bench run -c configs/runs/planD_mtp7_bs12.yml
+# 主性能 run（按栈分开）
+./bench run -c configs/runs/sglang_perf_mtp5.yml
+./bench run -c configs/runs/mega_perf_mtp5.yml
 
-# 只跑 perf / 只跑 quality
-./bench run -c configs/runs/planD_mtp7_bs12.yml --suite perf
-./bench run -c configs/runs/planD_mtp7_bs12.yml --suite quality
+# 全量 quality run（分开跑）
+./bench run -c configs/runs/sglang_quality_gsm8k_mtp5.yml
+./bench run -c configs/runs/mega_quality_gsm8k_mtp5.yml
 
 # 覆盖工具
-./bench run -c configs/runs/planD_mtp7_bs12.yml --suite perf --loadgen aiperf
+./bench run -c configs/runs/sglang_perf_mtp5.yml --loadgen aiperf
 
 # 续跑、只跑匹配点、保留最后一个服务
-./bench run -c configs/runs/planD_mtp7_bs12.yml --resume
-./bench run -c configs/runs/planD_mtp7_bs12.yml --only isl1024
-./bench run -c configs/runs/planD_mtp7_bs12.yml --no-stop
+./bench run -c configs/runs/sglang_perf_mtp5.yml --resume
+./bench run -c configs/runs/sglang_perf_mtp5.yml --only isl1024
+./bench run -c configs/runs/sglang_perf_mtp5.yml --no-stop
 ```
 
-run 目录打印在命令最后，形如 `results/20261207_101500_planD_mtp7_bs12_external/`。
+run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mtp5/`。
 
 ## 4. 报告
 
@@ -61,8 +63,8 @@ run 目录打印在命令最后，形如 `results/20261207_101500_planD_mtp7_bs1
 
 ```bash
 ./bench compare quality \
-  --baseline results/<run>/quality/quality__sglang_spec__mtp7__ctx262144__bs1/quality.json \
-  --candidate results/<run>/quality/quality__mega_spec_fused_draft__mtp7__ctx262144__bs1/quality.json
+  --baseline results/<run>/quality/quality__sglang_spec__mtp5__ctx262144__bs1/quality.json \
+  --candidate results/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx262144__bs1/quality.json
 ```
 
 输出逐题配对、wins/losses/ties 和 exact McNemar p 值。
@@ -75,8 +77,8 @@ run 目录打印在命令最后，形如 `results/20261207_101500_planD_mtp7_bs1
 
 ## 7. Quality 数据
 
-AISBench GSM8K 需要目录下同时有 `test.jsonl` 和 `train.jsonl`。`configs/aisbench/quality_gsm8k.py`
-固定读取 `data/gsm8k`，评测时会把 `AIS_BENCH_DATASETS_CACHE` 指向 benchmark 根目录：
+AISBench GSM8K 需要目录下同时有 `test.jsonl` 和 `train.jsonl`。`configs/aisbench/quality_gsm8k_4shot.py`
+（以及旧口径 `quality_gsm8k.py`）固定读取 `data/gsm8k`，评测时会把 `AIS_BENCH_DATASETS_CACHE` 指向 benchmark 根目录：
 
 ```bash
 mkdir -p data/gsm8k

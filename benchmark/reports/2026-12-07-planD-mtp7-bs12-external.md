@@ -3,7 +3,7 @@
 - 日期：2026-12-07
 - 性能运行目录：`benchmark/results/20261207_014910_planD_mtp7_bs12_external/`
 - Quality（4-shot）运行目录：`benchmark/results/20261207_092932_planD_mtp7_bs12_4shot/`
-- 配置：`benchmark/configs/runs/planD_mtp7_bs12.yml`
+- 配置（历史）：`benchmark/configs/runs/planD_mtp7_bs12.yml`；该文件后续多次重命名并扩大范围，当前拆分为 `sglang_perf_mtp5.yml` 和 `mega_perf_mtp5.yml`；本报告仍是旧 BS=1/2、MTP=7 范围
 - 状态：`ok`（26 个 perf 点、4 个 4-shot quality 点全部成功）
 
 ## 1. 测试设置
@@ -217,6 +217,10 @@ accept length 必须一致。
 5. Quality 的 99% 只代表本次固定的 GSM8K 100 题、4-shot CoT、greedy 口径；0-shot 对照也是 99/100。历史 aiperf accuracy 不能直接混比；AISBench 不提供 5-shot 配置。
 
 ## 7. 复现
+
+> 注意：本报告是历史 BS=1/2、MTP=7 范围；其中的 `planD_mtp7_bs12.yml` 已拆分/重命名。
+> 下列命令只保留历史流程，当前新范围请使用 `docs/runbook.md` 中的 `sglang_perf_mtp5.yml` /
+> `mega_perf_mtp5.yml`。
 
 ```bash
 cd benchmark

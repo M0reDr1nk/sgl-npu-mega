@@ -5,7 +5,7 @@ model:
   tokenizer: ${model.path}
   reasoning: true
   defaults:
-    steps: 7
+    steps: 5
     context_length: 262144
     mem: 0.75
 
@@ -13,7 +13,7 @@ quality:
   evaluator: ais_bench
   benchmark: gsm8k
   max_out_len: 1024
-  few_shot_num: 0
+  few_shot_num: 4
 
 # Capacity table used by the capacity suite.  Keep it short; full derivation
 # lives in docs/design.md.
