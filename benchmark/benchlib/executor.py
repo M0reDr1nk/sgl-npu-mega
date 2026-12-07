@@ -10,6 +10,7 @@ from typing import Any, Iterable
 
 import yaml
 
+from . import devices
 from .config import Config
 from .metrics import dump_json, is_ok, load_json
 from .plan import Plan
@@ -18,6 +19,15 @@ from .schemas import Group, Point
 from .stacks import SGLangStack
 from .suites import perf, quality
 from .util import log
+
+
+def _retryable_start(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return (
+        "memory capacity is unbalanced" in text
+        or "occupied by other processes" in text
+        or "rc=-9" in text
+    )
 
 
 def _selected_points(
@@ -168,20 +178,42 @@ def execute(
             dump_json(run_dir / "run.json", state)
 
             process = None
-            try:
-                process = stack.start(group.server, server_dir, cfg)
-                group_state["status"] = "running"
-                log(f"server ready: {group.server.key}")
-            except Exception as exc:  # noqa: BLE001 - failure isolation
+            start_error: Exception | None = None
+            retries = int(cfg.get("server.start_retries", 2))
+            for attempt in range(retries + 1):
+                try:
+                    process = stack.start(group.server, server_dir, cfg)
+                    group_state["status"] = "running"
+                    log(f"server ready: {group.server.key}")
+                    break
+                except Exception as exc:  # noqa: BLE001 - failure isolation
+                    start_error = exc
+                    if attempt >= retries or not _retryable_start(exc):
+                        break
+                    log(
+                        f"server start failed for {group.server.key} "
+                        f"(attempt {attempt + 1}/{retries + 1}): {exc}"
+                    )
+                    devices.wait_idle(
+                        Path(cfg.get("paths.repo", ".")).resolve(),
+                        int(cfg.get("server.port", 18333)),
+                        timeout=600,
+                        idle_hbm_mb=int(cfg.get("server.idle_hbm_mb", 12000)),
+                        samples=max(4, int(cfg.get("server.idle_samples", 2))),
+                        log=log,
+                    )
+                    time.sleep(int(cfg.get("server.start_retry_settle", 10)))
+            if process is None:
+                error_text = str(start_error) if start_error is not None else "unknown"
                 group_state["status"] = "server_down"
-                group_state["error"] = str(exc)
-                log(f"server failed for {group.server.key}: {exc}")
+                group_state["error"] = error_text
+                log(f"server failed for {group.server.key}: {error_text}")
                 for point in pending_perf:
                     point_dir = run_dir / "points" / point.id
                     point_dir.mkdir(parents=True, exist_ok=True)
                     dump_json(
                         point_dir / "status.json",
-                        {"status": "server_down", "error": str(exc)},
+                        {"status": "server_down", "error": error_text},
                     )
                     group_state["points"][point.id] = "server_down"
                 for point in pending_quality:
@@ -189,7 +221,7 @@ def execute(
                     point_dir.mkdir(parents=True, exist_ok=True)
                     dump_json(
                         point_dir / "status.json",
-                        {"status": "server_down", "error": str(exc)},
+                        {"status": "server_down", "error": error_text},
                     )
                     group_state["points"][point.id] = "server_down"
                 dump_json(run_dir / "run.json", state)

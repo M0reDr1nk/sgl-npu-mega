@@ -193,6 +193,20 @@ class ServerProcess:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
+        # The process can exit while the driver still holds HBM; the next
+        # server would then fail the TP memory-balance check.  Wait for the
+        # cards to actually settle before returning.
+        self.log("waiting for HBM release after stop")
+        timeout = min(600, int(self.cfg.get("server.wait_cards_timeout", 7200)))
+        if not devices.wait_idle(
+            self.repo,
+            self.port,
+            timeout=timeout,
+            idle_hbm_mb=int(self.cfg.get("server.idle_hbm_mb", 12000)),
+            samples=max(3, int(self.cfg.get("server.idle_samples", 2))),
+            log=self.log,
+        ):
+            self.log("WARNING: cards still busy after stop")
         self.write_server_json("stopped")
 
     def write_server_json(self, status: str) -> None:

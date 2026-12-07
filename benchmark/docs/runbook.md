@@ -23,7 +23,7 @@
 ./bench wait --check -c configs/runs/smoke.yml
 ```
 
-`serve start` 复用 `scripts/launch.sh`，会先清理本 workspace 的残留服务并等待空闲卡。`bench wait` 在卡被其他容器占用时阻塞。
+`serve start` 复用 `scripts/launch.sh`，会先清理本 workspace 的残留服务并等待空闲卡。`serve stop` 会等 HBM 真正释放后再返回；启动遇到 `memory capacity is unbalanced` 时会等待空卡并重试（默认 2 次）。`bench wait` 在卡被其他容器占用时阻塞。
 
 ## 3. 跑一个 run
 

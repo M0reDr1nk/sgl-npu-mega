@@ -22,6 +22,8 @@ server:
   extra_args: ["--enable-metrics"]
   load_timeout: 2400
   stop_timeout: 90
+  start_retries: 2
+  start_retry_settle: 10
   wait_cards_timeout: 7200
   idle_hbm_mb: 12000
   idle_samples: 2
