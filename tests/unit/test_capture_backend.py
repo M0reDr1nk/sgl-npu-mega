@@ -2,7 +2,7 @@ import os
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import torch
 
@@ -43,7 +43,12 @@ class CaptureBackendTests(unittest.TestCase):
 
     def test_draft_captures_once_and_replays_with_fresh_inputs(self):
         backend = _new_backend()
-        backend._decode_runner = NS(draft_attn_backend=NS(attn_backends=[object()]))
+        existing_hook = Mock()
+        hooks = [existing_hook]
+        runner = backend._decode_runner = NS(
+            model_runner=NS(capture_tail_hooks=hooks),
+            draft_attn_backend=NS(attn_backends=[object()]),
+        )
         backend._sessions = {}
         backend._short_verify_sessions = {}
         backend._selected_rows = {}
@@ -75,8 +80,24 @@ class CaptureBackendTests(unittest.TestCase):
         first = Mock(outputs=NS(token_ids=torch.tensor([[1]])))
         second = Mock(outputs=NS(token_ids=torch.arange(7).reshape(1, 7)))
         npu_binding.runtime.capture_suffix_graph.side_effect = [first, second]
+
+        def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
+            calls_before = npu_binding.runtime.capture_suffix_graph.call_count
+            for _ in range(3):  # Two warmups and one recording.
+                forward_fn()
+            self.assertEqual(
+                npu_binding.runtime.capture_suffix_graph.call_count, calls_before
+            )
+            backend._graphs[key] = object()
+
+        def draft_forward():
+            for hook in hooks:
+                hook(runner, None, batch, batch.batch_size)
+
         with (
-            patch.object(graph.NPUCudaGraphBackend, "capture_one") as native,
+            patch.object(
+                graph.NPUCudaGraphBackend, "capture_one", side_effect=capture_native
+            ) as native,
             patch.object(graph, "forward_context", return_value=nullcontext()),
             patch(
                 "sgl_npu_mega.integration.policy.open_native_capture",
@@ -84,8 +105,17 @@ class CaptureBackendTests(unittest.TestCase):
             ),
         ):
             backend.capture_one(first_key, Mock(), batch)
-            backend.capture_one(second_key, Mock(), batch)
-        self.assertEqual(native.call_count, 2)
+            backend.capture_one(second_key, draft_forward)
+            self.assertEqual(hooks, [existing_hook])
+            backend.capture_one("native-only", Mock())
+            self.assertIn("native-only", backend._graphs)
+            self.assertIsNone(backend.get_draft_graph("native-only"))
+            with self.assertRaisesRegex(RuntimeError, "native capture failed"):
+                backend.capture_one(
+                    "failed", Mock(side_effect=RuntimeError("native capture failed"))
+                )
+            self.assertEqual(hooks, [existing_hook])
+        self.assertEqual(native.call_count, 4)
         second.replay.assert_not_called()
         self.assertIsNone(backend.get_draft_graph("uncaptured"))
         self.assertIs(backend.get_draft_graph(first_key), first)
@@ -163,6 +193,60 @@ class CaptureBackendTests(unittest.TestCase):
                 ids,
                 positions,
             )
+
+    def test_stock_target_capture_uses_the_batch_for_each_shape(self):
+        backend = _new_backend()
+        existing_hook = Mock()
+        hooks = [existing_hook]
+        runner = backend._decode_runner = NS(model_runner=NS(capture_head_hooks=hooks))
+        backend.npu_binding = Mock(role="target")
+        backend._device_module = Mock()
+        backend._sessions = {}
+        backend._short_verify_sessions = {}
+        def capture_mk(key, batch, *, short=False):
+            self.assertIn(key, backend._graphs)
+            self.assertEqual(hooks, [existing_hook])
+
+        backend._capture_session = Mock(side_effect=capture_mk)
+
+        def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
+            self.assertIsNone(capture_inputs)
+            for _ in range(3):  # Two warmups followed by native capture.
+                forward_fn()
+            backend._graphs[key] = object()
+
+        def deliver_batch(batch):
+            for hook in hooks:
+                hook(runner, batch)
+
+        with patch.object(
+            graph.NPUCudaGraphBackend, "capture_one", side_effect=capture_native
+        ) as native:
+            for key, route in (
+                (1, TargetRoute.GENERIC),
+                (2, TargetRoute.HOST),
+                (4, TargetRoute.SHORT),
+            ):
+                batch = NS(batch_size=key)
+                backend.npu_binding.target_route.return_value = route
+                backend.capture_one(key, lambda: deliver_batch(batch))
+                self.assertEqual(hooks, [existing_hook])
+                self.assertIn(key, backend._graphs)
+                self.assertIs(backend.npu_binding.target_route.call_args.args[0], batch)
+                expected = [] if route == TargetRoute.HOST else [call(key, batch)]
+                if route == TargetRoute.SHORT:
+                    expected.append(call(key, batch, short=True))
+                self.assertEqual(backend._capture_session.call_args_list, expected)
+                backend._capture_session.reset_mock()
+
+            with self.assertRaisesRegex(RuntimeError, "native capture failed"):
+                backend.capture_one(
+                    8, Mock(side_effect=RuntimeError("native capture failed"))
+                )
+            self.assertEqual(hooks, [existing_hook])
+            backend._capture_session.assert_not_called()
+            self.assertNotIn(8, backend._graphs)
+            self.assertEqual(native.call_count, 4)
 
     def test_capture_never_replays_and_replay_never_builds(self):
         backend = _new_backend()

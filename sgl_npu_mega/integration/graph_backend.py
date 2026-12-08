@@ -2,6 +2,7 @@
 
 import logging
 from copy import copy
+from functools import partial
 from time import perf_counter
 
 import torch
@@ -39,7 +40,34 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     ):
         started = perf_counter()
         memory_before = self._device_module.memory_allocated()
+        capture_native = partial(
+            super().capture_one, shape_key, forward_fn, capture_inputs, post_warmup_hook
+        )
         batch = capture_inputs
+        if capture_inputs is None:
+            runner = self._decode_runner
+
+            def remember_batch(capture_runner, forward_batch):
+                nonlocal batch
+                if capture_runner is runner:
+                    batch = forward_batch
+
+            def remember_draft_batch(capture_runner, _out, forward_batch, _num_tokens):
+                remember_batch(capture_runner, forward_batch)
+
+            if self.npu_binding.role == "target":
+                hooks = runner.model_runner.capture_head_hooks
+                hook = remember_batch
+            else:
+                hooks = runner.model_runner.capture_tail_hooks
+                hook = remember_draft_batch
+
+            hooks.append(hook)
+            try:
+                capture_native()
+            finally:
+                hooks.remove(hook)
+
         route = TargetRoute.HOST
         if batch is not None:
             if self.npu_binding.role == "target":
@@ -59,12 +87,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # 录图准入和 Session 提交由全体 rank 确认，回放只读取一致的批次元数据。
         route = agree_target_route(route)
         # Keep the SGLang graph for batches declined by the plugin.
-        super().capture_one(
-            shape_key,
-            forward_fn,
-            capture_inputs,
-            post_warmup_hook,
-        )
+        if capture_inputs is not None:
+            capture_native()
         if route:
             self._capture_session(shape_key, batch)
         if route == TargetRoute.SHORT or (

@@ -9,10 +9,8 @@ selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 
 Two host-side hooks, no SGLang source changes:
 
-* ``EAGLEDraftCudaGraphRunner.can_run_graph`` is forced false so SGLang keeps
-  driving ``draft_forward`` step by step instead of replaying one whole-loop
-  graph. MK and SGLang own separate capture engines and must not record the
-  same forward twice.
+* ``EAGLEDraftCudaGraphRunner.can_run_graph`` defers to SGLang unless MK can
+  run the steps of this draft round.
 * ``ModelRunner.forward`` runs one MK draft step for an eligible draft decode
   batch and returns logits; SGLang then samples with its full sampler.
 """
@@ -20,6 +18,8 @@ Two host-side hooks, no SGLang source changes:
 from __future__ import annotations
 
 import logging
+
+from .policy import window_fits
 
 logger = logging.getLogger(__name__)
 
@@ -41,48 +41,51 @@ def stepwise_enabled() -> bool:
         return False
 
 
-def _eligible(model_runner, binding, forward_batch) -> bool:
-    """One request, one query, one physical write slot -- no sampler gate.
-
-    The unfused mode exists to keep SGLang's full sampler, so unlike the fused
-    suffix path this must not require a greedy batch.
-    """
-    import torch
-
-    # SGLang still captures its draft graph at startup even though replay is
-    # disabled here. MK owns a separate capture engine, so a draft step must
-    # never be recorded inside a live device graph capture.
-    probe = getattr(getattr(torch, "npu", None), "is_current_stream_capturing", None)
-    if probe is not None and probe():
-        return False
-    mode = forward_batch.forward_mode
-    if not mode.is_decode() or mode.is_idle():
-        return False
-    if getattr(model_runner, "is_draft_worker", False) is not True:
-        return False
+def _eligible(model_runner, binding, forward_batch, *, whole_round=False) -> bool:
+    """Check the top-1 round before graph dispatch, or its current single step."""
     if getattr(binding, "role", None) != "nextn":
         return False
-    if getattr(binding, "mode", None) == "decode_loop":
+
+    from .binding import Binding, all_admit
+
+    if not isinstance(binding, Binding) or binding.mode != "native":
         return False
-    if forward_batch.batch_size != 1:
+    size = forward_batch.batch_size
+    if not forward_batch.forward_mode.is_decode() or size < 1:
         return False
-    ids = forward_batch.input_ids
-    if ids is None or ids.numel() != 1:
+
+    import torch
+    from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
+
+    # SGLang also runs warmup forwards before the native device capture starts.
+    probe = getattr(getattr(torch, "npu", None), "is_current_stream_capturing", None)
+    if get_is_capture_mode() or (probe is not None and probe()):
         return False
-    slots = forward_batch.out_cache_loc
-    if slots is None or slots.numel() != ids.numel():
-        return False
-    positions = forward_batch.positions
-    if positions is None or positions.shape != (ids.numel(),):
-        return False
+
+    # The round carries all write slots. draft_forward selects one per request
+    # for each call to ModelRunner.forward.
     seed = getattr(forward_batch, "spec_info", None)
+    ids = getattr(seed, "topk_index", None) if whole_round else forward_batch.input_ids
+    ids_shape = (size, 1) if whole_round else (size,)
+    num_slots = size * (binding.steps if whole_round else 1)
     hidden = getattr(seed, "hidden_states", None)
-    if hidden is None or hidden.ndim != 2 or hidden.shape[0] != ids.numel():
-        return False
-    if hidden.dtype != torch.bfloat16:
-        return False
-    model = model_runner.model
-    return hasattr(model, "logits_processor") and hasattr(model, "lm_head")
+    admitted = (
+        getattr(ids, "shape", None) == ids_shape
+        and getattr(forward_batch.out_cache_loc, "shape", None) == (num_slots,)
+        and getattr(forward_batch.positions, "shape", None) == (size,)
+        and hidden is not None
+        and hidden.dtype == torch.bfloat16
+        and hidden.shape == (size, model_runner.model.config.hidden_size)
+        and window_fits(
+            forward_batch,
+            binding.steps - 1,
+            positive=True,
+            max_window=binding.constraints.max_window,
+        )
+    )
+    if binding.vote_mode == "replicated":
+        return admitted
+    return all_admit(admitted)
 
 
 def _run_step(model_runner, binding, forward_batch):
@@ -91,13 +94,12 @@ def _run_step(model_runner, binding, forward_batch):
     from sglang.srt.model_executor.model_runner import ModelRunnerOutput
 
     hidden = forward_batch.spec_info.hidden_states
-    step = binding.bridge.build(
+    step, _ = binding.bridge.suffix(
         forward_batch,
         forward_batch.input_ids,
         forward_batch.positions,
         hidden,
-        None,
-        buffer_phase="mtp_decode",
+        forward_batch.out_cache_loc.unsqueeze(0),
     )
     output = binding.runtime.forward_mtp_phase(
         "mtp_decode",
@@ -118,20 +120,17 @@ def _run_step(model_runner, binding, forward_batch):
 
 def _around_model_forward(original, model_runner, forward_batch, *args, **kwargs):
     binding = getattr(model_runner, "npu_binding", None)
-    if binding is not None and _eligible(model_runner, binding, forward_batch):
-        from .binding import all_admit
-
-        # Every eligible input is replicated, so replicated vote mode skips
-        # the collective; every other mode votes before any KV write,
-        # exactly like the fused path.
-        if binding.vote_mode == "replicated" or all_admit(True):
-            return _run_step(model_runner, binding, forward_batch)
+    if _eligible(model_runner, binding, forward_batch):
+        return _run_step(model_runner, binding, forward_batch)
     return original(model_runner, forward_batch, *args, **kwargs)
 
 
-def _no_draft_graph(self, forward_batch):
-    del forward_batch
-    return False
+def _around_can_run_graph(original, runner, forward_batch):
+    model_runner = runner.model_runner
+    binding = getattr(model_runner, "npu_binding", None)
+    if _eligible(model_runner, binding, forward_batch, whole_round=True):
+        return False
+    return original(runner, forward_batch)
 
 
 def install_draft_step() -> bool:
@@ -149,7 +148,7 @@ def install_draft_step() -> bool:
             target = getattr(importlib.import_module(module_name), class_name)
             if not hasattr(target, attribute):
                 raise AttributeError(f"{path} is missing")
-        HookRegistry.register(_DRAFT_RUNNER, _no_draft_graph, HookType.REPLACE)
+        HookRegistry.register(_DRAFT_RUNNER, _around_can_run_graph, HookType.AROUND)
         HookRegistry.register(_MODEL_FORWARD, _around_model_forward, HookType.AROUND)
     except Exception:
         logger.exception("[sgl_npu_mega] stepwise MK draft is not installed")
