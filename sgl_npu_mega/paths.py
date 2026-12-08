@@ -11,6 +11,22 @@ from pathlib import Path
 _PKG_ROOT = Path(__file__).resolve().parent
 _PKG_RUNTIME = _PKG_ROOT / "operators" / "runtime"
 
+#: AscendC payload library. ``blockrt_ops.so`` is the pre-2026-12 name and is
+#: still accepted so an older build tree or an ``MK_OPERATOR_HOME`` override
+#: keeps working; new builds emit ``ascendc_ops.so``.
+PAYLOAD_SO_NAME = "ascendc_ops.so"
+LEGACY_PAYLOAD_SO_NAME = "blockrt_ops.so"
+_PAYLOAD_SO_NAMES = (PAYLOAD_SO_NAME, LEGACY_PAYLOAD_SO_NAME)
+
+
+def _payload_so(home: Path) -> Path | None:
+    """Return the payload library under ``home``, new name first."""
+    for name in _PAYLOAD_SO_NAMES:
+        for candidate in (home / name, home / "lib" / name):
+            if candidate.is_file():
+                return candidate
+    return None
+
 
 @lru_cache(maxsize=1)
 def packaged_ascendc_root() -> Path | None:
@@ -20,7 +36,7 @@ def packaged_ascendc_root() -> Path | None:
         _PKG_ROOT / "operators" / "ascendc",
         _PKG_ROOT / "ascendc",
     ):
-        if (candidate / "blockrt_ops.so").is_file():
+        if _payload_so(candidate) is not None:
             return candidate
     return None
 
@@ -28,20 +44,18 @@ def packaged_ascendc_root() -> Path | None:
 packaged_native_root = packaged_ascendc_root
 
 
-def _has_blockrt_ops(home: Path) -> bool:
-    return (home / "blockrt_ops.so").is_file() or (
-        home / "lib" / "blockrt_ops.so"
-    ).is_file()
+def _has_payload_so(home: Path) -> bool:
+    return _payload_so(home) is not None
 
 
 def _operator_home_from(path: Path) -> Path:
-    if (path / "lib" / "blockrt_ops.so").is_file():
+    if _payload_so(path / "lib") is not None:
         return (path / "lib").resolve().parent  # legacy output/ with lib/
     return path.resolve()
 
 
 def resolve_operator_home() -> Path:
-    """AscendC payload root passed to blockrt as ``MK_OPERATOR_HOME``.
+    """AscendC payload root passed to blade as ``MK_OPERATOR_HOME``.
 
     Precedence: an explicit payload directory, the installed wheel payload, then
     the development build tree. A native-only install has no payload and keeps
@@ -54,12 +68,14 @@ def resolve_operator_home() -> Path:
         if not raw:
             continue
         path = Path(raw).expanduser()
-        if not _has_blockrt_ops(path):
+        if not _has_payload_so(path):
             continue
         resolved = _operator_home_from(path)
         if packaged_resolved is not None and resolved != packaged_resolved:
+            payload = _payload_so(resolved)
             warnings.warn(
-                f"{key}={resolved} contains blockrt_ops.so and overrides "
+                f"{key}={resolved} contains "
+                f"{payload.name if payload is not None else PAYLOAD_SO_NAME} and overrides "
                 f"the installed wheel payload at {packaged_resolved}. "
                 "Unset it to use the wheel.",
                 RuntimeWarning,
@@ -71,18 +87,20 @@ def resolve_operator_home() -> Path:
     return (_PKG_ROOT.parent / "output" / "ascendc").resolve()
 
 
-def blockrt_ops_so() -> Path:
-    """Locate the AscendC ``blockrt_ops.so`` payload for this process.
+def ascendc_payload_so() -> Path:
+    """Locate the AscendC payload library for this process.
 
     The selected directory must match ``resolve_operator_home()`` so the
-    Python extension cannot come from one payload while ``blockrt`` resolves
+    Python extension cannot come from one payload while blade resolves
     kernels from another.
     """
     home = resolve_operator_home()
-    candidates = (home / "blockrt_ops.so", home / "lib" / "blockrt_ops.so")
-    for path in candidates:
-        if path.is_file():
-            return path.resolve()
+    found = _payload_so(home)
+    if found is not None:
+        return found.resolve()
+    candidates = tuple(
+        home / name for name in _PAYLOAD_SO_NAMES
+    ) + tuple(home / "lib" / name for name in _PAYLOAD_SO_NAMES)
     try:
         from blade.graph.artifacts import (  # pylint: disable=import-outside-toplevel
             operator_blockrt_so,
@@ -96,9 +114,13 @@ def blockrt_ops_so() -> Path:
         pass
     searched = ", ".join(str(path) for path in candidates)
     raise FileNotFoundError(
-        "blockrt_ops.so not found. Install a platform wheel or run scripts/build.sh. "
-        f"Looked in: {searched}"
+        f"{PAYLOAD_SO_NAME} not found. Install a platform wheel or run "
+        f"scripts/build.sh. Looked in: {searched}"
     )
+
+
+#: Pre-2026-12 name of :func:`ascendc_payload_so`.
+blockrt_ops_so = ascendc_payload_so
 
 
 def declare_operator_objects(home: Path) -> None:
@@ -137,7 +159,7 @@ def ensure_operator_home() -> Path:
     unchanged.
     """
     home = resolve_operator_home()
-    if _has_blockrt_ops(home) or (home / "kernels").is_dir():
+    if _has_payload_so(home) or (home / "kernels").is_dir():
         os.environ["MK_OPERATOR_HOME"] = str(home)
         declare_operator_objects(home)
     return home

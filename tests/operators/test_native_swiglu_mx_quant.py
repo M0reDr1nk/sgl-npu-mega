@@ -115,7 +115,8 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
                             graph.close()
                 del model
         maps = Path('/proc/self/maps').read_text()
-        self.assertNotIn('blockrt_ops.so', maps)
+        self.assertNotIn('ascendc_ops.so', maps)
+        self.assertNotIn('blockrt_ops.so', maps)  # legacy payload name
         self.assertNotIn('libshmem', maps)
 
 

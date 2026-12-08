@@ -28,14 +28,22 @@ def _artifact_home() -> Path:
     return ascendc if ascendc.is_dir() else ROOT / "output"
 
 
+#: Payload library name written into the wheel. ``blockrt_ops.so`` is the
+#: pre-2026-12 name and is still accepted when locating a build tree.
+PAYLOAD_SO_NAME = "ascendc_ops.so"
+LEGACY_PAYLOAD_SO_NAME = "blockrt_ops.so"
+_PAYLOAD_SO_NAMES = (PAYLOAD_SO_NAME, LEGACY_PAYLOAD_SO_NAME)
+
+
 def _locate_ascendc_sources(home: Path) -> tuple[Path, Path, Path | None]:
-    if (home / "blockrt_ops.so").is_file():
-        return home, home / "blockrt_ops.so", home / "kernels"
-    if (home / "lib" / "blockrt_ops.so").is_file():
-        return home, home / "lib" / "blockrt_ops.so", home / "examples" / "operators"
-    if (home / "ascendc" / "blockrt_ops.so").is_file():
-        sub = home / "ascendc"
-        return sub, sub / "blockrt_ops.so", sub / "kernels"
+    for name in _PAYLOAD_SO_NAMES:
+        if (home / name).is_file():
+            return home, home / name, home / "kernels"
+        if (home / "lib" / name).is_file():
+            return home, home / "lib" / name, home / "examples" / "operators"
+        if (home / "ascendc" / name).is_file():
+            sub = home / "ascendc"
+            return sub, sub / name, sub / "kernels"
     raise FileNotFoundError(
         f"No AscendC payload under {home}. Expected output/ascendc after cmake install."
     )
@@ -50,7 +58,7 @@ def _ascendc_payload() -> tuple[Path, Path, Path | None] | None:
             os.environ.get("MK_OPERATOR_HOME")
             or os.environ.get("MEGA_KERNEL_HOME")
             or (ROOT / "output" / "ascendc").is_dir()
-            or (home / "blockrt_ops.so").is_file()
+            or any((home / name).is_file() for name in _PAYLOAD_SO_NAMES)
             or (home / "kernels").is_dir()
             or (home / "lib").is_dir()
         )
@@ -78,7 +86,7 @@ class BuildPyWithAscendc(build_py):
         dest = Path(self.build_lib) / "sgl_npu_mega" / "operators" / "runtime"
         kernels_dest = dest / "kernels"
         kernels_dest.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(so_src, dest / "blockrt_ops.so")
+        shutil.copy2(so_src, dest / PAYLOAD_SO_NAME)
 
         manifest: dict[str, str] = {}
         if kernels_src and kernels_src.is_dir():
@@ -98,7 +106,17 @@ class BuildPyWithAscendc(build_py):
             raise FileNotFoundError(f"No kernel .o files next to {kernels_src}")
 
         (dest / "artifacts.json").write_text(
-            json.dumps({"version": 1, "kernels": manifest}, indent=2) + "\n",
+            json.dumps(
+                {
+                    "version": 1,
+                    # blade resolves the library through this field, so the
+                    # payload no longer depends on its legacy default name.
+                    "operator_so": PAYLOAD_SO_NAME.removesuffix(".so"),
+                    "kernels": manifest,
+                },
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
 

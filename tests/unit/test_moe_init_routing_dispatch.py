@@ -86,7 +86,7 @@ def _fake_modules():
     graph.__path__ = []
     graph.ops = ops
     payload = types.ModuleType("sgl_npu_mega.operators.ascendc._payload")
-    payload.BLOCKRT_OPS = None
+    payload.ASCENDC_OPS = None
     modules = {
         "blade": blade,
         "blade.graph": graph,
@@ -172,6 +172,7 @@ class DirectRouteWindowTests(unittest.TestCase):
 
     def test_missing_payload_and_quant_failure_fall_back(self):
         hidden, ids, experts = self._inputs(8, 6144, 8)
+        self.module._payload_warning_emitted = False
         self.assertIsNone(
             self.module.try_direct_route(hidden, ids, experts, _Capture())
         )
@@ -180,7 +181,7 @@ class DirectRouteWindowTests(unittest.TestCase):
         torch_npu = types.ModuleType("torch_npu")
         torch_npu.npu_dynamic_mx_quant = missing
         with (
-            patch.object(self.module, "BLOCKRT_OPS", object()),
+            patch.object(self.module, "ASCENDC_OPS", object()),
             patch.dict(sys.modules, {"torch_npu": torch_npu}),
             self.assertLogs(self.module.logger, level="WARNING"),
         ):
@@ -188,6 +189,21 @@ class DirectRouteWindowTests(unittest.TestCase):
                 self.module.try_direct_route(hidden, ids, experts, _Capture())
             )
         missing.assert_called_once()
+
+    def test_missing_payload_warns_once_and_keeps_serving(self):
+        hidden, ids, experts = self._inputs(8, 6144, 8)
+        self.module._payload_warning_emitted = False
+        with self.assertLogs(self.module.logger, level="WARNING") as logs:
+            self.assertIsNone(
+                self.module.try_direct_route(hidden, ids, experts, _Capture())
+            )
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("operator payload is missing", logs.output[0])
+        with patch.object(self.module.logger, "warning") as warn:
+            self.assertIsNone(
+                self.module.try_direct_route(hidden, ids, experts, _Capture())
+            )
+        warn.assert_not_called()
 
 
 if __name__ == "__main__":

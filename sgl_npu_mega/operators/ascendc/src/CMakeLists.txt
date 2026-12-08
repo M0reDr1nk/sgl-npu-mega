@@ -15,10 +15,6 @@ if(NOT MK_OUTPUT_DIR)
     get_filename_component(MK_OUTPUT_DIR
         "${CMAKE_CURRENT_LIST_DIR}/../../../output" ABSOLUTE)
 endif()
-if(NOT 3RDPARTY_SRC_DIR)
-    get_filename_component(3RDPARTY_SRC_DIR
-        "${CMAKE_CURRENT_LIST_DIR}/../../../3rdparty" ABSOLUTE)
-endif()
 
 # Parent project sets ARCH_PREFIX before find_package. A standalone configure
 # of this directory still has to name the CANN arch directory: copying an
@@ -51,7 +47,6 @@ set(AICORE_ARCH "c310" CACHE STRING "AI Core architecture (A5 only)")
 if(NOT AICORE_ARCH STREQUAL "c310")
     message(FATAL_ERROR "The remaining handwritten operators support A5 (c310) only")
 endif()
-set(MK_CCE_COMMON_DEFINES -DCATLASS_ARCH=3510)
 
 set(ASCENDC_RUNTIME_DIR "${MK_OUTPUT_DIR}/ascendc")
 set(ASCENDC_KERNELS_DIR "${ASCENDC_RUNTIME_DIR}/kernels")
@@ -59,15 +54,6 @@ file(MAKE_DIRECTORY ${ASCENDC_RUNTIME_DIR} ${ASCENDC_KERNELS_DIR})
 set(ASCENDC_OPS_DIR "${ASCENDC_KERNELS_DIR}" CACHE PATH "Installed AscendC kernel .o directory")
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
-# Include directories come from SHMEM_HOME_PATH, resolved in the top-level CMakeLists.
-set(SHMEM_INC_FLAGS "")
-foreach(_shmem_inc IN LISTS SHMEM_INCLUDE_DIRS)
-    list(APPEND SHMEM_INC_FLAGS "-I${_shmem_inc}")
-endforeach()
-if(NOT SHMEM_INC_FLAGS)
-    message(FATAL_ERROR
-        "SHMEM_INCLUDE_DIRS is empty. Set SHMEM_HOME_PATH to the shmem source tree.")
-endif()
 
 # ccec delegates host-example linking to lld.  On distro layouts where
 # /usr/lib64/libm.so is a linker script containing absolute /lib64 paths but
@@ -84,12 +70,12 @@ if(CCEC_HOST_MULTIARCH_DIR AND EXISTS "${CCEC_HOST_MULTIARCH_DIR}/libm.so.6")
 endif()
 
 option(BUILD_KERNELS "Recompile AscendC kernels with ccec" ON)
-option(BUILD_BLOCKRT "Build PyTorch blockrt_ops extension" ON)
+option(BUILD_BLOCKRT "Build the PyTorch ascendc_ops extension" ON)  # option name kept for callers
 
 # ── Variables collecting operator source files ────────────────────────
 # Sources fall into two groups:
 #   - C++ registration and tiling sources → compiled into libmk_operators.a
-#   - Python binding sources (op_api/*.cpp + torch_register.cpp) → compiled into blockrt_ops.so
+#   - Python binding sources (op_api/*.cpp + torch_register.cpp) → compiled into ascendc_ops.so
 
 set(_ALL_OPERATOR_INCLUDES "")
 set(_BLOCKRT_OP_NAMES "")
@@ -151,7 +137,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
         )
     endif()
 
-    # ── Python-side sources (for blockrt_ops.so) ────────────────
+    # ── Python-side sources (for ascendc_ops.so) ──────────────
     set(PYTORCH_REGISTER_SRC "${OP_HOST_DIR}/torch_register.cpp")
     set(PYTORCH_REGISTER_HDR "${OP_HOST_DIR}/torch_register.h")
     file(GLOB OP_API_SRCS "${OP_BASE_DIR}/register/op_host/op_api/*.cpp")
@@ -208,7 +194,6 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     ${LIBMEGA_EXTRA_FLAGS}
                     --cce-aicore-arch=${KERNEL_ARCH}
                     ${MK_CCE_COMMON_INCLUDES}
-                    ${MK_CCE_COMMON_DEFINES}
                     -o ${KERNEL_TMP_OBJ}
                     ${KERNEL_SRC}
             COMMAND ${ASCEND_LD}
@@ -332,7 +317,7 @@ function(mk_add_example EXAMPLE_NAME)
         COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
             ${_EXAMPLE_REG_INC_DIRS}
             ${${EXAMPLE_NAME}_INCLUDE_DIR}
-            -DTORCH_EXTENSION_NAME=blockrt_ops
+            -DTORCH_EXTENSION_NAME=ascendc_ops
             ${LIBMEGA_EXTRA_FLAGS}
             -o ${REGISTER_OBJ}
             ${REGISTER_SRC}
@@ -356,7 +341,7 @@ function(mk_add_example EXAMPLE_NAME)
                 COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
                     ${_EXAMPLE_REG_INC_DIRS}
                     ${${EXAMPLE_NAME}_INCLUDE_DIR}
-                    -DTORCH_EXTENSION_NAME=blockrt_ops
+                    -DTORCH_EXTENSION_NAME=ascendc_ops
                     ${LIBMEGA_EXTRA_FLAGS}
                     -o ${_alias_obj}
                     ${_alias_src}
@@ -425,174 +410,7 @@ function(mk_add_example EXAMPLE_NAME)
     )
 endfunction()
 
-# ── mk_add_example_with_shmem function ─────────────────────────────────
-
-function(mk_add_example_with_shmem EXAMPLE_NAME)
-    if(NOT BUILD_OPERATOR_EXAMPLES)
-        return()
-    endif()
-    set(MK_BUILD_DIR ${CMAKE_BINARY_DIR})
-
-    set(EXAMPLE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/${EXAMPLE_NAME}.cpp)
-
-    set(${EXAMPLE_NAME}_EXE ${EXAMPLE_NAME}_exe)
-    set(${EXAMPLE_NAME}_BUILD_DIR ${MK_BUILD_DIR}/examples/operators)
-    file(MAKE_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR})
-    set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
-
-    set(SHMEM_LIB_FLAGS "")
-    if(EXISTS "${SHMEM_HOME_PATH}/shmem/lib")
-        set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/shmem/lib -lshmem)
-    elseif(EXISTS "${SHMEM_HOME_PATH}/install/shmem/lib")
-        set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/install/shmem/lib -lshmem)
-    elseif(EXISTS "${SHMEM_HOME_PATH}/lib")
-        set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/lib -lshmem)
-    endif()
-
-    # Collect this operator's C++ registration sources.
-    set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}")
-    set(OP_REGISTER_DIR "${OP_BASE_DIR}/register")
-    set(OP_HOST_DIR "${OP_REGISTER_DIR}/op_host")
-    set(OP_API_DIR "${OP_HOST_DIR}/op_api")
-    set(OP_KERNEL_DIR "${OP_REGISTER_DIR}/op_kernel")
-    file(GLOB_RECURSE EXAMPLE_HEADERS
-        "${OP_REGISTER_DIR}/*.h"
-        "${OP_REGISTER_DIR}/*.hpp")
-
-    set(REGISTER_SRC "${OP_REGISTER_DIR}/register_${EXAMPLE_NAME}.cpp")
-    set(REGISTER_OBJ "${${EXAMPLE_NAME}_BUILD_DIR}/register_${EXAMPLE_NAME}.o")
-
-    set(_EXAMPLE_REG_INC_DIRS
-        -I${CMAKE_CURRENT_SOURCE_DIR}
-        -I${OP_BASE_DIR}
-        -I${OP_REGISTER_DIR}
-        -I${OP_HOST_DIR}
-        -I${OP_API_DIR}
-        -I${OP_KERNEL_DIR}
-    )
-
-    # Step 1: compile the operator registration source to .o with the host compiler (g++).
-    add_custom_command(
-        OUTPUT ${REGISTER_OBJ}
-        COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
-            -I${MK_SOURCE_DIR}/blade/builder/include
-            -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
-        -I${MK_SOURCE_DIR}/blade/runtime/include
-            -I${MK_SOURCE_DIR}/blade/callbacks
-            -I${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/register
-            -I${ASCEND_TOOLKIT_HOME}
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
-            -I${MK_INCLUDE_DIR}
-            -I${MK_SOURCE_DIR}
-            ${_EXAMPLE_REG_INC_DIRS}
-            -DTORCH_EXTENSION_NAME=blockrt_ops
-            ${LIBMEGA_EXTRA_FLAGS}
-            -o ${REGISTER_OBJ}
-            ${REGISTER_SRC}
-        DEPENDS ${REGISTER_SRC} ${EXAMPLE_HEADERS}
-        WORKING_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR}
-        COMMENT "Compiling ${EXAMPLE_NAME} registration with host compiler"
-        VERBATIM
-    )
-
-    add_custom_target(compile_${EXAMPLE_NAME}_register ALL
-        DEPENDS ${REGISTER_OBJ}
-    )
-
-    # Step 2a: compile the example main program to .o with ccec.
-    set(EXAMPLE_OBJ "${${EXAMPLE_NAME}_BUILD_DIR}/${EXAMPLE_NAME}.o")
-    add_custom_command(
-        OUTPUT ${EXAMPLE_OBJ}
-        COMMAND ${CCEC} -O2 -g -xcce -std=c++17 -c
-            -I${MK_SOURCE_DIR}/blade/builder/include
-            -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
-        -I${MK_SOURCE_DIR}/blade/runtime/include
-            -I${MK_SOURCE_DIR}/blade/callbacks
-            -I${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/register
-            -I${ASCEND_TOOLKIT_HOME}
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
-            -I${ASCEND_TOOLKIT_HOME}/tools/tikicpulib/lib/include
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/experiment/msprof
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn/opdev
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn
-            -I${ASCEND_TOOLKIT_HOME}/compiler/tikcpp/tikcfw
-            -I${ASCEND_TOOLKIT_HOME}/acllib/include
-            -I${ASCEND_TOOLKIT_HOME}/compiler/tikcpp/tikcfw/impl
-            -I${ASCEND_TOOLKIT_HOME}/compiler/tikcpp/tikcfw/interface
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/pkg_inc
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/pkg_inc/profiling
-            -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/tikcpp/tikcfw
-            -I${MK_INCLUDE_DIR}
-            -I${MK_SOURCE_DIR}
-            ${SHMEM_INC_FLAGS}
-            ${LIBMEGA_EXTRA_FLAGS}
-            -o ${EXAMPLE_OBJ}
-            ${EXAMPLE_SRC}
-        DEPENDS ${EXAMPLE_SRC} ${EXAMPLE_HEADERS}
-        WORKING_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR}
-        COMMENT "ccec compile: ${EXAMPLE_NAME}.cpp → ${EXAMPLE_NAME}.o"
-        VERBATIM
-    )
-
-    add_custom_target(compile_${EXAMPLE_NAME}_main ALL
-        DEPENDS ${EXAMPLE_OBJ}
-    )
-
-    # Step 2b: link example.o into an exe with ccec; register.o comes from
-    # libmk_operators.a.
-    # NOTE: ${REGISTER_OBJ} is intentionally NOT linked here: with
-    # --whole-archive the identical member inside libmk_operators.a is
-    # already force-linked, and pulling in the separately-built copy would
-    # produce duplicate-symbol errors (e.g. defineAllReduceSchema).
-    add_custom_target(build_${EXAMPLE_NAME} ALL
-        COMMAND ${CCEC}
-            ${EXAMPLE_OBJ}
-            ${CCEC_HOST_LIB_FLAGS}
-            -L${TORCH_LIB_DIR}
-            -L${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib64
-            -L${MK_OUTPUT_DIR}/lib
-            -L${MK_BLADE_LIB_DIR}
-            -L${CMAKE_BINARY_DIR}/examples/operators
-            ${SHMEM_LIB_FLAGS}
-            -Wl,--disable-new-dtags
-            -Wl,-rpath,${RPATH_VALUE}
-            # --whole-archive: MK_DEFINE_OP registrations live in static
-            # initializers of libmk_operators members. Without forcing the
-            # archive members in, unreferenced registrations (e.g.
-            # an EP communication registrar) are
-            # dropped and the op is missing from the registry at runtime.
-            -Wl,--whole-archive
-            -lmk_operators
-            -Wl,--no-whole-archive
-            -lmk_system_builder
-            -lascendcl -lruntime -lpkruntime -lstdc++ -lnnopbase -lm
-            -lasrtc -lascendalog -lacl_rtc
-            -lascend_dump -lascendc_runtime
-            -o ${${EXAMPLE_NAME}_EXE}
-        WORKING_DIRECTORY ${${EXAMPLE_NAME}_BUILD_DIR}
-        VERBATIM
-    )
-
-    add_dependencies(build_${EXAMPLE_NAME}
-        compile_${EXAMPLE_NAME}_register
-        compile_${EXAMPLE_NAME}_main
-        build_libmega
-        mk_operators
-        mk_system_builder
-    )
-endfunction()
-
 # ── Common compiler settings for AscendC kernels ──────────────────────
-
-# set(MK_CCE_COMMON_DEFINES
-#     -DCATLASS_ARCH=2201
-# )
-
-message(STATUS "OP SHMEM includes: ${SHMEM_INCLUDE_DIRS}")
 
 # Blade roots precede the toolkit. Device kernels include "pk_kernel_args.h"
 # and headers that say "graph/blade_graph.h"; colliding names were renamed.
@@ -613,9 +431,7 @@ set(MK_CCE_COMMON_INCLUDES
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/aclnn/opdev
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/tikcpp/tikcfw
-    -I${ASCEND_TOOLKIT_HOME}/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include
     -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/graph/
-    ${SHMEM_INC_FLAGS}
 )
 
 set(MK_CCE_COMMON_FLAGS
@@ -663,7 +479,7 @@ set_target_properties(mk_operators PROPERTIES
 # Handwritten AscendC samples. Native capture uses operators/native/.
 # moe_init_routing is capture-only: the Python side records an OpNode and the
 # graph runtime dispatches this pre-compiled kernel. No eager pybind entry is
-# required, so blockrt_ops.so below is built as an empty module.
+# required, so ascendc_ops.so below is built as an empty module.
 mk_add_operator(moe_init_routing vec)
 mk_add_example(moe_init_routing)
 
@@ -674,7 +490,7 @@ target_include_directories(mk_operators
 )
 
 
-# ── Build the blockrt_ops.so shared library (for Python) ────────────
+# ── Build the ascendc_ops.so shared library (for Python) ────────────
 # Contains the Python binding code (torch_register.cpp + op_api/*.cpp),
 # but not the C++ registration code (register_*.cpp), because the Python side does not use the blade graph path.
 
@@ -682,7 +498,7 @@ message("[BUILD_BLOCKRT]enable:${BUILD_BLOCKRT}")
 message("[_BLOCKRT_OP_NAMES]:${_BLOCKRT_OP_NAMES}")
 
 # Build the module even when no operator ships an eager binding: the payload
-# layout and sgl_npu_mega.paths expect blockrt_ops.so next to kernels/.
+# layout and sgl_npu_mega.paths expect ascendc_ops.so next to kernels/.
 if(BUILD_BLOCKRT)
     # Generate registration_generated.h.
     set(_REG_H "${CMAKE_CURRENT_BINARY_DIR}/registration_generated.h")
@@ -702,18 +518,18 @@ if(BUILD_BLOCKRT)
 
     message(STATUS "Generated PyTorch registration for operators: ${_BLOCKRT_OP_NAMES}")
 
-    add_library(blockrt_ops SHARED
+    add_library(ascendc_ops SHARED
         ${CMAKE_CURRENT_SOURCE_DIR}/registration.cpp
         ${_BLOCKRT_OP_PYBIND_SRCS}
     )
 
-    target_compile_definitions(blockrt_ops
+    target_compile_definitions(ascendc_ops
         PRIVATE
-            TORCH_EXTENSION_NAME=blockrt_ops
+            TORCH_EXTENSION_NAME=ascendc_ops
     )
     message("TORCH_DIR=${TORCH_DIR}")
     message("TORCH_NPU_DIR=${TORCH_NPU_DIR}")
-    target_include_directories(blockrt_ops
+    target_include_directories(ascendc_ops
         PRIVATE
             ${CMAKE_CURRENT_BINARY_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}
@@ -732,13 +548,13 @@ if(BUILD_BLOCKRT)
             ${PYTHON_SITE_PACKAGES}/torch_npu/include
     )
 
-    target_compile_options(blockrt_ops
+    target_compile_options(ascendc_ops
         PRIVATE
             ${LIBMEGA_EXTRA_FLAGS}
             -fPIC
     )
 
-    target_link_directories(blockrt_ops
+    target_link_directories(ascendc_ops
         PRIVATE
             ${TORCH_NPU_LIB_DIR}
             ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/lib
@@ -747,7 +563,7 @@ if(BUILD_BLOCKRT)
             ${Python3_LIBRARY_DIRS}
     )
 
-    target_link_libraries(blockrt_ops
+    target_link_libraries(ascendc_ops
         PRIVATE
             -Wl,--whole-archive mk_operators -Wl,--no-whole-archive
             mk_system_builder
@@ -766,9 +582,9 @@ if(BUILD_BLOCKRT)
     # blockrt/blade/lib come from the process-start LD_LIBRARY_PATH.
     # Do not enable INSTALL_RPATH_USE_LINK_PATH: it would record this
     # machine's absolute library directories in the wheel.
-    set_target_properties(blockrt_ops PROPERTIES
+    set_target_properties(ascendc_ops PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${ASCENDC_RUNTIME_DIR}"
-        OUTPUT_NAME "blockrt_ops"
+        OUTPUT_NAME "ascendc_ops"
         PREFIX ""
         SUFFIX ".so"
         BUILD_WITH_INSTALL_RPATH TRUE
@@ -779,12 +595,12 @@ if(BUILD_BLOCKRT)
     # Add kernel build dependencies from all registered operators
     get_property(_kernel_deps GLOBAL PROPERTY BLOCKRT_KERNEL_DEPS)
     foreach(dep ${_kernel_deps})
-        add_dependencies(blockrt_ops ${dep})
+        add_dependencies(ascendc_ops ${dep})
     endforeach()
 endif()
 
-if(BUILD_BLOCKRT AND TARGET blockrt_ops)
-    install(TARGETS blockrt_ops
+if(BUILD_BLOCKRT AND TARGET ascendc_ops)
+    install(TARGETS ascendc_ops
         LIBRARY DESTINATION ${ASCENDC_RUNTIME_DIR}
         RUNTIME DESTINATION ${ASCENDC_RUNTIME_DIR}
     )
