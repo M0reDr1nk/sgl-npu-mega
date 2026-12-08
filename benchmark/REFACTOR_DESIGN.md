@@ -2,11 +2,11 @@
 
 - 状态：已实施（新入口 `benchmark/bench`）
 - 日期：2026-12-07
-- 范围：`sgl-npu-mega/benchmark`。新实现位于 `benchlib/` 与 `configs/`；旧 `benchmark/agentx/` 已删除，历史设计与报告移至 `docs/legacy/`、`reports/legacy-*`。
+- 范围：`sgl-npu-mega/benchmark`。新实现位于 `benchlib/` 与 `configs/`；旧 `benchmark/agentx/` 已删除，历史设计记录移至 `docs/legacy/`。
 - 实施说明：`benchmark/docs/design.md`、`benchmark/docs/runbook.md`、`benchmark/docs/artifacts.md`
 
 本文保留重构前的现状分析、开源工程调研与完整设计推导；其中对 `benchmark/agentx/` 的描述是历史状态，
-旧实现和结果已删除，记录见 `docs/legacy/` 与 `reports/legacy-*`。实际落地结构以 `docs/` 和
+旧实现和结果已删除，记录见 `docs/legacy/`。实际落地结构以 `docs/` 和
 `configs/`、`benchlib/` 为准。首版已实现 aiperf 内部性能、AISBench 对外性能、
 AISBench GSM8K quality，以及基于 `sglext.spec_tokens_details` 的接收长度聚合。
 
