@@ -209,10 +209,6 @@ class Binding:
         )
         if not isinstance(runner, expected) or enable_memory_saver:
             return None
-        if self.role == "nextn" and self.mode != "decode_loop":
-            # Stepwise MK draft: SGLang keeps its own backend and drives the
-            # loop; integration/draft_step.py replaces one draft step instead.
-            return None
         # .graph_backend imports this module at top level, so this cannot move up.
         from .graph_backend import MegaGraphBackend
 
