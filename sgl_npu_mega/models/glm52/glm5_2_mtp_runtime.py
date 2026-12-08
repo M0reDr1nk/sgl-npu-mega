@@ -4,8 +4,6 @@ Kept separate from ``glm5_2_kernel`` so the target kernel does not import the
 MTP graph/model stack. ``glm5_2`` re-exports the public classes as a facade.
 """
 
-from dataclasses import dataclass
-
 import torch
 from torch import nn
 
@@ -156,14 +154,6 @@ class _Glm52SGLangMTPProposer(Glm52MTPProposer):
         )
 
 
-@dataclass
-class Glm52MTPPhaseOutput:
-    """Hidden states and DSA top-k indices produced by one MTP phase."""
-
-    hidden_states: torch.Tensor
-    dsa_topk_indices: torch.Tensor | None
-
-
 def map_sglang_mtp_weight_name(name, mtp_start_layer_idx, num_mtp_layers):
     """Map post-processed SGLang NextN names to this runtime's names."""
     if name.startswith(("mtp_model.", "embed_tokens.")):
@@ -258,7 +248,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             device_id=self.device_id,
             num_experts=num_experts,
             skip_steps=2 if num_experts else 0,
-            cache_capacity=16,
         )
         self._all_token_indices = {}
 
@@ -418,62 +407,12 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             return_step_logits=False,
         )
 
-    def forward_mtp_phase(
-        self,
-        phase: str,
-        batch_info: ForwardBatchInfo,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        previous_hidden_states: torch.Tensor,
-        prev_dsa_topk_indices: torch.Tensor | None = None,
-        capture_dsa_topk_indices: bool = False,
-    ) -> Glm52MTPPhaseOutput:
-        """Run one MTP phase and return hidden states plus optional DSA top-k indices."""
-        del phase, prev_dsa_topk_indices
-        if (
-            previous_hidden_states.ndim != 2
-            or previous_hidden_states.shape[0] != input_ids.numel()
-        ):
-            raise ValueError(
-                "previous_hidden_states must match the flattened MTP token "
-                "layout, got "
-                f"shape={tuple(previous_hidden_states.shape)}, "
-                f"num_tokens={input_ids.numel()}."
-            )
-        if capture_dsa_topk_indices:
-            raise ValueError(
-                "The SGLang one-step MTP phase does not export DSA top-k "
-                "indices; the current integration recomputes them per step."
-            )
-        # SGLang performs logits processing and sampling after this call.  Ask
-        # the existing one-step runner for every input row so the returned
-        # normalized hidden states retain the flattened SGLang token layout.
-        index_key = (int(input_ids.numel()), input_ids.device)
-        token_indices_to_sample = self._all_token_indices.get(index_key)
-        if token_indices_to_sample is None:
-            token_indices_to_sample = torch.arange(
-                input_ids.numel(),
-                device=input_ids.device,
-                dtype=torch.int64,
-            )
-            self._all_token_indices[index_key] = token_indices_to_sample
-        output = self.run_mtp_sequence(
-            first_batch_info=batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=previous_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=1,
-            next_batch_infos=None,
-            return_step_logits=False,
-        )
-        return Glm52MTPPhaseOutput(
-            hidden_states=output.final_hidden_states[: input_ids.numel()],
-            dsa_topk_indices=None,
-        )
-
     def clear_graph_cache(self) -> None:
-        self._mtp_graph_runner.clear()
+        """Release this runtime's own graphs.
+
+        The draft Sessions are recorded and closed by the host graph backend
+        that replays them, so nothing is cached here.
+        """
         fused = getattr(self, "_fused_extend_graph_runner", None)
         if fused is not None:
             fused.graph_cache.clear()

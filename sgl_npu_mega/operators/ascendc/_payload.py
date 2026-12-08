@@ -1,6 +1,6 @@
 """Load the pre-compiled AscendC payload.
 
-Importing ``blockrt_ops.so`` runs the ``MK_DEFINE_OP`` static initializers that
+Importing ``ascendc_ops.so`` runs the ``MK_DEFINE_OP`` static initializers that
 publish the compiled C++ operator definitions to the graph runtime. A missing
 payload is tolerated so capture can fall back to the SDK operators.
 """
@@ -15,14 +15,16 @@ logger = logging.getLogger(__name__)
 def _load():
     try:
         from sgl_npu_mega.paths import (  # pylint: disable=import-outside-toplevel
-            blockrt_ops_so,
+            ascendc_payload_so,
             ensure_operator_home,
         )
 
         ensure_operator_home()
-        path = str(blockrt_ops_so())
-        loader = importlib.machinery.ExtensionFileLoader("blockrt_ops", path)
-        spec = importlib.util.spec_from_loader("blockrt_ops", loader)
+        path = str(ascendc_payload_so())
+        # The module name must match TORCH_EXTENSION_NAME: it selects the
+        # PyInit_<name> symbol the extension exports.
+        loader = importlib.machinery.ExtensionFileLoader("ascendc_ops", path)
+        spec = importlib.util.spec_from_loader("ascendc_ops", loader)
         module = importlib.util.module_from_spec(spec)
         loader.exec_module(module)
         return module
@@ -31,4 +33,4 @@ def _load():
         return None
 
 
-BLOCKRT_OPS = _load()
+ASCENDC_OPS = _load()

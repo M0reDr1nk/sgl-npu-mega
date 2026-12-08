@@ -10,7 +10,6 @@ import torch.distributed as dist
 # Imported for its side effect: registers torch.npu used by this module.
 import torch_npu  # pylint: disable=unused-import
 
-from blade.graph.cache.model import compute_graph_cache_key, ModelCache
 from blade.graph.capture import layer_scope
 from blade.graph.compile.scheduling import moe_callback_options
 
@@ -336,17 +335,10 @@ class Glm52MegaKernel:
         self.outs = None
         self.last_hidden_states = None
         self.device_id = torch.npu.current_device()
-        self.model_cache = ModelCache()
-        # Transitional FIFO. Each entry is list[GraphUnit]; outputs live on
-        # the unit and leave with it. Deleted when the SGLang backend owns graphs.
         self.q_lora_rank = int(model_args.q_lora_rank)
         self._last_graph = None
         self._runtime_weights_prepared = False
         self._last_forward_batch_info = None
-        # Key hashes whose "use existing graph" hit log was already printed —
-        # hit logging is once-per-key to avoid per-decode-step spam.
-        self._hit_logged_keys = set()
-        self.model_cache.set_evict_callback(self._on_graph_evicted)
         if weight_dict is not None:
             self._configure_mlp_quantization_plan(
                 model_args,
@@ -512,15 +504,17 @@ class Glm52MegaKernel:
             ),
         )
 
-    def _on_graph_evicted(self, key_hash: int) -> None:
-        """Drop leftover hit-log state. The GraphUnit itself owns outputs."""
-        self._hit_logged_keys.discard(key_hash)
-
     def build_graph_for(self, forward_batch_info: ForwardBatchInfo, input_ids,
                         positions, intermediate_tensors=None, inputs_embeds=None):
-        """Capture one shape and insert ``list[GraphUnit]`` into the transitional cache."""
+        """Capture one shape and return its ``list[GraphUnit]``.
+
+        The caller owns the units: there is no shape→graph table here. SGLang
+        serving keeps its Sessions in ``MegaGraphBackend._sessions``; offline
+        callers replay a returned unit with :meth:`replay_unit`.
+        """
         from blade.graph.compile.graph_unit import GraphUnit, noop_update
 
+        self._last_forward_batch_info = forward_batch_info
         captured = self.capture_target_graph(forward_batch_info, input_ids, positions,
                                   intermediate_tensors, inputs_embeds)
         if isinstance(captured, list):
@@ -532,53 +526,23 @@ class Glm52MegaKernel:
                 update=noop_update,
                 runtime=captured,
             )]
-        key = compute_graph_cache_key(forward_batch_info, input_ids)
-        self.model_cache.insert_graph(key, units)
         torch.npu.synchronize()
-        return units, key
+        return units
 
-    def forward(
-        self,
-        forward_batch_info: ForwardBatchInfo,
-        input_ids,
-        positions,
-        intermediate_tensors,
-        inputs_embeds=None,
-    ):
-        """Run the target model, recording during capture and replaying cached graphs otherwise."""
-        from blade.graph.capture import current_capture
+    def replay_unit(self, unit, forward_batch_info: ForwardBatchInfo, input_ids,
+                    positions):
+        """Update and replay one captured unit, then return the logits.
 
+        Offline counterpart of ``MegaGraphBackend._replay_target``: same
+        ``update`` → ``replay`` order, no cache lookup.
+        """
         self._last_forward_batch_info = forward_batch_info
-        if current_capture() is not None:
-            self._record_target(
-                current_capture(), forward_batch_info, input_ids,
-                positions, intermediate_tensors, inputs_embeds,
-            )
-            return self.outs
-        graph_cache_key = compute_graph_cache_key(forward_batch_info, input_ids)
-        key_hash = getattr(graph_cache_key, "hash", None)
-        graph_output_key = (
-            int(key_hash()) if callable(key_hash) else hash(graph_cache_key)
-        )
-        units = self.model_cache.get_graph(graph_cache_key)
-        if units is None:
-            print("[forward]rebuild graph", flush = True)
-            units, _ = self.build_graph_for(
-                forward_batch_info, input_ids, positions,
-                intermediate_tensors, inputs_embeds,
-            )
-            print("[forward]cached graph", flush=True)
-        elif graph_output_key not in self._hit_logged_keys:
-            self._hit_logged_keys.add(graph_output_key)
-            print("[forward]use existing graph", flush=True)
-        unit = units[0]
         unit.update(forward_batch_info, input_ids, positions)
         self._last_graph = unit.runtime
         outputs = unit.outputs
         if outputs is None:
             raise RuntimeError(
-                "MegaKernel graph cache has no matching logits/hidden outputs: "
-                f"key={graph_output_key}."
+                "The captured MegaKernel graph has no logits/hidden outputs."
             )
         self.outs, self.last_hidden_states = outputs
         unit.replay()
@@ -594,7 +558,7 @@ class Glm52MegaKernel:
         hidden states and LM-head output. ``ops`` writes graph-node
         inputs/outputs, and ``both`` writes both sets.
 
-        Call AFTER :meth:`forward` so the captured tensors have been
+        Call AFTER :meth:`replay_unit` so the captured tensors have been
         filled with real results by ``graph.run()``.  Each tensor is saved
         as a ``.npy`` file under ``dump_dir`` named::
 
@@ -665,9 +629,7 @@ class Glm52MegaKernel:
             q_b_hook=fix_q_b,
         )
 
-    def clear_graph_cache(self) -> None:
-        """Drop cached graphs and replay output references."""
-        self.model_cache.clear()
-        self._hit_logged_keys.clear()
+    def reset_outputs(self) -> None:
+        """Drop the replay output references held on this instance."""
         self.outs = None
         self.last_hidden_states = None

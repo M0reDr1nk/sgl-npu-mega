@@ -23,11 +23,6 @@ export PATH
 # shellcheck disable=SC1091
 source "$root/scripts/set_env.sh"
 : "${ASCEND_TOOLKIT_HOME:?source scripts/set_env.sh first}"
-: "${SHMEM_HOME_PATH:?Set SHMEM_HOME_PATH to the shmem source tree}"
-if [[ ! -f "${SHMEM_HOME_PATH}/include/shmem.h" && ! -f "${SHMEM_HOME_PATH}/shmem/include/shmem.h" ]]; then
-    echo "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} does not contain include/shmem.h" >&2
-    exit 1
-fi
 export ENABLE_PLATFORM_A5=ON ENABLE_PLATFORM_A3=OFF
 export ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}
 export PIP_DISABLE_PIP_VERSION_CHECK=${PIP_DISABLE_PIP_VERSION_CHECK:-1}
@@ -39,8 +34,8 @@ if [[ "$clean" -eq 1 ]]; then
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-# The Blade runtime comes from an installed blade wheel. Catlass is no longer
-# vendored: kernels resolve headers from CANN's built-in catlass include.
+# The Blade runtime comes from an installed blade wheel. No third-party header
+# tree is needed: the remaining kernels include neither Catlass nor SHMEM.
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 \
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
 cmake --build "$root/build" --parallel "${JOBS:-8}"
@@ -48,7 +43,7 @@ cmake --build "$root/build" --parallel "${JOBS:-8}"
 rm -rf "$operator_home/kernels"
 cmake --install "$root/build"
 # libmega / libaicpu_manager now come from the blade wheel, not from this build.
-for path in blockrt_ops.so kernels/moe_init_routing.o; do
+for path in ascendc_ops.so kernels/moe_init_routing.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
 wheels=$(mktemp -d)
@@ -74,11 +69,17 @@ home = paths.ensure_operator_home()
 assert os.environ.get("MK_OPERATOR_HOME") == str(home), (
     f"MK_OPERATOR_HOME={os.environ.get('MK_OPERATOR_HOME')} != {home}"
 )
-so_path = paths.blockrt_ops_so()
+so_path = paths.ascendc_payload_so()
+assert so_path.name == paths.PAYLOAD_SO_NAME, (
+    f"payload library is {so_path.name}, expected {paths.PAYLOAD_SO_NAME}"
+)
 assert so_path.parent in (home, home / "lib"), (
-    f"blockrt_ops.so={so_path} does not belong to operator home {home}"
+    f"{paths.PAYLOAD_SO_NAME}={so_path} does not belong to operator home {home}"
 )
 manifest = json.loads((payload / "artifacts.json").read_text())
+assert manifest.get("operator_so") == paths.PAYLOAD_SO_NAME.removesuffix(".so"), (
+    f"artifacts.json operator_so={manifest.get('operator_so')!r} does not name the payload library"
+)
 assert "moe_init_routing" in manifest.get("kernels", {}), (
     "wheel payload is missing the moe_init_routing kernel"
 )

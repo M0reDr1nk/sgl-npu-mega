@@ -7,41 +7,17 @@ selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 ``SGLANG_NPU_FUSE_DRAFT_DECODE=0``; the fused half lives in
 ``graph_backend.MegaGraphBackend.execute_draft_graph``.
 
-Two host-side hooks, no SGLang source changes:
-
-* ``EAGLEDraftCudaGraphRunner.can_run_graph`` defers to SGLang unless MK can
-  run the steps of this draft round.
-* ``ModelRunner.forward`` runs one MK draft step for an eligible draft decode
-  batch and returns logits; SGLang then samples with its full sampler.
+``NpuEagleDraftRuntime`` implements the host's two declarative draft slots
+(``owns_draft_round`` / ``run_draft_step``) on top of this module; the single-step
+Sessions themselves are recorded and closed by ``MegaGraphBackend``.
 """
 
 from __future__ import annotations
 
-import logging
-
 from .policy import window_fits
 
-logger = logging.getLogger(__name__)
 
-_DRAFT_RUNNER = (
-    "sglang.srt.speculative.eagle_draft_cuda_graph_runner."
-    "EAGLEDraftCudaGraphRunner.can_run_graph"
-)
-_MODEL_FORWARD = "sglang.srt.model_executor.model_runner.ModelRunner.forward"
-
-
-def stepwise_enabled() -> bool:
-    """Return whether stepwise MK draft is enabled; ``False`` on inconsistent switches."""
-    from .policy import stepwise_mk_draft
-
-    try:
-        return stepwise_mk_draft()
-    except ValueError:
-        logger.exception("[sgl_npu_mega] draft switches are inconsistent")
-        return False
-
-
-def _eligible(model_runner, binding, forward_batch, *, whole_round=False) -> bool:
+def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool:
     """Check the top-1 round before graph dispatch, or its current single step."""
     if getattr(binding, "role", None) != "nextn":
         return False
@@ -63,7 +39,7 @@ def _eligible(model_runner, binding, forward_batch, *, whole_round=False) -> boo
         return False
 
     # The round carries all write slots. draft_forward selects one per request
-    # for each call to ModelRunner.forward.
+    # for each call to the step slot.
     seed = getattr(forward_batch, "spec_info", None)
     ids = getattr(seed, "topk_index", None) if whole_round else forward_batch.input_ids
     ids_shape = (size, 1) if whole_round else (size,)
@@ -88,73 +64,38 @@ def _eligible(model_runner, binding, forward_batch, *, whole_round=False) -> boo
     return all_admit(admitted)
 
 
-def _run_step(model_runner, binding, forward_batch):
-    """Execute one MK draft step and hand logits back to SGLang's sampler."""
-    from sglang.srt.layers.logits_processor import LogitsProcessorOutput
-    from sglang.srt.model_executor.model_runner import ModelRunnerOutput
+def recorded_step(runner, backend, forward_batch):
+    """The step Session recorded for this batch's shape, or ``None``.
 
-    hidden = forward_batch.spec_info.hidden_states
-    step, _ = binding.bridge.suffix(
-        forward_batch,
-        forward_batch.input_ids,
-        forward_batch.positions,
-        hidden,
-        forward_batch.out_cache_loc.unsqueeze(0),
+    ``runner`` is the host's draft graph runner and ``backend`` its graph
+    backend. Sessions are recorded per captured shape, so a batch that would
+    need padding to reach a bucket has none and stays on the host.
+    """
+    if runner is None or getattr(backend, "get_draft_step_graph", None) is None:
+        return None
+    size = int(forward_batch.batch_size)
+    if size < 1 or not runner.capture_bs or size > runner.capture_bs[-1]:
+        return None
+    bs = runner._pad_to_bucket(size, runner.capture_bs)
+    if bs != size:
+        return None
+    shape_key = runner._make_graph_key(
+        bs,
+        variant_label=runner._sampling_variant(forward_batch),
+        attention_variant=runner._resolve_attention_variant(forward_batch, bs),
     )
-    output = binding.runtime.forward_mtp_phase(
-        "mtp_decode",
-        step.info,
-        step.ids,
-        step.positions,
-        step.hidden,
-    )
+    return backend.get_draft_step_graph(shape_key)
+
+
+def run_step(model_runner, forward_batch, backend, unit):
+    """Replay one MK draft step and hand logits back to SGLang's sampler."""
+    from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+    hidden = backend.execute_draft_step(unit, forward_batch)
     model = model_runner.model
     logits = model.logits_processor(
-        forward_batch.input_ids, output.hidden_states, model.lm_head, forward_batch, None
+        forward_batch.input_ids, hidden, model.lm_head, forward_batch, None
     )
-    binding.hit("replay_draft_decode_step")
     if not isinstance(logits, LogitsProcessorOutput):
         logits = LogitsProcessorOutput(next_token_logits=logits)
-    return ModelRunnerOutput(logits_output=logits, can_run_graph=False)
-
-
-def _around_model_forward(original, model_runner, forward_batch, *args, **kwargs):
-    binding = getattr(model_runner, "npu_binding", None)
-    if _eligible(model_runner, binding, forward_batch):
-        return _run_step(model_runner, binding, forward_batch)
-    return original(model_runner, forward_batch, *args, **kwargs)
-
-
-def _around_can_run_graph(original, runner, forward_batch):
-    model_runner = runner.model_runner
-    binding = getattr(model_runner, "npu_binding", None)
-    if _eligible(model_runner, binding, forward_batch, whole_round=True):
-        return False
-    return original(runner, forward_batch)
-
-
-def install_draft_step() -> bool:
-    """Register the stepwise draft hooks. Never raises and never writes env."""
-    if not stepwise_enabled():
-        return False
-    try:
-        import importlib
-
-        from sglang.srt.plugins.hook_registry import HookRegistry, HookType
-
-        for path in (_DRAFT_RUNNER, _MODEL_FORWARD):
-            module_name, _, attribute = path.rpartition(".")
-            module_name, _, class_name = module_name.rpartition(".")
-            target = getattr(importlib.import_module(module_name), class_name)
-            if not hasattr(target, attribute):
-                raise AttributeError(f"{path} is missing")
-        HookRegistry.register(_DRAFT_RUNNER, _around_can_run_graph, HookType.AROUND)
-        HookRegistry.register(_MODEL_FORWARD, _around_model_forward, HookType.AROUND)
-    except Exception:
-        logger.exception("[sgl_npu_mega] stepwise MK draft is not installed")
-        return False
-    logger.info(
-        "[sgl_npu_mega] stepwise MK draft installed: SGLang drives the loop and "
-        "the sampler, MK runs one draft step"
-    )
-    return True
+    return logits

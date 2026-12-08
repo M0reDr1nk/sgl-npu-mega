@@ -33,8 +33,8 @@ class PathsOperatorHomeTests(unittest.TestCase):
         self.override = self.root / "override"
         self.wheel.mkdir()
         self.override.mkdir()
-        (self.wheel / "blockrt_ops.so").write_bytes(b"wheel")
-        (self.override / "blockrt_ops.so").write_bytes(b"override")
+        (self.wheel / paths.PAYLOAD_SO_NAME).write_bytes(b"wheel")
+        (self.override / paths.PAYLOAD_SO_NAME).write_bytes(b"override")
 
     def _env(self, **values):
         return patch.dict(os.environ, values, clear=True)
@@ -48,7 +48,8 @@ class PathsOperatorHomeTests(unittest.TestCase):
             warnings.simplefilter("always")
             self.assertEqual(paths.resolve_operator_home(), self.override.resolve())
             self.assertEqual(
-                paths.blockrt_ops_so(), (self.override / "blockrt_ops.so").resolve()
+                paths.ascendc_payload_so(),
+                (self.override / paths.PAYLOAD_SO_NAME).resolve(),
             )
         self.assertTrue(any(issubclass(item.category, RuntimeWarning) for item in caught))
 
@@ -59,14 +60,15 @@ class PathsOperatorHomeTests(unittest.TestCase):
         ):
             self.assertEqual(paths.resolve_operator_home(), self.wheel.resolve())
             self.assertEqual(
-                paths.blockrt_ops_so(), (self.wheel / "blockrt_ops.so").resolve()
+                paths.ascendc_payload_so(),
+                (self.wheel / paths.PAYLOAD_SO_NAME).resolve(),
             )
 
     def test_lib_layout_uses_the_selected_home(self):
         lib = self.override / "lib"
         lib.mkdir()
-        (lib / "blockrt_ops.so").write_bytes(b"override")
-        (self.override / "blockrt_ops.so").unlink()
+        (lib / paths.PAYLOAD_SO_NAME).write_bytes(b"override")
+        (self.override / paths.PAYLOAD_SO_NAME).unlink()
         with (
             patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
             self._env(MK_OPERATOR_HOME=str(self.override), MEGA_KERNEL_HOME=""),
@@ -75,8 +77,26 @@ class PathsOperatorHomeTests(unittest.TestCase):
             warnings.simplefilter("ignore")
             self.assertEqual(paths.resolve_operator_home(), self.override.resolve())
             self.assertEqual(
-                paths.blockrt_ops_so(), (lib / "blockrt_ops.so").resolve()
+                paths.ascendc_payload_so(), (lib / paths.PAYLOAD_SO_NAME).resolve()
             )
+
+    def test_legacy_payload_name_still_resolves(self):
+        (self.override / paths.PAYLOAD_SO_NAME).unlink()
+        (self.override / paths.LEGACY_PAYLOAD_SO_NAME).write_bytes(b"legacy")
+        with (
+            patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
+            self._env(MK_OPERATOR_HOME=str(self.override), MEGA_KERNEL_HOME=""),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("ignore")
+            self.assertEqual(paths.resolve_operator_home(), self.override.resolve())
+            self.assertEqual(
+                paths.ascendc_payload_so(),
+                (self.override / paths.LEGACY_PAYLOAD_SO_NAME).resolve(),
+            )
+
+    def test_blockrt_ops_so_is_an_alias(self):
+        self.assertIs(paths.blockrt_ops_so, paths.ascendc_payload_so)
 
 
 if __name__ == "__main__":

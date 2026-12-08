@@ -1,5 +1,53 @@
 # Ascend MegaKernel 插件化接入：四层设计与 GLM-5.2 NextN 实施
 
+> **📌 状态：部分过时（2026-12-07）。** 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)；本文哪些设计点已被代码采用见该文 §0.2，逐条裁决见 §10。
+> 仍可引用：§0.4 现行方案 3、§6 层间责任边界、§2.2 的接口清单思路。
+> **不要再当实施依据**：§0.1–§0.3、第 1–4 章、§3.1.0 的 `plugins/` 十一文件、§3.8 的 KV registry/pool 子类、§5.1 起的 `GraphCache`/`PrewarmDriver`/TinyLFU、附录 B。
+> **已改写**：§0.0.4 的模式选择已按现行代码改成「两个独立 env + 四种组合」，不再提 `--npu-mtp-mode`；`fused_extend` 仍是未开放能力。§3.1 的包结构已按 2026-12-07 的实际目录重写（`blade==0.3.2`、`__init__.py` 入口、`integration/` 13 文件、`models/glm52/sglang_bridge.py`、`operators/{native,ascendc,triton}`）；§3.2 起仍是方案 1 的历史描述。
+> 文首基线（`sglang main@b947a615` 等）已过期，现行基线见统一设计 §1.1。
+> **2026-12-08 基线更新**：`sgl-npu-mega` 已到 `develop@dcac073`；分步 draft 的接缝（§1.3「分步 draft 的接缝」，两个声明式槽）、录图取 capture batch 的方式（§5.0.1）与 `replay_draft_graph` 签名（§3.5）都已是现行口径；差异分析见统一设计 §5.5、§13。
+
+### 状态标记总表（2026-12-08）
+
+**读法**：`✅ 已采用` 按本文实现且是现行口径；`⚠️ 部分采用` 只落地一部分（缺口写在说明里）；`❌ 未采用` 代码走了另一条路；`🗑 已否决/弃用` 文档自身或后续裁决已排除；`🕘 历史` 仅作记录、勿据此施工。权威裁决见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §0.2 / §10 / §13。
+
+| 章节 / 候选 | 状态 | 实际落点 / 缺口 |
+| --- | --- | --- |
+| 四层切分（L1 宿主 / L2 对接 / L3 模型 / L4 runtime） | ✅ 已采用 | `integration/` = L2，`models/glm52/` = L3，`blade` wheel = L4 |
+| L2 + L3 合为一个 pip 包、L4 独立单包 | ✅ 已采用 | `sgl-npu-mega` + `blade==0.3.2` |
+| L4 不认识 SGLang、可整体搬走 | ✅ 已采用 | `blade/` 无 sglang import |
+| **§0.4 / §5.0 方案 3**：`MegaGraphBackend` 同一 shape 多份图 | ✅ 已采用 | `integration/graph_backend.py`；实际是**三份**（`_graphs` + `_sessions` + `_short_verify_sessions`） |
+| **§0.4.1 方案 1**：关掉 SGLang 图 + MK 自持 `ModelCache` + `_Dispatch` 替换 `model.forward` | 🗑 已否决 | 未实施；target 与 MTP 两侧 `ModelCache` 均已删除 |
+| **方案 4**：draft extend loop 也融合 | 🗑 留作目标形态 | 未实施 |
+| **方案 5**：decode loop 融合/不融合双模式，共用同一份单步 model | ✅ 已采用 | 融合 = `execute_draft_graph`；不融合 = 宿主 `owns_draft_round` / `run_draft_step` 两个声明式槽 |
+| **路线 C**（extend 只换单步 model） | ❌ 未采用 | draft extend 仍走宿主；`forward_mtp_sequence` 有实现无调用点 |
+| §0.1 / §0.3 的层级图与数据流（按方案 1 画） | 🕘 历史 | 现行边界见 §0.4 |
+| §1.3 插入点 **I1 / I2**（参数解析期默认值 + fail-fast） | ⚠️ 部分采用 | 校验半边在 `arg_gate.py` 实现，但**只 warning + 回退原生，不 fail-fast**；I1 的默认值（强制关图、`decode.bs` 快照）不采用 |
+| **I3 / I6 / I7 / I8 / I9 / I13 / I14 / I15 / I18** | 🗑 判定不可达或不用 | 未动 |
+| **I4**（REPLACE `post_load_model`） | ❌ 未采用 | 宿主 `install_npu_megakernel` 显式调用，插件不 patch 平台方法 |
+| **I5**（`_Dispatch` 替换 `model.forward`） | ❌ 未采用 | decode/verify 走 graph backend；分步 draft 走声明式槽 |
+| **I10**（图 backend 工厂先问插件） | ✅ 已采用 | 宿主显式调 `npu_binding.graph_backend()`（非 AROUND） |
+| **I11 / I12**（投机 worker / 图 runner） | ⚠️ 部分采用 | 未替换 worker/runner 类；draft 走 `NpuEagleDraftRuntime` + 两个声明式槽 + `_step_sessions` |
+| **I16**（自建 spec registry，三层键） | ⚠️ 部分采用（**实现待修改**） | registry 在宿主侧，只有 `architecture` 一层键，没有 `model_type` 与快速分流 |
+| **I17**（通用 `HookRegistry`） | ✅ 已采用 | 两处：profile 跟随 AFTER×2、PD handoff AFTER；分步 draft 不再用 AROUND |
+| **I19**（worker warmup 通知） | 🗑 方案 3 不需要 | `capture_one` 已 warmup |
+| §1.1 **T1–T13** 时序表 | ⚠️ 部分采用 | 逐点状态见统一设计 §0.2.2；T3 的 fail-fast、T9 的 REPLACE 等已变 |
+| §3.1 `sgl_npu_mega/plugins/` 十一文件包 | ❌ 未采用 | 实际是 `integration/`；§3.1 已按实际目录重写 |
+| §3.1.0 方案 1 的目录草稿 | 🗑 不实施 | 仅在文中保留 |
+| §3.2 `plugin.py`（REPLACE 三处平台方法） | 🕘 历史（方案 1） | 现行入口是 `__init__.py` 的 `register()` |
+| §3.3 `spec.py` 契约类型（最小集） | ✅ 已采用 | `plugin_kernels/npu/spec.py` + 模型侧 `models/glm52/spec.py` |
+| §3.4 `registry.py` 三层键 | ⚠️ 部分采用 | 宿主侧单层 `architecture` |
+| §3.5 `binding.py` 三次校验 + 安装 + patch 分流 | ⚠️ 部分采用 | 校验保留；patch 分流改为宿主显式调用；`replay_draft_graph` 签名见统一设计 §3.5 |
+| §3.6 `dispatch.py` 每步决策 + 回退 | ❌ 未采用 | `_Dispatch` 作废 |
+| §3.7 `metadata.py` D1–D11 转换 | ❌ 未采用 | — |
+| §3.8 `kv_pool.py` / KvLayoutRegistry / pool 子类 / RSA | ❌ 未采用 | 零拷贝视图 + 一次性校验，不换池、不子类化 |
+| §3.9 `dist.py` / `debug.py` | ⚠️ 部分采用 | 分散进 `integration/routing.py`、`audit.py` 与 blade |
+| §5.0 的 L4 `GraphCache` / `GraphCacheEngine` / `GraphKey` / `PrewarmDriver` / W-TinyLFU | 🗑 已否决 | 均未实现；`prewarm.py` 已从模型包删除 |
+| §5.5 C++ 层 | ✅ 已采用 | `blade` 的 Session/launch plan |
+| §5.6 地址绑定 / 预热机制（`PrewarmDriver`） | ⚠️ 部分采用 | 公共能力抬到 `integration/tensor_bind.py`；`PrewarmDriver` 不进入主路径 |
+| §5.5 旧描述「分步 draft 两个 AROUND hook」 | 🗑 已删除 | 改为声明式槽（统一设计 §10.5.1） |
+| 附录 B「新增一个模型六步」 | ⚠️ 部分采用 | 实际是 `spec.py` + `sglang_bridge.py` + `build.py` + `adapter.py` + `register_spec`；其余步骤未采用 |
+
 > 本文是 `megakernel-plugin-integration-master-plan.md` 的**分层重写版**，并对照 `sglang-plugin-vs-megakernel-gap-analysis.md`（GAP/Q&A）、`mega-draft-fusion-analysis.md`（draft 融合）做了内容补齐与正确性校验。
 >
 > 代码基线：`sglang` `main`@`b947a615`、`megakernel` `mega_rebuild`@`b2f757682`、`sgl-nvidia-mega` `main`@`cff001c`。
@@ -8,7 +56,7 @@
 
 **先看一轮推理。** SGLang 给一条请求分配 KV 槽，target 验证上一轮候选；worker 取得接受边界后才知道下一次 draft 从哪一行开始。P/D 分离部署保留独立 extend，在 D 端把后续 decode 合成一次 MK 调用；同机可将 extend 也放进这次调用。宿主继续持有请求、KV 和验收状态，MK 持有模型图。这条因果顺序贯穿第 1 章的时序、第 3 章的状态交接和第 7 章的逐 token 示例。
 
-> **方案选取（2026-11-24，按现行实现）。** 主路径是方案 3，以 `MegaGraphBackend` 为准。`plugin.register` 用 `HookRegistry.AROUND` 换掉 `resolve_decode_backend` 的返回值。类在 `sgl_npu_mega/integration/graph_backend.py`，继承 `NPUCudaGraphBackend`。`decode.backend` 保持 `full`。同一个 `shape_key` 上，父类 `_graphs` 留整张 NPU graph，Session 在 `_sessions`。同一次 forward 只重放一种。安装点是 `ModelRunner.init_attention_backends` 里的 `install_megakernels`。方案 1（关图、MK 自持 `ModelCache`、用 `_Dispatch` 替换 `model.forward`）不是主路径。早先草稿里的 `capture_backend.py`、`region_primitives`、以及把 `_graphs` 改成 `list[GraphUnit]`，都没有采用。读第 1–4 章时，凡与本节或 §5.0 冲突的，以本节和 §5.0 为准。
+> **方案选取（2026-11-24，按现行实现）。** 主路径是方案 3，以 `MegaGraphBackend` 为准。宿主 `resolve_decode_backend` 在 NPU 分支直接调 `npu_binding.graph_backend()`（插件不 patch 它）。类在 `sgl_npu_mega/integration/graph_backend.py`，继承 `NPUCudaGraphBackend`。`decode.backend` 保持 `full`。同一个 `shape_key` 上，父类 `_graphs` 留整张 NPU graph，Session 在 `_sessions`，短上下文 verify 在 `_short_verify_sessions`。同一次 forward 只重放一种。安装点是 `ModelRunner.init_attention_backends` 里的 `install_megakernels`。方案 1（关图、MK 自持 `ModelCache`、用 `_Dispatch` 替换 `model.forward`）不是主路径。早先草稿里的 `capture_backend.py`、`region_primitives`、以及把 `_graphs` 改成 `list[GraphUnit]`，都没有采用。读第 1–4 章时，凡与本节或 §5.0 冲突的，以本节和 §5.0 为准。
 
 ---
 
@@ -21,23 +69,23 @@
 | KV 和每轮数据放在哪里，pool 变化怎么处理？ | [L2 · 插件、binding 与 dispatch](#plugin) · [KV 工厂、adapter 与换池](#pool) · [数据位置、寿命与所有权](#ownership) |
 | NextN 如何复用模型入口，MK 怎样预热并重放图？ | [L3 · 模型与扩展方式](#model) · [NextN 接口及文件落点](#nextn-api) · [L4 · runtime、图与预热](#runtime) · [图地址绑定和 worker warmup](#warmup) |
 | 分离式、整段式和不同采样策略各自怎样闭环？ | [层间责任边界](#boundaries) · [GAP 清单、覆盖范围与验证](#gaps) · [NextN 一轮执行、PD 和 sampling](#nextn-round) |
-| 需要哪些宿主改动，如何验收与扩展？ | [决策对照与上游诉求](#decisions) · [设备验收与放行条件](#validation) · [附录 A · 与 master plan 的对应](#mapping) · [附录 B · Qwen 扩模型完整示例](#qwen) |
+| 需要哪些宿主改动，如何验收与扩展？ | [决策对照](#decisions) · [设备验收与放行条件](#validation) · [附录 A · 与 master plan 的对应](#mapping) · [附录 B · Qwen 扩模型完整示例](#qwen) |
 
 ---
 
 <a id="overview"></a>
 
-## 0. 四层总览
+## 0. 四层总览 ✅ 框架已采用（§0.1/§0.3 的图与数据流属方案 1 历史）
 
 先确定部署用哪些并行组，哪些请求阶段允许进入 MK，以及每轮由谁接收输出。再看 §0.1 的四层图，可以沿请求、KV 和模型图分别定位其所属对象。
 
-### 0.0 整体设计说明
+### 0.0 整体设计说明 🕘 含方案 1 历史描述
 
 #### 0.0.1 要解决什么问题
 
 Ascend NPU 上要跑 MegaKernel（MK）——一个把整个 decode step 融合成单个 DAG、由 C++ runtime 一次 launch 的执行栈。当前它是**深度 fork** 的形态：SGLang 主干里散落着 NPU 专属分支，MK 的实现与 SGLang 的模型代码互相纠缠。
 
-本文要回答的是：**如何在不 fork SGLang 的前提下，把 MK 接进去**，并且让这套接入在未来能复用到其他模型、其他框架。
+本文要回答的是：**在 SGLang 的 fork 分支上把 MK 接进去**（NPU 契约只存在于 fork 分支，不计划直接合入上游主线），并且让这套接入在未来能复用到其他模型、其他框架。
 
 #### 0.0.2 基本思路：按「谁拥有什么」切四层
 
@@ -66,15 +114,25 @@ Ascend NPU 上要跑 MegaKernel（MK）——一个把整个 decode step 融合�
 
 下文的 N 是每请求的候选 token 数，M=N+1 是每请求的 verify 输入行数，含一个已知起点。完整算例见 §7.6。
 
-建议用**单个三值参数** `--npu-mtp-mode` 表达融合边界。下表是拟实现的配置契约。
+**模式开关用两个独立环境变量表达，不引入 `--npu-mtp-mode`（2026-12-07 按现行代码定稿，见 `docs/megakernel-plugin-design.md` §0.2.1（模式开关行））。** 三值参数会把两个正交维度压成一个，丢掉「MK 跑 draft 但不融合」这个真实组合。
 
-| 值 | draft extend | recurrent draft decode | 适用场景 |
-|---|---|---|---|
-| `native` | 宿主原有独立入口 | 宿主逐步执行；显式选择时也应绕过旧的自动后缀融合 | 精度对照与按请求回退 |
-| `decode_loop` | 独立执行，生成首候选及其 hidden | 一次 MK 调用生成余下候选 | PD 推荐；同机也可选择 |
-| `fused_extend` | MK 执行 extend | 在同一次 MK 调用继续递推 | 同机；首版 PD 启动时拒绝此组合并提示 `decode_loop` |
+| 变量 | 取值 | 含义 |
+|---|---|---|
+| `SGLANG_NPU_MK_DRAFT_DECODE` | `0` / `1` | MK 是否执行 draft 模型；未设置时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE` |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` / `1` | 递推的 N−1 步是否融合成一次 MK 图（`1` → `decode_loop`，`0` → `native`） |
 
-**兼容旧部署。** 未提供新参数时沿用原配置解析，旧 `MK_FUSED_DRAFT=1` 表示整段；旧值 0 可能仍命中历史的 decode 后缀融合，不能当作强制逐步基线。显式指定新参数时集中解析到 target/draft runner 的不可变配置；若同时提供不兼容的旧开关，启动时报出两者。现有 MK 整段入口还会自行读取旧环境变量，实施时要统一这一处，否则会出现宿主选中整段、MK 又判关闭的情况。
+四种组合：
+
+| `MK_DRAFT` | `FUSE` | draft 实现 | 递推步 | 说明 |
+|---|---|---|---|---|
+| `0` | `0` | 不启用（宿主 EAGLE） | — | target 可单独跑 MK |
+| `1` | `0` | MK 单步 | SGLang 驱动循环，保留全功能 sampler | 分步模式 |
+| `1` | `1` | MK | 一次 MK 调用生成余下候选 | 融合模式，仅 top-1 |
+| `0` | `1` | 非法 | — | 启动报错：MK 不能融合一个它不执行的模型的 draft 步 |
+
+`fused_extend`（extend 也进同一次 MK 调用）不在这两个开关里：`forward_mtp_sequence` / `sglang_fused_extend_abi` 有实现但服务路径没有调用点，当前不开放（见统一设计 §9.2 M7；**实现待修改：删入口或标未开放，待定**）。
+
+**退役变量。** `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 出现即 `ValueError`（`integration/policy.py` 的 `draft_mode()`），不再做兼容映射；`MK_FUSED_DRAFT_STEP_OPT` 因此永远到不了。
 
 #### 0.0.5 怎么读这份文档
 
@@ -100,7 +158,7 @@ Ascend NPU 上要跑 MegaKernel（MK）——一个把整个 decode step 融合�
 
 | 主题 | 现行做法 |
 |---|---|
-| 挂载 | `plugin.register` 对 `resolve_decode_backend` 做 `HookRegistry.AROUND`。不改 `utils.py` 的提前返回 |
+| 挂载 | 宿主 `resolve_decode_backend` 在 NPU 分支直接调 `npu_binding.graph_backend()`。插件**不** patch `resolve_decode_backend`（2026-12-07 更正；旧稿写的 `HookRegistry.AROUND` 不是现行实现） |
 | 安装 | `ModelRunner.init_attention_backends` 调用 `install_megakernels`。`cuda_graph_config` 缺失时与宿主一样视为 `full` |
 | 图 | 同一个 `shape_key`：`_graphs` 是 NPU graph，`_sessions` 是 Session。同一次 forward 只重放一种 |
 | 准入 | 捕获查结构；replay 再查 `greedy`。两边都做一次 TP `all_reduce` |
@@ -109,7 +167,7 @@ Ascend NPU 上要跑 MegaKernel（MK）——一个把整个 decode step 融合�
 
 #### 0.4.2 包和层（D2、D4、D5）
 
-L2 目录是 `sgl_npu_mega/integration/`，不是 `plugins/`。入口是 `sgl_npu_mega/plugin.py`，entry point 名是 `npu_megakernel`。
+L2 目录是 `sgl_npu_mega/integration/`，不是 `plugins/`。入口是 `sgl_npu_mega/__init__.py` 的 `register()`，entry point 名是 `npu_megakernel`。
 
 | 层 | 拥有 | 不拥有 |
 |---|---|---|
@@ -139,15 +197,23 @@ draft 的 `execute_draft_graph` 由 runner 在 `propose_chain` 里调用。没�
 
 SGLang 分配 `NPUMLATokenToKVPool`。L2 不子类化，也不做 `KvLayoutRegistry`。`prepare()` 的公共门控通过后，`models/glm52/handoff.py` 的 `accept` 再核对 packed FP8 的维度、scale 和层数。对不上就拒绝安装。同一组不变量只在这一处校验。
 
-#### 0.4.5 准入和双份图（D7、D8）
+#### 0.4.5 准入和多份图（D7、D8）
 
-捕获和 replay 都调用 `target_supported`，并且都经过 `all_admit`（TP 组上的 MIN `all_reduce`）。任一 rank 不满足，全体退回这张 key 的 NPU graph。捕获时的 batch 没有 `sampling_info`，所以捕获不查 `greedy`。replay 再查 `greedy`、embedding 和 proxy。序列长度用 `window_fits`，上界由 `page_slots() * page_size` 决定（默认按 `context_length` 向上取 2 的幂，下限 128 页，对齐 SGLang 页表宽度）。
+> **2026-12-07 更正（按现行代码）。** 本节第一段的「捕获和 replay 都经过 `all_admit`」与「逐步投票」已不准确，现行口径如下；逐项裁决见 `docs/megakernel-plugin-design.md` §0.2.1（TP 投票行）。
+>
+> - **捕获期**：对 route 做一次 TP MIN 投票（`agree_target_route`），任一 rank 不满足则全体不录这张 key 的 MK Session；宿主 NPU graph 始终录。
+> - **回放期**：默认 `replicated`，**不做逐步集合通信**。scheduler 的 batch 与已捕获图的可用性在 TP rank 间是复制的，各 rank 本地得出同一结论。
+> - **replicated 成立的不变量（必须写进契约）**：`replicated_target_decline` / `replicated_draft_decline` 的每个 `True` 分支都同时让 GENERIC 路由的某个条件失败，因此「返回 `True`」蕴含「所有 rank 的 route 都是 HOST」，全体可以一起跳过 collective 而不死锁。**任何可能在部分 rank 单独成立的准入条件（shape、handoff、PD readiness）都不能放进 replicated 路径**，必须走 `auto` / `always` 的投票。
+> - `SGLANG_ASCEND_TP_VOTE=auto`：仅当 HOST 结论只由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出时跳过集合通信。`always`：每步投票。**PD decode 强制 `always`** 并忽略该变量。
+> - 保守部署用 `always`；`replicated` 是默认值。
 
-这份集合通信是现行设计，不是方案 1 里「plan 不做 collective」那条约束。每个走进 `propose_chain` 的 rank 都要投票，idle 的票是拒绝。投票用本进程 target 的 TP 组。逐步投票在非 PD 下默认 `replicated`：scheduler 的 batch 与已捕获图的可用性在 TP rank 间是 replicated 的，每个 rank 本地即能得出同一结论，直接跳过每步的 host gloo all-reduce。需要更保守时设 `SGLANG_ASCEND_TP_VOTE=auto`：仅当 HOST/拒绝的结论只由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出时才跳过集合通信，可能由 rank 本地条件（shape、handoff、PD readiness）产生分歧时才投票。`always` 恢复旧行为（每步投票），PD decode 强制 `always`。draft 侧的 `replicated_draft_decline` 同理。插件接受的 NEXTN 和 EAGLE 使用 TARGET_LAYOUT，draft 不另建组。独立组只出现在模型声明 SINGLE_GROUP，并且开了 attention-DP 或 CP 折叠的时候；部署门控要求 `attn_dp_size` 和 `attn_cp_size` 都是 1。`ep_join_mode` 为 `scale` 时 `attn_dp_enabled` 仍可能为真，但 TARGET_LAYOUT 不会因此换组。
+捕获和 replay 的准入判断由 `target_route`（旧名 `target_supported`）给出。捕获时的 batch 没有 `sampling_info`，所以捕获不查 `greedy`；replay 再查 `greedy`、embedding 和 proxy。序列长度用 `window_fits`，上界由 `page_slots() * page_size` 决定（默认按 `context_length` 向上取 2 的幂，下限 128 页，对齐 SGLang 页表宽度）。
 
-同一个 `shape_key` 留两份产物：父类 `_graphs` 的 NPU graph 负责退回，`_sessions` 的 Session 负责命中。`cleanup` 先 `runtime.close()`，再调用父类。同一 key 再次捕获时，先关掉旧 Session 再写入。这不是 L4 的第二套 `GraphCache`。宿主 forward 在 `MegaCapture` 之外执行；Session 只记录模型自己的 `build`。记录结束后若 `rejected` 或多段，关掉该图的全部 runtime，不写入 `_sessions`。
+这份集合通信是现行设计，不是方案 1 里「plan 不做 collective」那条约束。投票用本进程 target 的 TP 组。插件接受的 NEXTN 和 EAGLE 使用 TARGET_LAYOUT，draft 不另建组。独立组只出现在模型声明 SINGLE_GROUP，并且开了 attention-DP 或 CP 折叠的时候；部署门控要求 `attn_dp_size` 和 `attn_cp_size` 都是 1。`ep_join_mode` 为 `scale` 时 `attn_dp_enabled` 仍可能为真，但 TARGET_LAYOUT 不会因此换组。
 
-`unit.update` 发现持久地址对不上时，默认打 warning 并退回这张 key 的 NPU graph。draft 的退回是 `execute_draft_graph` 返回 `None`，由宿主重放逐步 NPU graph。`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE=1` 时改为把这个 `RuntimeError` 抛出去。
+同一个 `shape_key` 留**三份**产物：父类 `_graphs` 的 NPU graph 负责退回，`_sessions` 的 Session 负责命中，`_short_verify_sessions` 负责短上下文 verify。`cleanup` 先 `runtime.close()`，再调用父类。同一 key 再次捕获时，先关掉旧 Session 再写入。这不是 L4 的第二套 `GraphCache`。宿主 forward 在 `MegaCapture` 之外执行；Session 只记录模型自己的 `build`。记录结束后若 `rejected` 或多段，关掉该图的全部 runtime，不写入 `_sessions`。
+
+**执行期失败不回退。** `unit.update` / `unit.replay` 抛异常时直接上抛给宿主（`_replay_target` 与 `execute_draft_graph` 都没有 try/except）。逐 rank 静默退回 NPU graph 会让各 rank 跑不同的图，比请求失败更危险；回退只发生在全体一致投票的路由层。`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` 是已移除的变量，见统一设计 §0.2.1（执行期失败行）。
 
 #### 0.4.7 参数包里的地址，以及尚未实现的扩展
 
@@ -167,7 +233,7 @@ PD 的分页 draft KV（`draft_kv_ring`）是预留的兼容点，当前不实�
 | `integration/binding.py` 的 `Binding` | 无。它是宿主协议对象 | `hit` / `record`、`build` 调用模型交来的 builder、`graph_backend()`、捕获与 replay 都走同一条投票 |
 | `target_supported` | 本模型认的模式和宽度：decode 一行、verify 为 `steps+1` | `all_admit`、捕获不查 `greedy`、replay 再查、命中日志 |
 | `models/glm52/handoff.py` | pool 布局、共享 KV 视图、RoPE 表怎么展开、`ForwardBatchInfo` 怎么填、MTP 后缀用哪些缓冲 | 无。逐步交接是这个模型的实现 |
-| `plugin.py` / `graph_backend.py` / `policy.py` | 无 | 注册、AROUND、同一 `shape_key` 的两份图、TP/page/图 backend 这些部署限制 |
+| `__init__.py` 的 `register()` / `graph_backend.py` / `policy.py` | 无 | 注册、宿主直接调 `graph_backend()`、同一 `shape_key` 的三份图、TP/page/图 backend 这些部署限制 |
 
 模型侧因此是一块，放在 `sgl_npu_mega/models/glm52/handoff.py`（校验和填缓冲可以仍是同一个对象的两个方法）：
 
@@ -180,7 +246,7 @@ PD 的分页 draft KV（`draft_kv_ring`）是预留的兼容点，当前不实�
 
 ---
 
-### 0.1 层级关系图
+### 0.1 层级关系图 🕘 方案 1 历史
 
 ```mermaid
 flowchart TB
@@ -257,7 +323,7 @@ flowchart TB
 2. **L4 独立成包**（`mega-runtime`），从「仅 C++」扩展为「**mega runtime 层**」，把 `DAGCapture` / `MegakernelRuntime` / `opnode` / `dist` / `megakernel` 核心划入；`GraphCache`/`PrewarmDriver` **仅方案 1 兜底**（§5.0）。
 3. **方案 3 不把缓存和 warmup 再做进 L4**：runner 持有 bucket 和 `_graphs` 里的 NPU graph，Session 在 `MegaGraphBackend._sessions`。§5.6 的 `PrewarmDriver` 不在这条路径上。
 
-### 0.3 层间数据流（一次 decode step，按层展开）
+### 0.3 层间数据流（一次 decode step，按层展开） 🕘 方案 1 历史
 
 上一版只画了数据结构，看不出**哪一层在做转换**。下面按「层 → 该层的模块 → 该层产出的数据」展开。
 
@@ -355,11 +421,13 @@ NV 的 `get_key_buffer(layer_id)` 交付 SGLang 该层 pool 的张量；`out_cac
 
 <a id="host"></a>
 
-## 1. L1：SGLang 侧插桩 / 注册接入层
+## 1. L1：SGLang 侧插桩 / 注册接入层 ⚠️ 部分采用（I1–I19 逐点见状态表）
 
 本章按宿主时间顺序展开。T1–T13 是生命周期时点，I1–I19 是插入位置；同一个 T4 回调可以完成多个 I 的任务。先读 §1.2 的成功和回退路径，再用插入点清单定位代码。
 
 ### 1.1 时序总表（T1–T13）
+
+> 本表按方案 1 写；T3/T4/T8/T9 等已被现行 I2 / I4 / 声明式槽 / 零拷贝视图取代，逐点以 §1.3 与统一设计 §0.2 为准。
 
 「触发位置」用**函数名 + 所在模块**描述，行号仅作辅助（跨版本会变）。「插入点」列对应 §1.3 的 I 编号；「这个时点要做的事」是 L1 与 L2 在该时点的**完整动作概述**，机制细节见 §1.3。
 
@@ -462,18 +530,18 @@ sequenceDiagram
 
 | 插入点 | 落在哪个 T 时点 | 一句话要做的事 | 主路线 |
 |---|---|---|---|
-| **I1** | T3 参数解析 | 设 backend 默认、强制 `decode.backend="disabled"`、把 `decode.bs` 快照给预热 | ✅ 必需 |
-| **I2** | T3 参数解析 | `config_disable_reasons` 一次列全所有拒绝原因后 fail-fast | ✅ 必需 |
-| **I4** | T4 模型加载后 | REPLACE `post_load_model`：分流 → 校验 → `spec.build` → 装 dispatch → 记录 `built` 供 T9 的 prepare 用（**这里不挂任何钩子**，T9 的 REPLACE 在 T1/T2 就已注册好） | ✅ 必需 |
-| **I5** | T4 装 / T9 prepare（经 I5'）/ T12 执行 / T13 回退 | `_Dispatch`：`plan()` 决策 + `forward()` 执行 + `None` 回退原生 | ✅ 必需 |
-| **I6** | T8 KV pool 分配 | REPLACE `_build_ascend_mla_kv_pool` 返回 packed FP8 子类（**子类化 in-tree `NPUMLATokenToKVPool`，显存仍由 SGLang 分配，L2 不自管**，见 §3.8.0） | ✅ 必需 |
-| **I16** | T1 登记 / T4 匹配 | 自建 spec registry：`register` / `spec_registered` / `find_spec` | ✅ 必需 |
-| **I17** | T12 稳态 | 通用 HookRegistry，覆盖 fork 里 10 处「3 行」改动 | ✅ 必需 |
+| **I1** | T3 参数解析 | 设 backend 默认、强制 `decode.backend="disabled"`、把 `decode.bs` 快照给预热（属方案 1） | 🗑 未采用 |
+| **I2** | T3 参数解析 | `arg_gate.py` 在 `handle_other_validations` 跑纯配置门禁：一次列全原因，只 warning + 回退原生，不 fail-fast | ✅ 已采用 |
+| **I4** | T4 模型加载后 | 宿主 `install_npu_megakernel` → `install_megakernels`；插件只提供 `prepare` / `build`，不 patch 平台方法 | ✅ 已采用（非 REPLACE） |
+| **I5** | T4 装 / T12 执行 | `_Dispatch` 作废：decode/verify 走 `MegaGraphBackend`，分步 draft 走 `owns_draft_round` / `run_draft_step` | ❌ 未采用 |
+| **I6** | T8 KV pool 分配 | 不换池、不子类化：零拷贝视图 + `accept` 一次性校验（见 §3.8.1） | ❌ 未采用 |
+| **I16** | T1 登记 / T4 匹配 | 宿主侧单层 `architecture` registry；三层键与快速分流未实现 | ⚠️ 部分采用（**实现待修改**） |
+| **I17** | T12 稳态 | 只剩两处 AFTER：profile 跟随、PD handoff；分步 draft 不再用 AROUND | ✅ 已采用（两处） |
 | **I7** | T8 KV pool 分配 | 分页分配器（ascend 分支直接实例化，平台钩子不可达） | ❌ 不可达 |
 | **I8** | T7 KV dtype | `register_kv_cache_dtype`（被 OOT 门控，in-tree 一律拒绝） | ❌ 不可达 |
-| **I9 / I10** | T10 图捕获 | 图 runner / 图 backend 类（NPU 主路线关图） | ❌ 不需要 |
+| **I9 / I10** | T10 图捕获 | I10 已采用：宿主显式调 `npu_binding.graph_backend()`；I9（图 runner 类）不需要 | ✅ I10 已采用 / ❌ I9 |
 | **I3** | 后端初始化 | `init_backend`（npu 分支提前 return） | ❌ 结构性不可达 |
-| **I11 / I12** | 投机 worker / 图 runner | OOT 类替换受门控；在原 EAGLE worker 的 eager 调用点读取 NextN 能力 | 见 §4.6、§7.6 |
+| **I11 / I12** | 投机 worker / 图 runner | 未替换 worker/runner 类；draft 走 `NpuEagleDraftRuntime` + 两个声明式槽 + `_step_sessions` | ⚠️ 部分采用 |
 | **I13 / I14** | MoE executor / compile backend | 被 OOT 门控 | ❌ 不可达 |
 | **I15** | attention backend | 沿用 in-tree 的 `"ascend"` | ➖ 沿用 |
 | **I18** | profile 默认值 | 仅 P6 精度门禁才需要 | ➖ 不用 |
@@ -481,37 +549,48 @@ sequenceDiagram
 
 > **`I5'` 是什么**：它不是独立插入点，而是 **I5 的 prepare 半段**——`_Dispatch` 在 T4 装好（I5），但它依赖的 KV 视图/SHMEM 要到 T9 才能绑。T9 的 REPLACE `alloc_memory_pool` 调 `spec.prepare(built, PreparationView(mr))` 这一段即记为 **I5'**，与 I5 同属一个能力，故不计入「7 个必需插入点」。
 
-### 1.3 插入点清单（标注【现有】/【新增】）
+### 1.3 插入点清单（标注【现有】/【新增】） ⚠️ 部分采用（逐点见状态表）
 
 **「现有」= SGLang 已有该机制，L2 只需挂上去；「新增」= SGLang 没有，L2 必须自建。**
 
 | # | 插入点 | L1 机制 | 现有/新增 | 这个点**必须**做的事 | 这个点**不能**做的事 |
 |---|---|---|---|---|---|
-| **I1** | ServerArgs 默认值 | `handle_platform_defaults` resolution 步骤（**现有**，91 个可覆盖之一） | 【现有】L1 提供步骤<br/>【新增】L2 的 wrapper | ① `previous(server_args)` 先跑；② 设 `model_execution_backend` 默认；③ 强制 `cuda_graph_config.decode.backend="disabled"`；④ 快照 `decode.bs` 给 L2 | 不能读 device 属性（此时无 device 上下文） |
-| **I2** | 参数校验 | 同上 wrapper 内，或 `handle_other_validations`（**现有**） | 【现有】L1 提供步骤<br/>【新增】L2 的 `config_disable_reasons` | 校验 device / KV dtype / tp_size / Feature 白名单 / 与 AMD-NV 互斥；**一次列全所有原因** | 不能校验模型实例（还没加载） |
+| **I1** | ServerArgs 默认值 | 原设计挂在 `handle_platform_defaults`；**现行不采用** | 🗑 已否决（方案 1 残留） | 无。`model_execution_backend` 默认、强制 `cuda_graph_config.decode.backend="disabled"`、快照 `decode.bs` 给预热都属方案 1，代码未实施；现行 `open_role` 反而要求 `decode.backend == "full"`（`integration/binding.py:284-288`） | 不设默认值、不关图 |
+| **I2** | 参数校验（参数解析期） | `register_resolution_hook("handle_other_validations")`（**现有**；`integration/arg_gate.py:35`、`:123-137`） | 【现有】L1 提供步骤<br/>【新增】`integration/arg_gate.py` 的 wrapper | `install_arg_gate()` 注册 wrapper：先 `previous(server_args)`，再对 `resolved_view(server_args)` 跑 `policy.linear_config_failures`（`arg_gate.py:109-120`）；非空则 `logger.warning` 一次列全，**同一原因集每进程只报一次**（`:101-106`），**不 fail-fast、不抛异常**——宿主继续用原生 NPU 路径，`prepare` 照旧 decline。只在 `device == "npu"` + `--enable-npu-megakernel` + 插件注册的架构时生效（`:70-89`），架构未知时保持沉默（`:76-83`） | 不能设默认值或改配置；不能校验模型实例（还没加载）；不能替代 `prepare` 的模型 / KV 门禁 |
 | **I3** | 后端初始化 | `SRTPlatform.init_backend`（**现有但不可达**：`if _is_npu: init_npu_backend() elif is_out_of_tree(): init_backend()`） | 【不可达】 | — | 用 I4 惰性替代 |
-| **I4** | 模型加载后 | `current_platform.post_load_model(model)`（**现有**，无条件调用） | 【现有】L1 调用点<br/>【新增】L2 的 REPLACE 实现 | ① 先跑 `_ORIGINAL_POST_LOAD`；② `spec_registered` 分流；③ 构造 `Glm52MegaKernel`；④ SHMEM；⑤ 权重零拷贝；⑥ 装 `_Dispatch`；⑦ 把 `built` 存进 `model.__dict__["_sgl_npu_mega"]`（供 T9 取回；**不在这里挂钩子**——T9 的 REPLACE 是 T1/T2 就注册好的静态 hook） | 不能分配 KV（还没到 `alloc_memory_pool`）；不能无条件接管所有 NPU 模型 |
-| **I5** | 模型 forward | **插桩对象是「模型实例上的 `forward` 属性」**，即 `model_runner.model.forward`（`torch.nn.Module` 的实例属性，不是类方法、不是某个模型的 `forward` 实现）。改写发生在 T4 的 `_post_load_model(self, model)` 内：`model.forward = _Dispatch(inst, model.forward).wrapped()`。**模型级入口**——SGLang 的相关 runner 调用 `mr.model.forward(...)` / `model_runner.model.forward(...)`，并保持相同调用签名（详见下方「I5 的调用点清单」） | 【新增】L2 的 `_Dispatch` | L2 提取 CPU 侧 facts，plan 返回 Step 或 None。None 回原生；命中后才转换完整 fbi | ① 不能在 `plan()` 里发起 collective（必须各 rank 一致）；② 必须用 `functools.wraps(original)` 保留签名，否则 `inspect.signature(mr.model.forward)` 的 `pp_proxy_tensors` / `input_embeds` 探测会失效；③ 不能改 `type(model).forward`（类方法），否则会影响同进程内其它模型实例 |
+| **I4** | 模型加载后 | 宿主 `ModelRunner.init_attention_backends` 调 `install_npu_megakernel(self)`（`srt/model_executor/model_runner.py:1261`）→ `install_megakernels`（`srt/kernel_plugins/npu/binding.py:14-76`） | 【现有】L1 显式调用点<br/>【新增】插件提供 `spec.prepare` / `NpuBinding.build` | 宿主取 `find_spec(type(runner.model).__name__)`、跑 `spec.prepare(...)`、全 rank 校验签名，最后调 `Binding.build(model)`：建 runtime + 宿主权重地址与字节数的前后断言（`integration/binding.py:184-192`、`:69-98`） | 插件不 REPLACE `NPUSRTPlatform.post_load_model`，也不 patch 任何平台方法；不能在这里分配 KV（`prepare` 收到的 `PreparationView` 已带 pool） |
+| **I5** | 模型 forward | **不 patch `model.forward`**：decode/verify 走 `MegaGraphBackend`（宿主 graph runner 的 `backend.replay`）；分步 draft 走宿主 `EagleDraftRuntime` 的两个声明式槽（见 I11 / I12） | ❌ `_Dispatch` 未采用 | decode/verify：`replay` 里 `target_route` 选 Session，未命中或未准入则退回父类 NPU graph（`integration/graph_backend.py:305-342`） | 不能改 `type(model).forward`，也不能替换实例上的 `forward`——那会拦到 `_dummy_run`、捕获期的 `patch_model` 闭包和同进程的其它模型实例 |
 | **I6** | KV pool 类 | `KVCacheConfigurator._build_token_to_kv_pool()` 先调 `self._resolve_kv_pool_class(kind="mla"/"dsa"/"mha")` → `current_platform.get_kv_pool_cls(kind=...)` · `srt/mem_cache/kv_cache_configurator.py`（**现有，但 NPU 主路线「可达无效」**：`attention_backend=="ascend"` 分支走 `_build_ascend_mla_kv_pool` / `_build_ascend_mha_kv_pool`，**硬编码 `NPUMLATokenToKVPool` / `NPUMHATokenToKVPool`，完全不使用 `mla_pool_class` 的返回值**） | 【可达但无效】<br/>替代：【新增】REPLACE `KVCacheConfigurator._build_ascend_mla_kv_pool`（MLA）或 `_build_ascend_mha_kv_pool`（GQA） | 用 HookRegistry 方法级 REPLACE 直接替换对应构造方法，**返回 in-tree pool 的子类实例**（`NpuPackedFp8MlaPool(NPUMLATokenToKVPool)`，显存仍由 SGLang 的 `super().__init__` 分配，L2 不自管，见 §3.8.0）；或改 `attention_backend` 绕开 ascend 分支（不可行，会丢 Ascend 算子） | 不能改 pool 的对外接口（RadixCache 依赖它）；不能自管显存 |
 | **I7** | 分页分配器 | `KVCacheConfigurator._build_token_to_kv_pool_allocator()` · `srt/mem_cache/kv_cache_configurator.py`（**现有，但 NPU 主路线不经过**：`_is_npu and attention_backend=="ascend"` 分支**直接实例化** `NPUPagedTokenToKVPoolAllocator`，不走平台钩子；只有 `else` 分支才调 `current_platform.get_paged_allocator_cls() or PagedTokenToKVPoolAllocator`） | 【不可达】NPU 主路线 | 沿用 in-tree 的 `NPUPagedTokenToKVPoolAllocator`（`hardware_backend/npu/allocator_npu.py`）；若 packed 布局要求不同页宽，只能改 in-tree 或换 `attention_backend` 绕开该分支 | 不能改变 `available_size` 语义 |
 | **I8** | KV dtype 声明 | `register_kv_cache_dtype` + `supports_kv_cache_dtype`（**现有但被 OOT 门控**：`kv_cache_hook.py`） | 【不可达】in-tree 一律拒绝 | — | 用 `--kv-cache-dtype=fp8_e4m3` 直传 |
 | **I9** | 图 runner 类 | `current_platform.get_graph_runner_cls()`（**现有**，无条件） | 【现有但不使用】 | — | MK 自持图，不需要 |
-| **I10** | 图 backend 类 | `get_full_graph_backend_cls()`（**现有但不可达**：npu 分支提前 return + OOT 门控） | 【不可达】 | — | 不需要 |
-| **I11** | 投机 worker | 平台类工厂受 OOT 门控 | 另设 worker 能力入口 | 验收后 extend 与 draft_forward 分别调用插件 | 保留原有验收、调度和 KV 提交 |
-| **I12** | 投机图 runner | 平台类工厂受 OOT 门控 | MK 自持图 | EAGLE 可在 eager 路径调用后缀或整段入口 | MK 入口绕过 SGLang 外层图 |
+| **I10** | 图 backend 工厂 | `srt/model_executor/runner_backend/utils.py:111`：NPU 分支读 `model_runner.npu_binding`，直接调 `npu_binding.graph_backend(runner, enable_memory_saver)`；返回 `None` 才用 `NPUCudaGraphBackend` | 【现有】L1 显式调用（不是 AROUND） | 插件在 `Binding.graph_backend`（`integration/binding.py:203-215`）按 role 校验 runner 类型，`enable_memory_saver` 为真时返回 `None`，否则返回 `MegaGraphBackend` | 插件不包 `resolve_decode_backend`；拒绝只能用返回 `None` 表达 |
+| **I11** | 投机 worker | `eagle_worker_v2.py:358` 的 `init_eagle_draft_runtime` 显式分支：`draft_runner.npu_binding.role == "nextn"` 时调 `npu_binding.draft_runtime(worker)`（`srt/speculative/eagle_megakernel.py:194-202`） | 【现有】L1 显式分支<br/>【新增】`NpuEagleDraftRuntime` | 返回 `NpuEagleDraftRuntime`（`integration/draft.py:33-42`）：融合 draft 实现 `replay_draft_graph`；分步 draft 实现 `owns_draft_round`（`draft.py:104-118`）与 `run_draft_step`（`:120-131`）；PD 时顺带装 handoff hook（`binding.py:194-201`） | 不替换投机 worker 类；不接管验收、KV 提交、stop/EOS 与调度 |
+| **I12** | 投机图 runner | 仍是宿主 `EAGLEDraftCudaGraphRunner`；宿主调 `backend.replay`、`owns_draft_round`（`srt/speculative/eagle_draft_cuda_graph_runner.py:377-382`）与 `run_draft_step`（`eagle_worker_v2.py:984-989`） | 【现有】L1 调用点<br/>【新增】`MegaGraphBackend._step_sessions` | 分步模式：`capture_one` 先录宿主 draft 图，再在宿主捕获之外录一张单步 Session 进 `_step_sessions`（`graph_backend.py:175-201`、`:223-253`）；`owns_draft_round` 为真时宿主 `can_run_graph` 返回 `False`，把这一轮推回 eager；单步 Session 按捕获形状录，`padded bs != bs` 的 batch 没有 Session，整轮回宿主 | 不替换 runner 类，不 patch `ModelRunner.forward`；捕获期不跑 MK（`run_draft_step` 在捕获期只走 `stock()`） |
 | **I13** | MoE executor | `get_moe_expert_executor_cls()`（**现有但 OOT 门控**） | 【不可达】 | — | MK 内部做 MoE |
 | **I14** | compile backend | `get_compile_backend()`（**现有但 OOT 门控**） | 【不可达】 | — | MK 不用 torch.compile |
 | **I15** | attention backend | `get_default_attention_backend()`（**现有**，无条件，返回 `"ascend"`） | 【现有】 | 沿用 | — |
 | **I16** | kernel spec 注册 | **SGLang 无 NPU 版**（只有 `kernels/plugin_kernels/{nvidia,amd}/spec.py`） | 【新增】L2 自建 registry | `register(arch, model_type, path)` / `find_spec` / `install`；`_REGISTRY` 只存字符串 | 不能在 `register()` 里 import spec 模块 |
-| **I17** | 通用 hook | `HookRegistry` BEFORE/AFTER/AROUND/REPLACE（**现有**） | 【现有】 | 覆盖 fork 里 10 处「3 行」改动 | 不能用于「替换整个 forward」（那是 I5） |
+| **I17** | 通用 hook | `HookRegistry` BEFORE/AFTER/AROUND/REPLACE（**现有**） | 【现有】 | 现在只有两处 AFTER：profile 跟随（`profile_follow.py:415-416`）与 PD handoff（`pd_decode.py:21`） | 分步 draft 已不用 AROUND；替换 forward / backend 工厂也不走 hook——现行是宿主显式调用 |
 | **I18** | profile 默认值 | `apply_profile_request_defaults()`（**现有**，无条件） | 【现有但不使用】 | — | 仅 P6 精度门禁才需要 |
 | **I19** | worker warmup 通知（**仅方案 1**；方案 3 由 `capture_one` warmup，不需要 I19） | **复用 SGLang 现有 warmup 调用链**：`BaseRunner.warmup()`（`base_runner.py:252`）是公开外壳，`EagerRunner.__init__` 末尾调用（`eager_runner.py:142-143`），target / draft **各自独立**触发。`_warmup()` 内部在 `mr.device != "cuda"` 时早退（`:263`），所以钩子挂在 `warmup()` 外壳（`self._warmup()` 之后），不挂 `_warmup()` 内部 | 【现有】L1 的 `warmup()` 调用链<br/>【新增】L2 在该外壳注册可选回调 | 直接复用 SGLang 已选的 bs/capture 集合；L2 定位本 runner，L3 不再做 bucket 分析，L4 按该集合 build（§5.6） | 不能挂 `_warmup()` 内部（NPU 不执行）；不能要求 target/draft 合并成一次 warmup；若 `post_capture_active`，预热需等 `post_capture_resize_kv_pool` 之后（否则 key 的 `num_blocks` 失效）；不能各 rank 不同序 |
 
-普通 target 使用 I1 / I2 / I4 / I5 / I6 / I16 / I17；I6 的类替换仅用于需要定制构造的 pool 配置。**I19 是方案 1 的可选增强**：有通知则启动期预热，无通知则首个有效输入惰性捕获；**方案 3 不需要 I19**（`capture_one` 已完成 warmup）；不计入「7 个必需插入点」。
+普通 target 现在走 I2（参数解析期 warning）、I4（宿主安装）、I5 + I10（graph backend 与工厂）、I16（宿主侧单层 spec registry）、I17（两处 AFTER）；I1 与 I6 的默认值 / pool 子类都未采用（I6 见 §3.8）。**I19 是方案 1 的可选增强**：有通知则启动期预热，无通知则首个有效输入惰性捕获；**方案 3 不需要 I19**（`capture_one` 已完成 warmup）；不计入「7 个必需插入点」。
 
 NextN 的触发点设在现有 worker 的 draft_forward 和验收后的 extend 分支。两者直接消费已协商的能力，适配路径见 §4.6；跨轮状态见 §3.11。
 
+**分步 draft 的接缝（现行，取代旧的两个 AROUND hook）**：
+
+- **为什么不能只靠 `backend.replay`**：`EAGLEDraftCudaGraphRunner._replay_graph` 直接返回 `backend.replay(shape_key, forward_batch)`，`execute()` 原样返回，`eagle_worker_v2.py:815-838` 把它解包成 `parent_list, top_scores_index, draft_tokens, draft_probs`。这个四元组由 `draft_forward`（`eagle_worker_v2.py:867-1063`）在 per-step 循环里与 `select_top_k_tokens` / `draft_step_fold` / `organize_draft_results` 交织产出——一次 `replay` 对应一整轮，而 MK 只替换轮内的一步，插件侧拼不出来。因此接缝必须落在循环**内部**。
+- **判定槽** `EagleDraftRuntime.owns_draft_round(*, runner, forward_batch) -> bool`：基类默认 `False`（`srt/speculative/eagle_megakernel.py:70-82`）；宿主在 `EAGLEDraftCudaGraphRunner.can_run_graph` 开头调用（`eagle_draft_cuda_graph_runner.py:377-382`），为真则 `return False`，让出宿主 draft 图、由 eager 逐步驱动。插件实现在 `integration/draft.py:104-118`：`_eligible(whole_round=True)` 且本 shape 有 `_step_sessions` 条目。
+- **执行槽** `EagleDraftRuntime.run_draft_step(*, runner, forward_batch, stock)`：基类默认 `return stock()`（`eagle_megakernel.py:84-98`）；宿主在 `draft_forward` 里用它替换单步模型 forward（`eagle_worker_v2.py:984-989`），返回 `LogitsProcessorOutput`，采样与 fold 仍留在宿主。插件实现在 `integration/draft.py:120-131`。
+- **capture 期必须 `stock()`**：`run_draft_step` 在宿主捕获自己的 draft 图时也会被调用（捕获走 `run_stock` → `draft_forward`），插件在 `eligible` 里用 `get_is_capture_mode()` / `torch.npu.is_current_stream_capturing()` 拒绝，直接回 `stock()`（`integration/draft_step.py:33-39`）。
+- **单步 Session 由 `MegaGraphBackend._step_sessions` 托管**：`capture_one` 先 `capture_native()` 录宿主 draft 图（保留为回退），再在宿主捕获之外用 `runtime.capture_step_graph(...)` 录一张单步 Session（`graph_backend.py:175-201`、`:223-253`）；`cleanup()` 一并关闭。
+- **准入仍是 `_eligible` + TP 投票**：`replicated` 模式用本地结论，其余模式 `all_admit`（`integration/draft_step.py:20-64`）。
+
 #### I5 的调用点清单：模型级分派的覆盖范围
+
+> **本节描述的是已作废的 `_Dispatch`（❌，见 §3.6 与统一设计 §10.5）**。现行 decode/verify 走 `MegaGraphBackend`，分步 draft 走两个声明式槽，不再 patch `model.forward`；下表只作历史记录。
 
 I5 替换本模型实例的 forward 属性。下表说明哪些 runner 会经过它；需要读取验收结果的 NextN 调用由 worker 发起。
 
@@ -536,7 +615,7 @@ I5 替换本模型实例的 forward 属性。下表说明哪些 runner 会经过
    |---|---|---|
    | **A. 时序门控**（推荐） | L2 记录 `_prepared` 标志，T9 的 `prepare()` 结束时置 `True`；`plan()` 在此之前一律返回 `None` | 最简单；依赖「T9 之前不会有真实请求」这一事实（成立） |
    | B. 形状白名单 | 只对 `widths` 里声明过的 shape 返回 `Step` | 需要 `_dummy_run` 的 shape 与真实 bucket 不重叠，不保证 |
-   | C. 上游加标记 | 请 SGLang 给 `ForwardBatch` 加 `is_dummy` 字段 | 需上游配合，P1 级诉求 |
+   | C. 上游加标记 | 请 SGLang 给 `ForwardBatch` 加 `is_dummy` 字段 | 🗑 已否决：不走上游，fork 分支即基线 |
 
    **A 的实现**：在每个 installed.binding 上保存 ready 与 pool_generation。T9 校验准备成功后才发布 ready；换池先撤销该实例的 ready。
 
@@ -612,7 +691,7 @@ flowchart LR
 
 **风险**：patch 平台类方法会影响**所有** NPU 模型。因此 L2 的 REPLACE 必须按 arch 分流（见 §3.5）。
 
-### 1.6 多模型 match & dispatch（内化到本层）
+### 1.6 多模型 match & dispatch（内化到本层） ⚠️ 部分采用（三层键与 `spec_registered` 快速分流未实现；**实现待修改**）
 
 > 原「第 4 章 多模型注册」的**前半部分**（第二层向上暴露 + 第一/二层 match&dispatch）内化到本节与 §3.4；**后半部分**（模型 forward/capture 实现）落到 §4。
 
@@ -657,7 +736,7 @@ flowchart TB
 
 <a id="interface"></a>
 
-## 2. L1 ↔ L2 接口契约
+## 2. L1 ↔ L2 接口契约 ⚠️ 部分采用（现行契约见统一设计 §3）
 
 上一章定位了调用点，这里说明每次调用实际能交付什么。T4 已有最终权重，T8 分配 KV 存储，T9 绑定物理地址。直到 T12，才会有当前请求的位置、页表和写槽。
 
@@ -890,45 +969,63 @@ flowchart TB
 
 <a id="plugin"></a>
 
-## 3. L2：sgl-npu-mega 插桩对接层
+## 3. L2：sgl-npu-mega 插桩对接层 ⚠️ 部分采用（§3.2 起多为方案 1 历史）
 
 沿安装顺序看本章：先找到模型角色的 spec，再检查本模型安装了哪个 built、绑定的是哪个实际 pool，最后检查本轮的路由与 metadata。§3.11 将不在同一调用栈上的数据串到一起。
 
-### 3.1 包结构：L2 + L3 合为一个单包，L4 独立单包
+### 3.1 包结构：L2 + L3 合为一个单包，L4 独立单包 ✅ 已采用（2026-12-07 已按实际目录重写）
 
-这一节是目录设计，以 §0.4 为准。`plugins/` 十一文件、`mega-runtime`、`dispatch` 替换 `model.forward`、KV 池子类都不采用。
+这一节是目录设计，按 2026-12-07 的实际结构重写。`plugins/` 十一文件、`mega-runtime`、`dispatch` 替换 `model.forward`、KV 池子类都不采用。
 
 | 交付物 | 层 | 形态 | 拥有 |
 |---|---|---|---|
-| **SGLang** | L1 | 不新增包 | `install_megakernels`、`NpuBinding`、`Decline` |
-| **`sgl-npu-mega`** | L2 + L3 | 一个 pip 包 | 下面的四块 |
-| **`blockrt`** | L4 | `blockrt==0.1.0` | `runtime/`、`opnode/`、`dist/`。服务路径不从这里取模型或算子 |
+| **SGLang** | L1 | 不改包 | `install_megakernels`、`NpuBinding`、`Decline`、`resolve_decode_backend` 里的 NPU 分支 |
+| **`sgl-npu-mega`** | L2 + L3 | 一个 pip 包（`0.3.2`） | 下面的四块 |
+| **`blade`**（仓库 `megakernel`） | L4 | `blade==0.3.2` wheel | 图构建、Session、静态调度、编译缓存、SDK 通信。服务路径不从这里取模型或算子 |
 
-```
+```text
 sgl-npu-mega/
 ├── pyproject.toml
-│     npu_megakernel = "sgl_npu_mega.plugin:register"
-│     dependencies = ["blockrt==0.1.0"]
+│     npu_megakernel = "sgl_npu_mega:register"
+│     dependencies = ["blade==0.3.2"]
 └── sgl_npu_mega/
-    ├── plugin.py                 登记 models/<arch>/spec.py，AROUND resolve_decode_backend
-    ├── integration/              各模型共用。不含某个模型的融合或 KV 布局
-    │   ├── binding.py            Binding、open_role
-    │   ├── graph_backend.py      MegaGraphBackend
-    │   ├── policy.py
-    │   ├── draft.py
-    │   └── audit.py
-    ├── models/<arch>/            这个模型私有
-    │   ├── spec.py               TARGET / NEXTN。只把 accept、宽度和 builder 交给 open_role
-    │   ├── handoff.py            accept，以及怎么把宿主 batch 和 KV pool 填成 StepInputs
-    │   ├── build.py              本模型的 runtime 装配
-    │   └── …                     该模型的层和权重。ModelCache 可以留在这里，服务重放不查它
-    ├── layers/                   跨模型的层，不放某一个模型的 decoder 或 attention
-    └── operators/                按实现分：python/、triton/、ascendc/
+    ├── __init__.py                register()：登记 models/glm52/spec.py 的两条路径 + 装 profile / draft 钩子
+    ├── paths.py                   AscendC 载荷解析（新名 ascendc_ops.so，旧名兜底）
+    ├── _runtime_env.py            paths 的兼容导入路径
+    ├── parallel.py                ParallelTopology / ExpertPartition
+    ├── integration/               各模型共用；不得 import models/
+    │   ├── binding.py             Binding、open_role、target_route
+    │   ├── graph_backend.py       MegaGraphBackend（_graphs + _sessions + _short_verify_sessions）
+    │   ├── policy.py              ModelConstraints、部署门禁、greedy、page_slots、window_fits
+    │   ├── routing.py             TargetRoute、agree_target_route、all_admit
+    │   ├── draft.py               NpuEagleDraftRuntime（融合 draft 回放）
+    │   ├── draft_step.py          分步 draft 的两个宿主钩子
+    │   ├── pd_decode.py           PD draft KV 就绪钩子
+    │   ├── tensor_bind.py         地址快照、copy_into、三态 FieldBinder
+    │   ├── graph_registry.py      record_graph / flush_graph_registry / dump_dag_nodes_to_file
+    │   ├── profile_follow.py      profile 跟随
+    │   ├── audit.py              可选数值审计
+    │   └── preflight_log.py
+    ├── models/glm52/              这个模型私有
+    │   ├── spec.py                TARGET / NEXTN + GLM52_CONSTRAINTS
+    │   ├── sglang_bridge.py       accept / target_shape_ok / Glm52PackedDecodeBridge / NextNBridge
+    │   ├── build.py               权重零拷贝装配
+    │   ├── adapter.py             Target = Glm52MegaKernel；NextN + SuffixProposer
+    │   ├── model_args.py          ModelArgsGLM5 / ForwardBatchInfo
+    │   ├── target_metadata.py     NPU 侧 stage_target
+    │   └── glm5_2*.py             模型本体（kernel / layer / attention / mtp / mtp_graph / mtp_runtime / model / weights / state_dict / debug）
+    ├── layers/                    communicator / layernorm / linear / moe / quant_linear
+    └── operators/
+        ├── native/               服务路径的默认算子契约（TiledOperator，TORCH_CAPTURE）
+        ├── ascendc/              手写 AscendC：_payload.py + moe_init_routing.py + src/
+        └── triton/               预留，随后加入 Triton 算子
 ```
 
-`layers/` 现在是 `linear`、`moe`、`layernorm`、`activation`、`communicator`、`elementwise`、`quant_linear`。不按草稿拆成 `attention/mla.py` 和 `moe/router.py`，也不做 `OPERATORS` 注册表。GLM 的 decoder 和 attention 在 `models/glm52/`。
+`layers/` 现在是 `communicator`、`layernorm`、`linear`、`moe`、`quant_linear`；历史草稿里的 `activation.py` 与 `elementwise.py` 已删除（对应的计算改由 `operators/native/` 的算子契约在模型里直接调用）。GLM 的 decoder 与 attention 在 `models/glm52/`。
 
-能 import SGLang 的只有 `integration/`，以及模型包里面对宿主的三处：`spec.py`、`handoff.py`、`build.py`。`layers/`、`operators/` 和模型的计算文件不 import SGLang。插件不 import `blockrt.models` 或 `blockrt.ops`。`blockrt` 不 import `sgl_npu_mega`。
+**缓存**：target 侧 `ModelCache` 已删除（服务走 `capture_units` + `MegaGraphBackend._sessions`）；MTP 侧 `Glm52MTPGraphRunner.graph_cache` 保留，因为分步 draft 的服务路径经过它（见统一设计 §10.5.1 与 §0.2.1（ModelCache 行））。
+
+能 import SGLang 的只有 `integration/`，以及模型包里面对宿主的三处：`spec.py`、`sglang_bridge.py`、`build.py`。`layers/`、`operators/` 和模型的计算文件不 import SGLang。插件不 import `blade.models` 或 `blade.ops` 的模型副本；`blade` 不 import `sgl_npu_mega`。
 
 #### 3.1.0 方案 1 的目录草稿，不实施
 
@@ -938,7 +1035,7 @@ sgl-npu-mega/
 
 | 交付物 | 层 | 形态 | 说明 |
 |---|---|---|---|
-| **SGLang 主干** | L1 | **不新增包**，只做适配修改 | 插件机制已在主干（`srt/plugins`、`srt/arg_groups`、平台钩子调用点）；本层零新增代码，仅需上游接受的少量 P0 改动（§8.2） |
+| **SGLang 主干** | L1 | **不新增包**，只做适配修改 | 插件机制已在主干（`srt/plugins`、`srt/arg_groups`、平台钩子调用点）；本层零新增代码，适配改动只在 fork 分支 |
 | **`sgl-npu-mega`** | **L2 + L3 单包** | 一个 pip 包 | `plugins/` = L2 对接层；`models/` `layers/` `operators/` = L3 模型层 |
 | **`mega-runtime`** | L4 | **独立 pip 包** | 跨框架复用，零模型耦合、零宿主耦合（§5.3 实测） |
 
@@ -1053,7 +1150,7 @@ mega-runtime/                        ← L4 独立单包
 
 **不建议现在就拆包**：P3 阶段模型还在快速演进，过早拆包会让每次改动跨两个仓。目录先分好、边界用测试守住，等 P6 再物理拆。
 
-### 3.2 `plugin.py`：注册入口
+### 3.2 `plugin.py`：注册入口（历史，方案 1；现行入口是 `__init__.py` 的 `register()`）
 
 ```python
 # sgl_npu_mega/plugins/plugin.py
@@ -1106,7 +1203,7 @@ def register() -> None:
 1. `register()` 里**不能** import `torch` / `blockrt` / `megakernel`——否则所有进程（含 CPU-only 的 tokenizer 进程）都要付 import 代价。`pkgutil.resolve_name` 会导入包装器所在模块，因此包装器保持轻量，将设备相关 import 延迟到对应回调内。
 2. `register_resolution_hook` 的 wrapper **必须先调 `previous(server_args)`**，否则会覆盖 NPU 的 `set_default_server_args`（`attention_backend="ascend"` 等 10+ 项默认值）。
 
-### 3.3 `spec.py`：契约类型（最小集）
+### 3.3 `spec.py`：契约类型（最小集） ✅ 已采用
 
 ```python
 NPU_API_VERSION = 1
@@ -1225,7 +1322,7 @@ class NpuMegakernelSpec(msgspec.Struct, frozen=True):
 
 枚举列出宿主可能出现的配置，模型实际支持的集合由 spec.features 和启动校验共同决定。本次只允许 TP；例如 EP/DP/CP 的枚举可用于输出明确的拒绝原因。PD 是独立部署维度。新增 draft 入口属于拟定 ABI，发布时应协商契约版本及 entries；旧 provider 不会自动获得新能力。
 
-### 3.4 `registry.py`：三层键（多模型 match 的落点）
+### 3.4 `registry.py`：三层键（多模型 match 的落点） ⚠️ 部分采用（宿主侧只有 architecture 一层；**实现待修改**）
 
 ```python
 # backend -> (architecture, model_type) -> "module:attr"
@@ -1251,56 +1348,44 @@ def find_spec(*, architectures, soc_version, model_type=None, backend="npu"):
 
 **为什么三层键**：GLM-5.2 / 5.3 共享 `GlmMoeDsaForCausalLM`，但 kernel 参数不同；DeepSeek-V4 / V4.1 同理。AMD 已经这么做了（`amd/spec.py` 的 `_REGISTRY`）。
 
-### 3.5 `binding.py`：三次校验 + 安装 + patch 分流
+### 3.5 `binding.py`：校验 + 安装 + 宿主显式调用 ⚠️ 部分采用（patch 分流未采用）
+
+**现行形态**：宿主显式调用，插件只提供 `graph_backend()` / `draft_runtime()` / `build()` 三个入口；不 patch 平台方法，也不注册 backend 工厂 hook。
+
+| 宿主消费点 | 宿主代码 | 插件实现 |
+|---|---|---|
+| 安装与校验 | `model_runner.py:1261` → `install_megakernels`（`srt/kernel_plugins/npu/binding.py:14-76`） | `spec.prepare` 返回 `Binding` 或 `Decline`（`integration/binding.py:268-316`） |
+| decode 图 backend | `runner_backend/utils.py:111` 的 `npu_binding.graph_backend(runner, enable_memory_saver)` | `Binding.graph_backend`（`binding.py:203-215`）：按 role 校验 runner 类型，`enable_memory_saver` 为真返回 `None`，否则返回 `MegaGraphBackend` |
+| draft runtime | `speculative/eagle_megakernel.py:194-202` 的 `init_eagle_draft_runtime`（`role == "nextn"`） | `Binding.draft_runtime`（`binding.py:194-201`）：PD 时顺带装 handoff hook，返回 `NpuEagleDraftRuntime` |
+| 构建 | `srt/kernel_plugins/npu/binding.py:74` | `Binding.build`（`binding.py:184-192`）：建 runtime + 宿主权重地址与字节数的前后断言（`:69-98`） |
+
+**校验半段（保留）**：`open_role`（`binding.py:268-316`）先跑公共配置门：
+
+- `cuda_graph_config.decode.backend == "full"`（`:284-288`；缺省视为 `full`）；
+- `policy.linear_config_failures(cfg, constraints=...)`（`:289`）；
+- `runner.physical_slots`（`:290-291`）与 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 关闭（`:292-293`）；
+- nextn 额外要求 `SGLANG_NPU_MK_DRAFT_DECODE=1`（`:296-300`，`expected=True`）。
+
+通过后调模型的 `accept(model, pool, draft=...)`（`models/glm52/sglang_bridge.py:76-105`）校验权重与 KV pool 布局；非空原因集转成 `Decline`。拒绝是返回值，不是异常。
+
+**`prepare` 的第二个参数**是 `resolved_view(runner.server_args)`（`srt/kernel_plugins/npu/binding.py:29`），不是 `ServerArgs` 本体。`Binding` 自己持有 `bridge` / `mode` / `steps` / `vote_mode` 等状态（`binding.py:108-158`），宿主不读。
+
+**draft 回放入口（现行签名）**：`replay_draft_graph` 声明在宿主基类 `EagleDraftRuntime` 上（`eagle_megakernel.py:99-106`），默认 `return None`（与 stock 行为一致）；`eagle_worker_v2.py:803-809` 直接调用，不再 `getattr`：
 
 ```python
-# 保存原方法，供 patch 后调用（NPUSRTPlatform 当前是 pass，但未来可能变）
-_ORIGINAL_POST_LOAD = NPUSRTPlatform.post_load_model
-
-def _post_load_model(self, model) -> None:
-    """I4 的 REPLACE 实现。先跑原逻辑，再按 arch 分流。"""
-    _ORIGINAL_POST_LOAD(self, model)
-    cfg = config.current()                       # 载体②：T3 的快照
-    if not cfg.enabled:
-        return                                   # T3 已判定不启用 → 不碰
-    archs = model.config.architectures
-    if not registry.spec_registered(archs):      # 载体①：只查登记，不 import
-        return                                   # 不是我们接管的模型 → 不碰
-    spec = registry.find_spec(architectures=archs, soc_version=_soc_version())
-    if spec is None:
-        logger.warning(
-            "sgl-npu-mega: a spec is registered for %s but none matches SoC %s; "
-            "running the native forward", archs, _soc_version(),
-        )
-        return                                   # 不静默
-    install(model, spec, cfg)
-
-def install(model, spec, cfg) -> None:
-    reasons = _requirement_reasons(spec, model.config)     # ② 再查 requires
-    reasons += _model_disable_reasons(spec, model)
-    _refuse(_gather_reasons(reasons))                      # 各 rank 都报
-    ctx = BuildContext(widths=..., tokens_per_request=spec.tokens_per_request(model),
-                       deadline=None, binding=None, decode_bs=cfg.decode_bs)
-    built = spec.build(model, model.config, ctx)           # ③ 构造
-    _agree(built.widths)  # ④ 所有 TP rank 必须进入相同的执行路径
-    _agree(built.graph_ownership)
-    _agree(offered_entries(built))  # 示意：各 rank 对外提供的入口集合
-    _agree(cfg.mtp_mode)
-    # 载体③：挂到模型实例上，供 T9 / T12 取回
-    inst = _Installed(built, spec, spec.prepare, NpuBinding(cfg))
-    model.__dict__["_sgl_npu_mega"] = inst
-    model.forward = _Dispatch(inst, model.forward).wrapped()
-    # 不挂 prepare_before_cuda_graph_capture：该钩子在 NPU 不可达（_warmup 的 cuda gate）
-    # T9 由 REPLACE alloc_memory_pool 触发，从 model.__dict__ 取回 built 后调 spec.prepare
+# sglang/python/sglang/srt/speculative/eagle_megakernel.py:99
+def replay_draft_graph(
+    self, *, runner, batch, forward_batch, can_run_graph: bool,
+) -> Optional[torch.Tensor]:
+    """Return the fused draft token chain, or None to use native draft."""
+    return None
 ```
 
-**为什么必须先调 `_ORIGINAL_POST_LOAD`**：`NPUSRTPlatform.post_load_model` 现在是 `pass`，但这是**契约位置**——上游随时可能往里加 NPU 特有的权重后处理。跳过它会在升级后静默丢功能。
+插件实现是 `NpuEagleDraftRuntime.replay_draft_graph`（`integration/draft.py:40-102`）。`can_run_graph=False` 的 rank 也会被调用（参与 TP 准入）；shape key 由插件自己用 `_pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant` 重建（`draft.py:69-80`），与宿主 `execute()` 的选 key 路径一致。插件签名多一个 `shape_key=None`（`draft.py:40-42`），宿主已不再传，属待清理残留（统一设计 §13 D-3 / B1，**实现待修改**），**不是契约的一部分**。
 
-**三个载体在这里的交汇**：`config.current()`（②，T3 写的）→ `registry.spec_registered()`（①，T1 写的）→ `model.__dict__["_sgl_npu_mega"]`（③，本函数写的）。详见 §3.11。
+**旧设计**：REPLACE `NPUSRTPlatform.post_load_model` 再装 `_Dispatch`（§3.2、§3.6、§3.11 保留的历史描述），未采用。
 
-**为什么不用 `prepare_before_cuda_graph_capture` / `prepare_megakernel()`（本轮实测修正）**：两者都在 `BaseRunner._warmup()` 里，而 `_warmup()` 的**第一行有效逻辑**是 `if mr.device != "cuda": return`——NPU 的 `mr.device` 是 `"npu"`，**整个函数直接返回**，两个钩子都不会被调用。所以 NPU 的 T9 必须换时点：**REPLACE `ModelRunner.alloc_memory_pool()`**，在其末尾（`_init_post_memory_pool_components()` 之后）从 `model.__dict__["_sgl_npu_mega"]` 取回 `built` 并调 `spec.prepare(built, PreparationView(mr))`。
-
-### 3.6 `dispatch.py`：每步决策 + 回退
+### 3.6 `dispatch.py`：每步决策 + 回退 ❌ 未采用（`_Dispatch` 作废）
 
 ```python
 class _Dispatch:
@@ -1331,7 +1416,7 @@ class _Dispatch:
 
 **调度边界。** verified hidden、bonus 和接受数由宿主验收得出。后缀和整段入口由 worker 在不同调用点选择，已经开始写 draft KV 的调用不能再重走另一条路径。
 
-### 3.7 `metadata.py`：D1–D11 转换
+### 3.7 `metadata.py`：D1–D11 转换 ❌ 未采用
 
 （逐字段规则与数据充分性见 §2.3(e)。）
 
@@ -1346,686 +1431,44 @@ class _Dispatch:
 
 <a id="pool"></a>
 
-### 3.8 `kv_pool.py`：pool 子类
+### 3.8 `kv_pool.py`：pool 子类 ❌ 未采用（零拷贝视图，不换池）
 
-#### 3.8.0 SGLang 持有 KV 存储，必要时通过子类补足 packed 布局
+#### 3.8.0 结论：SGLang 持有 KV 存储，插件只取视图
 
-以下展开原稿中的 packed FP8 子类构造分支。原生 pool 满足布局要求时，工厂可直接返回该实例。两条建池路径都在 T9 进入 §3.8.1 的公共 resolver。
+KV 池由 SGLang 的 `KVCacheConfigurator._build_ascend_mla_kv_pool` 原样构造 in-tree `NPUMLATokenToKVPool`，显存与分页分配器都归宿主；插件不换池、不子类化、不自管显存，也不 REPLACE 平台方法（§1.3 I6）。插件在 `prepare` 期做一次布局校验，随后在现有 pool 上取零拷贝视图。
 
-这是本节最容易被误读的地方，先给结论：
+旧设计：本节曾用约 500 行讨论 `KvLayoutRegistry`、pool 薄子类、resolver + adapter 三层与 RSA，并计划 REPLACE 工厂返回 `NpuPackedFp8MlaPool`；这些均未采用（统一设计 §0.2.1、§0.2.1（KV 行））。唯一保留的洞见是「换池后旧地址不能静默 replay」，它已由 `_shared_pool_id` 与 `tensor_bind` 的持久地址校验覆盖。
 
-| 问题 | 答案 |
-|---|---|
-| 用 SGLang 的 KV pool 还是自己管理？ | **用 SGLang 的**。`NpuPackedFp8MlaPool` 继承 `sglang.srt.hardware_backend.npu.memory_pool_npu.NPUMLATokenToKVPool`，是它的**子类** |
-| 显存由谁分配？ | **SGLang**。分配发生在 `NPUMLATokenToKVPool.__init__`（`super().__init__()` 内），L2 一行分配代码都没有 |
-| 分页分配器谁建？ | **SGLang**。`_build_token_to_kv_pool_allocator()` 的 ascend 分支直接实例化 `NPUPagedTokenToKVPoolAllocator`（见 §1.3 I7），L2 不碰 |
-| L2 到底改了什么？ | **只改两件事**：① 换类（`NPUMLATokenToKVPool` → `NpuPackedFp8MlaPool`）；② 在构造后加一组**硬校验**（`_validate_pool`，10 项断言）。**没有覆写任何读写方法** |
-| 为什么必须子类化而不是自管？ | `RadixCache` / 前缀复用 / PD 分离 / HiCache / `req_to_token_pool` 的映射，全部依赖 `KVCache` 基类接口（`get_key_buffer` / `set_kv_buffer` / `get_index_k_buffer` 等）。自管等于重写这整条链路 |
+#### 3.8.1 现行实现：一次性校验 + 零拷贝视图
 
-> **对照 master plan §5.3 的结论**：托管（子类化）约 **300–500 行**，自管约 **2500–4000 行**，5–8 倍工作量差。本设计选托管。
-
-**因此本节代码只有「换类 + 校验 + 构造参数推导」三块，没有任何内存管理逻辑。** 下面 `_build_ascend_mla_kv_pool` 里逐项传参，就是在 SGLang 既有的构造参数体系内实例化子类——`super().__init__()` 会把这些参数原样交给 in-tree 实现去分配。
-
-> **定位（见 §3.8.7 / §3.8.8）：本设计的优选方案是「继承子类 + resolver + adapter（RSA）」。** 实测 in-tree 的 `_build_ascend_mla_kv_pool` 已经算好 packed FP8 所需的全部推导，`NPUMLATokenToKVPool` 也已经分配 656 字节行、index buffer 和 scale；fork 子类相对 in-tree 只多了一组 `_validate_pool` 断言。这说明子类的价值**不是今天必须改分配**，而是提供「布局所有权 + 构造期不变量 + 未来变更的唯一覆写点」。因此子类必须保持**薄**：`super().__init__` 分配、只覆写差异点；resolver 负责选，adapter 负责翻译与复核。若某部署锁死 in-tree 版本、单模型单布局，可降级为「无子类 + info + 算子断言」。
-
-```python
-class NpuPackedFp8MlaPool(NPUMLATokenToKVPool):
-    """packed FP8 656-byte 行 + indexer buffer。"""
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._validate_pool()          # 保留 fork 的硬校验（10 项）
-
-    def _validate_pool(self):
-        assert self.kv_lora_rank == 512
-        assert self.qk_rope_head_dim == 64
-        assert self.index_head_dim == 128
-        assert self.kv_cache_dim == get_dsa_fp8_packed_cache_dim(512, 64)
-        assert self.k_store_dtype == torch.float8_e4m3fn
-        assert self.dsa_kv_cache_store_fp8
-        assert self.index_k_scale_buffer is not None
-        ...
-
-_ORIGINAL_BUILD_MLA = KVCacheConfigurator._build_ascend_mla_kv_pool
-
-def _build_ascend_mla_kv_pool(self, *, max_total_num_tokens, is_dsa_model):
-    """REPLACE KVCacheConfigurator._build_ascend_mla_kv_pool。
-
-    ascend 分支不走 get_kv_pool_cls，只能在这一层替换（见 §1.3 I6）。
-    参数必须与 in-tree 版本逐项一致，否则 drop-in 会丢功能。
-    """
-    # ① 先按 arch 分流：非本插件接管的 MLA 模型 → 原样返回 in-tree 结果。
-    #    这是 REPLACE 的强制要求（见 §3.5 的三次校验 / §1.5 的「不能无条件接管」）。
-    archs = getattr(self.model_config, "architectures", []) or []
-    if not wants_custom_pool(self, archs):  # 公共判定：显式启用、角色、架构与请求布局均匹配
-        return _ORIGINAL_BUILD_MLA(self, max_total_num_tokens=max_total_num_tokens,
-                                   is_dsa_model=is_dsa_model)
-
-    from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
-
-    dcp_size = get_parallel().attn_dcp_size
-    index_size = max_total_num_tokens if self.is_draft_worker \
-        else max_total_num_tokens * dcp_size
-    is_arch35 = is_npu_arch35()
-    use_compact_indexer_layout = is_dsa_model and _should_elide_dsa_index_k(
-        is_draft_worker=self.is_draft_worker
-    )
-    indexer_layer_ids = None
-    if use_compact_indexer_layout:
-        indexer_layer_ids = tuple(
-            layer_id
-            for layer_id in range(self.layer_info.start_layer, self.layer_info.end_layer)
-            if not dsa_layer_skips_topk(self.model_config.hf_config, layer_id)
-        )
-    use_dsa_fp8_kv_cache_storage = (
-        self.kv_cache_dtype == torch.float8_e4m3fn and is_arch35
-    )
-    return NpuPackedFp8MlaPool(
-        max_total_num_tokens,
-        page_size=get_schedule().page_size,
-        dtype=self.kv_cache_dtype,
-        kv_lora_rank=self.model_config.kv_lora_rank,
-        qk_rope_head_dim=self.model_config.qk_rope_head_dim,
-        index_head_dim=(self.model_config.index_head_dim if is_dsa_model else None),
-        index_size=index_size,
-        index_page_size=get_schedule().page_size,
-        indexer_layer_ids=indexer_layer_ids,
-        kv_cache_dim=(
-            calculate_mla_kv_cache_dim(
-                model_config=self.model_config, kv_cache_dtype=self.kv_cache_dtype
-            )
-            if use_dsa_fp8_kv_cache_storage
-            else None
-        ),
-        is_draft_worker=self.is_draft_worker,
-        layer_num=self.layer_info.num_effective_layers,
-        device=self.device,
-        enable_memory_saver=get_exec().features.enable_memory_saver,
-        start_layer=self.layer_info.start_layer,
-        end_layer=self.layer_info.end_layer,
-        use_combined_kv_buffer=self.use_combined_kv_buffer,
-        modelslim_cache_layout=self.modelslim_cache_layout,
-    )
-```
-
-**三个必须原样复制的推导**（漏一个就丢功能；采用 §3.8.9 的「先调原工厂再换类」时由 in-tree 自动继承，不需要手写）：
-
-| 推导 | 漏掉的后果 |
-|---|---|
-| `indexer_layer_ids`（`_should_elide_dsa_index_k` + `dsa_layer_skips_topk`） | 丢失「跳过层复用」优化，indexer 显存翻倍；也是 §2.3(e) D9 的前置条件 |
-| `kv_cache_dim`（`calculate_mla_kv_cache_dim`，仅 arch35 + FP8） | packed 656-byte 行宽不对，`_validate_pool` 直接 assert |
-| `index_size`（draft worker 不乘 `dcp_size`） | DCP 下 indexer 越界或浪费 |
-
-> **更稳的做法**：REPLACE 实现里先 `pool = _ORIGINAL_BUILD(self, ...)` 拿到 in-tree 实例，再把它「改写」成子类（`pool.__class__ = NpuPackedFp8MlaPool`）——这样所有推导自动继承。但 `__class__` 赋值要求布局兼容，需在 P0 阶段验证（这是 §3.8.9 的 RSA 主线做法）。
-
-**必须保留的 10 项硬校验**（来自 fork 的 `_validate_pool`，应原样搬进 spec 的 `model_disable_reasons`）：
-
-```
-kv_lora_rank == 512
-qk_rope_head_dim == 64
-index_head_dim == 128
-kv_cache_dim == get_dsa_fp8_packed_cache_dim(kv_lora_rank, qk_rope_head_dim)
-kr_cache_dim == 0
-k_store_dtype == torch.float8_e4m3fn
-pool.dtype == torch.float8_e4m3fn
-dsa_kv_cache_store_fp8 == True
-index_k_scale_buffer is not None
-layer_num == num_hidden_layers
-```
-
-#### 3.8.1 从换类到运行时换池：公共 resolver 与布局 adapter
-
-原稿的 `NPUMLATokenToKVPool → NpuPackedFp8MlaPool` 发生在**建池时**。具体含义是在 Ascend MLA 工厂里选择子类，由父类构造函数分配真实存储，子类补查 packed FP8 的形状、索引和 scale 布局。已有请求的 KV 字节不会因此转码或移动。**取 view 是另一个时点**：pool 就绪后，L2 从实际 pool 取得各层 tensor 的引用、stride 和物理层映射，再交给 MK。SGLang 保有 allocator、请求到 token/页的映射及回收权；MK 可在授权写槽直接写入。[Ascend 建池工厂](../migration_worktrees/sglang/python/sglang/srt/mem_cache/kv_cache_configurator.py) · [现有 packed handoff](../migration_worktrees/sglang/python/sglang/srt/hardware_backend/npu/megakernel/glm52_packed_handoff.py)
-
-**建议采用「薄子类 + 公共 resolver + 每种物理布局一个 adapter」（RSA）。** 子类固定分配落点与构造期不变量（分配仍由 `super().__init__` 完成）；resolver 按 `layout_id` 唯一选择；adapter 做零拷贝视图翻译与 T9 复核。若某部署锁死 in-tree 版本且单模型单布局，可降级为「不换类 + adapter」。这样换 dtype、换布局都有明确的落点。
-
-| 情况 | 如何选择或切换 | 对图及请求的处理 |
+| 环节 | 代码 | 做什么 |
 |---|---|---|
-| 初次 prepare | resolver 从真实对象读 pool 类/能力、attention 类型、role、设备、逻辑及物理 dtype、page size、packing、stride、indexer/scale；唯一匹配后调用 adapter.validate / bind | 记录持久 tensor 地址、容量和绑定代次；各 TP rank 协商布局能力，地址只在本 rank 校验 |
-| 同类不同布局，例如声明 FP8 但物理行宽不同 | 由 adapter 查 512 字节 latent、128 字节 BF16 RoPE、16 字节 scale，共 656 字节，以及物理 indexer 层映射。仅凭类名或 dtype 不足以选择 | **T8 无匹配 = spec 未声明 → 不接管，正常走原生**；**T8 多重匹配 = 声明歧义 → 启动失败**；**T9 实测与声明不一致 = 契约违约 → 默认启动失败**（仅显式开启的可用性策略才回退原生，且必须告警打点） |
-| 新增 BF16 MLA 或 GQA | 注册对应的布局 adapter，并确认 L3 有支持该布局的模型实现 | 跨 dtype 的存量数据由宿主迁移、转换或排空重建；对相同字节换 view 无法完成数值转换 |
-| 每轮只换请求、页号或写槽 | 复用原 adapter 和 pool 地址，原位刷新 metadata | 保持 session，按事件保护仍在使用的缓冲 |
-| 在线换 pool 对象、容量或底层地址 | 提议按 runner 递增 pool 代次；阻止新调用进入旧代次，排空未完成事件，再绑定新 pool | 失效所有引用旧地址的 session、图输出和预热记录。PD 两端重新核对传输布局；在途请求完成迁移或排空后才切流 |
+| 布局门禁 | `_packed_layout_reasons`（`models/glm52/sglang_bridge.py:40-73`） | `model_type == "glm_moe_dsa"`、`quant == "modelslim"`、pool 必须是 `NPUMLATokenToKVPool`、`page_size == 128`、`post_capture_active` 为假、6 个静态维度、interleaved RoPE |
+| 池不变量 | `_validate_pool`（`sglang_bridge.py:203-256`） | `(kv_lora_rank, qk_rope_head_dim, index_head_dim) == (512, 64, 128)`；index 页与 MLA 页同宽同数；FP8 DSA cache；`kv_cache_dim == 512 + 4*4 + 64*2`（656 字节行）；`kr_cache_dim == 0`；`index_k_scale_buffer` 非空；`layer_num` 等于完整解码层数 |
+| 一次性入口 | `accept(model, pool, draft=)`（`sglang_bridge.py:76-105`） | `prepare` 期调一次；原因集非空即 `Decline`，通过则返回 bridge |
+| 零拷贝视图 | `_get_shared_cache`（`sglang_bridge.py:302-364`） | 每层 `pool.get_key_buffer(layer_id).detach()`；index k / scale 走 `_zero_copy_flatten`（`:273-300`），`view` 的 `data_ptr` 必须不变；跳过的 indexer 层复用前一个物理层（`_indexer_owner_layer`，`:258-271`） |
+| 换池检测 | `_shared_pool_id`（`sglang_bridge.py:305-310`、`:363`） | 视图缓存以 `id(pool)` 记录池身份；回放时 pool 换了直接 `RuntimeError`，不静默回放 |
+| 地址漂移 | `integration/tensor_bind.py` | `copy_into` 对 shape / dtype 不一致直接抛（`:50-78`）；`verify_bound_tensor`（`:81-95`）与 `verify_persistent_addrs`（`:98-113`）校验直绑输入与 pool 地址 |
 
-L2 每步给 MK 的 `ForwardBatchInfo` 对应原稿 D1–D11：长期引用 K 缓冲、适用时的 V 缓冲、RoPE 表和 indexer/scale 缓冲；每轮填逻辑页表、物理写槽、KV 有效长度、query 长度、mask、token 数，并传入与已绑定 pool 一致的块数。页大小 128 的单位是 token/页；表宽 128 的单位是页号槽/请求。verify 的 mask 和逐行位置来自本轮验证输入，不能用普通 decode 的“一行一个 token”规则生成。
+**为什么**：① in-tree pool 已经分配 packed FP8 行、indexer buffer 与 FP32 scale，视图可以零拷贝现取；② ascend 分支硬编码 pool 类（§1.3 I6），换池要 REPLACE 平台方法并碰 RadixCache 依赖的接口，风险远大于收益；③ 同一组不变量只在 `accept` 一处校验，比 registry + adapter 的多处校验更不容易漂移。
 
-以一个模型配置从 packed FP8 改为 BF16 为例：启动时按新配置分配并读取实际布局，resolver 选择对应 adapter；若 L3 仅提供 FP8 kernel，即使 BF16 pool 合法也不能接管。服务中只换请求页号时仍是同一 pool 代次，只更新 block_tables。只有底层存储、布局或容量变化才走排空、重新绑定和图失效流程。前面的子类实现展示需要保留兼容工厂时的做法。
+对应单测：`tests/unit/test_glm52_bridge.py`（逐层视图、跨页与多请求复用）、`tests/unit/test_tensor_bind.py`（staging 拷贝与持久地址校验）。
 
-#### 3.8.2 三个待决问题：把「选择机制」和「实现机制」拆开
+### 3.9 `routing.py` / `audit.py` / `graph_registry.py`（原 `dist.py` / `debug.py`）
 
-3.8.0 回答的是「谁来分配、L2 改多少」，3.8.1 回答的是「什么时候选、怎么换」。但还有三个问题没有落到可执行的契约上：
-
-| # | 问题 | 表面问法 | 真正要定的是 |
-|---|---|---|---|
-| Q1 | resolver/adapter 能不能改成 dispatch？ | 「用一张表分派」是不是更统一 | **选择机制**（谁被选中）与**实现机制**（选中后怎么分配/怎么读写）是两件事，不能互相替代 |
-| Q2 | 适配的 target 到底是什么，怎么知道？ | 运行时看 pool 类名？看 dtype？ | 需要一份**可声明、可匹配、可验收的布局标识**；spec 必须补标记 |
-| Q3 | 转换后的 pool 信息/pool 类放哪里给 forward 用？ | 在 model 上加 attr？ | 需要一个**与 pool 代次同生命周期**的载体；model attr 只是查找根，不是数据本体 |
-
-**本节定位（先说明，避免误读）：** 下面讨论的 `KVLayoutInfo` / `layout_id` / resolver / T9 断言，**本质上都是多版本、跨组件兼容与变更管理的设计，不是原理上必需的抽象**。原理上只需要「pool 分配 → 算子知道布局 → 不支持就失败」三件事，一个 info 结构加算子侧断言即可满足。只有当你需要跟随 in-tree 升级、支持多模型/多 SoC、支持多消费者、或需要「不支持时回退原生」时，才值得把这些拆成显式接缝。如果部署上锁死 in-tree 版本、单模型单布局、严格失败，完全可以塌缩成单类方案。
-
-先给结论，后面逐项展开：
-
-| 问题 | 结论 |
-|---|---|
-| Q1 | **选择可以 dispatch 化，实现不能 dispatch 化。** 建池是一次性的「选类 + 构造」，必须返回一个满足 `KVCache` 接口的实例；把它做成每步 dispatch 既无收益也不可行。推荐把「布局注册表 + 唯一匹配」做成一个独立 dispatch，与 forward 的 `_Dispatch` 共用注册思想、分开运行入口 |
-| Q2 | target 不是类名，而是 **`layout_id`**。由三方事实求交集：**请求事实**（dtype/page_size/role）、**声明事实**（`spec.kv_layouts`）、**实测事实**（pool 的真实行宽/层映射）。三者必须唯一匹配；仅凭类名或 dtype 不足以选择（3.8.1 已给出反例） |
-| Q3 | **不新增 model attr。** pool 自己产出类型化布局信息（SGLang 已有 `get_device_pool_infos()` / `MLABufferInfo`），L2 在 T9 把它连同 adapter、视图、代次一起存进 `installed.binding`；T12 的 `_Dispatch` 闭包已经持有 `inst`，直接读 `binding.kv`。L3 只拿 tensor 和标量，不拿 pool 对象 |
-
-#### 3.8.3 候选方案全集
-
-把「选谁」和「怎么实现」两个维度组合，得到下面 7 个候选。A–D 是「选谁」的不同答案，E–G 是实现层的不同答案；实际落地通常是「一个选择方案 + 一个实现方案」的组合。
-
-| 方案 | 选择机制 | 实现机制 | 一句话 |
-|---|---|---|---|
-| **A** 纯 resolver/adapter | T9 探测真实 pool，adapter 校验并取 view | 不改类、不改分配，直接用 in-tree pool | 最省事，前提是 in-tree 构造参数已能表达目标布局 |
-| **B** 纯 REPLACE + 子类（3.8.0 现状） | REPLACE 工厂，按 arch 分流 | 子类继承 in-tree pool，`super().__init__` 分配 | 控制力最强，但要把工厂推导和构造参数长期镜像一遍 |
-| **C** spec 声明 + resolver + adapter | spec 声明支持的 `layout_id`，T8 用请求事实唯一匹配 | 命中 in-tree 布局 → 原工厂；adapter 只做校验/取视图 | 声明式、可测试；RSA 的**选择层 + 契约层** |
-| **D** spec 声明 + resolver + 子类 adapter | 同 C | `SUBCLASS`（默认）先调原工厂再换成薄子类；`IN_TREE` 是降级 | **推荐主线的实现层**：子类只承担差异与构造期断言 |
-| **E** 独立 `KVExtensionInfo` + 原生 pool | 不选择，info 只描述 | 原生 pool 产出 info，消费者读 info | 适合做**契约层**，不能单独解决「分配不同」 |
-| **F** 代理/包装 pool（组合） | 同 A | `KvPoolProxy(KVCache)` 持原生 pool，转发方法 | 看似解耦，实际要转发全部 `KVCache` 方法，且破坏 `isinstance` |
-| **G** 全局布局 dispatch 表 | 全局 `layout_id → adapter/factory` | 同所选实现 | 只是 A–D 的注册形式，不是独立方案 |
-
-#### 3.8.4 Q1：dispatch 与 resolver/adapter 是什么关系
-
-**这个问题有两种读法，答案不同：**
-
-- 读法一：「把 adapter 的选择做成一张按 `layout_id` 注册的分派表」→ **可以，而且推荐**。这就是 §3.8.5 的 `KvLayoutRegistry`，它替代的是散落的 `if arch == ...` / `if dtype == ...`。
-- 读法二：「复用 forward 的 `_Dispatch` 来做 pool 选择」→ **不行**。两者时点、对象、失败语义都不同；`_Dispatch` 是每步可回退的 forward 包装，pool 选择是一次性的构造决策。
-
-**先消除一个歧义。** 本文里有两个都叫 dispatch 的东西，它们不在同一时点、不操作同一类对象：
-
-| 维度 | forward 的 `_Dispatch`（§3.6） | pool 的布局 dispatch（本节） |
-|---|---|---|
-| 时点 | T12，每个 decode/verify step | T8 建池一次；T9 绑定一次 |
-| 输入 | `ForwardBatch` + host facts | 请求配置 + spec 声明 + 真实 pool 签名 |
-| 输出 | `Step` 或 `None`（可回退到原生 forward） | 一个 `KVCache` 实例 / 一个 adapter |
-| 频次 | 每步 | 每进程、每 runner、每次换池 |
-| 失败语义 | 本步回退原生 | 启动期拒绝，或走原生 pool |
-| 能否「每步重选」 | 能 | **不能**：显存已经按某个布局分配，换布局必须排空重建 |
-
-因此：
-
-1. **选择机制可以 dispatch 化。** 把「按 `layout_id` 找 adapter / 找 pool 工厂」做成 `KvLayoutRegistry.resolve(facts)`，本质就是策略模式的 dispatch。它与 `_REGISTRY`（§3.4）可以共用「只存字符串、命中才 import」的原则，但**键不同**：`_REGISTRY` 的键是 `(arch, model_type)`，布局表的键是 `(layout_id)`，匹配条件是 `KvLayoutDecl.matches(facts)`。
-2. **实现机制不能 dispatch 化。** 无论怎么分派，最终都要落到「调用哪个构造函数」和「返回哪个类的实例」。`KVCache` 是抽象基类，`RadixCache`、allocator、PD、HiCache 都按它的接口调用；一个返回 `dict`/info 的 dispatch 无法满足这些调用点。子类/原生类不是 dispatch 的替代品，而是 dispatch 的**落点**。
-3. **不要把建池塞进 forward 的 `_Dispatch`。** 建池发生在 `alloc_memory_pool` 之前，此时没有 `ForwardBatch`，也没有「本步可回退」的语义；而且 pool 是长期对象，不能每步重建（§3.11.2 已把「T9 重新构造 built」列为反例）。
-
-推荐形态：**一个注册表、两个消费入口**。
-
-```python
-# plugins/kv_layout.py —— 选择机制（dispatch）
-class KvLayoutRegistry:
-    def __init__(self): self._by_id: dict[str, KvLayoutDecl] = {}
-
-    def register(self, decl: KvLayoutDecl) -> None:
-        if decl.layout_id in self._by_id:
-            raise ValueError(f"duplicate kv layout {decl.layout_id!r}")
-        if decl.allocation is KvAllocation.SUBCLASS and not decl.pool_factory:
-            raise ValueError(f"{decl.layout_id}: SUBCLASS requires pool_factory")
-        self._by_id[decl.layout_id] = decl
-
-    def resolve(self, facts: "RequestedKvFacts") -> KvLayoutDecl | None:
-        hits = [d for d in self._by_id.values() if d.matches_request(facts)]
-        if len(hits) > 1:
-            # 多重匹配是声明错误，必须启动失败；不能静默取第一个
-            raise ValueError(
-                f"kv layout declarations are ambiguous, got "
-                f"{[d.layout_id for d in hits]} for {facts}"
-            )
-        return hits[0] if hits else None    # None = 本插件不接管，走原生
-```
-
-```python
-# T8：选择 → 构造（一次性）
-decl = KV_LAYOUTS.resolve(requested_facts(self))
-pool = construct_for(decl, self, max_total_num_tokens)   # IN_TREE 或 SUBCLASS 在这里分叉
-
-# T9：绑定 → 校验（一次性）
-adapter = decl.adapter_cls()
-info = adapter.describe(pool)          # 读真实 pool，产出类型化布局信息
-adapter.validate(info, decl)           # 声明 vs 实测，不一致就拒绝
-binding.attach_kv(adapter, info, pool, generation=...)
-
-# T12：每步（已有 _Dispatch，不新增 dispatch）
-fbi = binding.prepare_step(forward_batch, step)   # 内部读 binding.kv
-```
-
-#### 3.8.5 Q2：target 怎么确定 —— spec 要补的标记
-
-**target 不是「哪个类」，而是「哪个布局」。** 类只是布局的一种实现。把 target 定义成 `layout_id` 后，问题变成「如何让三方事实唯一确定一个 `layout_id`」。
-
-三方事实：
-
-| 事实 | 何时可得 | 内容 | 来源 |
-|---|---|---|---|
-| **请求事实** `RequestedKvFacts` | T3/T8 | attention 类型（mla/mha/dsa）、逻辑 dtype、page size、role（target/draft）、TP/DCP、是否 combined buffer | `ServerArgs` / `ModelConfig` / `KVCacheConfigurator.self` |
-| **声明事实** `KvLayoutDecl` | T1 注册、T4 可读 | 该模型**声称支持**哪些布局、每个布局的分配方式与 adapter | `NpuMegakernelSpec.kv_layouts`（**新增**） |
-| **实测事实** `ObservedKvFacts` | T9 | 真实 pool 的行宽、层数、indexer 层映射、scale 是否存在、stride、device | `pool.get_device_pool_infos()` 或 adapter 直接读 tensor |
-
-**spec 必须补的标记。** 现有 `Feature.PACKED_FP8_DSA` 只是「支持 packed FP8 DSA」的粗粒度开关，回答不了「656 字节还是别的行宽」「indexer 层怎么映射」「用 in-tree 还是子类」。建议新增：
-
-```python
-class KvAllocation(enum.Enum):
-    IN_TREE = "in_tree"       # 原生构造参数即可表达
-    SUBCLASS = "subclass"     # 需要专用子类改变分配/校验
-    EXTERNAL = "external"     # 预留：自管（本设计不选）
-
-class KvLayoutDecl(msgspec.Struct, frozen=True):
-    layout_id: str                       # 稳定标识，如 "mla_packed_fp8_656"
-    attention: str                       # "mla" | "mha" | "dsa"
-    dtypes: frozenset[str]               # 逻辑 dtype
-    page_sizes: frozenset[int]
-    roles: frozenset[str]                # {"target"} / {"draft"} / 两者
-    row_bytes: int | None = None         # 656 等；None 表示不约束
-    indexer: bool = False
-    combined_buffer: bool | None = None
-    allocation: KvAllocation = KvAllocation.SUBCLASS   # RSA 主线；IN_TREE 是降级
-    pool_factory: str | None = None      # "module:attr"，仅 SUBCLASS 需要
-    adapter: str = "sgl_npu_mega.plugins.kv_adapters:MLAAdapter"
-    requires_features: frozenset[Feature] = frozenset()
-
-class NpuMegakernelSpec(msgspec.Struct, frozen=True):
-    ...
-    kv_layouts: Mapping[str, KvLayoutDecl] = {}   # 新增；空表示不接管 KV 选择
-```
-
-**为什么标记放 spec，而不是 hf_config 或模型代码：**
-
-| 候选位置 | 问题 |
-|---|---|
-| `hf_config` | 属于模型作者的上游契约，插件不应往里塞私有字段；且同一 `hf_config` 在不同 SoC/后端下布局不同 |
-| 模型类常量（如 `model.KV_LAYOUT`） | 要改模型代码；多模型/多实现时分散；且模型实例在 T3 还拿不到 |
-| `ServerArgs` 自定义字段 | `msgspec.Struct` 字段类创建时收集，运行期加不了（§3.11.2 已列为「做不到」） |
-| **`NpuMegakernelSpec`** | 插件自己的契约类型；T1 就能注册，T4 能读，T8 能匹配；天然支持多模型、多 SoC、多 layout |
-
-**匹配算法（两阶段，缺一不可）：**
-
-```python
-# T8：只用请求事实选声明；此时还没有真实 pool
-def matches_request(self, f: RequestedKvFacts) -> bool:
-    return (
-        self.attention == f.attention
-        and f.logical_dtype in self.dtypes
-        and f.page_size in self.page_sizes
-        and f.role in self.roles
-        and (self.combined_buffer is None or self.combined_buffer == f.combined_buffer)
-    )
-
-# T9：用实测事实复核声明；不一致说明 in-tree 行为漂移或配置被旁路
-def matches_observed(self, o: ObservedKvFacts) -> bool:
-    return (
-        (self.row_bytes is None or self.row_bytes == o.row_bytes)
-        and self.indexer == o.has_indexer
-        and o.pool_class in self.allowed_pool_classes
-    )
-```
-
-**spec 能拦什么、拦不住什么：**
-
-| 能在 T3/T4 拦住 | 拦不住，必须留到 T9 |
-|---|---|
-| 模型/架构/SoC 是否在支持列表 | in-tree `create_buffer` 实际分配出的行宽/stride |
-| 请求的 dtype / page_size / role 是否被声明 | ascend 分支是否被上游改动或参数被旁路 |
-| 是否启用 MK、是否要求 packed FP8 | indexer 层映射、scale buffer 是否真的创建 |
-| 多声明歧义 | 声明与实际分配是否一致（升级漂移） |
-
-因此 T9 的检查**不是第二次「支持性判断」**，而是**「声明是否兑现」的契约断言**。默认策略应是启动失败；「回退原生」只在明确选择「可用性优先」时开启，并且必须告警 + 打点，不能静默。
-
-**四种结果的处理：**
-
-| 结果 | 语义 | 处理 |
-|---|---|---|
-| 恰好 1 个声明且 T9 实测一致 | 支持且兑现 | 接管；记录 `layout_id` 到 binding，供 T12 和调试使用 |
-| 0 个声明（T8） | **不支持**（spec 未声明） | 不接管，正常走原生 pool。这是**分流**，不是 fallback |
-| ≥2 个声明（T8） | 声明歧义 | 启动失败；不允许「先到先得」或静默取第一个 |
-| T8 命中但 T9 实测不一致 | **契约违约**（声明与实测不符） | 默认启动失败，列出 `decl` 与 `observed` 的差异；仅显式 lenient 策略才回退原生并告警 |
-
-**跨 rank 一致性。** `layout_id` 必须参与 §3.9 的 `_agree`：各 TP rank 选出的 `layout_id` 不一致时，说明各 rank 的模型配置或 SoC 探测不一致，必须在建池前失败，而不是各自按不同布局跑。
-
-#### 3.8.6 Q3：转换后的 pool 信息放哪里
-
-候选载体与评估：
-
-| 载体 | 能否放 pool 信息 | 生命周期 | 多 runner / target+draft | 评价 |
-|---|---|---|---|---|
-| `model.__dict__["_sgl_npu_mega"]` | 能，但它是**查找根**，不是数据本体 | 随模型实例 | ✅ 每模型一份 | 已有载体③；不建议再往里塞第二套 pool 字段，避免 `_Installed` 膨胀 |
-| **`installed.binding`（推荐）** | ✅ `binding.kv = KvBinding(adapter, info, pool, generation, views)` | 随 runner 的 pool 代次；换池时整体替换 | ✅ 每 runner 一份 | `_Dispatch` 闭包已持有 `inst`，T12 零额外传参；代次/ready 与现有 `binding` 语义一致 |
-| pool 自身（`pool.get_device_pool_infos()` / `pool.kv_layout_info()`） | ✅ 类型化描述 | 随 pool | ✅ | SGLang 原生模式，HiCache/PD 等宿主消费者也能用；但 L3 不应直接读 pool |
-| 全局 dict / `current_platform` | ✅ | 进程级 | ❌ 键冲突、模型无法释放 | §3.11.2 已否决 |
-| 内联进 `ForwardBatchInfo` | 只能放每步字段 | 单步 | ✅ | 持久视图/地址不应每步复制；只适合 block_tables 等易变字段 |
-
-**推荐三层分工：**
-
-```text
-pool（SGLang 所有）
-  └─ get_device_pool_infos() → MLABufferInfo / MHABufferInfo（类型化、由真实 tensor 派生）
-        │  T9 adapter.describe(pool)
-        ▼
-binding.kv（L2 所有，随 pool 代次）
-  └─ KvBinding(layout_id, adapter, info, pool_ref, generation, ready, views)
-        │  T12 _Dispatch 读 binding.kv
-        ▼
-ForwardBatchInfo / NpuForwardView（L3 消费）
-  └─ 只含 tensor 引用、stride、层映射、标量；不含 pool 对象、不含 SGLang 类型
-```
-
-**为什么不在 model 上加一个新 attr：**
-
-1. **作用域不对。** pool 是 runner 级对象，model 是模型级对象；PP/PD/多 runner 下二者不是一一对应。`binding` 本来就是按 runner 建的（§3.11.1 载体③）。
-2. **已有查找根。** T9 通过 `installed(self.model)` 已经能从 model 找到 `binding`；再加 `model._kv_info` 只是多一条需要同步的路径。
-3. **代次语义。** 换池时 `binding.attach_kv(..., generation=n+1)` 一次性替换，旧引用随 `ready=False` 失效；散落在 model attr 上的字段容易漏改。
-4. **T8 拿不到稳定 runner 状态。** 虽然 `KVCacheConfigurator` 有 `self.model`，但此时 allocator/attn backend 尚未就绪，T9 才是绑定视图的正确时点（§2.3(d)）。
-
-**L3 边界。** `built.bind_kv_view(view.kv)` 只接收 adapter 产出的视图（k/v/index/scale/RoPE 的 tensor 与 stride），不接收 `pool`、`allocator`、`req_to_token_pool`。这与 §3.11.1「L3 只接收已翻译的张量与标量」一致。
-
-#### 3.8.7 为什么不单独做一个 `KVExtensionInfo` 来替代继承 + 换类
-
-**先纠正一个前提：SGLang 已经有这类扩展信息类，而且 NPU MLA pool 已经实现了。**
-
-| 现有类型 | 位置 | 用途 |
-|---|---|---|
-| `DevicePoolInfo` | `mem_cache/device_pool_info.py` | 宿主消费者的统一入口：`pool_name` + `layer_ids` + `buffer_info` |
-| `MLABufferInfo` | 同上 | MLA 的持久行/原生分体缓冲、`packed_fp8`、`kv_cache_dim`、index 视图 |
-| `MHABufferInfo` | 同上 | MHA 的 K/V 视图、scale、page envelope |
-| `IndexKeyBufferInfo` | 同上 | indexer 的页布局与压缩比 |
-| `DSV4PagedBufferInfo` | `mem_cache/deepseek_v4_buffer_info.py` | DSV4 的物理页描述 |
-
-`KVCache.get_device_pool_infos()` 是统一 provider（默认 `NotImplementedError`），`MLATokenToKVPool` 已实现，NPU 子类覆写 `_mla_buffer_info()` 并填入 `packed_fp8=self.dsa_kv_cache_store_fp8`、`kv_cache_dim=self.kv_cache_dim + self.kr_cache_dim`、`index_k`/`index_scales` 等。也就是说，**「单独做个 info 类」不是没做，而是已经做了**；问题只是插件有没有用它。
-
-那为什么还需要继承/换类？因为 info 和子类解决的是**不同职责**：
-
-| 职责 | 能否由 info 类完成 | 说明 |
-|---|---|---|
-| **分配**：决定 656 字节行宽、indexer 独立容量、page padding、combined/split | ❌ | 必须在 `__init__` / `create_buffer` 内发生；info 是分配**之后**的描述，改不了已分配的字节 |
-| **接口**：`get_key_buffer` / `set_kv_buffer` / `get_index_k_buffer` / `get_contiguous_buf_infos` / `get_device_pool_infos` | ❌ | `RadixCache`、allocator、PD、HiCache 按 `KVCache` 接口调用；info 不实现这些方法 |
-| **类型身份**：`isinstance(pool, MLATokenToKVPool)` 等 | ❌ | 返回 info 或代理会破坏宿主分支；子类则天然保持 |
-| **描述**：行宽、层映射、dtype、packed 标志、scale | ✅ | 这正是 `MLABufferInfo` 的职责 |
-| **校验**：10 项硬断言 | ⚠️ 可做，但需要 info 由真实 tensor 派生 | 放在 adapter.validate 比放在子类 `_validate_pool` 更灵活 |
-
-**关键实测：子类不是「为了改分配」才需要，但本设计仍优选子类。** in-tree 的 `KVCacheConfigurator._build_ascend_mla_kv_pool` 已经算好了 `index_size`、`indexer_layer_ids`、`use_dsa_fp8_kv_cache_storage`、`kv_cache_dim`（512 + 16 + 128 = 656），`NPUMLATokenToKVPool` 也已经在 `dsa_kv_cache_store_fp8` 分支里分配 packed 行、index buffer 和 `index_k_scale_buffer`；fork 的 `NpuPackedFp8MlaPool` 相对 in-tree 只多了 `_validate_pool` 的 10 项断言。
-
-这说明：**如果只看「今天能不能跑」，可以不加子类。** 本设计仍把「继承子类 + resolver + adapter」作为优选方案，理由不是今天的 in-tree 分配不出来，而是下面四件事需要一个**固定的落点**：
-
-| 子类的目的 | 解决什么问题 | 今天的兑现方式 |
-|---|---|---|
-| **布局所有权** | in-tree 工厂分支、构造参数或默认值被上游改动时，插件仍能固定自己需要的布局；分配仍由 `super().__init__` 完成 | 子类把构造参数和 `create_buffer` 的差异收在自己手里，不依赖工厂分支的当前行为 |
-| **构造期不变量** | packed FP8 的 10 项约束必须在 allocator/图/服务启动前失败，而不是第一次 forward 才发现 | `__init__` 末尾 `_validate_pool()`；adapter 在 T9 再复核一次 |
-| **变更的唯一落点** | 未来布局变化（对齐、stride、PD 导出、buffer 创建）不应散落到工厂、metadata、多个算子里 | 只覆写 `create_buffer` / 构造参数；resolver 和 adapter 的接口不变 |
-| **选择与实现分离** | 多模型/多 SoC/多布局时，需要一个稳定的「选谁」和「怎么翻译」的接口 | resolver 按 `layout_id` 选子类；adapter 按 `layout_id` 选视图和算子变体 |
-
-**子类必须保持「薄」，否则就退化成 3.8.0 的镜像工厂：**
-
-1. **分配归 `super().__init__`**：子类不出现 `torch.zeros`，不碰 allocator、页映射、回收。
-2. **只覆写差异点**：`create_buffer` / 构造参数 / 校验；禁止复制 `index_size`、`kv_cache_dim`、`indexer_layer_ids` 的推导。
-3. **构造参数逐项对齐 in-tree**：用契约测试锁签名；优先「先调原工厂再换类」或「super 委托」，而不是重写一份工厂。
-4. **校验可以双层**：子类做构造期断言，adapter 在 T9 用真实 tensor 复核；二者不冲突，前者早、后者准。
-5. **新增布局 = 注册一条 decl + 一个薄子类（可选）+ 一个 adapter**：不改已有路径，旧 `layout_id` 继续可用。
-
-**什么时候可以降级为「无子类」：** 锁死 in-tree 版本、单模型单布局、不需要版本化、严格失败即可。这时用 `KVLayoutInfo.from_pool()` + 算子断言就够。这是**优化路径，不是默认**；一旦需要跟随升级或多布局，子类的落点价值就会显现。
-
-**为什么 info 不能替代子类，子类也不能替代 info：**
-
-- 只有 info、没有子类：当 in-tree 分配不满足布局时，info 只能「如实描述错误布局」，无法纠正；adapter 只能拒绝接管。
-- 只有子类、没有 info：消费者只能靠属性嗅探（`pool.kv_lora_rank` / `pool.dsa_kv_cache_store_fp8` / `pool.indexer_layer_ids`），字段改名即断；跨版本、跨消费者（HiCache/PD/MK）各写一套判断，必然漂移。
-- **正确关系：子类负责「把字节分配对」，info 负责「把分配结果说清楚」，adapter 负责「把声明与实测对上」。** 三者是流水线，不是替代关系。
-
-**info 必须由 pool 从真实 tensor 派生，不能手写常量。** 否则会出现「info 说 656、pool 实际 640」的静默不一致。`MLABufferInfo` 的 `page_bytes`/`kv_cache_dim` 应从 `buffer.shape`/`nbytes` 计算，或至少由 pool 在构造末尾填；adapter 在 T9 用实测值复核声明。
-
-#### 3.8.8 方案对比与推荐
-
-评估维度：① 分配期控制力；② `KVCache` 接口兼容；③ 多模型/多 runner 正确性；④ 上游侵入与升级稳定性；⑤ 工作量；⑥ 可回退性；⑦ 可测试性。
-
-| 方案 | ① 分配 | ② 接口 | ③ 多实例 | ④ 升级稳定 | ⑤ 工作量 | ⑥ 回退 | ⑦ 可测 | 结论 |
-|---|---|---|---|---|---|---|---|---|
-| A 纯 resolver/adapter | 低（只读） | ✅ | ✅ | ✅ 最好 | 低 | ✅ 原生 | ✅ | **降级路径**：锁死 in-tree 版本、单模型单布局时可用 |
-| B 纯 REPLACE + 子类（镜像工厂） | ✅ 高 | ✅ | ✅ | ❌ 工厂/参数漂移 | 中高 | ⚠️ 需保留原方法 | ✅ | 不推荐；RSA 的子类不是 B（见下） |
-| C spec + resolver + adapter | 低 | ✅ | ✅ | ✅ | 中 | ✅ | ✅ | **选择层 + 契约层**，RSA 的组成部分 |
-| D spec + resolver + 子类 | ✅ 高 | ✅ | ✅ | ⚠️ 子类面积可控 | 中 | ✅ | ✅ | **推荐主线的实现层**（薄子类） |
-| E 独立 info + 原生 pool | 低 | ✅（pool 仍是原生） | ✅ | ✅ | 低 | ✅ | ✅ | **契约层必选**，可独立也可与 D 组合 |
-| F 代理/包装 pool | 中 | ⚠️ 需转发全部方法 | ✅ | ❌ 新方法漏转发 | 高 | ⚠️ | ✅ | 不推荐 |
-| G 全局 dispatch 表 | 取决于实现 | 取决于实现 | ⚠️ 全局键冲突 | 中 | 低 | ✅ | ✅ | 只作为 C/D 的注册形式 |
-
-**推荐方案：继承子类 + resolver + adapter（RSA）。**
-
-**目的：** 把「KV 布局」当成插件自己拥有、可版本化的能力，而不是 in-tree 工厂当前行为的副产品。子类提供**固定的分配落点**，resolver 提供**唯一的选择**，adapter 提供**稳定的翻译与复核**。
-
-**解决什么问题：**
-
-| 问题 | 由谁解决 | 具体做法 |
-|---|---|---|
-| in-tree 工厂分支/参数/默认值变化导致布局漂移 | **子类** | 固定构造参数与 `create_buffer`；`super().__init__` 仍负责分配 |
-| packed FP8 的 10 项约束要到第一次 forward 才暴露 | **子类 + adapter** | 子类 `__init__` 末尾断言（早）；adapter 在 T9 用真实 tensor 复核（准） |
-| 多模型/多 SoC/多布局的选择散落成 `if arch/dtype` | **resolver** | spec 声明 `kv_layouts`，T8 按请求事实唯一匹配 `layout_id` |
-| 物理布局 → 算子视图的转换重复、易漂移 | **adapter** | 统一 `describe` / `bind`，零拷贝 view/stride/slice |
-| 新增布局要改已有路径 | **三者配合** | 注册新 `decl` + 薄子类 + adapter；旧 `layout_id` 路径不动 |
-| 升级/回退没有版本边界 | **resolver + layout_id** | `layout_id` 即版本号；旧布局保留，可灰度/回退 |
-
-**三条边界（防止 RSA 退化成 B 或自管）：**
-
-1. **子类只负责「分配对 + 构造期不变量」**：不出现 `torch.zeros`，不碰 allocator、页映射、回收；分配仍由 `super().__init__` 完成。
-2. **resolver 只负责「选哪个 `layout_id`」**：不做构造、不做视图、不碰 tensor。
-3. **adapter 只负责「描述/翻译/复核/选算子变体」**：不做物理重排、不拷贝；只允许 view/stride/slice。
-
-**与 B 的区别：** B 是「复制整个工厂推导 + 子类」，RSA 是「`super` 委托 + 只覆写差异点 + resolver 选 + adapter 翻译」。B 的问题不是用了子类，而是**把 in-tree 的推导镜像了一遍**。
-
-**降级路径（不是默认）：** 锁死 in-tree 版本、单模型单布局、不需要版本化时，可把子类退化为 `IN_TREE`（原工厂 + adapter），甚至把 adapter 折叠进 `KVLayoutInfo`。这是部署优化，不是设计主线。
-
-**不选 F**：代理要转发全部 `KVCache` 方法，且 `isinstance` 失效；收益不抵成本。**不选「model 上加 attr」**：用 `binding.kv`，理由见 §3.8.6。
-
-**决策树：**
-
-```mermaid
-flowchart TB
-    A["T8: 收集 RequestedKvFacts"] --> B["spec.kv_layouts 唯一匹配"]
-    B -->|"0 个"| C["不支持（spec 未声明）<br/>不接管，正常走原生"]
-    B -->|">1 个"| D["启动失败：声明歧义"]
-    B -->|"1 个"| E{"decl.allocation"}
-    E -->|"SUBCLASS（默认）"| G["薄子类：super 分配<br/>+ 只覆写差异 + 构造期断言"]
-    E -->|"IN_TREE（降级）"| F["调用原 Ascend 工厂<br/>（参数由 in-tree 推导）"]
-    F --> H["T9: adapter.describe(pool)"]
-    G --> H
-    H --> I{"decl.matches_observed?"}
-    I -->|"否"| J["契约违约：默认启动失败<br/>仅显式 lenient 才回退原生 + 告警"]
-    I -->|"是"| K["binding.attach_kv(adapter, info, pool, gen)"]
-    K --> L["T12: _Dispatch 读 binding.kv<br/>构造 ForwardBatchInfo"]
-```
-
-**分阶段落地：**
-
-| 阶段 | 做什么 | 验收 |
-|---|---|---|
-| P0 | **薄子类 + adapter（单布局）**：REPLACE 工厂返回薄子类（`super` 分配 + 10 项构造期断言）；T9 adapter 用 `get_device_pool_infos()` 复核并绑定 | GLM-5.2 packed FP8 数值 parity；10 项断言在子类与 adapter 两层都通过；子类内零 `torch.zeros` |
-| P1 | **加 `spec.kv_layouts` 与 `KvLayoutRegistry`**：把 P0 的隐式判断显式化为 `layout_id` | 0/1/多匹配三种路径各有单测；`layout_id` 参与 `_agree` |
-| P2 | **多布局/版本化**：新增 `SUBCLASS`/`IN_TREE` 声明与对应 adapter；旧 `layout_id` 路径不动 | 新增布局不改已有子类/adapter；升级时只需复核 `create_buffer` 签名 |
-| P3 | 在线换池：`pool_generation` + 排空 + 图失效 | 换池前后在途请求不串代次；旧 session 全部失效 |
-
-#### 3.8.9 推荐实现骨架
-
-```python
-# plugins/kv_layout.py —— 声明 + 选择（RSA）
-class KvLayoutDecl(msgspec.Struct, frozen=True):
-    layout_id: str
-    attention: str
-    dtypes: frozenset[str]
-    page_sizes: frozenset[int]
-    roles: frozenset[str]
-    row_bytes: int | None = None
-    indexer: bool = False
-    combined_buffer: bool | None = None
-    allocation: KvAllocation = KvAllocation.SUBCLASS   # 主线；IN_TREE 是降级
-    pool_factory: str | None = None
-    adapter: str = "sgl_npu_mega.plugins.kv_adapters:MLAAdapter"
-    requires_features: frozenset[Feature] = frozenset()
-
-KV_LAYOUTS = KvLayoutRegistry()
-
-def requested_facts(cfg) -> RequestedKvFacts:
-    return RequestedKvFacts(
-        attention="mla" if cfg.use_mla_backend else "mha",
-        logical_dtype=str(cfg.kv_cache_dtype),
-        page_size=cfg.pool_page_size,
-        role="draft" if cfg.is_draft_worker else "target",
-        combined_buffer=cfg.use_combined_kv_buffer,
-    )
-```
-
-```python
-# plugins/kv_pool.py —— 薄子类：分配归 super，子类只加差异与断言
-class NpuMlaPool(NPUMLATokenToKVPool):
-    """RSA 的默认实现：不复制工厂推导，不自己分配。
-
-    子类只做三件事：
-      1) 固定本插件需要的构造参数（由调用方传入）；
-      2) 覆写真正变化的 create_buffer（若没有变化就不覆写）；
-      3) 构造末尾做布局不变量断言。
-    """
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)   # ← 656 字节行/index/scale 仍由 in-tree 分配
-        self._validate_pool()               # ← 构造期失败，早于 allocator/图/服务
-
-    def _validate_pool(self) -> None:
-        assert self.kv_lora_rank == 512
-        assert self.qk_rope_head_dim == 64
-        assert self.index_head_dim == 128
-        assert self.kv_cache_dim == get_dsa_fp8_packed_cache_dim(512, 64)
-        assert self.store_dtype == torch.float8_e4m3fn
-        assert self.dsa_kv_cache_store_fp8
-        assert self.index_k_scale_buffer is not None
-        # 注意：这里不再复制 index_size / indexer_layer_ids / kv_cache_dim 的推导；
-        # 它们由 in-tree 工厂算出后作为参数传入，避免与上游镜像。
-```
-
-```python
-# plugins/kv_pool.py —— T8：选择 + 构造
-_ORIGINAL_BUILD_MLA = KVCacheConfigurator._build_ascend_mla_kv_pool
-
-def _build_ascend_mla_kv_pool(self, *, max_total_num_tokens, is_dsa_model):
-    facts = requested_facts(self)
-    decl = KV_LAYOUTS.resolve(facts)          # 歧义会 raise；None 表示不接管
-    if decl is None:
-        return _ORIGINAL_BUILD_MLA(
-            self, max_total_num_tokens=max_total_num_tokens, is_dsa_model=is_dsa_model
-        )
-
-    if decl.allocation is KvAllocation.SUBCLASS:
-        # 主线：先跑原工厂拿到正确推导与分配，再换成薄子类。
-        # 这样既不复制 index_size/kv_cache_dim 推导，又让子类只承担差异与断言。
-        pool = _ORIGINAL_BUILD_MLA(
-            self, max_total_num_tokens=max_total_num_tokens, is_dsa_model=is_dsa_model
-        )
-        pool.__class__ = pkgutil.resolve_name(decl.pool_factory)   # P0 需验证布局兼容
-        pool._validate_pool()
-    else:
-        # 降级：in-tree 已完全满足，不换类
-        pool = _ORIGINAL_BUILD_MLA(
-            self, max_total_num_tokens=max_total_num_tokens, is_dsa_model=is_dsa_model
-        )
-
-    # T8 只记录选择结果；绑定留到 T9（allocator/backend 就绪）。
-    # 挂在 pool 上而不是 configurator 上：T9 的 self 是 ModelRunner，
-    # 只有 token_to_kv_pool 能把 T8 的选择带到 T9。
-    pool._sgl_npu_mega_decl = decl
-    return pool
-```
-
-> **为什么用「先原工厂再换类」而不是「直接实例化子类」**：直接实例化要求子类把 `index_size`、`indexer_layer_ids`、`kv_cache_dim` 等推导逐项复制一遍，正是 B 的漂移来源。先调原工厂可以自动继承这些推导；`__class__` 赋值要求子类不新增 `__slots__`、不改变实例布局、不在 `__init__` 里新增必需属性（换类不会执行子类 `__init__`），需在 P0 用真实 pool 验证。若验证不通过，退化为「子类 `__init__` 接收原工厂算好的参数」，仍不复制推导。
-
-```python
-# plugins/kv_adapters.py —— T9：描述 + 校验 + 绑定（E）
-class MLAAdapter:
-    def describe(self, pool) -> MLABufferInfo:
-        # 复用 SGLang 已有 provider；不要手写常量
-        (info,) = pool.get_device_pool_infos()
-        return info.buffer_info
-
-    def validate(self, info: MLABufferInfo, decl: KvLayoutDecl) -> None:
-        native = info.native_buffers() if info.native_buffers else None
-        observed = ObservedKvFacts(
-            row_bytes=info.kv_cache_dim * info.dtype.itemsize,
-            has_indexer=bool(native and native.index_k is not None),
-            pool_class=type(info).__name__,
-        )
-        if not decl.matches_observed(observed):
-            raise ValueError(f"kv layout {decl.layout_id}: {decl} != {observed}")
-
-    def bind(self, info: MLABufferInfo) -> "KvViews":
-        native = info.native_buffers() if info.native_buffers else None
-        return KvViews(
-            k=info.buffers if native is None else native.k,
-            v=None if native is None else native.v,
-            index_k=None if native is None else native.index_k,
-            index_scale=None if native is None else native.index_scales,
-            layer_indices=info.layer_indices,
-            page_size=info.page_size,
-            row_bytes=info.kv_cache_dim * info.dtype.itemsize,
-        )
-```
-
-```python
-# plugins/binding.py —— 载体：binding.kv（不是 model attr）
-class KvBinding(msgspec.Struct):
-    layout_id: str
-    adapter: Any
-    info: Any
-    pool: Any                 # 仅 L2 持有；不交给 L3
-    generation: int
-    views: "KvViews"
-    ready: bool = False
-
-def _alloc_memory_pool(self, *args, **kwargs):
-    result = _ORIGINAL_ALLOC(self, *args, **kwargs)
-    inst = installed(self.model)
-    pool = self.token_to_kv_pool
-    decl = getattr(pool, "_sgl_npu_mega_decl", None)   # T8 写在 pool 上
-    if inst is not None and decl is not None:
-        adapter = pkgutil.resolve_name(decl.adapter)()
-        info = adapter.describe(pool)
-        adapter.validate(info, decl)
-        inst.binding.attach_kv(
-            KvBinding(decl.layout_id, adapter, info, self.token_to_kv_pool,
-                      generation=inst.binding.next_generation(), views=adapter.bind(info))
-        )
-        if inst.prepare is not None:
-            inst.prepare(inst.built, inst.binding.model_view())
-        inst.binding.publish_ready_if_complete()
-    return result
-```
-
-```python
-# T12：_Dispatch 不新增参数，直接读 binding.kv
-def prepare_step(self, forward_batch, step):
-    kv = self.kv                      # KvBinding
-    return build_forward_batch_info(forward_batch, kv.views, step)
-```
-
-**换池时的失效顺序**（与 §3.8.1 表一致）：
-
-1. `binding.kv.ready = False`，阻止新调用进入旧代次；
-2. 排空在途事件/图输出，撤销引用旧地址的 session；
-3. `binding.attach_kv(... generation+1)`；
-4. 重新 `prepare` + 预热；PD 两端重新核对传输布局；
-5. 全部成功后才 `ready = True`。
-
-#### 3.8.10 本节验收清单
-
-| # | 检查项 | 通过标准 |
-|---|---|---|
-| 1 | `spec.kv_layouts` 覆盖所有接管模型 | 每个接管的 `(arch, model_type, soc)` 至少一个声明；无声明时明确走原生 |
-| 2 | 唯一匹配 | 0/1/多匹配三路径均有单测；多匹配必须启动失败，不允许隐式优先 |
-| 3 | 声明 vs 实测 | T9 用 `get_device_pool_infos()` 复核；不一致默认启动失败并打印 `layout_id` + 差异；仅显式 lenient 才回退原生 + 告警 |
-| 4 | 子类保持薄 | 子类内零 `torch.zeros`；`SUBCLASS` 分支先调 `_ORIGINAL_BUILD_*` 再换类（或接收原工厂参数）；禁止复制 `index_size`/`kv_cache_dim` 推导 |
-| 5 | 不新增 model attr | pool 信息只进 `binding.kv`；`model.__dict__` 仍只有 `_sgl_npu_mega` |
-| 6 | L3 边界 | `built.bind_kv_view` 的入参不含 pool/allocator/req_to_token_pool |
-| 7 | 跨 rank | `layout_id` 参与 `_agree`；不一致在建池前失败 |
-| 8 | 换池 | 旧代次 `ready=False` 后无新调用进入；旧 session/图输出全部失效 |
-| 9 | 升级回归 | in-tree 工厂或 `MLABufferInfo` 字段改名时，契约测试（AST）能报出 |
-| 10 | 数值 | packed FP8 与 BF16 两条路径各有 parity；断言失败信息包含实测行宽与期望行宽 |
-
-### 3.9 `dist.py` / `debug.py`
+没有独立的 `dist.py` 和 `debug.py`。对应能力按职责落在三个 integration 模块与两个 L3 落点：
 
 | 模块 | 内容 | 对应 GAP |
 |---|---|---|
-| `dist.py` | `init_shmem(rank, world_size)` 惰性初始化（进程级去重）；`_agree(value)` 跨 rank 一致性（`all_gather_object` + 比较） | C1 / C3 |
-| `debug.py` | `TensorDumper`（逐层 dump）；`Numerics` 分路径 bounds；覆盖率报告接入 `summary()` | A1 / A2 / A3 |
+| `integration/routing.py` | `TargetRoute`（`HOST` / `GENERIC` / `SHORT`，`:21-26`）；`_minimum_tp_vote` 在 `tp_group.cpu_group` 上做 MIN `all_reduce`（`:29-40`）；`agree_target_route`（`:43-45`）与 `all_admit`（`:48-50`） | C3 |
+| `integration/audit.py` | `directory`（`:9-16`）、`write_metadata`（`:18-37`）、`write_binding`（`:40` 起）；由 `SGLANG_ASCEND_AUDIT_DIR` 打开（`binding.py:145`、`:160-163`），每 rank 一个目录，写路由后的 step 元数据与权重 / KV 布局 | A1 / A2 |
+| `integration/graph_registry.py` | `record_graph`（`:20-64`）在内存里按 `(role, graph_id)` 留最近 64 次构建；`flush_graph_registry`（`:66-105`）在 profile 停止时落盘（`profile_follow.py:183-186`、`:337`）；`dump_dag_nodes_to_file`（`:107-168`）输出 DAG 节点 | A1 / A2 |
+| SHMEM 引导 | 没有 `init_shmem` 包装：L3 `models/glm52/build.py:7-10` 直接调 `blade.graph.compile.shmem.init_shmem`（调用点 `:77`） | C1 |
+| 数值 dump | `models/glm52/glm5_2_dump.py`（`glm5_2_kernel.py:588` 调 `dump_layer_outputs`） | A1 |
+
+**A3 仍是缺口**（**实现待修改**）：dump 命名已统一到 `glm5_2_dump.py`（统一设计 §13 D-4），但没有覆盖率报告与 `summary()` 契约，不要把这一项写成已解决。
+
+> 本表按方案 1 写；T8 行的 `KvLayoutRegistry` / pool 薄子类未采用，现行实现见 §3.8.1。
 
 ### 3.10 L2 内部时序
 
@@ -2035,8 +1478,8 @@ def prepare_step(self, forward_batch, step):
 | T2 | `apply_hooks()` | L1 应用 hook，L2 的 REPLACE 方法被装上 |
 | T3 | `_defaults(server_args, previous)` | `previous()` 先跑 → 改默认值 → `spec.config_disable_reasons` → 非空则 raise |
 | T4 | `_post_load_model(self, model)` | `_ORIGINAL_POST_LOAD` → `spec_registered` 分流 → `find_spec` → `_requirement_reasons` → `_model_disable_reasons` → `spec.build` → `_agree` → 装 `_Dispatch` → 存 `model.__dict__["_sgl_npu_mega"]`（供 T9 取回；不在此挂钩子） |
-| T8 | `_build_ascend_mla_kv_pool(self, *, max_total_num_tokens, is_dsa_model)`（MLA）<br/>`_build_ascend_mha_kv_pool(self, *, max_total_num_tokens)`（GQA） | `KvLayoutRegistry.resolve(请求事实)` 唯一匹配 `layout_id`；`SUBCLASS`（默认）先调原工厂再换成薄子类，`IN_TREE`（降级）直接复用原工厂；把 `decl` 挂到返回的 pool 上（§3.8.5） |
-| T9 | `_alloc_memory_pool(self, ...)`（REPLACE `ModelRunner.alloc_memory_pool`） | 取回 built 与 `pool._sgl_npu_mega_decl` → `adapter.describe/validate`（读 `get_device_pool_infos()`）→ `binding.attach_kv(...)` 绑视图 + SHMEM（§3.8.6） |
+| T8 | `_build_ascend_mla_kv_pool(self, *, max_total_num_tokens, is_dsa_model)`（MLA）<br/>`_build_ascend_mha_kv_pool(self, *, max_total_num_tokens)`（GQA） | `KvLayoutRegistry.resolve(请求事实)` 唯一匹配 `layout_id`；`SUBCLASS`（默认）先调原工厂再换成薄子类，`IN_TREE`（降级）直接复用原工厂；把 `decl` 挂到返回的 pool 上（§3.8） |
+| T9 | `_alloc_memory_pool(self, ...)`（REPLACE `ModelRunner.alloc_memory_pool`） | 取回 built 与 `pool._sgl_npu_mega_decl` → `adapter.describe/validate`（读 `get_device_pool_infos()`）→ `binding.attach_kv(...)` 绑视图 + SHMEM（§3.8） |
 | T12 | installed.binding → built.plan / built.forward | 轻量 facts 匹配后构造完整 ForwardBatchInfo，再进入 MK |
 | T11 | **I19** 复用 `BaseRunner.warmup()`（target/draft 各自独立）或惰性入口 | 直接复用 SGLang 已选 bs 集合，L4 建 session（§5.6） |
 
@@ -2191,7 +1634,7 @@ def prepare(built, view):
 
 <a id="model"></a>
 
-## 4. L3：megakernel 模型层
+## 4. L3：megakernel 模型层 ✅ 主体已采用
 
 到 L3 时，框架已确定角色和执行阶段。模型接收准备好的张量，执行 target 单步、后缀递推或整段计算。先看已有 MK 入口，再看适配层需要追加什么；§4.6 把这些接口逐项对应到 worker 调用点。
 
@@ -2298,7 +1741,7 @@ flowchart LR
 | collective | `_hccl.py`（**L4**） | 同上 |
 | KV 视图 | `kv_cache.py`（**L4**） | 同上（L2 只做 pool 子类） |
 
-### 4.5 新增一个模型的实现清单（原第 4 章后半部分）
+### 4.5 新增一个模型的实现清单（原第 4 章后半部分） ⚠️ 部分采用（附录 B 六步多数未采用）
 
 > 这是「模型 forward / capture 实现本身」，属于 L3，不属于注册机制。
 
@@ -2346,15 +1789,15 @@ flowchart LR
 
 <a id="runtime"></a>
 
-## 5. L4：mega runtime 层（跨框架复用）
+## 5. L4：mega runtime 层（跨框架复用） ⚠️ 部分采用（缓存/预热候选已否决）
 
 L4 把捕获的算子序列编成 session。图命中时有两个独立问题：设备能否看到本轮新数据，下一次 replay 会不会覆盖宿主仍在消费的输出。§5.5.1 与 §5.6 分别沿在线执行和预热来解释。
 
-### 5.0 方案选取：现行方案 3，以及 L4 GraphCache 不进入主路径
+### 5.0 方案选取：现行方案 3，以及 L4 GraphCache 不进入主路径 ✅ 方案 3 已采用 / 🗑 GraphCache·PrewarmDriver·TinyLFU 已否决
 
 **已选取方案 3。** 插件 backend 挂在 SGLang 的 decode / draft graph runner 上。runner 继续持有 bucket、warmup 和 `_graphs`。L4 的 `GraphCache` / `GraphCacheEngine` / `PrewarmDriver` / `TinyLfuPolicy` / `Staging` 不进入这条路径。方案 1（关图，由 MK 自持 `ModelCache`）不是主路径。
 
-同一个 `shape_key` 留两份产物，这是回退，不是第二套 L4 缓存：`_graphs[shape_key]` 是父类录下的整张 NPU graph，`_sessions[shape_key]` 是这次记录走访建成的 Session。同一次 forward 只重放一种。准入在捕获和重放时各判一次；重放时 greedy、embedding、proxy 或序列长度仍可能变化，变化后走 NPU graph。
+同一个 `shape_key` 留三份产物，这是回退，不是第二套 L4 缓存：`_graphs[shape_key]` 是父类录下的整张 NPU graph，`_sessions[shape_key]` 是这次记录走访建成的 Session，`_short_verify_sessions[shape_key]` 是短上下文 verify 的 Session。同一次 forward 只重放一种。准入在捕获和重放时各判一次；重放时 greedy、embedding、proxy 或序列长度仍可能变化，变化后走 NPU graph。
 
 > 方案 3 不使用 `megakernel-native` 的 `CaptureCompiler` / `capture_fixed`。那条路径录的是原生算子。早先把「`_graphs` 改成 `list[GraphUnit]`、`region_primitives`、按 region 预留分段多图」写成方案 3 的定义，那一版没有采用。
 
@@ -2363,34 +1806,37 @@ L4 把捕获的算子序列编成 session。图命中时有两个独立问题：
 类是 `sgl_npu_mega/integration/graph_backend.py` 的 `MegaGraphBackend`，继承 `NPUCudaGraphBackend`。
 
 - 安装：`ModelRunner.init_attention_backends` 调用 `install_megakernels`。`prepare` 要求 `cuda_graph_config.decode.backend == "full"`，不满足则拒绝安装并写出原因。
-- 挂载：`plugin.register` 对 `resolve_decode_backend` 做 `HookRegistry.AROUND`。不改这个函数的源码，也不 REPLACE `post_load_model`，不用 `_Dispatch` 替换 `model.forward`。
-- 捕获：`capture_one` 先调用父类，把 NPU graph 写入 `_graphs[shape_key]`。准入通过后再记录一次，Session 写入 `_sessions[shape_key]`。记录被拒绝或切成多段时不留 Session。
-- 重放：target 的 `replay` 再次做准入。通过则 `Session.run`，否则重放这张 NPU graph。draft 由 runner 把 `ShapeKey` 传进 `execute_draft_graph`，按 `_sessions` 取 Session；没有这个键就回到逐步 NPU graph。
+- 挂载：宿主 `resolve_decode_backend` 在 NPU 分支直接调 `npu_binding.graph_backend()`。插件不 patch 这个函数，也不 REPLACE `post_load_model`，不用 `_Dispatch` 替换 `model.forward`。
+- 捕获：`capture_one(shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None)` 先录宿主 NPU graph，把图写进 `_graphs[shape_key]`。`capture_inputs` 非 `None` 时它就是本轮的 batch，直接用于准入；为 `None` 时插件临时往 `runner.model_runner.capture_head_hooks`（target）或 `capture_tail_hooks`（nextn）挂一个「记住 batch」的钩子，跑完宿主捕获再摘掉，用这份真实 batch 做准入（`integration/graph_backend.py:47-70`）。准入通过后再录一次，Session 写入 `_sessions[shape_key]`；记录被拒绝或切成多段时不留 Session（`_session_or_none`，`:271-282`）。
+- 重放：target 的 `replay` 再次做准入，通过则 `unit.update` → `unit.replay`，否则重放这张 NPU graph（`:305-342`）。融合 draft 由 `NpuEagleDraftRuntime.replay_draft_graph` 自己重建 shape key，再按 `_sessions` 取 Session 交给 `execute_draft_graph`（`integration/draft.py:69-98`）；分步 draft 用 `_step_sessions`（§1.3 I12）。
 
 ```python
 class MegaGraphBackend(NPUCudaGraphBackend):
-    uses_capture_batch = True
+    uses_capture_batch = True          # 宿主据此把 capture batch 交给 backend
 
     def capture_one(self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None):
-        if not self._admits_session(capture_inputs):
-            super().capture_one(shape_key, forward_fn, capture_inputs, post_warmup_hook)
-            return
-        super().capture_one(
-            shape_key,
-            self._execute_without_session(forward_fn),
-            capture_inputs,
-            post_warmup_hook,
-        )
-        self._capture_session(shape_key, capture_inputs, forward_fn)
-
-    def replay(self, shape_key, static_forward_batch, **kwargs):
-        unit = self._sessions.get(shape_key)
-        if unit is not None and self._admits_session(
-            static_forward_batch, record=True, proxy=kwargs.get("pp_proxy_tensors")
-        ):
-            return self._replay_target(static_forward_batch, unit)
-        return super().replay(shape_key, static_forward_batch, **kwargs)
+        capture_native = partial(super().capture_one, shape_key, forward_fn,
+                                 capture_inputs, post_warmup_hook)
+        batch, role = capture_inputs, self.npu_binding.role
+        if capture_inputs is None:
+            # 宿主没给 batch：临时挂钩子，从真实捕获里记下 ForwardBatch。
+            hooks = (runner.model_runner.capture_head_hooks if role == "target"
+                     else runner.model_runner.capture_tail_hooks)
+            hooks.append(hook)
+            try:
+                capture_native()       # target: hook(runner, forward_batch)
+            finally:
+                hooks.remove(hook)     # nextn: hook(runner, out, forward_batch, num_tokens)
+        route = agree_target_route(self._local_route(batch))
+        # target 跑 target_route(capture=True)，nextn 只查 forward_ready；
+        # 捕获期在这里做唯一一次全 rank MIN 投票。
+        if capture_inputs is not None:
+            capture_native()           # 钩子路径已经跑过一次，这里只补宿主没跑的情况
+        if route:
+            self._capture_session(shape_key, batch)
 ```
+
+钩子签名是宿主契约：head 是 `hook(runner, forward_batch)`（`srt/model_executor/runner/decode_cuda_graph_runner.py:1523`），tail 是 `hook(runner, out, forward_batch, num_tokens)`（`:1582`；`srt/speculative/eagle_draft_cuda_graph_runner.py:429-434`），`plugin_kernels/npu/README.md` 已把这两个列表写成契约（统一设计 §13 D-2）。`uses_capture_batch = True` 只影响宿主是否传 `capture_inputs`；插件自己的准入判断不再依赖它。
 
 父类 `capture_one` 仍把 NPU graph 放进 `_graphs`。`can_run` 仍看 `shape_key in self._graphs`。组图细节见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §4 和 §11。
 
@@ -2429,7 +1875,7 @@ Session 的键就是宿主的 `ShapeKey`。draft 的多张图各用自己的 `sh
 | warmup | `capture_one` 的两次 warmup 之外再跑 `PrewarmDriver` | 只有宿主 warmup |
 | 淘汰 | 宿主 cleanup 与 TinyLFU 各淘汰一次 | `MegaGraphBackend.cleanup` 先关掉 Session，再调用父类 |
 | 地址绑定 | `capture_inputs` 之外再加 L4 `Staging` | `capture_inputs` 与 `GraphUnit.update` |
-| 挂载 | 要求宿主关图，退回方案 1 | `HookRegistry.AROUND`，`decode.backend` 保持 `full` |
+| 挂载 | 要求宿主关图，退回方案 1 | 宿主直接调 `npu_binding.graph_backend()`，`decode.backend` 保持 `full` |
 
 选取方案 3，是为了让 runner 继续持有 bucket 和原生图，插件只替换 backend。L4 GraphCache 再叠上去，就会和这套回退抢同一份 shape。模型源码里的 `ModelCache` 不参与这条 replay。
 
@@ -2680,212 +2126,30 @@ MK 管理 capture/replay 的意思是 L1 调用普通插件入口，进入 L3 �
 
 <a id="warmup"></a>
 
-### 5.6 地址绑定 / 预热机制：L4 提供公共接口能力，L3 保留发起权与适配
+### 5.6 地址绑定 / 预热机制：能力在 `tensor_bind`，L3 只保留发起权与字段表 ⚠️ 部分采用（`PrewarmDriver` 未采用，能力抬到 `tensor_bind`）
 
-> **适用路径（重要）**：本节的 `PrewarmDriver` **不实施**（§5.0.5）。方案 3 的 warmup 由 `capture_one` 的两次 eager 跑完成，地址更新是单张 `GraphUnit.update`。方案 1 过渡也不新做 Driver：现有 prewarm 只负责调用 `capture_units`，直到 runner 接管 bucket 循环。
+**现行落点**：`models/glm52/prewarm.py` 已从模型包删除（当前树只剩 `__pycache__` 残留），`PrewarmDriver` / `GraphCache` / `GraphKey` / W-TinyLFU 都不进入主路径。预热就是宿主 `capture_one` 的两次 eager 跑（`srt/hardware_backend/npu/graph_runner/npu_cudagraph_backend.py:426-466`）；I19 不实现。`blade` 里也没有 `PrewarmDriver` / `TinyLfuPolicy`（全仓 grep 为零），只剩方案 1 遗留的 `blade/graph/cache/model.py`（`ModelCache` / `GraphCacheKey`，三仓零消费者）。
 
-> **定位澄清（重要）**：下沉到 L4 的是**公共接口的封装能力**，不是「预热由 L4 自行管理/发起」。
->
-> - **发起权仍在 L3**：什么时候预热、预热哪些 bucket、warm_run 与否，全部由 L3 的 `_maybe_lazy_prewarm` 决定并调用。
-> - **L4 只提供可复用的实现骨架**：staging 分配、地址快照与校验、缓存淘汰这些**跨模型完全一样**的机械逻辑，封装成 `PrewarmDriver` 供各模型复用。
-> - **目的**：① 降低跨模型开发工作量（新模型不再重写 280 行）；② **规范模型的接口实现**——所有模型都必须通过同一组 `PrewarmSpec` 回调暴露自己的字段语义，避免各写各的。
-
-> **`Glm52GraphPrewarmer` 的定位（重要）**：它是**当前用于验证的参考实现**，**不是目标形态**。
->
-> - 它把「通用骨架」和「GLM 专属适配」混在一个类里，是**历史产物**（先跑通再拆）。
-> - 它存在的价值是**证明地址绑定契约可行**（persistent 校验 + staging 拷贝 + 缓存淘汰），而不是定义最终接口。
-> - **目标形态**：`PrewarmDriver`（L4 骨架）+ `Glm52PrewarmSpec`（L3 的 4 个回调），二者分离。`Glm52GraphPrewarmer` 在 P4 阶段被**替换掉**，而不是被继承或包装。
-> - 因此下文的「450 行拆分」是**分析其构成**，不是「保留它的结构」——拆分完成后这个类不再存在。
-
-**问题**：`Glm52GraphPrewarmer`（450 行）是 L3 里最"像 runtime"的一块——它管 staging 缓冲、persistent 地址校验、图缓存淘汰与淘汰回调。但它今天**同时**含三类逻辑：
-
-| 逻辑 | 是否模型相关 | 现状 |
+| 能力 | 现在在哪 | 说明 |
 |---|---|---|
-| ① 图构建循环（`for n in sizes: build_graph_for(...)`） | ❌ 通用 | 在 prewarm.py |
-| ② staging 缓冲分配 / 复用 / `sync_inputs` 拷贝 | ❌ 通用 | 在 prewarm.py |
-| ③ persistent 地址快照 + 每次 hit 校验 | ❌ 通用 | 在 prewarm.py |
-| ④ `GraphCache` 容量调整 + 淘汰回调（TinyLFU-like、不 pin） | ❌ 通用 | 在 prewarm.py |
-| ⑤ **字段分类**（token / request / persistent 三分类） | ⚠️ **部分** | `_TOKEN_SCALED_FIELDS` / `_REQUEST_FIELDS` / `_PERSISTENT_FIELDS` 三个硬编码白名单 |
-| ⑥ **字段合成**（`_synthesize` 的 shape 推导） | ⚠️ **部分** | 依赖 `ForwardBatchInfo` 的字段语义 |
-| ⑦ **key-hash 计算**（`compute_graph_cache_key`） | ⚠️ **部分** | `GraphKey` 的静态字段来自 `ModelArgsGLM5`；模型用 `BaseGraphKey` 子类拼装 |
-| ⑧ `tokens_per_request` 推导 | ⚠️ **部分** | 从 `q_seq_len.shape[0]` + `num_tokens` 推 |
-| ⑨ `_prepare_runtime_weights()`（MLA 派生权重） | ✅ **模型专属** | 调 `model._prepare_runtime_weights()` |
+| staging 拷贝与地址校验 | `integration/tensor_bind.py` | 跨模型公共原语，L4 不再复制一份 |
+| 字段分类 | `models/glm52/model_args.py:119-181` | token / request / persistent / ignored / overridden 五张表 + `classify_tensor_field` |
+| target 侧回放刷新 | `models/glm52/model_args.py:183-205` | `bind_captured_update` → `FieldBinder.bind_inplace` |
+| MTP 侧 staging | `models/glm52/glm5_2_mtp_graph.py:189-240` | `_MTPStagedFBI` 持有 `staging` / `bound` / `persistent_addrs`，`sync_inputs` 每次刷新 |
+| 发起预热 | 无 | 方案 3 由宿主 `capture_one` 完成；L3 没有 `_maybe_lazy_prewarm` |
 
-**结论：①②③④ 应下沉 L4（占 450 行里的 ~280 行）；⑤⑥⑦⑧ 用回调/继承适配；⑨ 留在 L3。**
+**`tensor_bind` 的四个契约**：
 
-#### 5.6.0 从 SGLang warmup 触发插件的实际条件
+- `FieldBinder`（`:127-256`）把字段分三态——ignored（原样传）、persistent（只做地址快照与校验）、dynamic（拷进固定 staging）；`stage_object` 一次生成 clone + binder，`bind_inplace` 用于已捕获过的对象。
+- `persistent_refs`（`:145`、`:176`、`:204`）持有 pool、rope 表的引用，防止视图被回收后地址失效。
+- `copy_into`（`:50-78`）先判别名（同 `data_ptr` 跳过），再比 shape / dtype，不一致直接抛（`:69-76`）；resize 或换 layout 不会被静默拷贝掩盖。
+- `verify_bound_tensor`（`:81-95`）校验直绑输入的 `(data_ptr, shape, dtype)`，`verify_persistent_addrs`（`:98-113`）逐个校验持久字段；`fast_pool_snapshot`（`:33-42`）用首末地址加长度做 O(1) 快照，省掉每步逐层遍历。
 
-**适用范围：仅方案 1（MK 自管理图）。** 方案 3 下 SGLang 的 `capture_one` 已经完成两次 warmup，**不触发 I19、不需要 `PrewarmDriver`**。
+**L3 保留的两件事**：字段表（哪些 `ForwardBatchInfo` 字段随 token 变化、每请求一条、还是跨步地址不变）与发起权（何时建图）。建图循环现在由宿主 runner 的 bucket 循环驱动，`MegaGraphBackend.capture_one` 在捕获期录 Session；模型侧没有预热驱动。
 
-**结论：I19 直接复用 SGLang 现有的 `BaseRunner.warmup()` 调用链，不新增独立通知点、不单独设计「预热哪些 bs」。**
+**换池守卫**：`post_capture_active` 的 pool 在 `_packed_layout_reasons` 直接 decline（`models/glm52/sglang_bridge.py:56-57`），不再「等 `post_capture_resize_kv_pool` 后按新 key 重建」；回放期换池由 `_shared_pool_id` 抛错（§3.8）。
 
-**现有调用链：**
-
-```text
-Scheduler.init_model_worker()
-  → init_memory_pools()                      # target + draft KV pool
-  → init_all_attention_backends()            # attention backend 就绪
-  → init_all_cuda_graphs()
-       → capture_cuda_graphs()
-            → EagerRunner(model_runner)      # target / draft 各自构造
-                 → self.warmup()             # ← I19 钩子（公开外壳）
-                      → self._warmup()       # NPU 早退，但外壳仍执行
-  → prewarm_sampling()
-  → post_capture_resize_kv_pool()            # 仅 post_capture_active 时
-  → dispatch model_worker → 接请求
-```
-
-**关键事实与做法：**
-
-1. `BaseRunner.warmup()` 是公开方法（`base_runner.py:252`）；`_warmup()` 在 `mr.device != "cuda"` 时 return（`:263`）。因此 **I19 挂在 `warmup()` 外壳、`self._warmup()` 调用之后**，NPU 可达；不能挂 `_warmup()` 内部。
-2. `EagerRunner.__init__` 末尾调 `self.warmup()`（`eager_runner.py:142-143`），且 EagerRunner 在 attention backend 之后创建（`cuda_graph_setup.py:415-422`）。**target 与 draft 各自构造、各自 warmup**，允许分开。
-3. **bs/capture 集合直接复用 SGLang 已有选择**（`get_batch_sizes_to_capture` / `decode.bs` / eager registry 的 max_bs），L3 不再做 bucket 分析，也不新增「预热哪些 bs」的设计；I19 只是把该集合交给 L4 建图。
-4. 唯一需要保留的守卫：若 `token_to_kv_pool.post_capture_active` 为真，`post_capture_resize_kv_pool()` 会改变 `pool.size → num_blocks`（`num_blocks` 在 `GraphKey` 里）。此时把**实际 build** 推迟到该 runner 的 resize 之后，或让引擎在 resize 后按新 key 重建；这是正确性守卫，不是 bucket 设计。
-5. 旧版本/无 `warmup()` 可达点时：先完成 prepare，在首个有效输入上惰性捕获；记录冷启动耗时。若预热会执行真实 kernel，须使用隔离的 scratch 页和写槽，避免污染业务 KV；用假 pool 地址录制的 session 不能直接服务真 pool。
-
-#### 5.6.1 下沉后的接口设计
-
-```python
-# mega_runtime/cache/prewarm.py  (L4)
-@dataclass(frozen=True)
-class FieldClassification:
-    """⑤ 的返回值：把 fbi 字段按「随什么变化」分类。"""
-    token_scaled: frozenset[str] = frozenset()   # 随 num_tokens 缩放
-    request: frozenset[str] = frozenset()        # 每请求一条
-    persistent: frozenset[str] = frozenset()     # 跨步地址必须不变
-    ignored: frozenset[str] = frozenset()        # 合成时直接丢弃
-    overridden: frozenset[str] = frozenset()     # 合成时显式覆盖
-
-@dataclass(frozen=True)
-class SynthesizedInputs:
-    """⑥ 的返回值：一次预热用的完整输入 + staging 视图。"""
-    fbi: Any
-    input_ids: torch.Tensor
-    positions: torch.Tensor
-    staging: Any = None                          # L4 分配的 staging 缓冲（可 None）
-    persistent_refs: tuple = ()                  # 需做地址快照的 tensor 引用
-
-# 注意：没有 PrewarmEntry。staging / persistent_addrs 全部收进 CacheEntry（单账，D-14）。
-# PrewarmDriver 不持有任何 keyed 状态；entry 由 GraphCacheEngine 创建与持有。
-
-@dataclass(frozen=True)
-class PrewarmReport:
-    built: int = 0
-    skipped: int = 0
-    failed: tuple[tuple[int, str], ...] = ()     # [(size, reason)]
-
-class PrewarmSpec(Protocol):
-    """模型侧必须提供的适配点。"""
-
-    def field_classification(self) -> FieldClassification:
-        """⑤ 哪些 fbi 字段是 token / request / persistent。"""
-        ...
-
-    def synthesize(self, num_tokens: int, template: Any) -> SynthesizedInputs:
-        """⑥ 按目标 shape 合成 fbi + input_ids + positions。"""
-        ...
-
-    def cache_key(self, fbi: Any, num_tokens: int) -> GraphKey:
-        """⑦ 本次 shape 的缓存键（含模型静态维度）。
-
-        返回完整 GraphKey(ns, values)；模型可用 BaseGraphKey 子类拼装，
-        引擎只取 hash、不感知字段（D-05 F）。
-        """
-        ...
-
-    def tokens_per_request(self, template: Any) -> int:
-        """⑧ 每个请求的 token 数（verify=8 / decode=1）。"""
-        ...
-
-
-class PrewarmDriver:
-    """L4：与模型无关的预热骨架（**被动被调用，不自己发起预热**）。
-
-    生命周期由 L3 掌控：
-      - L3 收到 worker-ready 通知后选择需要预热的 bucket；兼容路径允许首个有效输入惰性触发。
-      - L3 构造 PrewarmDriver 并调用 prewarm(...)
-      - 之后每次 forward 命中缓存时，由 GraphCacheEngine.replay 做 staging.sync
-        （Driver 不再提供 sync_inputs，也不持有 entry）
-    L4 只负责把 ①②③④ 这些机械逻辑做对、做一遍。
-    """
-
-    def __init__(self, engine: GraphCacheEngine, spec: PrewarmSpec, template: Any):
-        # ①②③④ 全部在这里实现；entry 创建/持有由 Engine 负责
-        # 注意：不持有 model 引用——模型语义只经 spec 的 4 个回调进来
-        ...
-
-    def prewarm(self, sizes, *, warm_run=False, min_free_mb=0) -> PrewarmReport:
-        for n in sizes:
-            tpr = self._spec.tokens_per_request(self._template)
-            if n % tpr: continue                      # 过滤
-            inputs = self._spec.synthesize(n, self._template)   # ← 回调 ⑥
-            key = self._spec.cache_key(inputs.fbi, n)           # ← 回调 ⑦（返回 GraphKey）
-            entry = self._engine.get_or_build_for_prewarm(inputs, key)  # ← Engine 建 entry、单账
-            # 不 pin；预热图与普通图同权参与 TinyLFU-like 淘汰
-        return report
-```
-
-```python
-# sgl_npu_mega/models/glm5_2/prewarm.py  (L3，约 170 行)
-class Glm52PrewarmSpec:
-    """只实现 4 个回调，不含任何 staging / 缓存 / 校验逻辑。"""
-
-    def field_classification(self):
-        return FieldClassification(
-            token_scaled=frozenset({"mla_cos_cache", "mla_sin_cache",
-                                    "slot_mapping", "index_rope_positions"}),
-            request=frozenset({"q_seq_len", "kv_seq_len", "block_tables"}),
-            persistent=frozenset({"sin_cos_cache", "index_cos_sin_cache",
-                                  "k_cache", "v_cache",
-                                  "index_k_buffer", "index_k_scale_buffer"}),
-            ignored=frozenset({"mask"}),
-            overridden=_OVERRIDE_FIELDS,
-        )
-
-    def synthesize(self, n, template): ...       # 现 _synthesize 的 shape 推导部分
-    def cache_key(self, fbi, n): ...             # 现 compute_graph_cache_key + 静态维度
-    def tokens_per_request(self, template): ...  # 现 _requests_for 的推导
-
-# Glm52MegaKernel 侧（L3）——「发起权」在这里
-class Glm52MegaKernel:
-    def _maybe_lazy_prewarm(self, fbi, input_ids):
-        """L3 决定「要不要预热、预热哪些 bucket」；L4 只负责执行。"""
-        if self._prewarmer is not None:
-            return
-        self._prewarmer = PrewarmDriver(
-            engine=self.graph_engine,                  # L4 Engine；不直接持有低层 GraphCache
-            spec=Glm52PrewarmSpec(self.model_args),
-            template=fbi,
-        )
-        buckets = self._prewarm_buckets      # 来自 I1 注入的 decode.bs
-        self._prewarmer.prewarm(buckets)     # ← L3 发起，L4 执行
-```
-
-**职责边界一句话**：`PrewarmDriver` 是**能力提供方**（capability provider），不是**生命周期所有者**（lifecycle owner）。它不订阅任何事件、不自己触发预热、不持有模型引用做决策、不持有 keyed entry 状态（单账由 Engine 保证）。
-
-#### 5.6.2 三个关键设计选择
-
-| 选择 | 方案 | 理由 |
-|---|---|---|
-| **谁发起预热** | **L3 发起，L4 执行** | L4 不知道「什么时候该预热」（那是模型的性能策略），也不该持有 `_maybe_lazy_prewarm` 的触发条件 |
-| **回调 vs 继承** | **回调（`PrewarmSpec` Protocol）+ 可选继承** | 回调更适合「只替换 4 个点」；但 `Glm52PrewarmSpec` 需要读 `model_args`，用继承 `GenericPrewarmSpec` 更省样板。**已定 A′：Protocol 定义契约，L3 用普通类实现，模型 Adapter 内部按 family 委托 handler**（不做 L4 继承，避免 L4 被迫暴露内部状态） |
-| **key-hash 谁算** | **L3 算，L4 只存** | `GraphKey` 的字段（含 `num_layers` / `hidden_size` / `tp_size` 等静态维度）来自模型；L4 若自己算必然要读模型。**L4 只要求 `key.hash()` 可用**；模型用 `BaseGraphKey` 子类拼装字段，引擎不写死（D-05 F） |
-| **staging 谁分配** | **L4 分配** | staging 是纯 `torch.zeros(shape, dtype, device)`，形状由 L3 的 `synthesize` 给出。L4 分配 + 管理生命周期，L3 不持有 |
-
-#### 5.6.3 下沉的收益与代价
-
-| 维度 | 收益 / 代价 |
-|---|---|
-| **代码复用** | ✅ 新增模型（DeepSeek-V4 / Qwen3.5）不用重写 280 行 staging + 校验 + 缓存逻辑，只写 4 个回调（~170 行） |
-| **跨框架** | ✅ L4 包被 vLLM 复用时，预热骨架可直接用 |
-| **正确性** | ✅ persistent 地址校验只写一遍，不会某个模型漏校验 |
-| **风险 1** | ⚠️ `_synthesize` 里有大量 GLM 特有的「字段缺失即不设置」语义（`hasattr` 检查）。下沉后 L4 必须**完全按 `SynthesizedInputs` 返回的对象操作**，不能假设字段存在 |
-| **风险 2** | ⚠️ `_classify_tensor_field` 的「未知字段按模板几何兜底」逻辑要留在 L4（通用），但白名单由 L3 提供 |
-| **风险 3** | ⚠️ `warm_run` 的 TP 语义（所有 rank 必须同序调用）是运行时约束，L4 要保留这条断言 |
-
-#### 5.6.4 落地节奏
-
-本节原来的 P3/P4/P6（把预热下沉成 `PrewarmDriver`）**不实施**。采用的顺序见 [接入实施计划](接入实施计划.md)：先把单步拷贝和地址校验收成 `GraphUnit.update`，把捕获收成 `capture_units`；预热循环留在现有调用方，直到 SGLang `capture_one` 接管。不要求删除 `Glm52GraphPrewarmer` 作为本阶段验收。
+**旧设计（不实施）**：把 staging、地址快照与淘汰下沉成 L4 的 `PrewarmDriver`，配 `GraphCacheEngine` / `GraphKey` / W-TinyLFU，由 L3 通过 `PrewarmSpec` 的 4 个回调发起。该拆分属方案 1 的预热形态，未实施（统一设计 §0.2.1）；其机械逻辑已由 `tensor_bind` 承担，Session 的关闭随 `MegaGraphBackend.cleanup` 一起做。
 
 ---
 
@@ -3021,7 +2285,7 @@ G、D、L、C、A 分别核对结构、数据、生命周期、通信和精度�
 | L1 | 图捕获 | 方案 3：§3.3 `graph_ownership` + SGLang `BaseGraphBackend`；方案 1：§5.4 `DAGCapture` | ✅ |
 | L2 | 图缓存 | 方案 3：SGLang `_graphs` + L2 backend artifact map（§5.0）；方案 1：§5.4 `GraphCache` | ✅（按方案选择） |
 | L3 | 地址绑定 | 方案 3：backend `capture_inputs`/`prepare_replay`；方案 1：§5.6 `PrewarmSpec` + `PrewarmDriver` | ✅（按方案选择） |
-| L4 | staging buffer | 方案 3：不需要（backend 直接绑/更新）；方案 1：§5.6.1 `PrewarmDriver` + `Staging.sync` | ✅（按方案选择） |
+| L4 | staging buffer | 方案 3：不需要（backend 直接绑/更新）；方案 1：§5.6 `PrewarmDriver` + `Staging.sync` | ✅（按方案选择） |
 | L5 | 权重更新 | §3.3 spec 声明「不支持在线更新」 | ✅ |
 | L6 | 内存预算 | §3.3 `kv_reserve_extra`（§8.2 的 P0-1） | ✅ |
 | L7 | prefill 可见性 | 原生 prefill + MK decode 共享 storage（`invalidate_native_writes` 已是 no-op） | ✅ |
@@ -3040,9 +2304,9 @@ G、D、L、C、A 分别核对结构、数据、生命周期、通信和精度�
 
 | # | 项 | 本设计的解决位置 | 状态 |
 |---|---|---|---|
-| A1 | Tensor dump | §3.9 `debug.py` | ✅ |
-| A2 | 精度对比 | §3.9 `Numerics` 分路径 bounds | ✅ |
-| A3 | 覆盖率报告 | §3.9 接入 `summary()` | ✅ |
+| A1 | Tensor dump | §3.9 `audit.py` | ✅ |
+| A2 | 精度对比 | §3.9 `audit.py` 的分路径 bounds | ✅ |
+| A3 | 覆盖率报告 | §3.9 `audit.py` / `graph_registry.py` | ❌ 未实现（**实现待修改**，见 §3.9 末段） |
 
 #### 7.5.1 官方 test_contract 和 parity 各覆盖哪类错误
 
@@ -3122,8 +2386,8 @@ sequenceDiagram
 
 | # | 问题 | 推荐 | 本设计落点 |
 |---|---|---|---|
-| Q1 | 走哪条插件化路线 | **方案 3（已选取）**：`HookRegistry.AROUND` 换 `resolve_decode_backend`，`MegaGraphBackend` 同时留下 NPU graph 和 Session。方案 1 不是主路径 | 文首方案选取 / §5.0 |
-| Q2 | spec 契约放在哪 | 插件包内自建起步，目标上游合入 | §3.3（L2 自建） |
+| Q1 | 走哪条插件化路线 | **方案 3（已选取）**：宿主直接调 `npu_binding.graph_backend()`，`MegaGraphBackend` 同时留下 NPU graph 和 Session。方案 1 不是主路径 | 文首方案选取 / §5.0 |
+| Q2 | spec 契约放在哪 | 插件包内自建；fork 分支即部署基线，不计划合入上游 | §3.3（L2 自建） |
 | Q3 | 图的所有权归谁 | **方案 3（已选取）**：runner 持有 bucket、warmup 和 `_graphs` 里的 NPU graph；Session 在 `MegaGraphBackend._sessions`。同一次 forward 只重放一种。不关图 | §5.0 |
 | Q4 | KV pool 怎么接管 | 子类化 + REPLACE `_build_ascend_mla_kv_pool`（~~`register_kv_cache_dtype`~~ 被 OOT 门控，见 I8） | §3.8 + §1.3 I6 |
 | Q5 | `ForwardBatch`→`ForwardBatchInfo` 怎么转 | Python 逐字段默认，Triton 融合 opt-in | §3.7（去掉 D2H） |
@@ -3138,23 +2402,6 @@ sequenceDiagram
 | Q14 | 失败语义 fail-fast 还是降级 | fail-fast，一次列全所有原因 | §3.5 `_refuse(_gather_reasons(...))` |
 | Q15 | 调度模式 dynamic 还是 static | **默认 `static`**；`dynamic` 作为后续可开启项，**保留扩展能力**（接口与配置位一次性留好，实现分期） | L4 `SCHEDULING_MODE`（`Literal["static","dynamic"]`，默认 `"static"`）；L2 在 I1 里透传 `--megakernel-scheduling-mode` |
 | Q16 | 与 AMD/NVIDIA 互斥怎么处理 | `--device npu` 校验 + `config_disable_reasons` | §3.3 `config_disable_reasons` |
-
-### 8.2 对上游的诉求（P0/P1/P2）
-
-| 优先级 | # | 诉求 | 一行改动? | 本设计的绕法 | 本期? |
-|---|---|---|---|---|---|
-| **P0** | 1 | `MegakernelSpec.kv_reserve_extra` | 是 | 若无：复制 40 行 `get_alloc_reserve_per_decode` | ✅ 申请 |
-| **P0** | 2 | 跳过重复 metadata 初始化 | 需审查 | 仅对已命中且输入完整的步骤开放，保留原生回退 | target |
-| **P0** | 3 | verify 后的 draft_extend / fused_draft eager 入口 | worker 扩展 | 返回首 token 或整条链与首步 hidden | NextN |
-| **P0** | 4 | draft_loop eager 入口 | worker 扩展 | seed 由独立 extend 提供，PD 在 D 端补齐后缀 | NextN |
-| **P0** | 5 | `run_batch` 跳过 CPU seq_lens | **不需改** | hook 包 `resolve_seq_lens_cpu`（~70 行纯函数） | ✅ 本期用 hook |
-| P1 | 1 | 统一 draft 模式与旧 env 兼容 | 配置扩展 | 解析一次，将相同能力分发给各 TP rank | §0.0.4 |
-| P1 | 2 | 复用现有 `BaseRunner.warmup()` 的预热钩子（**I19**，target/draft 各自独立） | 生命周期扩展 | 缺少可达外壳时惰性捕获；bs 集合复用宿主选择 | §5.6 |
-| P1 | 3 | 图地址与池代次校验 | 插件与 runtime | build / replay / eviction 生命周期内检查 | §5.5.1 |
-| P1 | 4 | EagleDraftInput 携带候选凭证 | 宿主扩展 | 跟随过滤、取消和槽位回收，确保消费一次 | §3.11 |
-| P2 | 1 | 减少重复 staging 和额外 H2D | 性能项 | 用两方向间隙及数值对照决定是否启用 | 正确性之后 |
-
-target 路径先验证权重、pool 与 verify。下一阶段增加两处 worker 调用点；随机 draft 的 proposal 和 rejection verifier 单独验收。
 
 ---
 
@@ -3186,7 +2433,7 @@ target 路径先验证权重、pool 与 verify。下一阶段增加两处 worker
 
 <a id="qwen"></a>
 
-## 附录 B：§4.5.1 完整示例——新增 `Qwen3_5MoeForCausalLM`
+## 附录 B：§4.5.1 完整示例——新增 `Qwen3_5MoeForCausalLM` ⚠️ 部分采用（多数步骤未采用）
 
 > 本附录按未采用的 `plugins/` 包书写，不能当作新增模型的步骤。现行新增一个模型，是在 `models/<arch>/` 里实现 `accept` 和 handoff，再由 `integration/` 的公共 `prepare` 调用。见 §0.4.6。
 

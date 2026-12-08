@@ -1,5 +1,10 @@
 # sgl-npu-mega 设计与代码偏离分析
 
+> **📌 状态：整改已完成，本文未更新（2026-12-07）。** §3 列出的偏离项大多已落地（`graph_registry.py`、`parallel.py`、`tensor_bind.py`、`open_native_capture`、`ModelConstraints`、层原语合入 `layers/`、`prewarm.py`/`execute_only.py`/`profile_metadata.py` 已删），核对见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §9.1。
+> **2026-12-08 补充**：本文 §3.2 仍写「MTP 侧保留 `ModelCache`」，该结论已过时——分步 draft 改为宿主声明式槽 + `MegaGraphBackend._step_sessions` 后，`ModelCache` 与 `forward_mtp_phase` 已从插件删除（统一设计 §10.5.1 / §10.5.1 与 §0.2.1（ModelCache 行））。
+> **需要修正**：本文仍写 `models/glm52/handoff.py`（现为 `sglang_bridge.py`）、「`prewarm.py` 留在 glm52」（已删）、`execute_only.py`（已删）、目标目录树含 `prewarm.py`。
+> §1 所有权表与 §2 过时文档清单仍有效；§2.1 的四条「同一份文档里互相打架」仍有效，裁决见统一设计 §10。
+
 > 判定口径：`megakernel-plugin-layered-design.md` §0.4、§3.1 第一棵目录树、§5.0，以及
 > `architecture.md` 里仍与代码一致的仓库边界。同一份长文里被标成历史的章节不拿来判代码对错。
 >

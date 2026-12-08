@@ -32,9 +32,18 @@ class NextN(Glm52MTPMegaKernel):
             **inputs,
         )
 
-    def build_open_draft_capture(self):
-        """Build a draft capture that the surrounding ``run_once`` walk can replay."""
-        return self._mtp_graph_runner.build_open_draft_capture()
+    def capture_step_graph(self, **inputs):
+        """Record one single-step MTP session for the stepwise draft path.
+
+        The stepwise path replays the same Session for every draft step of a
+        shape, so it never binds the caller's buffers: a per-step input that
+        moved would otherwise invalidate the graph mid-round.
+        """
+        return self._mtp_graph_runner.record_suffix(
+            bind_serving_inputs=False,
+            tune_serving_capture=False,
+            **inputs,
+        )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

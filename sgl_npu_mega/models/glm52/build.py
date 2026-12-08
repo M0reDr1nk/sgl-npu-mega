@@ -1,14 +1,5 @@
 """Bind the rank-local model after quantization and weight postprocessing."""
 
-from functools import cache
-
-
-@cache
-def _init_shmem(rank, size):
-    from blade.graph.compile.shmem import init_shmem
-
-    init_shmem(rank=rank, world_size=size)
-
 
 def _rank_local_weights(model):
     """Return ``(weights, host_owned)`` for the zero-copy weight handover.
@@ -73,8 +64,6 @@ def build_runtime(model, *, draft):
 
     factory = NextN if draft else Target
     parallel = get_parallel()
-    if getattr(model.config, "ep_size", 1) > 1:
-        _init_shmem(parallel.tp_rank, parallel.tp_size)
     aliases = {
         "ffn_hidden_size": "intermediate_size",
         "max_seq_len": "max_position_embeddings",

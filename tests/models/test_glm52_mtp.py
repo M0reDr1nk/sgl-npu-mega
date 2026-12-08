@@ -165,16 +165,25 @@ def main():
         for step in range(1, args.num_spec_steps)
     ]
 
+    # Nothing is cached any more: record this shape once and replay its Session.
+    step_inputs = dict(
+        first_batch_info=first_batch_info,
+        input_ids=input_ids,
+        positions=positions,
+        target_hidden_states=target_hidden_states,
+        token_indices_to_sample=token_indices_to_sample,
+        num_spec_steps=args.num_spec_steps,
+        next_batch_infos=next_batch_infos,
+    )
+    unit = mtp_graph_runner.record_suffix(**step_inputs)
+    replay_inputs = {
+        name: value for name, value in step_inputs.items() if name != "num_spec_steps"
+    }
+
     for i in range(args.iterations):
-        output = mtp_graph_runner(
-            first_batch_info=first_batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=args.num_spec_steps,
-            next_batch_infos=next_batch_infos,
-        )
+        unit.update(**replay_inputs)
+        unit.replay()
+        output = unit.outputs
         torch.npu.synchronize()
         tokens = output.token_ids.cpu()
         if not ((tokens >= 0) & (tokens < modle_args.vocab_size)).all().item():
