@@ -157,15 +157,28 @@ class TargetDecline(unittest.TestCase):
 
 
 class TargetRouteFastPath(unittest.TestCase):
-    def _route(self, binding_obj, batch, *, generic_ready=True, short_ready=True):
+    def _route(
+        self, binding_obj, batch, *, generic_ready=True, short_ready=True, capture=False
+    ):
         binding_obj.hit = Mock()
         with patch.object(
             binding, "agree_target_route", side_effect=lambda local: local
         ) as vote:
             route = binding_obj.target_route(
-                batch, generic_ready=generic_ready, short_ready=short_ready
+                batch, generic_ready=generic_ready, short_ready=short_ready, capture=capture
             )
         return route, vote
+
+    def test_capture_leaves_the_route_vote_to_the_backend(self):
+        for mode in ("always", "auto", "replicated"):
+            with self.subTest(mode=mode):
+                binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": mode})
+                route, vote = self._route(
+                    binding_obj, make_batch(mode="verify", rows=8), capture=True
+                )
+                self.assertEqual(route, TargetRoute.SHORT)
+                vote.assert_not_called()
+                binding_obj.hit.assert_not_called()
 
     def test_replicated_decline_skips_the_vote(self):
         binding_obj = make_binding(env={"SGLANG_NPU_MK_TP_VOTE": "auto"})

@@ -220,7 +220,7 @@ class Binding:
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):
-        """Select a committed graph from SGLang's replicated request metadata."""
+        """Return the local candidate for capture_one() or the selected replay route."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
             return TargetRoute.HOST
@@ -254,11 +254,14 @@ class Binding:
                 )
             ):
                 local = TargetRoute.SHORT
+        if capture:
+            # capture_one() votes on this candidate across all TP ranks.
+            return local
         if (
             self.vote_mode != "always"
             and local == TargetRoute.HOST
             and replicated_target_decline(
-                batch, rows, capture, max_window=self.constraints.max_window
+                batch, rows, capture=False, max_window=self.constraints.max_window
             )
         ):
             return TargetRoute.HOST
@@ -266,9 +269,8 @@ class Binding:
             route = local
         else:
             route = agree_target_route(local)
-        if not capture:
-            stage = "verify" if mode.is_target_verify() else "decode"
-            self.hit(f"{'target' if route else 'host'}_{stage}")
+        stage = "verify" if mode.is_target_verify() else "decode"
+        self.hit(f"{'target' if route else 'host'}_{stage}")
         return route
 
 
