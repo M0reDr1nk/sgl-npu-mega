@@ -7,8 +7,9 @@ def register():
 
     Only provider paths are registered here; model imports and device resource
     allocation are deferred until the host looks up the architecture. Profile
-    following and stepwise draft hooks are installed here, without loading the
-    model.
+    following and the arg-time config gate are installed here, without loading
+    the model. The draft slots need no installation: the host calls them on the
+    runtime the NextN binding supplies.
     """
     from sglang.kernels.plugin_kernels.npu.spec import register as register_spec
 
@@ -18,11 +19,11 @@ def register():
         path="sgl_npu_mega.models.glm52.spec:NEXTN",
     )
 
-    from sgl_npu_mega.integration.draft_step import install_draft_step
+    from sgl_npu_mega.integration.arg_gate import install_arg_gate
     from sgl_npu_mega.integration.profile_follow import install_profile_follow
 
     install_profile_follow()
-    install_draft_step()
+    install_arg_gate()
 
 
 __all__ = ["ensure_operator_home", "register"]
