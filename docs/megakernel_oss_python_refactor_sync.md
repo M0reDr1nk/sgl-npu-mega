@@ -1,5 +1,9 @@
 # 同步 megakernel python 重构后的接口变更（sgl-npu-mega 适配方案）
 
+> **📌 状态：已完成记录（2026-12-07）。** 迁移已落地，本文作为过程与验证记录保留。
+> 现行 import 是 `blade.graph.*`，不再是 `blockrt.*`；本文的版本 pin、操作步骤不要当实施依据。
+> 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)（依赖形态见 §1.1，出包见 §12）。
+
 本仓是 megakernel 的**消费方**（插件）。本轮上游把 Python 包整体重构：
 
 - 删除 `python/blockrt/**` + `python/megakernel/**`，新建 `blade/graph/**`（发行包名后续统一为 `blade`）；

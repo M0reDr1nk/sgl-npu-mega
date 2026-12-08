@@ -1,12 +1,17 @@
 # MoE experts per tile
 
-> 现行契约以插件 `sgl_npu_mega/operators/python/moe_tiling.py` 为准：
-> `expert_tile_count` 返回 `min(num_experts, aicore_count)`，
-> `SessionDesc.moeExpertsPerTile` 是全图一个常量。改这个常量要重建 ABI。
+> **现行契约（2026-12-07 按代码核对）。** 插件侧已没有 `operators/python/moe_tiling.py`；
+> 这个值现在由 blade 在编译期写进 `SessionDesc.dynamicCallback.moeExpertsPerTile`
+> （`blade/graph/compile/runtime.py`）：遍历所有 routed 节点，读取其 `expert_tile_count`
+> 属性，要求全图只有一个值，否则报错；没有 routed 节点时取 1。
+>
+> 只在**动态调度**下设置：`blade.graph.compile.scheduling.moe_callback_options()` 在
+> `SCHEDULING_MODE=static` 时返回 `callback=None`，静态执行不调用 AICPU 回调，
+> 该字段保持默认 1 且不参与调度。服务路径是 `static`。
 >
 > 下面保留开源样例原文。其中
 > `experts_per_tile = ceil(min(num_experts, batch_size * topk) / 32)`
-> 已废弃，它会随 batch 变化。混批设备验证之后再删这段旧公式。
+> 已废弃，它会随 batch 变化；原文里的 `operators/python` 路径同样已撤销。
 
 
 The group width is always derived from the captured routed row count

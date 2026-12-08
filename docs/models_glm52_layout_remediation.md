@@ -1,5 +1,9 @@
 # models/glm52 公共代码整改方案
 
+> **📌 状态：P0–P4 已落地，本文未更新（2026-12-07）。** 逐项核对见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §9.1。
+> **需要修正**：§4 落点表与目标目录树仍写 `handoff.py`（现为 `sglang_bridge.py`）、`prewarm.py` 留在 glm52（已删）、`execute_only.py`（已删）；§5 的 P3 已由 `record_suffix` 落地。
+> §1 所有权与依赖方向、§6「这次不改」、§7 与过时文档的关系仍有效。
+
 > 判定口径：`megakernel-plugin-layered-design.md` §0.4、§3.1 第一棵目录树、§5.0，以及
 > `architecture.md` 里仍与代码一致的仓库边界。同一份长文里被标成历史的章节不拿来判代码对错。
 >

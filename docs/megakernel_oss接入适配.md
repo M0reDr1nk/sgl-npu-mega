@@ -6,6 +6,10 @@
 > 步骤与本轮已落地的改动）。本文保留作为历史对照：其中的
 > `namespace mk` / `pk_static.h` / `native_system_args.h` / `operator_sync.h` 等
 > 路径均已不再适用。
+>
+> **📌 2026-12-07 补充：** 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)。
+> 本文描述的「子模块 + `blockrt==0.1.1`」形态已再次变化——现在是 pip 依赖 `blade==0.3.2`，`3rdparty/` 里没有 megakernel 子模块（统一设计 §1.1、§12）。
+> 本文 §7 提到的 `SGLANG_ENABLE_NPU_MEGAKERNEL_PLUGIN`、`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE`、`plugin.py` 装 AROUND 钩子，在当前代码里都不存在。
 
 # 基于 megakernel_oss 接入 SGLang 与 sgl-npu-mega
 
