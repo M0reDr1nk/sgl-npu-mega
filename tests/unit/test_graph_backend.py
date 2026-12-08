@@ -912,6 +912,30 @@ class CaptureBackendTests(unittest.TestCase):
             self.assertIn(piece, text)
         self.assertFalse(linear_config(cfg, constraints=GLM52))
 
+    def test_prepare_logs_and_reraises_the_original_error(self):
+        from sgl_npu_mega.models.glm52 import spec
+
+        for role, prepare in (
+            ("target", spec.prepare_target),
+            ("nextn", spec.prepare_nextn),
+        ):
+            with self.subTest(role=role):
+                error = RuntimeError("binding failed")
+                with (
+                    patch.object(spec, "open_role", side_effect=error),
+                    self.assertLogs(spec.__name__, level="ERROR") as logged,
+                    self.assertRaises(RuntimeError) as raised,
+                ):
+                    prepare(object(), object())
+
+                self.assertIs(raised.exception, error)
+                (record,) = logged.records
+                self.assertEqual(
+                    record.getMessage(), f"[sgl_npu_mega] prepare_{role} failed"
+                )
+                self.assertIs(record.exc_info[1], error)
+                self.assertIsNotNone(record.exc_info[2])
+
     def test_prepare_records_why_it_declined(self):
         from sgl_npu_mega.models.glm52.spec import prepare_target
 
