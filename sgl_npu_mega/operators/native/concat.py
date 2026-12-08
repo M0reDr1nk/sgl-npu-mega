@@ -15,15 +15,15 @@ _CONCAT_TENSORS = {
 }
 
 # The SDK chooses a distinct tiling key for the unequal-width query components.
-# 不等宽的查询分量使用 CANN 独立的切分 key。
 _CONCAT_MIXED_WIDTH = TiledOperator('ConcatD', {
     **_CONCAT_TENSORS,
     'coarse_keys': {'vector': {'32122': tuple(range(1, 65))}},
     'workspace_count': 1,
 }, architecture='dav-c310', torch_attributes=('concat_dim', 'N'))
 
-# Draft extend can select the SDK's column-split pure copy across eight AIVs.
-# 该模板的 AIV 独立拷贝，全部完成后才发布拼接输出。
+# Draft extend can select the SDK's column-split pure copy across eight AIVs;
+# each AIV copies independently, and the concatenated output is published only
+# after all copies finish.
 _CONCAT_PURE_COPY = TiledOperator('ConcatD', {
     **_CONCAT_TENSORS,
     'coarse_keys': {'vector': {'20004': 8}},

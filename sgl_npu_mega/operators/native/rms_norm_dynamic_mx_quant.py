@@ -18,7 +18,6 @@ RmsNormDynamicMxQuant = TiledOperator('RmsNormDynamicMxQuant', {  # pylint: disa
     'tiling_checks': {'mTailCores': 0, 'mxBlockSize': 32, 'needPadN': 0,
                       'hasInputBeta': 0, 'hasOutputRstd': 0},
     # Validate the actual MX scale row stride rather than one fixed width.
-    # 按实际列数校验 MX scale 行跨度，不把契约限定在单一宽度。
     'dimension_divisors': {'scale_group': ('column', 64), 'scale_columns': ('column', 32)},
     'inputs': [['x', 'bfloat16', ['row', 'column']], ['gamma', 'bfloat16', ['column']]],
     'outputs': [['y', 'float8_e4m3fn', ['row', 'column']],

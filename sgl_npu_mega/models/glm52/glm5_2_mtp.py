@@ -39,7 +39,6 @@ def _draft_argmax(logits):
             indices.reshape(-1, 1) + offsets.repeat(batch).reshape(-1, 1)
         ).reshape(batch, segments)
         # Select the first winning segment to preserve Torch's tie behavior.
-        # 取最早的获胜分段，保留 Torch 的并列选择规则。
         winner = values.reshape(batch, segments).argmax(dim=1).reshape(batch, 1)
         selected = torch.gather(absolute, 1, winner).reshape(batch)
         return torch_npu.npu_dtype_cast(selected, torch.int32)
@@ -154,7 +153,6 @@ class Glm52MTPDecoderLayer(nn.Module):
 
         self.mtp_block = Glm52DecoderLayer(
             # SGLang numbers Draft cache layers locally; checkpoint names stay global.
-            # Draft KV 层号从 0 开始，权重名称仍保留 checkpoint 的全局层号。
             model_args, is_moe_layer=True, layer_id=layer_id - model_args.num_hidden_layers,
             prefix=f"model.layers.{layer_id}",
             tp_size=tp_size, tp_rank=tp_rank,
@@ -318,7 +316,8 @@ class Glm52MTPProposer(nn.Module):
         token_indices_to_sample: torch.Tensor,
         num_spec_steps: int,
         *,
-        next_batch_infos: Sequence[ForwardBatchInfo] | None = None, #存atten信息
+        # Per-step ForwardBatchInfo: attention metadata and step state.
+        next_batch_infos: Sequence[ForwardBatchInfo] | None = None,
         draft_token_ids_tensor: torch.Tensor | None = None,
         later_sample_indices: torch.Tensor | None = None,
         position_zero: torch.Tensor | None = None,
@@ -342,7 +341,7 @@ class Glm52MTPProposer(nn.Module):
             raise ValueError(
                 f"Expected token buffer {expected}, got {draft_token_ids_tensor.shape}"
             )
-        if num_spec_steps == 0: #不运行mtp
+        if num_spec_steps == 0:  # No MTP step: return an empty draft.
             return Glm52MTPDraftOutput(
                 token_ids=torch.empty(
                     batch_size, 0, dtype=torch.int32, device=input_ids.device
@@ -367,11 +366,11 @@ class Glm52MTPProposer(nn.Module):
                     "next_batch_infos does not contain every later MTP step"
                 )
 
-        step_logits: list[torch.Tensor] = [] #保存历史计算得到的
+        step_logits: list[torch.Tensor] = []  # Logits accumulated from earlier steps.
         current_info = first_batch_info
-        current_input_ids = input_ids #下一步计算需要
+        current_input_ids = input_ids  # Input for the next step.
         current_positions = positions
-        current_hidden = target_hidden_states  #下一步计算需要
+        current_hidden = target_hidden_states  # Carried into the next step.
         sample_indices = token_indices_to_sample
         first_topk_indices = None
         capture = current_capture()
@@ -402,7 +401,6 @@ class Glm52MTPProposer(nn.Module):
             reuse_topk = step > 0 and self.mtp_model.index_share_for_mtp_iteration
             # Shared QLI indices describe the first step's KV window. Short
             # contexts instead carry per-step prefix indices and real lengths.
-            # 长上下文复用首步索引时保持其可见窗口；短上下文逐步包含新 token。
             attention_info = (
                 replace(current_info, kv_seq_len=first_batch_info.kv_seq_len)
                 if reuse_topk
@@ -452,7 +450,7 @@ class Glm52MTPProposer(nn.Module):
                 #sample_indices[1,8,1,2048] [B,S,N,D]
                 first_topk_indices = self._select_topk_rows(
                     topk_indices, sample_indices
-                ) #还是四维的
+                )  # [B, 1, N, D]; stays 4-D.
                 if capture is not None:
                     capture.retain_output(first_topk_indices)
 
@@ -477,10 +475,13 @@ class Glm52MTPProposer(nn.Module):
                     position_rows, torch.ones_like(position_rows)
                 ).reshape(-1)
 
-            # sample_indices = torch.arange(batch_size, device=token.device)在外定义好了
-            sample_indices = later_sample_indices # batch > 1的时候使用，每个batch对应的当前位置的tensor
-            #第一步输入[T,H]，sample_indices只取每个请求末尾，第二步[B,H]每行都是一个请求。
-            #每个batch只有一个draft token，所以一维存储的时候每一步都一样[0,1,2,3...],B个
+            # sample_indices = torch.arange(batch_size, device=token.device) is prepared outside.
+            # Used from the second draft step: the current position of each request.
+            sample_indices = later_sample_indices
+            # The first step takes [T, H] input, and sample_indices selects only
+            # the end of each request; from the second step the input is [B, H],
+            # one row per request. Each batch has one draft token, so the flattened
+            # storage is the same at every step: [0, 1, 2, 3, ...], B entries.
 
         draft_token_ids_tensor = _finish_draft_tokens(
             draft_token_ids_tensor, rows, capture, start=seed_columns if seed_bound else 0,

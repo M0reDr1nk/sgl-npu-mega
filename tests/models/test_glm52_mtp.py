@@ -103,7 +103,6 @@ def main():
     )
 
     # Draft cache layers are local, independently of checkpoint layer names.
-    # Draft KV/Indexer 缓存从 0 层编号，不添加主模型层数偏移。
     first_batch_info = ForwardBatchInfo(
         mla_cos_cache=torch.ones(
             (NUM_TOKENS, ROPE_HEAD_DIM), dtype=torch.bfloat16, device=device

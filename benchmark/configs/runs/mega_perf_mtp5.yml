@@ -42,7 +42,7 @@ run:
     - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75,
        isl: [65536], osl: [4096], requests: 4}
     # BS=8
-    # ctx 降到 65536：mega fused draft 在 8 slot × 262144 时首请求 NPU OOM（71.4/91.8 GiB）
+    # ctx lowered to 65536: at 8 slots × 262144, mega fused draft OOMs on the first request (71.4/91.8 GiB).
     - {steps: 5, concurrency: 8, context_length: 65536, mem: 0.75,
        isl: [1024, 16384], osl: [1024], requests: 8}
     - {steps: 5, concurrency: 8, context_length: 65536, mem: 0.75,
@@ -52,7 +52,9 @@ run:
     - {steps: 5, concurrency: 8, context_length: 65536, mem: 0.75,
        isl: [16384], osl: [4096], requests: 8}
     # BS=16
-    # ctx 降到 32768：16 slot 的 KV/图内存更大，点位需求 ≤ 20.5K
+    # ctx lowered to 32768: 16 slots need more KV/graph memory; the BS16 points
+    # need at most 17.5K context tokens (16K isl + 1K osl + 512 reserve), so
+    # 32768 is enough.
     - {steps: 5, concurrency: 16, context_length: 32768, mem: 0.75,
        isl: [1024, 16384], osl: [1024], requests: 16}
     - {steps: 5, concurrency: 16, context_length: 32768, mem: 0.75,

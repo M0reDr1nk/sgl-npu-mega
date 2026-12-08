@@ -3,8 +3,8 @@
 from blade.graph.ops import TiledOperator
 
 
-# Keep the SIMT-written inverse map private through FinalizeRouting.
-# 逆索引由 SIMT 分散写入，保留独立存储直至 FinalizeRouting 消费。
+# SIMT scatter writes the inverse map; keep it in separate storage until
+# FinalizeRouting consumes it.
 _ROW_MAP = ('expanded_row_idx',)
 
 _ROUTE_COUNTS = TiledOperator('MoeInitRoutingV3', {

@@ -331,8 +331,8 @@ class TestGlm52Bridge(unittest.TestCase):
         batch.return_logprob = True
         self.assertFalse(plugin.greedy(batch))
 
-        # New SGLang exposes immutable sampling facts instead of legacy flags.
-        # 新版 SGLang 用采样事实统一标明 greedy 与 logits 修改条件。
+        # New SGLang exposes immutable sampling facts instead of legacy flags;
+        # the facts mark greedy sampling and logits-editing conditions.
         facts = SimpleNamespace(all_greedy=True, edits_logits=False)
         sampling = SimpleNamespace(facts=facts, sampling_mask_batch_indices=None)
         batch = SimpleNamespace(sampling_info=sampling, return_logprob=False)
@@ -388,8 +388,8 @@ class TestGlm52Bridge(unittest.TestCase):
                         addresses = (result.ids.data_ptr(), info.block_tables.data_ptr())
                         self.assertEqual(addresses, saved.setdefault((size, width), addresses))
 
-                    # The framework supplies step-major physical slots for the suffix.
-                    # 框架传入逐步排列的物理槽位，每步的请求不能串行错位。
+                    # The framework supplies step-major physical slots for the
+                    # suffix; requests must not be misaligned across steps.
                     slots = req_pool.req_to_token[requests[None, :], starts + torch.arange(6)[:, None]]
                     all_slots = req_pool.req_to_token[requests[None, :], starts + torch.arange(7)[:, None]]
                     batch.out_cache_loc = all_slots.T.contiguous().flatten()

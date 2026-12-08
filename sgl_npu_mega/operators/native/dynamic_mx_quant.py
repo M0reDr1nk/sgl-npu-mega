@@ -10,7 +10,6 @@ DYNAMIC_MX_QUANT_ATTRIBUTES = {
 
 DynamicMxQuant = TiledOperator('DynamicMxQuant', {  # pylint: disable=invalid-name
     # The regular and full-mantissa algorithms use the same tile fields.
-    # 普通量化和完整尾数量化使用相同的切分字段。
     'tail_by_key': {'33': None, '65': None},
     'attribute_values': {
         **{name: (value,) for name, value in DYNAMIC_MX_QUANT_ATTRIBUTES.items()},

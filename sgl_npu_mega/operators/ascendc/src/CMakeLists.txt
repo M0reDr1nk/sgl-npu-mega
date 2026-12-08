@@ -86,14 +86,14 @@ endif()
 option(BUILD_KERNELS "Recompile AscendC kernels with ccec" ON)
 option(BUILD_BLOCKRT "Build PyTorch blockrt_ops extension" ON)
 
-# ── 收集算子源文件的变量 ──────────────────────────────────────────
-# 源文件分两类:
-#   - C++ 注册和 tiling 源文件 → 编入 libmk_operators.a
-#   - Python 绑定源文件 (op_api/*.cpp + torch_register.cpp) → 编入 blockrt_ops.so
+# ── Variables collecting operator source files ────────────────────────
+# Sources fall into two groups:
+#   - C++ registration and tiling sources → compiled into libmk_operators.a
+#   - Python binding sources (op_api/*.cpp + torch_register.cpp) → compiled into blockrt_ops.so
 
 set(_ALL_OPERATOR_INCLUDES "")
 set(_BLOCKRT_OP_NAMES "")
-set(_BLOCKRT_OP_PYBIND_SRCS "")      # Python 侧源文件 (for .so)
+set(_BLOCKRT_OP_PYBIND_SRCS "")      # Python-side sources (for .so)
 set(_BLOCKRT_OP_PYBIND_HEADERS "")
 set(_BLOCKRT_KERNEL_OBJECTS "")
 
@@ -131,9 +131,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     set(OP_API_DIR "${OP_HOST_DIR}/op_api")
     set(OP_KERNEL_DIR "${OP_REGISTER_DIR}/op_kernel")
 
-    # ── C++ 侧源文件 (for .a / exe) ──────────────────────────────
-    # 收集 register_<op>.cpp 和独立的 host tiling 实现，
-    # 不包含 op_api 和 torch_register。
+    # ── C++-side sources (for .a / exe) ─────────────────────────
+    # Collect register_<op>.cpp and standalone host tiling implementations;
+    # op_api and torch_register are excluded.
     # An alias reuses the source op's tiling TUs and only adds its own registrar.
     set(REGISTER_SRC "${OP_REGISTER_DIR}/register_${OP_NAME}.cpp")
     if(OP_IS_KERNEL_ALIAS)
@@ -151,7 +151,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
         )
     endif()
 
-    # ── Python 侧源文件 (for blockrt_ops.so) ──────────────────────
+    # ── Python-side sources (for blockrt_ops.so) ────────────────
     set(PYTORCH_REGISTER_SRC "${OP_HOST_DIR}/torch_register.cpp")
     set(PYTORCH_REGISTER_HDR "${OP_HOST_DIR}/torch_register.h")
     file(GLOB OP_API_SRCS "${OP_BASE_DIR}/register/op_host/op_api/*.cpp")
@@ -172,7 +172,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     endif()
     message(_BLOCKRT_OP_NAMES:${_BLOCKRT_OP_NAMES})
 
-    # 收集包含路径 (C++ 和 Python 侧共用)
+    # Collect include paths (shared by the C++ and Python sides).
     list(APPEND _ALL_OPERATOR_INCLUDES
         ${OP_BASE_DIR}
         ${OP_REGISTER_DIR}
@@ -182,7 +182,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
     )
     set(_ALL_OPERATOR_INCLUDES "${_ALL_OPERATOR_INCLUDES}" PARENT_SCOPE)
 
-    # ── 编译内核 .o ──────────────────────────────────────────────────
+    # ── Compile the kernel .o ───────────────────────────────────
     set(KERNEL_SRC "${OP_KERNEL_DIR}/${OP_NAME}.cpp")
     file(GLOB KERNEL_HEADERS
         "${OP_KERNEL_DIR}/*.hpp"
@@ -254,10 +254,10 @@ endfunction()
 
 # ── mk_add_example function ────────────────────────────────────────────
 # C++ exe:
-#   - ccec 编译 example 主程序 (不含全局构造函数的代码)
-#   - 宿主编译器 (g++) 编译算子注册源文件 (含 MK_DEFINE_OP 全局构造函数)
-#   - ccec 链接两者
-# 注意: ccec/HiIPU 不支持全局构造函数, 所以含 MK_DEFINE_OP 的代码不能用 ccec 编译
+#   - ccec compiles the example main program (code without global constructors)
+#   - the host compiler (g++) compiles the operator registration source (which contains the MK_DEFINE_OP global constructor)
+#   - ccec links the two
+# NOTE: ccec/HiIPU does not support global constructors, so code containing MK_DEFINE_OP cannot be compiled with ccec.
 
 option(BUILD_OPERATOR_EXAMPLES "Build standalone operator demo executables" OFF)
 function(mk_add_example EXAMPLE_NAME)
@@ -301,7 +301,7 @@ function(mk_add_example EXAMPLE_NAME)
 
     set(RPATH_VALUE "${MK_OUTPUT_DIR}/lib:${MK_BLADE_LIB_DIR}:${TORCH_LIB_DIR}")
 
-    # 收集该算子的 C++ 注册源文件
+    # Collect this operator's C++ registration sources.
     set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}")
     set(OP_REGISTER_DIR "${OP_BASE_DIR}/register")
     set(OP_HOST_DIR "${OP_REGISTER_DIR}/op_host")
@@ -325,8 +325,8 @@ function(mk_add_example EXAMPLE_NAME)
         -I${OP_KERNEL_DIR}
     )
 
-    # 步骤1: 用宿主编译器 (g++) 编译算子注册源文件为 .o
-    # MK_DEFINE_OP 含全局构造函数, ccec/HiIPU 不支持, 必须用宿主编译器
+    # Step 1: compile the operator registration source to .o with the host compiler (g++).
+    # MK_DEFINE_OP contains a global constructor that ccec/HiIPU cannot handle, so the host compiler is required.
     add_custom_command(
         OUTPUT ${REGISTER_OBJ}
         COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
@@ -372,7 +372,7 @@ function(mk_add_example EXAMPLE_NAME)
         DEPENDS ${REGISTER_OBJ} ${EXTRA_REGISTER_OBJS}
     )
 
-    # 步骤2a: 用 ccec 编译 example 主程序 → .o
+    # Step 2a: compile the example main program to .o with ccec.
     set(EXAMPLE_OBJ "${${EXAMPLE_NAME}_BUILD_DIR}/${EXAMPLE_NAME}.o")
     add_custom_command(
         OUTPUT ${EXAMPLE_OBJ}
@@ -391,7 +391,7 @@ function(mk_add_example EXAMPLE_NAME)
         DEPENDS ${EXAMPLE_OBJ}
     )
 
-    # 步骤2b: 用 ccec 链接 example.o + register.o → exe
+    # Step 2b: link example.o + register.o into an exe with ccec.
     add_custom_target(build_${EXAMPLE_NAME} ALL
         DEPENDS ${EXAMPLE_OBJ} ${REGISTER_OBJ} ${EXTRA_REGISTER_OBJS}
         COMMAND ${CCEC}
@@ -449,7 +449,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
         set(SHMEM_LIB_FLAGS -L${SHMEM_HOME_PATH}/lib -lshmem)
     endif()
 
-    # 收集该算子的 C++ 注册源文件
+    # Collect this operator's C++ registration sources.
     set(OP_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}")
     set(OP_REGISTER_DIR "${OP_BASE_DIR}/register")
     set(OP_HOST_DIR "${OP_REGISTER_DIR}/op_host")
@@ -471,7 +471,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
         -I${OP_KERNEL_DIR}
     )
 
-    # 步骤1: 用宿主编译器 (g++) 编译算子注册源文件为 .o
+    # Step 1: compile the operator registration source to .o with the host compiler (g++).
     add_custom_command(
         OUTPUT ${REGISTER_OBJ}
         COMMAND ${CMAKE_CXX_COMPILER} -O2 -std=c++17 -fPIC -c
@@ -501,7 +501,7 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
         DEPENDS ${REGISTER_OBJ}
     )
 
-    # 步骤2a: 用 ccec 编译 example 主程序 → .o
+    # Step 2a: compile the example main program to .o with ccec.
     set(EXAMPLE_OBJ "${${EXAMPLE_NAME}_BUILD_DIR}/${EXAMPLE_NAME}.o")
     add_custom_command(
         OUTPUT ${EXAMPLE_OBJ}
@@ -542,7 +542,8 @@ function(mk_add_example_with_shmem EXAMPLE_NAME)
         DEPENDS ${EXAMPLE_OBJ}
     )
 
-    # 步骤2b: 用 ccec 链接 example.o + register.o → exe
+    # Step 2b: link example.o into an exe with ccec; register.o comes from
+    # libmk_operators.a.
     # NOTE: ${REGISTER_OBJ} is intentionally NOT linked here: with
     # --whole-archive the identical member inside libmk_operators.a is
     # already force-linked, and pulling in the separately-built copy would
@@ -628,8 +629,8 @@ set(MK_CCE_COMMON_FLAGS
     # -DASCENDC_DUMP
 )
 
-# ── 构建 libmk_operators.a 静态库（给 C++ exe 用）──────────────────
-# 包含 C++ 注册代码和 host tiling 实现，不含 Python 绑定代码
+# ── Build the libmk_operators.a static library (for C++ examples) ──
+# Contains C++ registration code and host tiling implementations; excludes Python binding code.
 
 target_include_directories(mk_operators
     PUBLIC
@@ -660,7 +661,6 @@ set_target_properties(mk_operators PROPERTIES
 )
 
 # Handwritten AscendC samples. Native capture uses operators/native/.
-# 手写 AscendC 样例；Native 录图走 operators/native/。
 # moe_init_routing is capture-only: the Python side records an OpNode and the
 # graph runtime dispatches this pre-compiled kernel. No eager pybind entry is
 # required, so blockrt_ops.so below is built as an empty module.
@@ -674,9 +674,9 @@ target_include_directories(mk_operators
 )
 
 
-# ── 构建 blockrt_ops.so 动态库（给 Python 用）──────────────────────
-# 包含 Python 绑定代码 (torch_register.cpp + op_api/*.cpp)，
-# 不含 C++ 注册代码 (register_*.cpp)，因为 Python 侧不走 blade graph 路径
+# ── Build the blockrt_ops.so shared library (for Python) ────────────
+# Contains the Python binding code (torch_register.cpp + op_api/*.cpp),
+# but not the C++ registration code (register_*.cpp), because the Python side does not use the blade graph path.
 
 message("[BUILD_BLOCKRT]enable:${BUILD_BLOCKRT}")
 message("[_BLOCKRT_OP_NAMES]:${_BLOCKRT_OP_NAMES}")
@@ -684,7 +684,7 @@ message("[_BLOCKRT_OP_NAMES]:${_BLOCKRT_OP_NAMES}")
 # Build the module even when no operator ships an eager binding: the payload
 # layout and sgl_npu_mega.paths expect blockrt_ops.so next to kernels/.
 if(BUILD_BLOCKRT)
-    # 生成 registration_generated.h
+    # Generate registration_generated.h.
     set(_REG_H "${CMAKE_CURRENT_BINARY_DIR}/registration_generated.h")
     file(WRITE ${_REG_H} "// Auto-generated by CMake\n#pragma once\n\n")
     file(APPEND ${_REG_H} "#include <pybind11/pybind11.h>\n\n")

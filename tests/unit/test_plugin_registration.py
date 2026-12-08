@@ -22,7 +22,6 @@ class PluginRegistrationTests(unittest.TestCase):
         providers = EntryPoints(EntryPoint(name, value, group)
                                for name, value in points[group].items())
         # Run the real loader and callback; only spec lookup substitutes models.
-        # 运行宿主真实加载器及注册回调，仅在 spec 查询时替换模型导入。
         with (
             patch.dict(spec._registry, clear=True),
             patch.object(plugins, "entry_points", return_value=providers) as discover,

@@ -104,7 +104,6 @@ class NativeGroupedMatmulSwigluTests(unittest.TestCase):
                             source.normal_(std=.01 * (epoch + 1))
                             ex, es = npu.npu_dynamic_mx_quant(source, dst_type=torch.float8_e4m3fn)
                             # SGLang passes cumulative groups; MK consumes the same counts directly.
-                            # SGLang 传专家前缀和；MK 直接读取同一份专家计数，输出必须逐字节相同。
                             ref, rs = gateup(ex, es, groups.cumsum(0), 0)
                             expected = project(ref, rs, prefix=True).cpu()
                             for value in (q, qs):

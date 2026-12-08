@@ -1,7 +1,7 @@
 """Stepwise MK draft: SGLang drives the loop, MK runs one draft step.
 
 This is the unfused half of the dual-mode draft contract in
-``docs/SGLang接入.md`` §3.2 (方案 5, 场景 B): only the single-step execution body
+``docs/SGLang接入.md`` §3.2 (Scheme 5, Scenario B): only the single-step execution body
 is swapped to MK, while the recurrent loop and the sampler stay in SGLang. It is
 selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 ``SGLANG_NPU_FUSE_DRAFT_DECODE=0``; the fused half lives in

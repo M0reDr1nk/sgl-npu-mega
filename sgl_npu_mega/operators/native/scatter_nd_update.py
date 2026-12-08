@@ -4,7 +4,6 @@ from blade.graph.ops import TiledOperator
 
 
 # The SDK FP32 body can copy INT32 bit patterns without conversion.
-# SDK 的 FP32 子函数可原样复制 INT32 位模式。
 ScatterNdUpdate = {
     storage: TiledOperator('ScatterNdUpdate', {
         'coarse_keys': {'vector': {'100': blocks}},
@@ -12,8 +11,8 @@ ScatterNdUpdate = {
         'fixed_attributes': {'use_locking': False},
         'torch_parameter_aliases': {'input': 'var'},
         'torch_output_aliases': {0: 0},
-        # The destination rows are chosen at replay, so publish the full update.
-        # 目标行在回放时确定，消费者等待整次写回完成。
+        # The destination rows are chosen at replay, so publish the full update;
+        # consumers wait for the whole write-back to complete.
         'input_layouts': {'var': ('ND', ['slots', columns]), 'updates': ('ND', ['rows', columns])},
         'inputs': [['var', dtype, ['slots', columns]], ['indices', 'int64', ['rows', 1]],
                    ['updates', dtype, ['rows', columns]]],

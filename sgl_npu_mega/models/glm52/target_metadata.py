@@ -48,7 +48,6 @@ def _stage_target(  # pylint: disable=invalid-name
 
     channels = tl.arange(0, 64)
     # Match the model backend: split halves or adjacent even/odd RoPE pairs.
-    # 与模型后端一致：分半排列或相邻奇偶配对。
     rope_channels = channels % 32 if SPLIT_HALF else channels // 2
     cache_offset = (
         pos[:, None] * ROPE_ROW_STRIDE

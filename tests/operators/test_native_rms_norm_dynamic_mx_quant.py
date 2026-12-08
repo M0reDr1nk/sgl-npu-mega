@@ -43,7 +43,6 @@ class NativeRmsNormDynamicMxQuantTests(unittest.TestCase):
                     with MegaCapture(native_ops=_TORCH_CAPTURE) as capture:
                         actual = norm(x, 1e-6)
                         # Retain before first consumer, since capture recycles consumed storage.
-                        # 首次消费者之前保留输出，否则录图会回收已消费的临时存储。
                         for value in actual:
                             capture.retain_output(value)
                         output = project(*actual) if width == 2048 else None

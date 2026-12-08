@@ -8,15 +8,15 @@ _GATHER_ROWS = {
     'torch_constant_inputs': ('axis',),
     'reads': {'x': [None, None], 'indices': ['rows'], 'axis': [None]},
 }
-# Key 2000000008 copies contiguous 64-bit units with SIMT.
-# 该分支按 64 位搬运单元切分输出。
+# Key 2000000008 partitions the output into contiguous 64-bit units copied
+# with SIMT.
 _PARTITION_FIELDS = ('needCoreNum', 'innerSize', 'perCoreElements', 'lastCoreElements')
 
 GatherV2 = {
     dtype: TiledOperator('GatherV2', {
         **_GATHER_ROWS,
-        # SIMD/SIMT block counts follow SDK tiling; rectangular SIMT ranges stay fine-grained.
-        # 核数由 SDK 决定；可表示为矩形的 SIMT 分块继续使用细粒度依赖。
+        # SIMD/SIMT block counts follow SDK tiling; SIMT tiles expressible as
+        # rectangles keep fine-grained dependencies.
         'coarse_keys': {'vector': {key: tuple(range(1, 65))
                                    for key in ('2000000008', '1000000299')}},
         'linear_partitions': {'2000000008': {
@@ -46,7 +46,6 @@ GatherRows = {
                    ['indices', 'int64', ['rows']], ['axis', 'int64', [1]]],
         'outputs': [['y', dtype, ['rows', 'width']]],
         # A flattened indexer output can retain its dense NCHW tag.
-        # Indexer 输出展平后仍可能保留稠密的 NCHW 标记。
         **({'input_layouts': {'x': ('ND', ['vocab', 'width'])}} if dtype == 'int32' else {}),
         'torch_single_tensor_list': 'indices',
     }, architecture='dav-c310', torch_attributes=('batch_dims', 'negative_index_support'))

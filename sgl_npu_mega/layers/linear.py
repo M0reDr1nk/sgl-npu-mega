@@ -63,7 +63,6 @@ class ParallelLinear(nn.Module):
         if self.dtype != torch.bfloat16:
             raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
         # Preserve the checkpoint layout; Torch handles its transpose view.
-        # 保留权重存储布局，转置视图由 Torch 原生投影处理。
         weight = self.weight.t() if self.major == "row" else self.weight
         out = F.linear(hidden_states, weight)
         if self.tp_size == 1:

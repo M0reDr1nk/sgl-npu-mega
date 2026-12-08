@@ -175,7 +175,6 @@ class Glm52PackedDecodeBridge:
         cos, sin = raw.chunk(2, dim=-1)
         # MlaPrologV3 consumes split-half coefficients. The stock RoPE
         # operator uses adjacent even/odd pairs in the default interleaved path.
-        # MlaPrologV3 使用分半系数，默认原生 RoPE 按相邻奇偶元素配对。
         if split_half:
             cos, sin = cos.repeat(1, 2), sin.repeat(1, 2)
         else:
@@ -295,7 +294,6 @@ class Glm52PackedDecodeBridge:
                 "because that would allocate a second KV cache."
             )
         # Each layer is a separate graph boundary inside the shared pool.
-        # 共享缓存中的逐层视图各自作为图的输入边界。
         view = tensor.detach().view(-1, width)
         if view.data_ptr() != tensor.data_ptr():
             raise RuntimeError(f"{name} reshape unexpectedly copied storage.")
@@ -333,7 +331,6 @@ class Glm52PackedDecodeBridge:
                 )
             # Detach the view from its layer-stacked base, keeping the same
             # address and 656-byte rows in the SGLang cache.
-            # 保留 SGLang 缓存地址和每行 656 字节的布局，单独绑定每层视图。
             k_cache.append(layer_k_cache.detach())
 
             owner = (
@@ -382,8 +379,8 @@ class Glm52PackedDecodeBridge:
         if buffers is not None:
             return buffers
         buffers = _DecodeBuffers(
-            # The suffix seed is also the first row of the Draft output.
-            # 后缀的 seed 输入和 Draft 输出首行共用同一地址。
+            # The suffix seed shares its address with the first row of the
+            # Draft output.
             input_ids=torch.zeros(
                 num_tokens * (steps + (phase == "suffix")),
                 dtype=torch.int32, device=device,
@@ -549,7 +546,6 @@ class NextNBridge(Glm52PackedDecodeBridge):
             raise ValueError("Expected one D-local physical slot per request and step")
 
         # Stage [step, request] pages and RoPE once; each step keeps its own views.
-        # 批量准备 [递推步, 请求] 页表和 RoPE，每步保留独立视图。
         count = slots.shape[0]
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
@@ -568,7 +564,6 @@ class NextNBridge(Glm52PackedDecodeBridge):
             b.short_context_indices = torch.empty(
                 (count, size, 1, self.index_topk), dtype=torch.int32, device=ids.device)
         # This buffer signature also serves long contexts; never expose stale indices.
-        # 同一形状会跨短长上下文复用，长上下文不得引用上次的顺序索引。
         staged_indices = b.short_context_indices
         if not short:
             b.short_context_indices = None
@@ -621,7 +616,6 @@ class NextNBridge(Glm52PackedDecodeBridge):
 
         # The DAG must preserve each sliced address instead of resolving it to
         # the base tensor shared by all steps.
-        # 录图时保留切片地址，避免所有递推步绑定同一基址。
         steps = [
             replace(
                 all_steps,

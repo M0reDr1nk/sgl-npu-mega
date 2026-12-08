@@ -503,7 +503,6 @@ class Glm52MegaKernel:
         return capture_units(
             record, build, outputs=lambda: (self.outs, self.last_hidden_states),
             # Use GraphUnit's once-per-session static calibration on real inputs.
-            # 首次回放使用真实输入校准静态队列，后续复用本 Session 的结果。
             capture_cls=open_native_capture,
             update=bind_captured_update(
                 forward_batch_info, input_ids, positions,

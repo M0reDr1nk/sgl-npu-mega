@@ -32,8 +32,8 @@ _MX_CONTRACT = {
     'extents': {'row': 'inputDim1', 'column': 'inputDim2'},
     'dimension_multiples': {'gate_up_column': ('column', 2)},
     'dimension_divisors': {'scale_group': ('column', 64)},
-    # SDK distributes both rows and column groups evenly across its core grid.
-    # SDK 在核网格中均分行与列组；大 token 数下每个 block 可以处理多行。
+    # The SDK distributes rows and column groups evenly across its core grid;
+    # with many tokens, each block can process several rows.
     'balanced_partitions': {'row': ('inputDim1', 'mCorePerB', 1),
                             'column': ('dimNBlockNum', 'nCoreNum', 256)},
     'tiling_checks': {'inputDim0': 1, 'dimNTail': 256,
@@ -45,8 +45,9 @@ _MX_CONTRACT = {
 }
 
 
-# A smaller compile budget avoids over-partitioning wide Verify activations.
-# 宽通道 Verify 的 token 数增长时，限制编译核数以减少分块和调度开销。
+# A smaller compile core count avoids over-partitioning wide Verify activations:
+# as the token count grows for wide channels, fewer cores mean less tiling and
+# scheduling overhead.
 _MX_WIDE_VERIFY = TiledOperator(
     'SwigluMxQuant', _MX_CONTRACT, architecture='dav-c310',
     core_num=32, torch_attributes=_MX_ATTRIBUTES,
