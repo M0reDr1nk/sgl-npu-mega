@@ -30,6 +30,20 @@ def _retryable_start(exc: Exception) -> bool:
     )
 
 
+def _cards_blocked(exc: Exception) -> bool:
+    """True when the start failed because the cards are busy right now.
+
+    This is a scheduling condition, not a defect of the run: the executor
+    waits for idle cards without consuming the retry budget.
+    """
+    text = str(exc).lower()
+    return (
+        "cards did not become idle" in text
+        or "memory capacity is unbalanced" in text
+        or "occupied by other processes" in text
+    )
+
+
 def _selected_points(
     group: Group,
     suites: set[str] | None,
@@ -71,6 +85,45 @@ def _done(path: Path, resume: bool) -> bool:
     return is_ok(payload) or payload.get("status") == "ok"
 
 
+def _resume_base(previous: dict[str, Any], now: str) -> dict[str, Any]:
+    """Carry over finished groups from an interrupted run.
+
+    Unfinished groups are rebuilt by the caller, so keeping their stale
+    ``starting``/``running`` entries would duplicate them in ``run.json``.
+    """
+    return {
+        "started_at": previous.get("started_at", now),
+        "resumed_at": [*previous.get("resumed_at", []), now],
+        "tools": previous.get("tools", {}),
+        "groups": [
+            group
+            for group in previous.get("groups", [])
+            if group.get("status") == "done"
+            and all(value == "ok" for value in (group.get("points") or {}).values())
+        ],
+    }
+
+
+def _pick_resume_dir(root: Path, run_id: str) -> Path | None:
+    """Latest run dir that actually produced points.
+
+    Empty/stray directories (for example an aborted launch or a dry-run that
+    reused the run id) must not shadow the real run on ``--resume``.
+    """
+    candidates = sorted(
+        root.glob(f"*_{run_id}"),
+        key=lambda path: path.stat().st_mtime,
+    )
+    if not candidates:
+        return None
+    with_points = [
+        path
+        for path in candidates
+        if (path / "points").is_dir() and any((path / "points").iterdir())
+    ]
+    return (with_points or candidates)[-1]
+
+
 def execute(
     plan: Plan,
     cfg: Config,
@@ -94,12 +147,9 @@ def execute(
     stamp = time.strftime("%Y%m%d_%H%M%S")
     run_dir = root / f"{stamp}_{effective_run_id}"
     if resume:
-        existing = sorted(
-            root.glob(f"*_{effective_run_id}"),
-            key=lambda path: path.stat().st_mtime,
-        )
+        existing = _pick_resume_dir(root, effective_run_id)
         if existing:
-            run_dir = existing[-1]
+            run_dir = existing
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "run.yml").write_text(
         yaml.safe_dump(plan.config, sort_keys=False), encoding="utf-8"
@@ -109,14 +159,34 @@ def execute(
     )
 
     selected_suites = set(suites) if suites else None
+    now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     state: dict[str, Any] = {
         "schema": "bench.run.v1",
         "run_id": run_id or plan.run_id,
-        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "started_at": now,
         "status": "running",
         "tools": {},
         "groups": [],
     }
+    previous: dict[str, Any] = {}
+    if resume and (run_dir / "run.json").exists():
+        try:
+            previous = load_json(run_dir / "run.json")
+        except (OSError, json.JSONDecodeError):
+            previous = {}
+    if previous:
+        # Keep completed groups only; unfinished ones are rebuilt below, so a
+        # stale "starting"/"running" group left by an interrupted run cannot
+        # be duplicated in run.json.
+        carried = _resume_base(previous, now)
+        state["started_at"] = carried["started_at"]
+        state["resumed_at"] = carried["resumed_at"]
+        state["tools"] = carried["tools"]
+        state["groups"] = carried["groups"]
+        log(
+            f"resume: keep {len(state['groups'])} finished group(s), "
+            f"drop unfinished entries from {run_dir.name}"
+        )
     dump_json(run_dir / "run.json", state)
 
     stack = SGLangStack(cfg)
@@ -180,29 +250,63 @@ def execute(
             process = None
             start_error: Exception | None = None
             retries = int(cfg.get("server.start_retries", 2))
-            for attempt in range(retries + 1):
+            attempts = 0
+            wait_window = int(cfg.get("server.start_retry_wait", 1800))
+            settle = int(cfg.get("server.start_retry_settle", 10))
+            repo = Path(cfg.get("paths.repo", ".")).resolve()
+            port = int(cfg.get("server.port", 18333))
+            card_wait_limit = int(cfg.get("server.card_wait_limit", 0))
+            card_deadline = (
+                time.monotonic() + card_wait_limit if card_wait_limit > 0 else None
+            )
+            while True:
                 try:
                     process = stack.start(group.server, server_dir, cfg)
                     group_state["status"] = "running"
+                    group_state.pop("wait_reason", None)
                     log(f"server ready: {group.server.key}")
                     break
                 except Exception as exc:  # noqa: BLE001 - failure isolation
                     start_error = exc
-                    if attempt >= retries or not _retryable_start(exc):
+                    if _cards_blocked(exc):
+                        # Waiting for free cards is not a failure: no retry is
+                        # consumed and the group is not marked server_down.
+                        reason = str(exc).splitlines()[0][:300]
+                        group_state["status"] = "waiting_cards"
+                        group_state["wait_reason"] = reason
+                        dump_json(run_dir / "run.json", state)
+                        log(
+                            f"cards busy for {group.server.key}, waiting "
+                            f"(not counted as failure): {reason}"
+                        )
+                        if card_deadline is not None and time.monotonic() > card_deadline:
+                            start_error = exc
+                            break
+                        devices.wait_idle(
+                            repo,
+                            port,
+                            timeout=wait_window,
+                            idle_hbm_mb=int(cfg.get("server.idle_hbm_mb", 12000)),
+                            samples=max(4, int(cfg.get("server.idle_samples", 2))),
+                            log=log,
+                        )
+                        continue
+                    attempts += 1
+                    if attempts > retries or not _retryable_start(exc):
                         break
                     log(
                         f"server start failed for {group.server.key} "
-                        f"(attempt {attempt + 1}/{retries + 1}): {exc}"
+                        f"(attempt {attempts}/{retries + 1}): {exc}"
                     )
                     devices.wait_idle(
-                        Path(cfg.get("paths.repo", ".")).resolve(),
-                        int(cfg.get("server.port", 18333)),
-                        timeout=600,
+                        repo,
+                        port,
+                        timeout=wait_window,
                         idle_hbm_mb=int(cfg.get("server.idle_hbm_mb", 12000)),
                         samples=max(4, int(cfg.get("server.idle_samples", 2))),
                         log=log,
                     )
-                    time.sleep(int(cfg.get("server.start_retry_settle", 10)))
+                    time.sleep(settle)
             if process is None:
                 error_text = str(start_error) if start_error is not None else "unknown"
                 group_state["status"] = "server_down"

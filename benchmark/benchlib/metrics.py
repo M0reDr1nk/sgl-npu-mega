@@ -94,9 +94,13 @@ def perf_metrics(
     failed: float | None,
     accept_length: float | None = None,
     accept_rate: float | None = None,
+    accept_stats: dict[str, Any] | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     user_tok_s = 1000.0 / tpot_ms if tpot_ms else None
+    accept_block: dict[str, Any] = {"avg": accept_length}
+    if accept_stats:
+        accept_block.update(accept_stats)
     payload: dict[str, Any] = {
         "schema": "bench.metrics.v1",
         "tool": {"name": tool, "version": tool_version_value},
@@ -109,7 +113,7 @@ def perf_metrics(
             "out_tok_s": {"avg": out_tok_s},
             "decode_tok_s_user": {"avg": user_tok_s},
             "req_latency_ms": {"avg": req_latency_ms, "p50": None, "p99": None},
-            "accept_length": {"avg": accept_length},
+            "accept_length": accept_block,
             "accept_rate": {"avg": accept_rate},
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,

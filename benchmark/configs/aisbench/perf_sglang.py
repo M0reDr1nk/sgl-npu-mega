@@ -43,7 +43,7 @@ models = [
         batch_size=1,
         trust_remote_code=False,
         generation_kwargs=dict(
-            temperature=0.01,
+            temperature=0,
             ignore_eos=True,
             return_spec_tokens_details=True,
         ),

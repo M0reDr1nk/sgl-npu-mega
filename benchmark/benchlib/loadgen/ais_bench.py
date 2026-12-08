@@ -65,6 +65,28 @@ def _avg(table: dict[str, dict[str, Any]], metric: str) -> float | None:
     return number(row.get("Average"))
 
 
+def _stat_block(
+    table: dict[str, dict[str, Any]], metric: str, n: float | None = None
+) -> dict[str, Any]:
+    """Per-request distribution stats published by AISBench.
+
+    ``Average`` is already the ``avg`` field of the metric block; this adds the
+    percentiles and extremes so a mean is never read without its spread.
+    """
+    row = table.get(metric) or {}
+    block: dict[str, Any] = {
+        "p50": number(row.get("Median")),
+        "p75": number(row.get("P75")),
+        "p90": number(row.get("P90")),
+        "p99": number(row.get("P99")),
+        "min": number(row.get("Min")),
+        "max": number(row.get("Max")),
+    }
+    if n is not None:
+        block["n"] = n
+    return block
+
+
 def _latest_run(raw_dir: Path) -> Path:
     candidates = sorted(
         [path for path in raw_dir.iterdir() if path.is_dir()],
@@ -213,19 +235,14 @@ class AISBenchLoadGen:
             failed=failed,
             accept_length=spec["accept_length"],
             accept_rate=spec["accept_rate"],
+            accept_stats=spec.get("accept_length_stats") or None,
         )
-        payload["metrics"]["ttft_ms"].update(
-            {"p50": number((table.get("TTFT") or {}).get("Median")), "n": completed}
-        )
+        payload["metrics"]["ttft_ms"].update(_stat_block(table, "TTFT", completed))
         payload["metrics"]["decode_tpot_ms"].update(
-            {"p50": number((table.get("TPOT") or {}).get("Median")), "n": completed}
+            _stat_block(table, "TPOT", completed)
         )
-        payload["metrics"]["chunk_itl_ms"].update(
-            {"p50": number((table.get("ITL") or {}).get("Median")), "n": completed}
-        )
-        payload["metrics"]["req_latency_ms"].update(
-            {"p50": number((table.get("E2EL") or {}).get("Median"))}
-        )
+        payload["metrics"]["chunk_itl_ms"].update(_stat_block(table, "ITL", completed))
+        payload["metrics"]["req_latency_ms"].update(_stat_block(table, "E2EL"))
         payload["raw"] = {
             "artifact_dir": str(raw_dir),
             "run_dir": str(run_dir),
