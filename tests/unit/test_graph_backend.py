@@ -965,6 +965,43 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertNotIn("decode.backend", declined.reason)
         self.assertIn("request ids are virtual", declined.reason)
 
+    def test_memory_saver_declines_only_mk_graph_roles_before_accept(self):
+        from sglang.kernels.plugin_kernels.npu.spec import Decline
+        from sgl_npu_mega.integration import binding
+        from sgl_npu_mega.models.glm52 import spec
+
+        runner = NS(physical_slots=True, model=object(), token_to_kv_pool=object())
+        cfg = _accepted_cfg()
+        cfg.speculative_num_steps = 7
+        bridge = object()
+        for prepare, mode, memory_saver, should_decline in (
+            (spec.prepare_target, "native", True, True),
+            (spec.prepare_nextn, "decode_loop", True, True),
+            (spec.prepare_nextn, "native", True, False),
+            (spec.prepare_target, "native", False, False),
+            (spec.prepare_nextn, "decode_loop", False, False),
+        ):
+            cfg.enable_memory_saver = memory_saver
+            with (
+                self.subTest(
+                    prepare=prepare.__name__, mode=mode, memory_saver=memory_saver
+                ),
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(binding, "draft_mode", return_value=mode),
+                patch.object(binding, "mk_draft_enabled", return_value=True),
+                patch.object(spec, "accept", return_value=([], bridge)) as accept,
+            ):
+                outcome = prepare(runner, cfg)
+                if should_decline:
+                    self.assertIsInstance(outcome, Decline)
+                    self.assertTrue(outcome.expected)
+                    self.assertIn("--enable-memory-saver", outcome.reason)
+                    accept.assert_not_called()
+                else:
+                    self.assertIsInstance(outcome, Binding)
+                    self.assertIs(outcome.bridge, bridge)
+                    accept.assert_called_once()
+
     def test_native_draft_decline_is_expected(self):
         from sgl_npu_mega.integration.policy import mk_draft_enabled
         from sgl_npu_mega.models.glm52.spec import prepare_nextn

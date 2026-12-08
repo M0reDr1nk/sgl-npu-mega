@@ -307,6 +307,12 @@ def open_role(
             "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
+    uses_mk_graph = role == "target" or (role == "nextn" and mode == "decode_loop")
+    if uses_mk_graph and getattr(cfg, "enable_memory_saver", False):
+        return decline(
+            "MK graph replay is disabled with --enable-memory-saver",
+            expected=True,
+        )
     model_reasons, bridge = accept(
         runner.model, runner.token_to_kv_pool, draft=role == "nextn"
     )
