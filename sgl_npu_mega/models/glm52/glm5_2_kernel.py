@@ -378,6 +378,9 @@ class Glm52MegaKernel:
         if self._runtime_weights_prepared:
             return
 
+        # The dump index is rebuilt after layout. Let later layers reuse
+        # allocations released when an earlier layer replaces its parameters.
+        self.param_dict = {}
         finalize_modules = []
         for layer in self.model.model.layers:
             # Host-owned storages stay allocated: the SGLang model serves

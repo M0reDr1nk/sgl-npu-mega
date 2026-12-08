@@ -25,7 +25,7 @@ _ROUTE_COUNTS = TiledOperator('MoeInitRoutingV3', {
                 ['expanded_row_idx', 'int32', ['routes']],
                 ['expert_tokens_count_or_cumsum', 'int64', [256]],
                 ['expanded_scale', 'float8_e8m0', ['routes', 192]]],
-}, architecture='dav-c310', retained_outputs=_ROW_MAP, reuse_workspace=False, torch_attributes=(
+}, architecture='dav-c310', retained_outputs=_ROW_MAP, reuse_workspace=True, torch_attributes=(
     'active_num', 'expert_capacity', 'expert_num', 'drop_pad_mode', 'expert_tokens_num_type',
     'expert_tokens_num_flag', 'quant_mode', 'active_expert_range', 'row_idx_type',
 ))
@@ -36,7 +36,7 @@ _ROUTE = TiledOperator('MoeInitRoutingV3', {
     'attribute_values': dict(
         _ROUTE_COUNTS.contract['attribute_values'], expert_tokens_num_type=(0,)
     ),
-}, architecture='dav-c310', retained_outputs=_ROW_MAP, reuse_workspace=False,
+}, architecture='dav-c310', retained_outputs=_ROW_MAP, reuse_workspace=True,
    torch_attributes=_ROUTE_COUNTS.torch_attributes)
 
 

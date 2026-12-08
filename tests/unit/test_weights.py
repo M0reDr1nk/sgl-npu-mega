@@ -1,4 +1,5 @@
 import unittest
+import weakref
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -8,6 +9,38 @@ from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
 
 class TestWeights(unittest.TestCase):
+    def test_target_layout_releases_old_parameters_before_next_layer(self):
+        from sgl_npu_mega.models.glm52.glm5_2_kernel import Glm52MegaKernel
+
+        model = torch.nn.Module()
+        model.model = torch.nn.Module()
+        model.model.layers = torch.nn.ModuleList(
+            torch.nn.Module() for _ in range(2)
+        )
+        for layer in model.model.layers:
+            layer.self_attn = torch.nn.Linear(2, 2, bias=False)
+        first, second = (layer.self_attn for layer in model.model.layers)
+        old_weight = weakref.ref(first.weight)
+
+        def prepare_first(_):
+            first.weight = torch.nn.Parameter(torch.zeros_like(first.weight))
+
+        def prepare_second(_):
+            self.assertIsNone(old_weight())
+
+        first.preprocess_weights = prepare_first
+        second.preprocess_weights = prepare_second
+        runtime = SimpleNamespace(
+            model=model,
+            param_dict=dict(model.named_parameters()),
+            _runtime_weights_prepared=False,
+            _host_owned_storages=frozenset(),
+        )
+        with patch.object(torch, "npu", SimpleNamespace(empty_cache=lambda: None), create=True):
+            Glm52MegaKernel._prepare_runtime_weights(runtime)
+        self.assertIs(runtime.param_dict["model.layers.0.self_attn.weight"], first.weight)
+        self.assertTrue(runtime._runtime_weights_prepared)
+
     def test_attention_norm_conversion_is_once_and_preserves_host_weights(self):
         from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
 

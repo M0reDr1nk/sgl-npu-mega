@@ -13,6 +13,16 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "sgl_npu_mega" / "operators" / "ascendc" / "moe_init_routing.py"
 
 
+def test_native_routing_reuses_scratch_and_keeps_inverse_map():
+    from sgl_npu_mega.operators.native.moe_init_routing_v3 import MoeInitRoutingV3
+
+    assert len(MoeInitRoutingV3) == 2
+    for route in MoeInitRoutingV3:
+        assert route.reuse_workspace
+        assert route.retained_outputs == {"expanded_row_idx"}
+        assert route.contract["resident_vector_sync"]
+
+
 class _Device:
     def __init__(self, kind: str):
         self.type = kind
