@@ -1,5 +1,10 @@
 # A5 原生融合架构
 
+> **📌 状态：部分过时（2026-12-07，含 `ba459b0` 复核）。** 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)；仓库根 [README.md](../README.md) 的「文档索引」仍列本文。
+> 仍可引用：仓库边界、双/三份图、编译与缓存、性能验证边界。
+> **已修正（2026-12-07）**：「算子和录图」一节原写「手写 `operators/ascendc/` 与 `operators/triton/` 暂未随本分支加入；服务路径不依赖 `blockrt_ops.so`，也不需要 CMake、Catlass 或 SHMEM」——现已改为「native 是默认、手写 AscendC 按算子按窗口回归」，与 `glm5_2_layer.py:489-491` 的 `try_direct_route` 一致。
+> **仍需修正**：出包与部署见统一设计 §12。Catlass 与 SHMEM 输入已于 2026-12-08 整体移除，本文相关描述已同步。
+
 ## 仓库边界
 
 - **megakernel / Blade**：公共录图、张量和依赖图、原生子函数编译、缓存、设备静态调度及 SDK 通信。
@@ -19,9 +24,20 @@
 模型只通过 `blade.graph.capture.current_capture()` 和 `layer_scope()` 查询或标注录图。
 上下文 token、张量身份实现和私有 registry 留在 Blade 内部。
 
-`operators/native/` 是服务路径的唯一算子契约目录。手写 `operators/ascendc/` 与
-`operators/triton/` 暂未随本分支加入；服务路径不依赖 `blockrt_ops.so`，也不需要
-CMake、Catlass 或 SHMEM。`operators/python/` 已撤销。
+`operators/native/` 是服务路径的**默认**算子契约目录。**按需手写 AscendC / Triton** 是受支持的形态，允许按算子、按窗口回归；当前落地的只有 AscendC 的 `moe_init_routing`，Triton 目录预留、随后加入：
+当前 `operators/ascendc/` 只有 `moe_init_routing` 一个算子，用 `blade.graph.ops` 的
+`AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过
+`try_direct_route` 调用——它把算子收窄到 direct ranking 优于通用 SDK routing 的小批量窗口
+（`DIRECT_ROUTE_MAX_ROUTES = 128`），窗口外回退到 SDK 路径。
+
+因此服务路径**会**加载 `ascendc_ops.so`（`operators/ascendc/_payload.py` 在 import 期加载，旧名 `blockrt_ops.so` 仍兼容，
+失败只记 warning 并返回 `None`；命中窗口却没有 payload 时 `try_direct_route` 打**一次** warning 后回退，服务继续运行），带 payload 的部署需要
+CMake 与 CANN；SHMEM 与 Catlass 输入已整体移除，构建与运行都不再需要。
+`operators/python/` 已撤销。
+
+发布包按带 AscendC 载荷的形态准备。服务命中 direct-route 窗口时才会 import
+`operators.ascendc`，未命中时不加载——这只是加载时机，不作为一种「native-only
+部署形态」对外声称。
 
 ## 回放和输出所有权
 

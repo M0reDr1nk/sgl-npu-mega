@@ -1,13 +1,13 @@
 # sgl-npu-mega（Ascend NPU MegaKernel for SGLang）
 
-SGLang 的 NPU MegaKernel 插件：提供 GLM-5.2 target / NextN draft 的整网原生图、逐算子原生 tile 契约、手写 AscendC 算子载荷，以及 SGLang 侧的图后端与 draft 钩子。运行时与 builder 来自 `blade` wheel（[megakernel](../megakernel/README.md)）。
+SGLang 的 NPU MegaKernel 插件：提供 GLM-5.2 target / NextN draft 的整网原生图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 算子载荷，以及 SGLang 侧的图后端与 draft 钩子。运行时与 builder 来自 `blade` wheel（[megakernel](../megakernel/README.md)）。
 
 ## 仓库边界
 
 | 仓库 | 拥有 | 文档 |
 | --- | --- | --- |
 | **megakernel** | 公共录图、依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷 | [../megakernel/README.md](../megakernel/README.md) |
-| **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、手写 AscendC 载荷 | 本 README、[docs/architecture.md](docs/architecture.md) |
+| **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.md) |
 | **sglang** | 框架、调度器、KV 池、图 runner 生命周期；只通过 `sglang.srt.plugins` entry point 发现插件 | [../sglang/README.md](../sglang/README.md) |
 
 `pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径并安装 profile-follow / draft-step 钩子，不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
@@ -22,13 +22,13 @@ sgl-npu-mega/
 │   ├── layers/               # communicator、layernorm、linear、moe、quant_linear
 │   ├── operators/
 │   │   ├── native/           # 服务路径的算子契约（每个 CANN 算子一个 TiledOperator）
-│   │   ├── ascendc/          # 手写 AscendC 算子源码（当前仅 moe_init_routing）+ 打包后的 runtime 载荷
-│   │   └── triton/           # 预留，当前为空
+│   │   ├── ascendc/          # 手写 AscendC 算子源码（当前仅 moe_init_routing）+ 打包后的 runtime 载荷（ascendc_ops.so）
+│   │   └── triton/           # 预留，随后加入 Triton 算子
 │   ├── paths.py              # 算子载荷解析（MK_OPERATOR_HOME / wheel payload / output/ascendc）
 │   └── _runtime_env.py       # paths 的兼容导入路径
 ├── scripts/
 │   ├── build.sh              # CMake 构建 + 打 wheel + 安装 + 干净环境校验
-│   ├── set_env.sh            # CANN / SHMEM / PYTHONPATH
+│   ├── set_env.sh            # CANN / PYTHONPATH
 │   ├── launch.sh             # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
 │   └── ci/                   # ci.sh、env.sh、run_glm52.sh、run_glm52_mtp.sh
 ├── tests/                    # unit（不占卡）、operators（test_native_*）、models（GLM forward / MTP）
@@ -37,21 +37,20 @@ sgl-npu-mega/
 └── report/                   # CI 输出目录（forward/MTP 日志与 JSON）
 ```
 
-`tools/` 目前只剩 `__pycache__`（`check_operator_parity.py`、`migrate_operators.py` 已删除），不要引用。
+`tools/` 目录已删除（旧的 `check_operator_parity.py`、`migrate_operators.py` 不再存在）。
 
 ## 环境要求
 
 - **平台**：Atlas A5（`ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`）；`open_native_capture()` 还要求 `SCHEDULING_MODE=static` 且设备名以 `Ascend950` 开头。
 - **CANN**：9.2.0 或更新；配套 Ascend HDK 25.6.rc3.1 或更新。
-- **Python**：`>=3.10`，需已安装 `blade==0.3.1`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
-- **SHMEM**：`scripts/build.sh` 与 `CMakeLists.txt` 都要求 `SHMEM_HOME_PATH` 指向含 `include/shmem.h` 的源码仓（或安装前缀下的 `shmem/include/shmem.h`）。不要用 pip 包 `cann-shmem`（1.8.0 wheel 缺 `src/host_device`），也不要 source shmem 自己的 `scripts/set_env.sh`（会改写该变量）。运行期还需要 `shmem` Python 模块（`blade.graph.compile.shmem`）。
-- **Catlass**：不再 vendored（`3rdparty/catlass`、`3rdparty/catlass_a5` 子模块都已删除）。需要 catlass 头文件的算子用 CANN 自带 include（`$ASCEND_TOOLKIT_HOME/opp/built-in/op_impl/ai_core/tbe/impl/ascendc/common/catlass/include`），blade 侧可用 `MK_CATLASS_ROOT` 覆盖。
+- **Python**：`>=3.10`，需已安装 `blade==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
+- **SHMEM / Catlass**：都不再需要。当前唯一的手写算子 `moe_init_routing` 不 include `shmem.h`，也不 include 任何 Catlass 头；`scripts/build.sh`、`CMakeLists.txt` 与 `scripts/set_env.sh` 都不再解析 `SHMEM_HOME_PATH`，blade 侧也没有 `MK_CATLASS_ROOT` 了。构建只需 CANN 与已安装的 `blade`。
 
 ## 安装
 
 ### 三仓顺序
 
-固定为 **sglang → megakernel（blade）→ sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `blade`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.1`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [../megakernel/README.md](../megakernel/README.md#配套三仓出包与安装a5--cann-920)。
+固定为 **sglang → megakernel（blade）→ sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `blade`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.2`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [../megakernel/README.md](../megakernel/README.md#配套三仓出包与安装a5--cann-920)。
 
 公共环境：
 
@@ -59,7 +58,6 @@ sgl-npu-mega/
 export ROOT=/path/to/mega_oss
 export PY=/path/to/python3
 export CANN_DIR=/usr/local/Ascend/cann-9.2.0
-export SHMEM_HOME_PATH=/path/to/shmem
 source "$CANN_DIR/set_env.sh"
 export PATH="$(dirname "$PY"):$PATH"
 unset PYTHONPATH MEGA_KERNEL_HOME MEGA_KERNEL_DIR MK_OPERATOR_HOME MK_SOURCE_DIR MK_WHEEL_ARTIFACTS
@@ -74,16 +72,16 @@ PYTHON="$PY" JOBS=32 bash scripts/build.sh -c      # -c 清理 build/ output/ di
 
 [scripts/build.sh](scripts/build.sh) 做的事：
 
-1. source `scripts/set_env.sh`；要求 `ASCEND_TOOLKIT_HOME` 与 `SHMEM_HOME_PATH`（校验 `include/shmem.h`）。
-2. 固定 `ENABLE_PLATFORM_A5=ON`、`ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}`（不再需要初始化 Catlass 子模块）。
-3. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 -DBUILD_OPERATOR_EXAMPLES=OFF`，构建并 `cmake --install` 到 `output/ascendc/`（`blockrt_ops.so`、`kernels/*.o`、`artifacts.json`），并检查 `blockrt_ops.so` 与 `kernels/moe_init_routing.o` 存在。
+1. source `scripts/set_env.sh`；要求 `ASCEND_TOOLKIT_HOME`。
+2. 固定 `ENABLE_PLATFORM_A5=ON`、`ENABLE_PRE_DISPATCH=${ENABLE_PRE_DISPATCH:-ON}`（不需要任何第三方头文件树）。
+3. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 -DBUILD_OPERATOR_EXAMPLES=OFF`，构建并 `cmake --install` 到 `output/ascendc/`（`ascendc_ops.so`、`kernels/*.o`、`artifacts.json`），并检查 `ascendc_ops.so` 与 `kernels/moe_init_routing.o` 存在。
 4. `pip wheel --no-build-isolation --no-deps` + `pip install --force-reinstall --no-deps`（打包时清掉 `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME`，避免把开发树当载荷）。
-5. 在干净环境（无 `PYTHONPATH`、无 `MK_OPERATOR_HOME`）里校验：`load_native()`、`sgl_npu_mega.paths.packaged_ascendc_root()`、`ensure_operator_home()` 写入的 `MK_OPERATOR_HOME`、`blockrt_ops.so` 归属、`artifacts.json` 里的 `moe_init_routing` kernel，以及 `sgl_npu_mega.operators` / `MegaGraphBackend` / `glm52.adapter` 可导入（后者在装了 sglang 时）。
-6. 产物复制到 `dist/sgl_npu_mega-0.3.1-*.whl`。
+5. 在干净环境（无 `PYTHONPATH`、无 `MK_OPERATOR_HOME`）里校验：`load_native()`、`sgl_npu_mega.paths.packaged_ascendc_root()`、`ensure_operator_home()` 写入的 `MK_OPERATOR_HOME`、`ascendc_ops.so` 归属、`artifacts.json` 里的 `operator_so` 与 `moe_init_routing` kernel，以及 `sgl_npu_mega.operators` / `MegaGraphBackend` / `glm52.adapter` 可导入（后者在装了 sglang 时）。
+6. 产物复制到 `dist/sgl_npu_mega-0.3.2-*.whl`。
 
 wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`（`packaged_ascendc_root()` 依次探测 `operators/runtime`、`operators/ascendc`、`ascendc`）。
 
-> `docs/architecture.md` 与 `docs/packaging_and_wheel_build.md` 仍写着"本分支不含手写 AscendC/Triton 算子，`scripts/build.sh` 只打纯 Python wheel，不需要 CMake/SHMEM/Catlass"——与当前 `scripts/build.sh`、`CMakeLists.txt` 不一致，以脚本为准。
+> `docs/architecture.md` 的「算子和录图」一节已在 2026-12-07 改成现行口径；`docs/packaging_and_wheel_build.md` 文首那段「本分支不含手写 AscendC/Triton 算子、`scripts/build.sh` 只打纯 Python wheel」的说明已删除。出包口径以本文与 `scripts/build.sh`、`CMakeLists.txt` 为准。
 
 ### 部署与验证
 
@@ -110,7 +108,7 @@ PY
 
 `sgl_npu_mega.paths.resolve_operator_home()`：
 
-1. `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` 指向的目录若含 `blockrt_ops.so`（或 `lib/blockrt_ops.so`）则优先；与 wheel 内载荷不一致时发 `RuntimeWarning`；
+1. `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` 指向的目录若含 `ascendc_ops.so`（或 `lib/ascendc_ops.so`）则优先——旧布局的 `blockrt_ops.so` 仍被接受；与 wheel 内载荷不一致时发 `RuntimeWarning`；
 2. 否则用 wheel 内的 `operators/runtime`；
 3. 都没有则回退到 `<repo>/output/ascendc`。
 
@@ -146,14 +144,14 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 - `SGLANG_NPU_MK_DRAFT_DECODE=1`：MK 执行 draft 模型（切模型实现）。
 - `SGLANG_NPU_FUSE_DRAFT_DECODE=1`：把递推的 N−1 步融合成一次 MK 图（切 loop 归属）。
 - 融合要求 MK 先接管 draft 模型：`FUSE=1` 且 `MK_DRAFT=0` 直接报错；`MK_DRAFT` 未设置时跟随 `FUSE`。
-- 分步模式（`mega_spec_no_fuse_draft`）由 `integration/draft_step.py` 接线：SGLang 继续用 `draft_forward` 驱动循环，**sampler 留在 SGLang，支持 top-k / top-p / temperature**；融合模式只支持 top-1。两个钩子都走 `HookRegistry`，不改 SGLang 源码；draft extend 仍由 SGLang 执行。
+- 分步模式（`mega_spec_no_fuse_draft`）由宿主两个声明式槽接线：`EagleDraftRuntime.owns_draft_round`（这一轮由 MK 跑，宿主让出自己的 draft 图）与 `run_draft_step`（替换 `draft_forward` 里的单步模型 forward）。SGLang 继续驱动循环、**sampler 留在 SGLang，支持 top-k / top-p / temperature**；单步 MK Session 由 `MegaGraphBackend` 的 `_step_sessions` 按 shape 托管。融合模式只支持 top-1；draft extend 仍由 SGLang 执行。
 - 旧别名仍可用并打印提示：`mega_spec` / `mega_spec_fuse_draft` / `decode_loop` → `mega_spec_fused_draft`，`native` → `mega_spec_sglang_draft`，`off` → `sglang_spec`，`off_target` → `sglang_nospec`，`target` → `mega_nospec`。
 - 启动模式名与 `integration/policy.py` 内部的 `draft_mode()`（`native` / `decode_loop`）是两套东西，不要混用。
 - `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 是 retired 开关：只要出现在环境里，`draft_mode()` 直接报错。
 
 ### 服务准入约束
 
-`integration/policy.py:linear_config_failures()` 逐项检查（任一不满足则该进程拒绝走 MK）：
+`integration/policy.py:linear_config_failures()` 逐项检查（任一不满足则该进程拒绝走 MK）；其中**纯配置部分**还会在参数解析期（`integration/arg_gate.py`，挂 `handle_other_validations`）先跑一遍：命中时只打一条 `logger.warning` 一次列全原因，**不阻塞启动**，宿主继续用原生 NPU 路径服务，`prepare` 随后照旧 decline。arg-time 只在 `device == npu`、开了 `--enable-npu-megakernel`、且架构是本插件注册的两个之一时才检查。
 
 - `device == npu`、`page_size == 128`、`kv_cache_dtype == fp8_e4m3`、`tp_size == 8`；
 - `disaggregation_mode ∈ {null, decode}`；`disable_overlap_schedule` 必须关闭（`launch.sh` 导出 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`）；
@@ -180,7 +178,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward              # 指定卡，跳�
 - `ops`：`python3 -m unittest discover -s tests/unit -p "test_*.py" -v`，再 `discover -s tests/operators -p "test_native_*.py" -v`（也可把具体模块名作为额外参数传入）。
 - `forward`：[scripts/ci/run_glm52.sh](scripts/ci/run_glm52.sh) 每 rank 一个进程跑 `tests/models/test_glm52_forward.py`，然后 [run_glm52_mtp.sh](scripts/ci/run_glm52_mtp.sh) 跑 `tests/models/test_glm52_mtp.py`。可用环境变量：`NUM_LAYERS`（15）、`ITERATIONS`（100）、`BATCH_SIZE`（8）、`MTP_TEST_ARGS`（`--iterations 100`）、`FORWARD_TIMEOUT`（300）、`FORWARD_STALL_SEC`（180）、`CI_DEVICE_POLL_SEC`（8）、`OUTPUT_DIR`（默认 `<repo>/report`）、`MODEL` / `MODEL_PATH` / `GLM_WEIGHTS`（`real` | `synthetic`，有 checkpoint 默认 `real`）。
 - `weights=real` 需要 `model=` 或已导出的 `MODEL`；没有 checkpoint 且没写 `weights=` 时用 `synthetic`。
-- CI 编排说明见 [docs/ci.md](docs/ci.md)（其中提到的 `scripts/build_tests.sh`、`scripts/ci/run_operator_tests.sh`、`tests/operators/operator_tests.py` 当前已不存在）。
+- CI 编排说明见 [docs/ci.md](docs/ci.md)（已按 `scripts/ci/` 与 `tests/` 的现行内容重写）。`scripts/build_tests.sh`、`tests/operators/operator_tests.py` 只在历史记录 `docs/develop_merge_sync_plan.md` 里出现；`scripts/ci/run_operator_tests.sh` 只剩 `scripts/ci/ci.sh:19` 与 `.gitignore:7` 的注释引用，脚本本身已不存在。
 
 ## Profile 采集
 
@@ -252,7 +250,7 @@ MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile <workload command>
 
 完整变量表、目录结构、合并 trace 的时钟对齐与校验清单见 [../megakernel/tools/profile/README.md](../megakernel/tools/profile/README.md) 与 [../megakernel/skills/SKILL.md](../megakernel/skills/SKILL.md)；本仓的 profile/DFX 设计见 [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md)。
 
-## Perf 采集
+## Benchmark 测试
 
 维护中的入口是 [benchmark/](benchmark/) 的 `bench` CLI（性能、投机接受长度与数据集质量）：
 
@@ -296,36 +294,19 @@ megakernel 侧的 runtime 微基准（`tests/performance/run_bench_runtime.sh`�
 | `MK_DUMP_NAME_REGEX` | 空 | 算子名正则 |
 | `MK_DUMP_INPUTS` | `1` | `0/false/no/off` 不 dump 输入 |
 | `MK_DUMP_WEIGHTS` | `0` | `1/true/yes/on` dump 权重 |
-| `MK_MTP_GRAPH_CAPACITY` | 空 | MTP 图缓存容量（`>=1` 的整数，非法值忽略） |
-| `MK_MTP_VALUE_HASH` | `0` | `1/true/yes/on` 把 paged/indexer 字段值折进 MTP 图哈希（诊断用） |
-| `MK_MTP_VALUE_HASH_FIELDS` | 空 | 参与哈希的字段子集（逗号分隔） |
 | `MK_MTP_DEBUG` | 空 | `1/true/yes/on` 打开 MTP 调试日志 |
 | `GLM52_WEIGHT_DEBUG` | `0` | `1` 打印权重加载调试信息 |
-| `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` | 见上文解析顺序 | 指向含 `blockrt_ops.so` 的目录时覆盖 wheel 内载荷并告警 |
+| `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` | 见上文解析顺序 | 指向含 `ascendc_ops.so`（旧名 `blockrt_ops.so`）的目录时覆盖 wheel 内载荷并告警 |
 | `MK_PROFILE_FOLLOW_SGLANG` / `SGLANG_PROFILE_V2` / `MK_PROFILE_MAX_STEPS` / `MK_PROFILE_DIR` / `MK_PROFILE_STRICT` | 见 [Profile 采集](#profile-采集) | profile 跟随窗口 |
-
-### 已废弃（出现即报错）
-
-| 变量 | 原因 |
-| --- | --- |
-| `MK_FUSED_DRAFT` | retired；改用 `SGLANG_NPU_FUSE_DRAFT_DECODE=0/1` |
-| `SGLANG_ASCEND_DRAFT_MODE` | retired；同上 |
-
-### 已从代码中移除，不要再设置
-
-以下变量在两个仓的代码里都已搜不到（旧 README 与部分 docs 仍列着）：`MK_GLM52_FUSED_ROPE_QUANT`、`MK_GLM52_FUSED_GATEUP_SWIGLU`、`MK_GLM52_FUSED_DOWN_FINALIZE`、`MK_GLM52_FUSED_GATEUP_UB`、`MK_GLM52_DOWN_N_SPLIT`、`MK_MATMUL_ROPE_CAST_IN_PREV`、`MK_ALLREDUCE_RSAG`、`MK_ALLREDUCE_ONEHOT`、`MK_ALL_GATHER_ONEHOT`、`MK_PREWARM_BATCH_SIZES`、`MK_PREWARM_MIN_FREE_MB`、`MK_PREWARM_KV_UPPER`、`MK_PREWARM_MTP`、`MK_TRITON_SUPPORT_ENABLE`、`MK_FUSED_DRAFT_STEP_OPT`、`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE`。
 
 ### blade 侧变量
 
-`SCHEDULING_MODE`、`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_KERNEL_MANIFEST`、`MK_CATLASS_ROOT`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH`、`ENABLE_PROFILE` / `ENABLE_PROFILE_AICORE` / `PROFILE_FILTER_LEVEL` / `MEGA_PROFILE_*` 等由 `blade` 读取，完整说明见 [../megakernel/README.md](../megakernel/README.md#运行期环境变量blade-读取)。部署只需 CANN 环境 + `eval "$(python -m blade.env)"`；`SCHEDULING_MODE` 默认 `static`，`MK_SOURCE_DIR` 自动解析，都不必 export。
+`SCHEDULING_MODE`、`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_KERNEL_MANIFEST`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH`、`ENABLE_PROFILE` / `ENABLE_PROFILE_AICORE` / `PROFILE_FILTER_LEVEL` / `MEGA_PROFILE_*` 等由 `blade` 读取，完整说明见 [../megakernel/README.md](../megakernel/README.md#运行期环境变量blade-读取)。部署只需 CANN 环境 + `eval "$(python -m blade.env)"`；`SCHEDULING_MODE` 默认 `static`，`MK_SOURCE_DIR` 自动解析，都不必 export。
 
 ## 已知遗留
 
-- `docs/architecture.md`、`docs/packaging_and_wheel_build.md` 声称本分支是纯 Python wheel、不需要 CMake/SHMEM/Catlass；实际 `scripts/build.sh` 走 CMake + SHMEM，并把 `output/ascendc` 载荷打进 wheel。
-- `docs/ci.md` 列出的 `scripts/build_tests.sh`、`scripts/ci/run_operator_tests.sh`、`tests/operators/operator_tests.py` 已不存在；`scripts/ci/ci.sh` 实际用 `unittest discover`。
-- `sgl_npu_mega/operators/triton/` 为空；`tools/` 只剩 `__pycache__`。
-- 两个 Catlass 子模块（`3rdparty/catlass`、`3rdparty/catlass_a5`）都已删除：现有算子都不 include catlass，CANN 自带 include 仍可用；将来新增 CUBE/MIX 手写算子若依赖 A5 fork 特有的头文件，需要重新引入子模块或改用 CANN 自带版本。
-- `SHMEM_HOME_PATH` 仍是 `scripts/build.sh` / `CMakeLists.txt` 的硬门禁，但当前唯一的手写算子 `moe_init_routing` 不 include shmem；SHMEM 运行时模块（`blade.graph.compile.shmem`）仍被 GLM TP 路径使用。
+- `docs/develop_merge_sync_plan.md`、`docs/megakernel_oss_python_refactor_sync.md`、`benchmark/reports/legacy-*` 是历史记录：其中的 `0.3.1`、`blockrt==0.1.x` 是当时的时间点，不代表当前依赖（现行为 `blade==0.3.2` / `sgl-npu-mega 0.3.2`）。
+- 其余「环境与边界」注意事项（SHMEM 与 Catlass 都已不需要、triton 目录预留）见上文「环境要求」与「目录结构」，不再重复。
 
 ## 文档索引
 
@@ -336,8 +317,8 @@ megakernel 侧的 runtime 微基准（`tests/performance/run_bench_runtime.sh`�
 | 插件分层设计 | [docs/megakernel-plugin-layered-design.md](docs/megakernel-plugin-layered-design.md) |
 | BlockRT 后端改造与混图 | [docs/blockrt_backend_改造与混图.md](docs/blockrt_backend_改造与混图.md) |
 | profile / DFX / 日志设计 | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
-| 双 whl 边界、出包与运行期环境变量 | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md)（部分内容已过时，见上文） |
-| CI 编排 | [docs/ci.md](docs/ci.md)（部分路径已过时） |
+| 双 whl 边界、出包与运行期环境变量 | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md)（出包口径见上文「本仓构建」） |
+| CI 编排 | [docs/ci.md](docs/ci.md)（已按 `scripts/ci/` 重写） |
 | 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
 | 层边界与对齐 | [docs/layer_boundaries.md](docs/layer_boundaries.md)、[docs/README_layer0_post_attention_alignment.md](docs/README_layer0_post_attention_alignment.md)、[docs/README_moe_layer_alignment.md](docs/README_moe_layer_alignment.md) |
 | GLM-5.2 模型侧记录 | [docs/models_glm52_design_drift.md](docs/models_glm52_design_drift.md)、[docs/models_glm52_layout_remediation.md](docs/models_glm52_layout_remediation.md)、[docs/models_glm52_pylint_refactor_plan.md](docs/models_glm52_pylint_refactor_plan.md) |

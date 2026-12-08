@@ -82,6 +82,8 @@ run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mt
 
 通用覆盖：`BENCH__server__port=18334`（双下划线表示层级）。
 
+`aiperf` / `ais_bench` 由 harness 通过 `subprocess` 直接按名字调用（`loadgen.aiperf.binary` / `loadgen.ais_bench.binary`，默认 `aiperf` / `ais_bench`），**不经过 shell**，所以装在 `/usr/local/python3.12.15/bin` 时必须把它放进 `PATH`，否则会报 `[Errno 2] No such file or directory: 'aiperf'`；也可以在配置里把 `binary` 写成绝对路径。
+
 ## 7. Quality 数据
 
 AISBench GSM8K 需要目录下同时有 `test.jsonl` 和 `train.jsonl`。`configs/aisbench/quality_gsm8k_4shot.py`
