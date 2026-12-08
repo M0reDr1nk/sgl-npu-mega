@@ -79,22 +79,6 @@ class WeightLoader:
         match = _ROUTED_EXPERT_KEY.match(key)
         return match is None or partition.owns(int(match.group(1)))
 
-    def _needed_shards_from_index(
-        self, weight_map: Dict[str, str]
-    ) -> list[str]:
-        """Determine which shard files are needed for the configured layers."""
-        n_layers = self.model_args.num_hidden_layers
-        needed_prefixes = {f"model.layers.{i}." for i in range(n_layers)}
-        needed_prefixes.add("model.embed_tokens")
-        needed_prefixes.add("model.norm")
-        needed_prefixes.add("lm_head")
-        needed_prefixes.add("rot")
-        needed_shards = set()
-        for key, shard in weight_map.items():
-            if any(key.startswith(p) for p in needed_prefixes):
-                needed_shards.add(shard)
-        return sorted(needed_shards)
-
     def _load_moe_tp_slice(
         self,
         tensor_reader,
@@ -418,14 +402,12 @@ class WeightLoader:
             #     customize_dtype=torch.float8_e4m3fn,
             #     input_dtype=torch_npu.float4_e2m1fn_x2,
             # )
-            # _weight_debug(f"[loader][NZ]{shared_gate_up_weight.shape=}")
             # shared_gate_up_weight = shared_gate_up_weight.reshape([
             #     shared_gate_up_weight.shape[1] // b0,
             #     shared_gate_up_weight.shape[0] // a0,
             #     a0,
             #     b0,
             #     ])
-            # _weight_debug(f"[loader][NZ1]{shared_gate_up_weight.shape=}")
             if tp_size > 1 and not self._experts_pre_sharded:
                 _k = shared_down_weight.shape[1] // tp_size
                 shared_down_weight = shared_down_weight[
@@ -438,15 +420,12 @@ class WeightLoader:
             #     customize_dtype=torch.float8_e4m3fn,
             #     input_dtype=torch_npu.float4_e2m1fn_x2,
             # )
-            # _weight_debug(f"[loader][NZ]{shared_down_weight.shape=}")
             # shared_down_weight = shared_down_weight.reshape([
             #     shared_down_weight.shape[1] // b0,
             #     shared_down_weight.shape[0] // a0,
             #     a0,
             #     b0,
             #     ])
-            # _weight_debug(f"[loader][NZ1]{shared_down_weight.shape=}")
-
             routed_n = self.model_args.moe_intermediate_size // tp_size
             expected_packed_shapes = {
                 "routed gate/up": (
@@ -550,16 +529,6 @@ class WeightLoader:
 
         weight_dict = final_weight_dict
         return weight_dict
-
-
-def _is_dense_mlp_weight(key: str, layer_idx: int) -> bool:
-    """Identify the dense checkpoint projections before gate/up fusion."""
-    prefix = f"model.layers.{layer_idx}.mlp."
-    return any(
-        key == f"{prefix}{proj}.{suffix}"
-        for proj in ("gate_proj", "up_proj", "down_proj")
-        for suffix in ("weight", "weight_scale")
-    )
 
 
 def load_glm5_2_weights(

@@ -35,7 +35,6 @@ def main():
     parser.add_argument("--rank", type=int, default=0, help="Rank within TP group")
     parser.add_argument("--device_id", type=int, default=3,
                         help="NPU device ID (defaults to rank %% available_devices)")
-    # parser.add_argument("--dump", type=bool, default=False, help="Dump layer outputs")
     parser.add_argument("--num-spec-steps", type=int, default=7)
     parser.add_argument("--iterations", type=int, default=20000,
                         help="Number of forward iterations")
@@ -49,8 +48,6 @@ def main():
     args = parser.parse_args()
     if args.weights != "synthetic":
         parser.error("MTP smoke constructs weights in process; pass --weights synthetic")
-
-    # dump_enable = tp_size = args.dump
 
     tp_size = args.tp_size
     rank = args.rank
@@ -186,8 +183,6 @@ def main():
         if not torch.isfinite(output.final_hidden_states.cpu()).all().item():
             raise AssertionError("Draft returned non-finite hidden states")
         print(f"[rank {rank}] replay {i + 1}: {tokens.tolist()}", flush=True)
-    # if dump_enable:
-    #     glm5_mega.dump_layer_outputs("./mk_dump")
 
 
 if __name__ == "__main__":

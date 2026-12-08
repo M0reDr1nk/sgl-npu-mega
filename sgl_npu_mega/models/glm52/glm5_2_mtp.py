@@ -245,15 +245,6 @@ class Glm52MTPModel(nn.Module):
             for offset in range(self.num_mtp_layers)
         ])
 
-    def normalize_for_logits(
-        self,
-        hidden_states: torch.Tensor,
-        spec_step_idx: int = 0,
-    ) -> torch.Tensor:
-        """Apply the selected MTP layer's shared final norm before LM head."""
-        current_step_idx = spec_step_idx % self.num_mtp_layers
-        return self.layers[current_step_idx].shared_head.normalize(hidden_states)
-
     def compute_logits(
         self,
         hidden_states: torch.Tensor,

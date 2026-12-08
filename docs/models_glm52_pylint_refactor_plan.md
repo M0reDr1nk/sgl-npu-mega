@@ -73,7 +73,7 @@ target_hidden_states / token_indices_to_sample / num_spec_steps / next_batch_inf
 
 ## 3. 阶段 A：抽调试 dump（可开工，但不是零风险）
 
-目标：新增 `sgl_npu_mega/models/glm52/glm5_2_debug.py`，把 609-897 的 dump 实现改为自由函数，
+目标：新增 `sgl_npu_mega/models/glm52/glm5_2_dump.py`，把 609-897 的 dump 实现改为自由函数，
 `Glm52MegaKernel.dump_layer_outputs` 保留薄 wrapper。
 
 **wrapper 必须显式传递全部运行时状态**（原稿只写 `_last_graph` 是漏项）：
@@ -178,7 +178,7 @@ C0302 仍会剩 1 条；接受它或等阶段 C，不通过 `max-module-lines` �
 
 ## 7. 实施记录
 
-- **阶段 A（commit `64cca8e`）**：新增 `glm5_2_debug.py`，`Glm52MegaKernel.dump_layer_outputs` 保留 wrapper；
+- **阶段 A（commit `64cca8e`）**：新增 `glm5_2_dump.py`，`Glm52MegaKernel.dump_layer_outputs` 保留 wrapper；
   `dump_layer_outputs` 拆成 semantic/KV/ops 三组 helper + `DumpContext`，R0912/R0914/R0915 热点消除；
   删除未使用的 `_infer_split_dim`。报告 9.17/10。仍待办：有空卡后做一次显式 `--dump` 的 forward 验证。
 - **阶段 B（本提交）**：新增 `glm5_2_weights.py`，7 个适配 helper 改为公开自由函数，target/MTP 两个 `load_weights`
