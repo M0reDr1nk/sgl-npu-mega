@@ -36,8 +36,9 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self.worker = worker
         self.npu_binding = npu_binding
 
-    def replay_draft_graph(self, *, runner, batch, forward_batch, shape_key):
-        """Replay the fused MTP suffix graph, or return ``None`` to let the host run."""
+    def replay_draft_graph(
+        self, *, runner, batch, forward_batch, can_run_graph=False, shape_key=None
+    ):
         if self.npu_binding.mode != "decode_loop":
             # Stepwise mode: the fused suffix graph does not exist. SGLang drives
             # the loop and integration/draft_step.py runs each MK draft step.
@@ -54,7 +55,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
 
         graph = None
         if (
-            shape_key is not None
+            (can_run_graph or shape_key is not None)
             and not forward_batch.forward_mode.is_idle()
             and can_decode(
                 self.npu_binding, batch, forward_batch, self.worker.hot_token_id
@@ -64,6 +65,18 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
                 for req in batch.reqs
             ):
+                if shape_key is None:
+                    # The binding admits pure TP, so the local batch selects the bucket.
+                    bs = runner._pad_to_bucket(
+                        forward_batch.batch_size, runner.capture_bs
+                    )
+                    shape_key = runner._make_graph_key(
+                        bs,
+                        variant_label=runner._sampling_variant(forward_batch),
+                        attention_variant=runner._resolve_attention_variant(
+                            forward_batch, bs
+                        ),
+                    )
                 bridge = self.npu_binding.bridge
                 short = (getattr(bridge, "short_verify", False)
                          and max(int(length) for length in batch.seq_lens_cpu)

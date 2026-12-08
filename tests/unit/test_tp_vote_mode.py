@@ -217,7 +217,7 @@ class DraftDecline(unittest.TestCase):
 
 
 class DraftFastPath(unittest.TestCase):
-    def _replay(self, vote_mode, batch, forward_batch, shape_key="captured"):
+    def _replay(self, vote_mode, batch, forward_batch):
         binding_obj = object.__new__(Binding)
         binding_obj.role, binding_obj.mode, binding_obj.steps = (
             "nextn",
@@ -237,7 +237,7 @@ class DraftFastPath(unittest.TestCase):
                 runner=runner,
                 batch=batch,
                 forward_batch=forward_batch,
-                shape_key=shape_key,
+                can_run_graph=True,
             )
         return result, vote
 

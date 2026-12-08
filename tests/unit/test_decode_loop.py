@@ -5,9 +5,12 @@ import unittest
 from contextlib import nullcontext
 from importlib.util import find_spec
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import torch
+from sglang.srt.model_executor.runner.shape_key import ShapeKey
+from sglang.srt.speculative.eagle_draft_cuda_graph_runner import EAGLEDraftCudaGraphRunner
+from sglang.srt.speculative.eagle_megakernel import init_eagle_draft_runtime
 from sgl_npu_mega.integration.binding import Binding
 from sgl_npu_mega.integration import draft
 
@@ -102,11 +105,12 @@ class TestDecode(unittest.TestCase):
         npu = SimpleNamespace(npu_scatter_nd_update_=scatter)
         graph_output = torch.empty((7, size), dtype=torch.int32)
         entries = []
+        captured_key = ShapeKey(size=size, attention_variant="dense")
 
         def execute(unit, forward_batch, key):
             self.assertIs(unit, session)
             self.assertIs(forward_batch, forward)
-            self.assertEqual(key, "captured")
+            self.assertEqual(key, captured_key)
             entries.append(key)
             return proposer(
                 infos[0],
@@ -125,20 +129,24 @@ class TestDecode(unittest.TestCase):
         )
         npu_binding = Binding("nextn", "decode_loop", 7, bridge)
         session = object()
-        runner = SimpleNamespace(
-            backend=SimpleNamespace(
-                _copy_output=lambda key, value, dtype: value.to(dtype=dtype, copy=True),
-                npu_binding=npu_binding,
-                get_draft_graph={"captured": session}.get,
-                execute_draft_graph=execute,
-            ),
-            draft_attn_backend=worker.draft_attn_backend,
+        sessions = {}
+        runner = object.__new__(EAGLEDraftCudaGraphRunner)
+        runner.capture_bs = [1, 2, 4]
+        runner._sampling_variant = lambda batch: None
+        runner._resolve_attention_variant = lambda batch, bs: "dense"
+        runner.draft_attn_backend = worker.draft_attn_backend
+        runner.backend = SimpleNamespace(
+            _copy_output=lambda key, value, dtype: value.to(dtype=dtype, copy=True),
+            npu_binding=npu_binding,
+            get_draft_graph=Mock(side_effect=sessions.get),
+            execute_draft_graph=execute,
         )
-        runtime = draft.NpuEagleDraftRuntime(worker, npu_binding)
+        worker.draft_runner.npu_binding = npu_binding
+        runtime = init_eagle_draft_runtime(draft_worker=worker)
 
-        def replay(key="captured"):
+        def replay(**kwargs):
             return runtime.replay_draft_graph(
-                runner=runner, batch=batch, forward_batch=forward, shape_key=key
+                runner=runner, batch=batch, forward_batch=forward, **kwargs
             )
 
         with (
@@ -146,33 +154,41 @@ class TestDecode(unittest.TestCase):
             patch.object(draft, "forward_context", return_value=nullcontext()),
             patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):
-            self.assertIsNone(replay("uncaptured"))
+            self.assertIsNone(replay(can_run_graph=True))
+            bucket = 4 if size == 3 else size
+            runner.backend.get_draft_graph.assert_called_once_with(
+                ShapeKey(size=bucket, attention_variant="dense")
+            )
             vote.assert_not_called()
-            self.assertIsNone(replay(None))
+            runner.backend.get_draft_graph.reset_mock()
+            self.assertIsNone(replay(can_run_graph=False))
+            runner.backend.get_draft_graph.assert_not_called()
             vote.assert_not_called()
+            runner.capture_bs = [1, 2, 3, 4]
+            sessions[captured_key] = session
             with patch.object(npu_binding, "pd_decode", True), patch.object(draft, "all_admit", return_value=False) as peer_decline:
-                self.assertIsNone(replay())
+                self.assertIsNone(replay(can_run_graph=False))
                 peer_decline.assert_called_once_with(False)
             self.assertEqual(entries, [])
-            out = replay()
-            self.assertEqual(entries, ["captured"])
+            out = replay(can_run_graph=True)
+            self.assertEqual(entries, [captured_key])
             self.assertEqual(calls, [[start + step for start in starts] for step in range(6)])
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(start, start + 7)) for start in starts])
             npu_binding.pd_decode = True
             npu_binding.vote_mode = "always"
-            self.assertIsNone(replay())
-            self.assertEqual(entries, ["captured"])
+            self.assertIsNone(replay(can_run_graph=True))
+            self.assertEqual(entries, [captured_key])
             for req in requests:
                 req.npu_draft_kv_generation = req.retraction_count
-            remote_seed = replay()
+            remote_seed = replay(shape_key=captured_key)
             self.assertEqual(remote_seed.tolist(), [list(range(start, start + 7)) for start in starts])
             request.retraction_count += 1
-            self.assertIsNone(replay())
+            self.assertIsNone(replay(can_run_graph=True))
             request.npu_draft_kv_generation = request.retraction_count
             batch.sampling_info.is_all_greedy = False
-            self.assertIsNone(replay())
-            self.assertEqual(entries, ["captured", "captured"])
+            self.assertIsNone(replay(can_run_graph=True))
+            self.assertEqual(entries, [captured_key, captured_key])
 
 
 if __name__ == "__main__":
