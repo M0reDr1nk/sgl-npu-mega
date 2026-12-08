@@ -11,3 +11,9 @@ report/*
 
 # builder tile-graph dump (generated, not source)
 optimized_tile_graph.dot
+
+# megakernel/CANN compile cache (generated)
+kernel_meta/
+
+# report snapshots stay local; only markdown reports are tracked
+benchmark/reports/*/

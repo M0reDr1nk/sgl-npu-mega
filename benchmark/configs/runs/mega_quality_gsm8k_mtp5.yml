@@ -8,12 +8,15 @@ run:
   suites: [quality]
   perf_scope: npu_external
   modes: [mega_spec_fused_draft]
+  # GSM8K 4-shot CoT：prompt 约数百 token，max_out_len 1024，16K ctx 足够；
+  # 小 ctx 同时避免 mega 在 bs8/16 上的 KV/图内存 OOM。
   matrix:
-    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75}
-    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75}
-    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75}
-    - {steps: 5, concurrency: 8, context_length: 262144, mem: 0.75}
-    - {steps: 5, concurrency: 16, context_length: 262144, mem: 0.75}
+    - {steps: 5, concurrency: 1, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 2, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 4, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 8, context_length: 16384, mem: 0.75}
+    # bs16 在 ctx=16384 × 16 slot + graph 1..16 下 OOM（70.54/91.75 GiB），降 mem 到 0.65
+    - {steps: 5, concurrency: 16, context_length: 16384, mem: 0.65}
 quality:
   enabled: true
   evaluator: ais_bench

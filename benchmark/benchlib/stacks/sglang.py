@@ -129,6 +129,8 @@ def aggregate_spec_details(details_path: Path | str) -> dict[str, Any]:
         "num_proposed_drafts": 0,
         "accept_length": None,
         "accept_rate": None,
+        "accept_length_per_request": [],
+        "accept_length_stats": {},
     }
     if not path.exists():
         return result
@@ -151,6 +153,7 @@ def aggregate_spec_details(details_path: Path | str) -> dict[str, Any]:
             if not entries:
                 continue
             result["requests_with_spec"] += 1
+            row_verify = 0
             for item in entries:
                 verify = int(item.get("spec_verify_ct") or 0)
                 correct = int(item.get("spec_num_correct_drafts") or 0)
@@ -163,8 +166,13 @@ def aggregate_spec_details(details_path: Path | str) -> dict[str, Any]:
                 result["verify_ct"] += verify
                 result["num_correct_drafts"] += correct
                 result["num_proposed_drafts"] += proposed
+                row_verify += verify
             completion = row.get("output_tokens") or row.get("usage_completion_tokens") or 0
             result["completion_tokens"] += int(completion)
+            if row_verify > 0:
+                result["accept_length_per_request"].append(
+                    int(completion) / row_verify
+                )
 
     if result["verify_ct"] > 0:
         result["accept_length"] = result["completion_tokens"] / result["verify_ct"]
@@ -172,4 +180,17 @@ def aggregate_spec_details(details_path: Path | str) -> dict[str, Any]:
         result["accept_rate"] = (
             result["num_correct_drafts"] / result["num_proposed_drafts"]
         )
+    per_request = result["accept_length_per_request"]
+    if per_request:
+        mean = sum(per_request) / len(per_request)
+        result["accept_length_stats"] = {
+            "n": len(per_request),
+            "req_avg": mean,
+            "min": min(per_request),
+            "max": max(per_request),
+            "std": (
+                sum((value - mean) ** 2 for value in per_request) / len(per_request)
+            )
+            ** 0.5,
+        }
     return result

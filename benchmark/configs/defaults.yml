@@ -22,6 +22,10 @@ server:
   extra_args: ["--enable-metrics"]
   load_timeout: 2400
   stop_timeout: 90
+  start_retries: 2
+  start_retry_settle: 10
+  start_retry_wait: 1800
+  card_wait_limit: 0
   wait_cards_timeout: 7200
   idle_hbm_mb: 12000
   idle_samples: 2
@@ -45,7 +49,7 @@ loadgen:
     warmup_requests: 2
     retry: 2
     generation_kwargs:
-      temperature: 0.01
+      temperature: 0
       ignore_eos: true
       return_spec_tokens_details: true
 
@@ -60,6 +64,14 @@ quality:
   generation_kwargs:
     temperature: 0
     top_k: 1
+
+workload:
+  # Greedy decoding keeps accept length reproducible: with temperature 0 the
+  # draft/target tokens no longer depend on the sampler RNG.  The seed is kept
+  # so any residual sampling (or a temperature override) stays reproducible.
+  extra_inputs:
+    temperature: 0
+    seed: 42
 
 run:
   suites: [perf]

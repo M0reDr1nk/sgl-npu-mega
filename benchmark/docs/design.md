@@ -87,7 +87,7 @@ built-in paths
 - 组内 perf 点按 `isl × osl` 展开；
 - quality 点每个 group 一次；
 - `isl + osl + context_reserve > context_length` 的点跳过；
-- 失败隔离：单点失败写 `status.json`，服务起不来则整组记 `server_down`；
+- 失败隔离：单点失败写 `status.json`，服务起不来则整组记 `server_down`；卡被其他作业占用时整组置 `waiting_cards` 并一直等卡，不消耗重试次数；
 - `--resume` 跳过已有且 `status=ok` 的点。
 
 ## 5. 首版范围
@@ -103,6 +103,8 @@ built-in paths
 - AISBench token-id 合成数据 decode 后由服务端重新编码，实际 ISL 可能漂移；以服务端 `InputTokens` 为准。
 - AISBench 流式解析把末尾 `sglext` chunk 也记为一个时间点，会轻微影响 `ITL`；报告里 `chunk_itl_ms` 只作参考。
 - 不同工具不承诺原始数值逐项一致；同一 scope 内比较，跨工具只做首次校准。
+- accept length 的稳定性：perf 默认口径是 greedy（`run.extra_inputs.temperature: 0`、`top_k: 1`，`configs/runs/*_perf_*.yml`），并额外传 `seed` 兜底；greedy 下相同 prompt 的 token 由 argmax 决定，采样 RNG 不再引入方差。剩余差异来自三处：(1) 每点只有 4 个请求，点均值标准误约 0.3；(2) OSL 长短不同（1K 与 4K 相差约 0.8，decode 前段接受率偏低）；(3) 不同 batch 形状走不同 kernel，MK 与 SGLang 都不保证逐位一致。因此 `metrics.accept_length` 额外输出逐请求 `n/min/max/std`，比较时只看同 OSL、并把 `std` 一并报出。`configs/runs/accept_stability.yml` 用于同点重复运行的复现性检查。
 - AISBench 内置 token-id 合成数据不带 seed；本仓 `SeededSyntheticDataset` 在生成前用 `torch/numpy/random` 固定 `loadgen.ais_bench.seed`（默认 42），后续同一 ISL 的 prompt 可复现。本报告的历史 accept length 数据生成于该修复前，仍包含 prompt 方差。即使固定 prompt，MK 与 SGLang 的 kernel/draft 执行不同，也不保证 accept length 逐位一致。
+- quality 跑批同时采集时延与接收长度：AISBench accuracy 模式本身不记录时间戳，我们的 `SGLangAPIChat` 子类在流式响应里给每个 chunk 打时间点并写 sidecar，evaluator 按 predictions 的 uuid 过滤 warmup 后聚合出 TTFT/TPOT/ITL/accept，不改 AISBench 源码；quality 配置因此固定 `stream=True`、`return_spec_tokens_details=True`。
 - 首次使用 AISBench quality 需要固定数据版本、prompt、few-shot 和评分器；历史 aiperf 分数不能直接混比。历史 `accuracy_export.jsonl` 为 `unparsed=True`，其 82/80 是“取最后一个数字”提取器的产物；同一批输出按 `</think>` 前答案重评为 95/93，不能作为 82/80 的真实基线。
 - AISBench 自带 GSM8K 只有 0-shot 和 4-shot，没有 5-shot；`gsm8k_gen` 默认 4-shot CoT。`configs/aisbench/quality_gsm8k_4shot.py` 是默认 quality 配置，`quality_gsm8k.py` 仅用于对齐历史 aiperf 0-shot 基线。切换后 baseline/candidate 必须同时重跑。

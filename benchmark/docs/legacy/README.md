@@ -10,4 +10,4 @@
 - `docs/artifacts.md`
 - `configs/`、`benchlib/`
 
-旧报告在 `reports/legacy-*`，同样带 legacy 口径说明。
+旧的 legacy 报告已删除，历史记录统一保留在本目录。

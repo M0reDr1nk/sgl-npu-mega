@@ -151,6 +151,27 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_table(args: argparse.Namespace) -> int:
+    from .tables import render_tables
+
+    if args.baseline:
+        baseline = Path(args.baseline)
+        candidate = Path(args.run_dir)
+    else:
+        baseline = Path(args.run_dir)
+        candidate = None
+    print(
+        render_tables(
+            baseline,
+            candidate,
+            title=args.title,
+            include_perf=not args.itl_only,
+            include_itl=not args.perf_only,
+        )
+    )
+    return 0
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
     if args.kind != "quality":
         raise ConfigError("only 'bench compare quality' is implemented")
@@ -207,6 +228,16 @@ def build_parser() -> argparse.ArgumentParser:
     report_cmd = sub.add_parser("report", help="regenerate report for a run dir")
     report_cmd.add_argument("run_dir")
     report_cmd.set_defaults(func=cmd_report)
+
+    table_cmd = sub.add_parser(
+        "table", help="markdown latency/ITL tables for one run or a baseline/candidate pair"
+    )
+    table_cmd.add_argument("run_dir")
+    table_cmd.add_argument("--baseline", help="left-hand run for a side-by-side table")
+    table_cmd.add_argument("--title")
+    table_cmd.add_argument("--perf-only", action="store_true")
+    table_cmd.add_argument("--itl-only", action="store_true")
+    table_cmd.set_defaults(func=cmd_table)
 
     compare_cmd = sub.add_parser("compare", help="paired result comparison")
     compare_cmd.add_argument("kind", choices=["quality"])

@@ -23,7 +23,7 @@
 ./bench wait --check -c configs/runs/smoke.yml
 ```
 
-`serve start` 复用 `scripts/launch.sh`，会先清理本 workspace 的残留服务并等待空闲卡。`bench wait` 在卡被其他容器占用时阻塞。
+`serve start` 复用 `scripts/launch.sh`，会先清理本 workspace 的残留服务并等待空闲卡。`serve stop` 会等 HBM 真正释放后再返回。卡被别的作业占用时，`bench run` 会把该组置为 `waiting_cards` 并一直等卡：等卡**不消耗** `server.start_retries`，也不判失败；每次等卡窗口为 `server.start_retry_wait` 秒，默认无总上限（`server.card_wait_limit: 0`，设正数则超过后记 `server_down`）。`bench run --resume` 会保留已完成的分组、丢弃被中断的未完成分组，避免 `run.json` 出现重复或僵死的 `starting` 条目。`bench wait` 在卡被其他容器占用时阻塞。
 
 ## 3. 跑一个 run
 
@@ -32,7 +32,7 @@
 ./bench run -c configs/runs/sglang_perf_mtp5.yml
 ./bench run -c configs/runs/mega_perf_mtp5.yml
 
-# 全量 quality run（分开跑）
+# 全量 quality run（分开跑；客户端并发=矩阵 BS，同时采集 accuracy 与 TTFT/TPOT/ITL/accept，见 docs/artifacts.md）
 ./bench run -c configs/runs/sglang_quality_gsm8k_mtp5.yml
 ./bench run -c configs/runs/mega_quality_gsm8k_mtp5.yml
 
@@ -47,10 +47,15 @@
 
 run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mtp5/`。
 
+性能口径：`configs/runs/*_perf_*.yml` 固定 `temperature: 0`、`top_k: 1`（greedy），并通过 `workload.extra_inputs` 额外传 `seed: 42` 兜底；prompt 由 `BENCH_SYNTHETIC_SEED`/`random_seed` 固定。`accept_length` 的稳定性还要看每点请求数：矩阵里 `requests` 默认 4，点均值标准误约 0.3，需要更稳的 accept 数据时把对应条目的 `requests` 调大（如 32）。复现性检查用 `configs/runs/accept_stability.yml`，同一点跑两次后比较逐请求 accept 和 `input_tokens`。
+
 ## 4. 报告
 
 ```bash
 ./bench report results/<run-dir>
+
+# 生成性能对比表（Markdown，按 docs/perf-report-template.md）
+./bench table results/<candidate-run> --baseline results/<baseline-run>
 ```
 
 生成：
@@ -58,6 +63,8 @@ run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mt
 - `summary.csv`：所有 perf 点；
 - `report.md`：perf 表、baseline 对比、quality 表、逐题配对；
 - `compare/perf_compare.csv`、`compare/quality_compare.csv`。
+
+`bench table` 输出两段：性能表（TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept）和 ITL 分布表（p50/p90/p99/max + `ITL/token` + Δ）；历史 run 的 `metrics.json` 缺分位数时会回退到 AISBench 的 `synthetic.csv` 读取。
 
 ## 5. 单独比较两个 quality 结果
 
