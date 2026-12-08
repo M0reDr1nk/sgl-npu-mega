@@ -216,7 +216,9 @@ def build_plan(cfg: Config, config_path: str) -> Plan:
                         ),
                         loadgen=str(quality_spec["evaluator"]),
                         reporting_scope=scope,
-                        quality=quality_spec,
+                        # Quality runs submit requests at the group concurrency so
+                        # bs>1 actually shortens the sweep; accuracy is unaffected.
+                        quality=dict(quality_spec, concurrency=concurrency),
                     )
                 )
 
