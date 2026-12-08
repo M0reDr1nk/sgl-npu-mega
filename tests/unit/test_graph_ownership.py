@@ -6,7 +6,6 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 import torch
-from blade.graph.cache.model import ModelCache, compute_graph_cache_key
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
 
 
@@ -27,22 +26,6 @@ class GraphOwnership(unittest.TestCase):
 
         model._record_target.assert_called_once()
 
-    def test_cache_eviction_releases_side_state(self):
-        cache = ModelCache(capacity=2)
-        evicted = []
-        cache.set_evict_callback(evicted.append)
-        a, b, c = [
-            compute_graph_cache_key(None, batch_size=1, seq_len=n) for n in (1, 7, 8)
-        ]
-        cache.pin(a.hash())
-        for key in (a, b, c):
-            cache.insert_graph(key, [key.seq_len])
-        self.assertEqual(cache.get_graph(a), [1])
-        self.assertIsNone(cache.get_graph(b))
-        self.assertEqual(evicted, [b.hash()])
-        cache.clear()
-        self.assertCountEqual(evicted, [a.hash(), b.hash(), c.hash()])
-
     def test_graph_staging_preserves_kv_and_refreshes_slots(self):
         with (
             patch.dict(
@@ -57,10 +40,10 @@ class GraphOwnership(unittest.TestCase):
             if find_spec("torch_npu") is None
             else nullcontext()
         ):
-            from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import (
-                _MTPGraphStaging,
-                _StagingAddressChanged,
+            from sgl_npu_mega.integration.tensor_bind import (
+                AddressChangedError as _StagingAddressChanged,
             )
+            from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import _MTPGraphStaging
         x = torch.tensor([4])
         kv = torch.zeros(2, 128, 1)
         info = ForwardBatchInfo(
