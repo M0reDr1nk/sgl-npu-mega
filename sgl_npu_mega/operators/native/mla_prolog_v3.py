@@ -1,10 +1,8 @@
 """CANN MLAPrologV3 tiles for packed FP8 paged KV."""
 
-from blade.graph.ops import TiledOperator
+from ._helpers import a5_op, derive_op, register
 
-
-_TORCH_MLA_PROLOG = TiledOperator('MlaPrologV3', {
-    'coarse_keys': {'mix': {'3933793': (28, 32)}},
+_TORCH_MLA_PROLOG = a5_op('MlaPrologV3', {
     'workspace_count': 1,
     'allow_sync_all': False,
     'dimension_multiples': {'head_blocks': ('heads', 8), 'q_width': ('heads', 256)},
@@ -51,18 +49,14 @@ _TORCH_MLA_PROLOG = TiledOperator('MlaPrologV3', {
     'torch_output_aliases': {2: 9, 3: 10},
     'torch_output_order': (0, 1, 4, 5, 6),
     'empty_torch_outputs': (4, 5, 6),
-}, architecture='dav-c310', torch_attributes=(
+}, coarse={'mix': '*'}, torch_attributes=(
     'rmsnorm_epsilon_cq', 'rmsnorm_epsilon_ckv', 'cache_mode', 'query_norm_flag',
     'weight_quant_mode', 'kv_cache_quant_mode', 'query_quant_mode', 'ckvkr_repo_mode',
     'quant_scale_repo_mode', 'tile_size', 'qc_qr_scale', 'kc_scale', 'do_rope',
 ))
 
-
-_TORCH_MLA_PROLOG_WITH_NORM = TiledOperator('MlaPrologV3', {
-    **_TORCH_MLA_PROLOG.contract,
-    'attribute_values': dict(
-        _TORCH_MLA_PROLOG.contract['attribute_values'], query_norm_flag=(True,)
-    ),
+_TORCH_MLA_PROLOG_WITH_NORM = derive_op(_TORCH_MLA_PROLOG, {
+    'attribute_values': dict(_TORCH_MLA_PROLOG.contract['attribute_values'], query_norm_flag=(True,)),
     'empty_sdk_slots': ('kr_cache', 'kr_cache_out', 'dequant_scale_q_nope'),
     'empty_torch_outputs': (4,),
     'outputs': [
@@ -70,10 +64,10 @@ _TORCH_MLA_PROLOG_WITH_NORM = TiledOperator('MlaPrologV3', {
         ['query_norm', 'float8_e4m3fn', ['tokens', 2048]],
         ['dequant_scale_q_norm', 'float8_e8m0', ['tokens', 64]],
     ],
-}, architecture='dav-c310', torch_attributes=_TORCH_MLA_PROLOG.torch_attributes)
+})
 
-
-MlaPrologV3 = {  # pylint: disable=invalid-name
-    False: _TORCH_MLA_PROLOG,
-    True: _TORCH_MLA_PROLOG_WITH_NORM,
-}
+MlaPrologV3 = register(  # pylint: disable=invalid-name
+    'npu::npu_mla_prolog_v3',
+    {False: _TORCH_MLA_PROLOG, True: _TORCH_MLA_PROLOG_WITH_NORM},
+    dispatch='query_norm_flag',
+)
