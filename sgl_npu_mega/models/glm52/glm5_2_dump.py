@@ -1,4 +1,4 @@
-"""Debug dumps for the GLM-5.2 MegaKernel target model.
+"""Tensor dumps for the GLM-5.2 MegaKernel target model.
 
 Dump is a best-effort diagnostic path. These helpers live outside the runtime
 module so that forward/replay code does not carry the dump control flow.
@@ -38,8 +38,8 @@ def tensor_to_numpy(t: torch.Tensor):
     return t.numpy()
 
 
-def safe_save(path: str, t: torch.Tensor) -> None:
-    """Save a tensor to ``path`` as ``.npy``, never raising.
+def dump_tensor(path: str, t: torch.Tensor) -> None:
+    """Dump a tensor to ``path`` as ``.npy``, never raising.
 
     Dump is best-effort: a single tensor that cannot be copied to host
     (e.g. an NPU internal-format tensor that rejects format_cast, or a
@@ -91,9 +91,9 @@ class DumpContext:
                 return False
         return self.name_filter is None or self.name_filter.search(op_name) is not None
 
-    def save(self, filename: str, tensor: torch.Tensor) -> None:
-        """Save ``tensor`` under the dump directory with ``filename``."""
-        safe_save(os.path.join(self.dump_dir, filename), tensor)
+    def dump(self, filename: str, tensor: torch.Tensor) -> None:
+        """Dump ``tensor`` under the dump directory with ``filename``."""
+        dump_tensor(os.path.join(self.dump_dir, filename), tensor)
 
     def is_parameter(self, tensor: torch.Tensor) -> bool:
         """Whether the tensor aliases one of the model parameters."""
@@ -110,12 +110,12 @@ def dump_embedding(node, idx: int, ctx: DumpContext) -> None:
     """
     for j, t in enumerate(node.outputs):
         suffix = f"_output{j}" if len(node.outputs) > 1 else ""
-        ctx.save(f"embed_{node.op_name}_{idx}{suffix}.npy", t)
+        ctx.dump(f"embed_{node.op_name}_{idx}{suffix}.npy", t)
     if ctx.dump_inputs:
         for j, t in enumerate(node.inputs):
             if not ctx.dump_weights and ctx.is_parameter(t):
                 continue
-            ctx.save(f"embed_{node.op_name}_{idx}_input{j}.npy", t)
+            ctx.dump(f"embed_{node.op_name}_{idx}_input{j}.npy", t)
 
 
 def dump_layer_semantics(layers, ctx: DumpContext) -> None:
@@ -124,7 +124,7 @@ def dump_layer_semantics(layers, ctx: DumpContext) -> None:
         stage = f"layer{layer.layer_idx}"
         for name, tensor in layer._semantic_dump_tensors.items():
             if ctx.selected(stage, name):
-                ctx.save(f"{stage}_{name}.npy", tensor)
+                ctx.dump(f"{stage}_{name}.npy", tensor)
 
 
 def dump_final_outputs(last_hidden_states, outs, ctx: DumpContext) -> None:
@@ -134,7 +134,7 @@ def dump_final_outputs(last_hidden_states, outs, ctx: DumpContext) -> None:
         ("lm_head", "output", outs),
     ):
         if tensor is not None and ctx.selected(stage, name):
-            ctx.save(f"{stage}_{name}.npy", tensor)
+            ctx.dump(f"{stage}_{name}.npy", tensor)
 
 
 def dump_kv_written_rows(stage: str, cache, slots, ctx: DumpContext) -> None:
@@ -146,7 +146,7 @@ def dump_kv_written_rows(stage: str, cache, slots, ctx: DumpContext) -> None:
     # discard the embedded BF16 RoPE and FP32 scale payloads in the same row.
     cache_bytes = cache.view(torch.uint8).reshape(-1, 656)
     written_rows = cache_bytes.index_select(0, slots)
-    ctx.save(f"{stage}_{name}.npy", written_rows)
+    ctx.dump(f"{stage}_{name}.npy", written_rows)
 
 
 def dump_kv_consumed_rows(stage: str, layer, cache, info, ctx: DumpContext) -> None:
@@ -175,7 +175,7 @@ def dump_kv_consumed_rows(stage: str, layer, cache, info, ctx: DumpContext) -> N
         + torch.remainder(logical, block_size)
     )
     consumed_rows = cache_bytes.index_select(0, physical_slots)
-    ctx.save(f"{stage}_{name}.npy", consumed_rows)
+    ctx.dump(f"{stage}_{name}.npy", consumed_rows)
 
 
 def dump_kv_cache_state(info, layers, ctx: DumpContext) -> None:
@@ -203,12 +203,12 @@ def dump_op_tensors(node, idx: int, ctx: DumpContext) -> None:
         return
     for j, t in enumerate(node.outputs):
         suffix = f"_output{j}" if len(node.outputs) > 1 else ""
-        ctx.save(f"{node.layer_id}_{node.op_name}_{idx}{suffix}.npy", t)
+        ctx.dump(f"{node.layer_id}_{node.op_name}_{idx}{suffix}.npy", t)
     if ctx.dump_inputs:
         for j, t in enumerate(node.inputs):
             if not ctx.dump_weights and ctx.is_parameter(t):
                 continue
-            ctx.save(f"{node.layer_id}_{node.op_name}_{idx}_input{j}.npy", t)
+            ctx.dump(f"{node.layer_id}_{node.op_name}_{idx}_input{j}.npy", t)
 
 
 def dump_graph_ops(graph, ctx: DumpContext) -> None:

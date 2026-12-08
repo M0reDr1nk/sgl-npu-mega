@@ -18,7 +18,7 @@ from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
 )
-from sgl_npu_mega.models.glm52 import glm5_2_debug
+from sgl_npu_mega.models.glm52 import glm5_2_dump
 from sgl_npu_mega.models.glm52 import glm5_2_state_dict
 from sgl_npu_mega.models.glm52 import glm5_2_weights
 from sgl_npu_mega.models.glm52.glm5_2_model import Glm52MegaModel
@@ -622,7 +622,7 @@ class Glm52MegaKernel:
         Args:
             dump_dir: Output directory (created if missing).
         """
-        glm5_2_debug.dump_layer_outputs(
+        glm5_2_dump.dump_layer_outputs(
             self,
             dump_dir,
             dump_mode=dump_mode,

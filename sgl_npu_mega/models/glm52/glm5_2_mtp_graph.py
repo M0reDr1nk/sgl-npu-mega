@@ -52,43 +52,6 @@ def _alloc_staging(src: torch.Tensor) -> torch.Tensor:
     return buf
 
 
-def _debug_fbi_fields(tag: str, fbi: ForwardBatchInfo | None) -> None:
-    """Print every field of one ForwardBatchInfo (shape/dtype/ptr hint)."""
-    if fbi is None:
-        print(f"[MTP-DEBUG] {tag}: None", flush=True)
-        return
-    for name in [f.name for f in dataclasses.fields(fbi)]:
-        if not hasattr(fbi, name):
-            continue
-        value = getattr(fbi, name)
-        if isinstance(value, torch.Tensor):
-            print(
-                f"[MTP-DEBUG] {tag}.{name}: Tensor shape={tuple(value.shape)} "
-                f"dtype={value.dtype} ptr={value.data_ptr()}",
-                flush=True,
-            )
-        elif isinstance(value, (list, tuple)):
-            items = []
-            for x in value:
-                if x is None:
-                    items.append("None")
-                elif isinstance(x, torch.Tensor):
-                    items.append(f"T{tuple(x.shape)}@{x.data_ptr()}")
-                else:
-                    items.append(str(type(x).__name__))
-            print(
-                f"[MTP-DEBUG] {tag}.{name}: {type(value).__name__}["
-                f"{len(value)}] {items[:6]}{'...' if len(value) > 6 else ''}",
-                flush=True,
-            )
-        else:
-            print(
-                f"[MTP-DEBUG] {tag}.{name}: {type(value).__name__} "
-                f"value={value!r}",
-                flush=True,
-            )
-
-
 _KEY_VALUE_FIELDS = frozenset(
     {
         "block_tables",

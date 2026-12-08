@@ -115,14 +115,6 @@ class ForwardBatchInfo:
     packed_rope_split_half: bool = False
     kv_pool: object | None = None
 
-@dataclass
-class DistConfig:
-    """Static distributed coordinates for a single worker."""
-
-    tp_size = 1
-    device_id = 0
-    rank_id = 0
-
 
 _TOKEN_SCALED_FIELDS = frozenset({
     "indexer_cos_cache",
