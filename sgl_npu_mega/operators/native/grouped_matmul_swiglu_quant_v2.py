@@ -20,7 +20,8 @@ _GATEUP = {
 }
 
 # Both public overload spellings dispatch here. CANN supplies the concrete ABI.
-# Torch 的两个公开入口共用此注册项，具体参数布局由 CANN 导出。
+# Both Torch entry points share this registration; CANN supplies the concrete
+# parameter layout.
 GroupedMatmulSwigluQuantV2 = [  # pylint: disable=invalid-name
     TiledOperator('GroupedMatmulSwigluQuantV2', {
         **_GATEUP,
@@ -44,7 +45,6 @@ GroupedMatmulSwigluQuantV2 = [  # pylint: disable=invalid-name
     TiledOperator('GroupedMatmulSwigluQuantV2', {
         **_GATEUP,
         # The SDK MXFP8 implementation synchronizes the whole MIX wave.
-        # SDK 的 MXFP8 实现包含整个 MIX 波次的全核同步。
         'allow_sync_all': True,
         'input_storage_formats': {'weight': ('ND',)},
         'inputs': [['x', 'float8_e4m3fn', ['row', 'inner']],

@@ -74,7 +74,6 @@ class TestWeights(unittest.TestCase):
                 torch.nn.functional.silu(gate) * up, model.down_proj.weight
             )
             # CPU golden isolates the constructor and gate/up partition from NPU availability.
-            # CPU 金标准检查构造和 gate/up 划分，不依赖设备环境。
             def swiglu(value, dim=-1):
                 gate, up = value.chunk(2, dim=dim)
                 return torch.nn.functional.silu(gate) * up
@@ -107,7 +106,6 @@ class TestWeights(unittest.TestCase):
                     with torch.no_grad():
                         model.weight.copy_(local.t() if major == "row" else local)
                     # Simulate the other rank's projection to check token/rank order.
-                    # 用另一分片的独立投影验证 gather 后 token 和 rank 的排列。
                     def gather(first, size, group):
                         self.assertEqual(size, tp_size)
                         second = torch.nn.functional.linear(x, weight.chunk(size)[1])
@@ -150,8 +148,7 @@ class TestWeights(unittest.TestCase):
         ):
             try:
                 os.chdir(tmp)
-                # Check real default and both existing explicit destinations without NPU launches.
-                # 无需启动设备，检查无手写载荷时的默认目录及已有目录配置。
+                # Check the default, legacy, and explicit destinations without NPU launches.
                 for profile, legacy, expected in (
                     ("", "", Path("tools/profile")),
                     ("", "legacy", Path("legacy/tools/profile")),

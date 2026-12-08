@@ -20,7 +20,6 @@ QuantLightningIndexer = {
             "key_stride0": (-1, 128 * 128), "key_dequant_scale_stride0": (-1, 128),
         },
         # Both engines release events so the next MIX child can reuse them.
-        # 两类核均释放事件后，下一个 MIX 子函数才能复用。
         "required_sdk_source": {
             "opp/built-in/op_impl/ai_core/tbe/impl/ops_transformer/ascendc/quant_lightning_indexer/"
             "op_kernel/arch35/quant_lightning_indexer_kernel_arch35.h": (
@@ -45,7 +44,6 @@ QuantLightningIndexer = {
         "pre_tokens", "next_tokens", "key_stride0", "key_dequant_scale_stride0",
     ))
     # TND packs query rows and CANN reads cumulative offsets from the length tensor.
-    # TND 打包查询行，由 CANN 读取长度张量中的累计偏移。
     for layout, axes, keys in (
         ("BSND", ("batch", "tokens"), {"1090724900": (1, 28, 32)}),
         ("TND", ("tokens",), {"1124279332": (28, 32)}),

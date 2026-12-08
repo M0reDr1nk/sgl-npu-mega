@@ -22,7 +22,6 @@ class NativeGatherTests(unittest.TestCase):
         device = f'npu:{device_id}'
         with torch.inference_mode():
             # Real vocabulary geometry selects both SDK SIMD and SIMT bodies.
-            # 使用真实词表宽度，覆盖 SDK 的 SIMD/SIMT 分支及非矩形搬运范围。
             weight = torch.empty(154880, 6144, dtype=torch.bfloat16, device=device).uniform_(-1, 1)
             gamma = torch.ones(6144, dtype=weight.dtype, device=device)
             cases = [(torch.int32, rows) for rows in (1, 4, 8, 16, 24, 28, 32)] + [(torch.int64, 32)]

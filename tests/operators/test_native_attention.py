@@ -66,7 +66,6 @@ class NativeAttentionTests(unittest.TestCase):
                         count = max(1, rows - epoch)
                         if layout == 'TND':
                             # Change per-request boundaries without changing total packed rows.
-                            # 改变请求边界，保持打包 token 总数不变。
                             shifts = (-2, 1, -1, 2)
                             lengths = [rows + shifts[(i + epoch) % batch] for i in range(batch)]
                             q_len.copy_(torch.tensor(lengths, dtype=torch.int32).cumsum(0))
@@ -98,7 +97,6 @@ class NativeAttentionTests(unittest.TestCase):
                             valid = change(epoch, length)
                             expected = forward()
                             # No eager call or synchronize between adjacent replay submissions.
-                            # 连续重放之间不插入 eager 算子或同步。
                             for _ in range(16):
                                 graph.run()
                             torch.npu.synchronize()

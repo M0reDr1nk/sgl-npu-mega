@@ -137,5 +137,5 @@ def install_state_dict(
             f"dtype_mismatch={len(dtype_mismatch)}"
         )
 
-    # assign=True后不做数据拷贝和buffer申请
+    # With assign=True, no data copy or buffer allocation is performed.
     model.load_state_dict(new_sd, strict=True, assign=True)

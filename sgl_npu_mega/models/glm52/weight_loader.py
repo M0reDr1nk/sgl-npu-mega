@@ -722,7 +722,6 @@ def load_glm5_2_weights(
         # full un-split expert tensors for all layers on device at once.
 
     # Fuse the TP-local checkpoint gate/up tensors; loading handles their dtype.
-    # 合并本 TP rank 的 gate/up 权重，数据类型转换由后续加载流程处理。
     for layer_idx in range(n_dense):
         gate_w = weight_dict[f"model.layers.{layer_idx}.mlp.gate_proj.weight"]
         up_w = weight_dict[f"model.layers.{layer_idx}.mlp.up_proj.weight"]

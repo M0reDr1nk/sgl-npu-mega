@@ -29,13 +29,14 @@ def _create_hadamard_128_cpu() -> torch.Tensor:
 
 
 class DSAIndexer(nn.Module):
-    """Dynamic Sparse Attention indexer (quant_lightning_indexer)。
+    """Dynamic Sparse Attention indexer (quant_lightning_indexer).
 
-    作为 ``Glm52Attention`` 的成员, 在 ``forward`` 中被调用以产出
-    ``topk_indices``。
+    A member of ``Glm52Attention``, called from ``forward`` to produce
+    ``topk_indices``.
 
-    Full indexer 层跑完整流程; shared 层 (``is_skip_topK=True``) 直接
-    复用 ``prev_topk_indices``。
+    Full indexer layers run the complete pipeline; shared layers
+    (``dsa_layer_skips_topk`` / ``self.indexer is None``) reuse
+    ``prev_topk_indices`` directly.
 
     Args:
         model_args: Model configuration.
@@ -128,7 +129,6 @@ class DSAIndexer(nn.Module):
 
         shared = capture.shared_inputs
         # All layers share the expanded table. Each position buffer selects its own rows.
-        # 各层共用展开后的系数表，按各自的位置缓冲选择对应行。
         if table not in shared:
             shared[table] = tuple(
                 half.repeat_interleave(2, dim=-1) for half in table.chunk(2, dim=-1)
@@ -227,8 +227,8 @@ class DSAIndexer(nn.Module):
 class Glm52Attention(nn.Module):
     """Multi-head Latent Attention (MLA) with Dynamic Sparse Attention indexer.
 
-    内含 ``DSAIndexer`` 成员 (``self.indexer``), 在 ``forward`` 中调用
-    以产出 ``topk_indices``。
+    Contains a ``DSAIndexer`` member (``self.indexer``) that ``forward`` calls
+    to produce ``topk_indices``.
 
     Args:
         model_args: Model configuration.
@@ -237,10 +237,10 @@ class Glm52Attention(nn.Module):
 
     Pipeline::
         dynamic_mx_quant → q_a_proj → q_a_norm → q_b_proj
-        → matmul_rope (吸收 w_kc + RoPE) → sparse_query
-        → kv_a_proj → rms_norm_rope_scatter (写 KV cache)
+        → matmul_rope (absorbs w_kc + RoPE) → sparse_query
+        → kv_a_proj → rms_norm_rope_scatter (writes the KV cache)
         → self.indexer(...) → topk_indices
-        → kv_quant_sparse_flash_attention → w_vc (V 逆变换)
+        → kv_quant_sparse_flash_attention → w_vc (inverse V transform)
         → dynamic_mx_quant → o_proj → all_reduce
     """
 
@@ -409,8 +409,8 @@ class Glm52Attention(nn.Module):
 
     @staticmethod
     def _split_projection(projected, first_width):
-        # Materialize the two projections for child kernels with dense inputs.
-        # 原生子函数需要连续输入，在图内为两个投影切片生成连续张量。
+        # Native child kernels need contiguous inputs, so materialize contiguous
+        # tensors for the two projection slices inside the graph.
         capture = current_capture()
         if capture is None:
             return projected.split((first_width, projected.shape[-1] - first_width), dim=-1)
@@ -473,7 +473,6 @@ class Glm52Attention(nn.Module):
             "attention_q_absorbed": query,
         }
         # Multiple requests use BSND lengths; a single request keeps its TND plan.
-        # 多请求使用 BSND 的逐请求长度，单请求保留已验证的 TND 编排。
         requests = info.q_seq_len.shape[0]
         q_out = (
             query

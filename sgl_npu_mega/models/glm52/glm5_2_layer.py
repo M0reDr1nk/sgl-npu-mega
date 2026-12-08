@@ -74,8 +74,8 @@ class Glm52DenseMLP(nn.Module):
             self.gate_up_proj = MXFP8Linear(hidden_size, gate_n, is_gate_up=True)
             self.down_proj = MXFP8Linear(gate_n, hidden_size)
         else:
-            # Both paths partition gate/up identically before the TP reduction.
-            # 两条路径均先划分 gate/up 通道，down 投影后再做 TP 归约。
+            # Both paths partition gate/up identically; the TP reduction runs
+            # after the down projection.
             self.gate_up_proj = Linear(hidden_size, 2 * gate_n)
             self.down_proj = Linear(gate_n, hidden_size)
 
@@ -288,7 +288,6 @@ class Glm52MoEExpert(nn.Module):
         down_out_features = model_args.hidden_size
 
         # Routing metadata belongs to the model, independently of its implementation.
-        # 路由元数据由模型持有，不依赖手写算子对象。
         self.num_experts = model_args.n_routed_experts
         self.routed_mxfp8 = model_args.routed_expert_quantization == "w8a8_mxfp8"
         block_in = 32
@@ -347,7 +346,6 @@ class Glm52MoEExpert(nn.Module):
         expanded, row_map, groups, scale = routing
         scale = scale.reshape(expanded.shape[0], -1, 2)
         # Match SGLang's fused MXFP expert projection and its FP32 epilogue.
-        # 与 SGLang 一样使用原生 MXFP 专家投影融合，保留 FP32 epilogue 的数值语义。
         experts, columns = self.w13_weight_scale.shape[:2]
         k = expanded.shape[1]
         weight = (
@@ -369,8 +367,6 @@ class Glm52MoEExpert(nn.Module):
         # Mode 2 consumes the token-major inverse map from the SDK routing call.
         # Routed scaling is folded into MoeGatingTopK, and shared_output is added
         # directly via skip1 to eliminate tail Muls + Add on the critical path.
-        # 模式 2 读取 SDK InitRouting 的 token-major 逆映射；routed_scale 已折入
-        # MoeGatingTopK，shared_output 通过 skip1 直接融合，消除尾部 Muls + Add。
         output = torch_npu.npu_moe_finalize_routing(
             down, shared_output, None, None, topk_weights, row_map, expert_ids,
             drop_pad_mode=2,
@@ -667,8 +663,9 @@ class Glm52DecoderLayer(nn.Module):
             })
             if residual is not None:
                 semantic["residual_input_decoderLayerOp"] = residual
-            # ① input_layernorm: 对输入做 RMSNorm + residual 融合
-            #    第一层 residual=None 用单独 RMSNorm; 后续层用融合 AddRmsNorm
+            # ① input_layernorm: fuse RMSNorm with the residual addition.
+            #    The first layer has residual=None and uses a standalone RMSNorm;
+            #    later layers use the fused AddRmsNorm.
             input_norm_is_fused = residual is not None
             hidden_state, residual = self.input_layernorm(hidden_state, residual)
             semantic["output_inputLayernormOp"] = hidden_state
@@ -680,6 +677,7 @@ class Glm52DecoderLayer(nn.Module):
                 semantic["inputLayernormWeightOp"] = self.input_layernorm.weight
             semantic["input_selfAttnOp"] = hidden_state
 
+            # ② self_attn: run MLA attention and produce top-k indices.
             hidden_state, topk_indices = self.self_attn(
                 forward_batch_info,
                 hidden_state,
@@ -726,13 +724,14 @@ class Glm52DecoderLayer(nn.Module):
                 semantic["attention_output_override"] = override
             semantic["output_selfAttnOp"] = hidden_state
 
-            # ③ post_attention_layernorm: 对注意力输出做 RMSNorm + residual 融合
+            # ③ post_attention_layernorm: fuse RMSNorm with the residual addition on
+            # the attention output.
             semantic["input_postAttnLayernormOp"] = hidden_state
             hidden_state, residual = self.post_attention_layernorm(hidden_state, residual)
             semantic["output_postAttnLayernormOp"] = hidden_state
             semantic["residual_after_postAttnLayernormOp"] = residual
 
-            # ④ mlp: 前馈网络 (Dense MLP 或 MoE)
+            # ④ mlp: feed-forward network (dense MLP or MoE).
             mlp_overrides = getattr(forward_batch_info, "mlp_input_overrides", None)
             mlp_override = (
                 mlp_overrides.get(self.layer_idx) if mlp_overrides else None

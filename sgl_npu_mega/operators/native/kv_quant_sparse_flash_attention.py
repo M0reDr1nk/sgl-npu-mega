@@ -20,7 +20,6 @@ KvQuantSparseFlashAttention = {
             'tile_size': (128,), 'rope_head_dim': (64,),
         },
         # Release Cube resources before the following MIX child starts.
-        # 回收 Cube 局部资源，供后续 MIX 子函数复用。
         'required_sdk_source': {
             _SDK_ARCH35 + 'kv_quant_sparse_flash_attention_kernel_mla_arch35.h': (
                 '\n    FreeEvent();', 'cubeBlock.UninitLocalBuffer();',

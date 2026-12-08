@@ -7,7 +7,6 @@ ApplyRotaryPosEmb = TiledOperator('ApplyRotaryPosEmb', {  # pylint: disable=inva
     'attribute_values': {'layout': (1,), 'rotary_mode': ('interleave',)},
     'torch_attribute_enums': {'layout': {'BSND': 1}},
     # TorchNPU returns the two inputs after writing them in place.
-    # TorchNPU 原地更新 Q/K 并返回这两个张量。
     'torch_output_aliases': {0: 0, 1: 1},
     'torch_schema_omits_aliases': True,
     'dimension_maximums': {'token': 32},

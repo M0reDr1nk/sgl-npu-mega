@@ -5,8 +5,10 @@ from sgl_npu_mega.paths import ensure_operator_home
 def register():
     """Register provider paths and install the SGLang-side hooks.
 
-    仅登记 provider 路径，模型导入和设备资源分配留到宿主按架构查询后。
-    Profile 跟随和分步 draft 的钩子在这里安装，仍不加载模型。
+    Only provider paths are registered here; model imports and device resource
+    allocation are deferred until the host looks up the architecture. Profile
+    following and stepwise draft hooks are installed here, without loading the
+    model.
     """
     from sglang.kernels.plugin_kernels.npu.spec import register as register_spec
 

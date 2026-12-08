@@ -27,8 +27,8 @@ _WIDE_PROJECTION = TiledOperator('MatMulV3', {
     **_COLMAJOR_IO, 'coarse_keys': {'cube': {'65602': 32}}, 'independent_cube': True,
 }, architecture='dav-c310', torch_attributes=None, core_num=32)
 _COLMAJOR = TiledOperator('MatMulV3', {
-    # Ordinary projections use the same independent Cube ABI as the variants.
-    # 普通投影与形状候选共用独立 Cube 的参数和指令校验。
+    # Ordinary projections and the shape variants share the independent Cube
+    # parameter and instruction checks.
     **_COLMAJOR_IO, 'coarse_keys': {'cube': {'65602': (28, 32)}},
     'independent_cube': True,
 }, architecture='dav-c310', torch_attributes=None, variants=(

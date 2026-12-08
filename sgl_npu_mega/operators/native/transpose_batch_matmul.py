@@ -14,7 +14,6 @@ _TENSORS = {
     'attribute_values': {'perm_x1': ([1, 0, 2],), 'perm_x2': ([0, 1, 2],),
                          'perm_y': ([1, 0, 2],), 'batch_split_factor': (1,)},
     # A dense attention output keeps its byte order when viewed as a batch matrix.
-    # Attention 的稠密输出改成三维视图后，仍可按相同字节顺序绑定到 ND 输入。
     'input_layouts': {'x1': ('ND', ['row', 'head', 'inner'])},
     'inputs': [['x1', 'bfloat16', ['row', 'head', 'inner']],
                ['x2', 'bfloat16', ['head', 'inner', 'column']]],
@@ -22,8 +21,8 @@ _TENSORS = {
 }
 
 # With eight logical Cube blocks, one complete M x N matrix belongs to each
-# head. Reject smaller M/N tiles, broadcast or SDK tail splitting.
-# 仅接纳每个 head 独立完成一整张输出矩阵的 CANN 切分。
+# head. Only accept CANN tilings where each head independently completes a full
+# output matrix; reject smaller M/N tiles, broadcast or SDK tail splitting.
 _CUBE = 'matMulTilingData.tCubeTiling.'
 _MATMUL_HEADS = TiledOperator('TransposeBatchMatMul', {
     **_TENSORS,

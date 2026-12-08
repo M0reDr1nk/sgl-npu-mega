@@ -15,7 +15,6 @@ DynamicQuantV2 = TiledOperator('DynamicQuantV2', {  # pylint: disable=invalid-na
     'head_tail': {'row': ('coreNum', 'headCoreNum', 'rowPerHeadCore', 'rowPerTailCore')},
     'inputs': [['x', 'bfloat16', ['row', 'column']]],
     # A flat view of a dense BF16 producer can retain its NCHW storage tag.
-    # BF16 稠密张量展平后可能保留原 NCHW 标记。
     'input_layouts': {'x': ('ND', ['row', 'column'])},
     'outputs': [['y', 'float8_e4m3fn', ['row', 'column']],
                 ['scale', 'float32', ['row']],
@@ -26,8 +25,8 @@ DynamicQuantV2 = TiledOperator('DynamicQuantV2', {  # pylint: disable=invalid-na
 ))
 
 
-# The SDK ABI keeps an offset pointer even for the two-output Torch overload.
-# 对称量化的 Torch 重载返回两个张量，SDK 仍保留 offset 参数。
+# The symmetric-quant Torch overload returns two tensors; the SDK ABI still
+# keeps an offset pointer.
 DynamicQuant = TiledOperator('DynamicQuantV2', {  # pylint: disable=invalid-name
     **DynamicQuantV2.contract,
     'attribute_values': dict(DynamicQuantV2.contract['attribute_values'], is_symmetrical=(True,)),

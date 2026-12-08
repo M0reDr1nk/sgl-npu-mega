@@ -36,7 +36,6 @@ def vote(rank, path):
 
             # A locally valid capture must still be discarded when a peer
             # rejects it. Both the new and old cached Session are released.
-            # 本地录图成功但对端拒绝时，全体必须释放新旧 Session。
             from unittest.mock import Mock
             from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
 

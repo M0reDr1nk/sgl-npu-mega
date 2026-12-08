@@ -84,7 +84,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     route = TargetRoute.GENERIC
         # Capture entry and Session publication are collective decisions;
         # subsequent replay uses the scheduler's replicated batch metadata.
-        # 录图准入和 Session 提交由全体 rank 确认，回放只读取一致的批次元数据。
         route = agree_target_route(route)
         # Keep the SGLang graph for batches declined by the plugin.
         if capture_inputs is not None:
@@ -180,7 +179,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # Commit readiness once, before any rank can expose this Session.
         # A rejected capture on one rank discards it on every rank, including
         # an older cached entry; replay never needs another readiness vote.
-        # 任一 rank 拒绝录图，全体丢弃新旧 Session；回放不再重复检查图就绪状态。
         admitted = all_admit(unit is not None)
         sessions = self._short_verify_sessions if short else self._sessions
         previous = sessions.get(shape_key)
@@ -291,8 +289,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def _copy_output(self, key, tensor, *, dtype=None):
         """Two output generations cover the admitted non-overlap runner lifetime.
 
-        回放输出仍与 Session 隔离；复用双缓冲，避免每次分配。部署门禁已禁用
-        overlap-plan-stream，调用方只能保留到下一次回放消费完成。
+        Replay outputs stay isolated from the Session. Each key alternates
+        between two buffers: a returned tensor survives the next replay and is
+        overwritten by the replay after that.
         """
         dtype = tensor.dtype if dtype is None else dtype
         copies = self._output_copies

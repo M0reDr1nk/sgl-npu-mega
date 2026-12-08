@@ -18,9 +18,9 @@ _ND_TENSORS = {
     'outputs': [['y', 'bfloat16', ['row', 'column']]],
 }
 
-# One unsplit row block and one round of Cube scheduling. Each block reads
-# all activation K and the weight/scale slices for its own output columns.
-# 一轮计算中每个 Cube block 只写自己的输出列，并读取对应的权重和 scale。
+# One unsplit row block and one round of Cube scheduling. In one round each
+# Cube block writes only its own output columns and reads the matching
+# weight/scale slices.
 _COLUMN_MATMUL = TiledOperator('QuantBatchMatmulV3', {
     **_ND_TENSORS,
     'independent_cube': True,
@@ -42,13 +42,15 @@ _SHARED_GATE_UP = TiledOperator('QuantBatchMatmulV3', _COLUMN_MATMUL.contract,
 _NZ_CUBE_KEYS = {'131088': (16, 18, 32), '131344': 32}
 
 _NZ_MATMUL = TiledOperator('QuantBatchMatmulV3', {
-    # For FP32 N=576 the SDK emits 18 blocks of 32 columns or five blocks of up to 128.
-    # 两种切分都在最后一个 Cube block 完成后发布整个输出。
+    # For FP32 N=576 the SDK emits 18 blocks of 32 columns or five blocks of up
+    # to 128. These Cube-only tilings stay independent, so each block publishes
+    # only its own output tile.
     'coarse_keys': {'cube': {**_NZ_CUBE_KEYS, '131088': (5, *_NZ_CUBE_KEYS['131088'])},
                     'mix': {'133904': 32}},
     'independent_cube': True,
     # M>16 verify rows make the SDK emit a MIX (1:2) child that synchronizes
-    # across AIC/AIV; declare it so the mixed linker publishes whole output.
+    # across AIC/AIV; declare it so the mixed linker publishes the whole output
+    # only after every block finishes.
     'allow_sync_all': True,
     'attribute_values': {**_MX_ATTRIBUTES, 'transpose_x2': (False,)},
     'dimension_divisors': {'scale_group': ('inner', 64)},

@@ -5,7 +5,8 @@ from blade.graph.ops import TiledOperator
 
 MoeGatingTopK = TiledOperator('MoeGatingTopK', {  # pylint: disable=invalid-name
     # Block i starts at i * perCoreRowCount; the last block clips to rowCount.
-    # 每块读自己的 logits 行和完整 bias，输出对应行的权重与 expert ID。
+    # Each block reads its own logits rows and the full bias, and writes the
+    # weights and expert IDs for those rows.
     'attribute_values': {'k': (8,), 'k_group': (1,), 'group_count': (1,), 'group_select_mode': (1,),
                          'renorm': (1,), 'norm_type': (1,), 'out_flag': (False,)},
     'omitted_optional_inputs': ('input_ids', 'tid2eid'),

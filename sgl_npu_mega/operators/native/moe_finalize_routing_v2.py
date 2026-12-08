@@ -8,8 +8,8 @@ MoeFinalizeRoutingV2 = [
         'tail_by_key': {key: 'rowOfTailBlock' for key in keys},
         'extents': {'rows': 'row', 'hidden': 'h'},
         'axis': 'rows', 'step': 'rowOfFormerBlock',
-        # Runtime inverse indices require full input reads; outputs split by row.
-        # 逆索引在回放时确定：完整读取输入，只按行拆分输出依赖。
+        # Inverse indices are resolved at replay: read every input fully, and
+        # split output dependencies by row only.
         'reads': {
             'expanded_x': [None, None],
             **({'x1': ['rows', None]} if with_skip1 else {}),
