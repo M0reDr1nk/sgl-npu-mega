@@ -1,6 +1,6 @@
 # DFX：profile 与日志对接
 
-本文是 sglang、sgl-npu-mega、megakernel 三仓的 DFX 设计。它描述当前代码已经成立的路径，以及本期要做的改动。编号待定项都已拍板。异常分层仍以 `docs/architecture.md` 的「日志与异常」为准；预检失败本期只做到本文 D8-B，不把 traceback 放进 gather 字符串。`docs/megakernel_oss接入适配.md` 仍写 `blockrt` 在 import 时调用 `init_logging`，那份接入记录不随本文改写，以 `blade/__init__.py` 的现状为准。
+本文是 sglang、sgl-npu-mega、megakernel 三仓的 DFX 设计。它描述当前代码已经成立的路径，以及本期要做的改动。编号待定项都已拍板。异常分层按本文的分层与 `blade/__init__.py` 的现状为准；预检失败本期只做到本文 D8-B，不把 traceback 放进 gather 字符串。早期接入记录（已删除）曾写 `blockrt` 在 import 时调用 `init_logging`，该说法已不适用，以 `blade/__init__.py` 的现状为准。
 
 代码位置相对各仓根目录。对照的代码是 sglang `sgl_mega_npu_dev`、megakernel `oss-sgl-npu-mega`、sgl-npu-mega `develop`。本文所在分支是 `docs/dfx-profile-log-design`。
 
@@ -455,7 +455,7 @@ sglang：无。
 sgl-npu-mega：
 
 - 本文。
-- `docs/architecture.md` 的日志节改到与 `blade.init_logging` 的现状一致，并指向本文。
+- 异常分层说明与 `blade.init_logging` 的现状一致，并指向本文。
 - `sgl_npu_mega/integration/profile_follow.py` 与 `plugin.py`：默认跟随现有 `/start_profile`（C1）。
 - `prepare_target` / `prepare_nextn` 在异常离开插件前 `logger.exception`（D8-B）。
 - 本仓新增或修改的日志消息带 `[sgl_npu_mega]` 前缀（D6-A）。现有 `Ascend MK dispatch=` 保持原文，避免打断已有日志检查；新消息才加前缀。
