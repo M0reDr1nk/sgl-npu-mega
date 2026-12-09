@@ -1,9 +1,10 @@
 """Opt-in synchronous numerical diagnostics; never enable during timing."""
 
-import os
 from pathlib import Path
 
 import torch
+
+from sgl_npu_mega.integration.env import env_int
 
 
 def directory(npu_binding):
@@ -18,7 +19,7 @@ def directory(npu_binding):
 def write_metadata(npu_binding, route, infos, select):
     """Persist routed step metadata and optional selected rows for offline audit."""
     number = npu_binding.counters.get(route, 0)
-    if number >= int(os.getenv("MK_AUDIT_ROUNDS", "4")):
+    if number >= env_int("MK_AUDIT_ROUNDS", default=4, minimum=0, strict=True):
         return
     npu_binding.counters[route] = number + 1
     fields = (

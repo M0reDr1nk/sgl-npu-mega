@@ -17,6 +17,24 @@ _lock = threading.Lock()
 _records: OrderedDict[tuple[str, int], dict] = OrderedDict()
 
 
+def profile_dir() -> Path:
+    """Resolve the legacy DAG dump directory.
+
+    Precedence: ``MK_PROFILE_DIR``, the installed payload's
+    ``tools/profile``, then ``<cwd>/tools/profile``. Graph dumps and the
+    profile-stop copy use the same directory.
+    """
+    configured = os.environ.get("MK_PROFILE_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    try:
+        from blade.graph.constants import operator_home  # pylint: disable=import-outside-toplevel
+
+        return operator_home() / "tools" / "profile"
+    except Exception:  # pylint: disable=broad-exception-caught
+        return Path.cwd() / "tools" / "profile"
+
+
 def record_graph(
     nodes,
     *,
@@ -121,10 +139,10 @@ def dump_dag_nodes_to_file(
     ``nodes`` may be either a list of ``OpNode`` objects (pre-fusion) or
     a list of ``str`` op names (post-fusion from C++ ``Session.getOpNames()``).
     """
-    profile_dir = os.environ.get("MK_PROFILE_DIR") or os.path.join(".", "tools", "profile")
+    directory = profile_dir()
     try:
-        os.makedirs(profile_dir, exist_ok=True)
-        dag_file = os.path.join(profile_dir, filename)
+        os.makedirs(directory, exist_ok=True)
+        dag_file = os.path.join(directory, filename)
         with open(dag_file, "w", encoding="utf-8") as f:
             f.write(f"# MODEL={model_label}\n")
             f.write(f"# GRAPH_ID={int(graph_id)}\n")

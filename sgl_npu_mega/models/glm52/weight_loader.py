@@ -19,6 +19,7 @@ import torch
 import torch_npu
 from safetensors import safe_open
 
+from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
 from sgl_npu_mega.parallel import ExpertPartition, ParallelTopology
 
@@ -30,9 +31,7 @@ __all__ = [
 
 def _weight_debug(message: str) -> None:
     """Emit verbose loader diagnostics only when explicitly requested."""
-    if os.environ.get("MK_GLM52_WEIGHT_DEBUG", "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }:
+    if env_flag("MK_GLM52_WEIGHT_DEBUG"):
         print(message, flush=True)
 
 

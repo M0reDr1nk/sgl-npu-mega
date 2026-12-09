@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
 from collections.abc import Sequence
 from typing import Any
 
@@ -28,6 +27,7 @@ from sgl_npu_mega.integration.tensor_bind import (
     tensor_meta as _tensor_meta,
     verify_bound_tensor as _verify_bound_tensor,
 )
+from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
@@ -404,9 +404,7 @@ class Glm52MTPGraphRunner(nn.Module):
             next_batch_infos=next_batch_infos,
             bind_direct=bind_direct,
         )
-        if os.environ.get("MK_GLM52_MTP_DEBUG", "").strip().lower() in (
-            "1", "true", "yes", "on",
-        ):
+        if env_flag("MK_GLM52_MTP_DEBUG"):
             print(
                 "[MTP-DEBUG] build synthesized first: "
                 + _debug_fbi_shape_fingerprint(

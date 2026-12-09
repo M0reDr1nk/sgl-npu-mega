@@ -1,11 +1,13 @@
 """SGLANG_NPU_MK_TP_VOTE mode parsing and the replicated-decline fast paths."""
 
+import importlib
 import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sgl_npu_mega.integration import binding, draft, routing
+from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.integration.binding import (
     Binding,
     TargetRoute,
@@ -59,6 +61,31 @@ def make_binding(*, pd_decode=False, env=None):
             pd_decode=pd_decode,
             shape_ok=lambda batch, steps: True,
         )
+
+
+class VoteTimingEnv(unittest.TestCase):
+    _KEYS = ("MK_VOTE_TIMING", "SGLANG_NPU_MK_VOTE_TIMING")
+
+    def _reload_with(self, **env):
+        saved = {key: os.environ.pop(key, None) for key in self._KEYS}
+        os.environ.update(env)
+        try:
+            importlib.reload(routing)
+            return routing._VOTE_TIMING
+        finally:
+            for key in self._KEYS:
+                os.environ.pop(key, None)
+            for key, value in saved.items():
+                if value is not None:
+                    os.environ[key] = value
+            importlib.reload(routing)
+
+    def test_reads_downgraded_name(self):
+        self.assertTrue(self._reload_with(MK_VOTE_TIMING="1"))
+        self.assertFalse(self._reload_with(MK_VOTE_TIMING="0"))
+
+    def test_ignores_old_name(self):
+        self.assertFalse(self._reload_with(SGLANG_NPU_MK_VOTE_TIMING="1"))
 
 
 class VoteModeParsing(unittest.TestCase):
@@ -263,23 +290,23 @@ class DraftFastPath(unittest.TestCase):
         vote.assert_called_once_with(False)
 
 
-class EnvTruthyTests(unittest.TestCase):
+class EnvFlagTests(unittest.TestCase):
     def test_truthy_spellings(self):
-        for value in ("1", "true", "TRUE", "yes", "on", " on "):
+        for value in ("1", "true", "TRUE", "yes", "y", "on", " on "):
             with self.subTest(value=value), patch.dict(
                 os.environ, {"TEST_ENV_FLAG": value}, clear=True
             ):
-                self.assertTrue(routing._env_truthy("TEST_ENV_FLAG"))
+                self.assertTrue(env_flag("TEST_ENV_FLAG"))
 
     def test_other_spellings_are_false(self):
-        for value in ("", "0", "false", "no", "off", "2"):
+        for value in ("", "0", "false", "n", "no", "off", "2"):
             with self.subTest(value=value), patch.dict(
                 os.environ, {"TEST_ENV_FLAG": value}, clear=True
             ):
-                self.assertFalse(routing._env_truthy("TEST_ENV_FLAG"))
+                self.assertFalse(env_flag("TEST_ENV_FLAG"))
 
         with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(routing._env_truthy("TEST_ENV_FLAG"))
+            self.assertFalse(env_flag("TEST_ENV_FLAG"))
 
 
 class DebugEnvTests(unittest.TestCase):

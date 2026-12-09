@@ -21,6 +21,33 @@ class GraphRegistryTests(unittest.TestCase):
     def tearDown(self):
         graph_registry.reset_for_tests()
 
+    def test_profile_dir_prefers_the_environment(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"MK_PROFILE_DIR": tmp}
+        ):
+            self.assertEqual(graph_registry.profile_dir(), Path(tmp))
+
+    def test_profile_dir_falls_back_to_operator_home(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"MK_PROFILE_DIR": ""}
+        ), mock.patch(
+            "blade.graph.constants.operator_home", return_value=Path(tmp)
+        ):
+            self.assertEqual(
+                graph_registry.profile_dir(), Path(tmp) / "tools" / "profile"
+            )
+
+    def test_profile_dir_falls_back_to_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"MK_PROFILE_DIR": ""}
+        ), mock.patch(
+            "blade.graph.constants.operator_home",
+            side_effect=RuntimeError("no payload"),
+        ), mock.patch.object(graph_registry.Path, "cwd", return_value=Path(tmp)):
+            self.assertEqual(
+                graph_registry.profile_dir(), Path(tmp) / "tools" / "profile"
+            )
+
     def test_record_graph_does_not_touch_the_filesystem(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
             os.environ, {"MK_PROFILE_DIR": tmp}

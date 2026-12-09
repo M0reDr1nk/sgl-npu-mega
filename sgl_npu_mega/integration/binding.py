@@ -15,6 +15,7 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 
 from .audit import write_binding, write_metadata
 from .pd_decode import install_handoff_hook
+from .env import env_int
 from .policy import (
     DEFAULT_MODEL_CONSTRAINTS,
     ModelConstraints,
@@ -149,14 +150,14 @@ class Binding:
         self.dispatch_counts = {}
         raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
         try:
-            self.dispatch_log_every = int(raw_log_every)
+            self.dispatch_log_every = env_int(
+                "MK_DISPATCH_LOG_EVERY", default=0, minimum=0, strict=True
+            )
         except ValueError:
-            self.dispatch_log_every = -1
-        if self.dispatch_log_every < 0:
             raise ValueError(
                 "MK_DISPATCH_LOG_EVERY must be a non-negative "
                 f"integer, got {raw_log_every!r}"
-            )
+            ) from None
 
     def record(self, route, infos, select=None):
         """Record routed step metadata when audit output is enabled."""

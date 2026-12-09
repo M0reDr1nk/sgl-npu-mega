@@ -1,11 +1,11 @@
 """Cross-rank routing votes shared by binding, draft, and graph backends.
 
-This module deliberately has no intra-package imports so that execution
-modules can depend on it without forming an import cycle.
+This module only imports the dependency-free env helper in addition to stdlib,
+torch, and SGLang's runtime context, so execution modules can depend on it
+without forming an import cycle.
 """
 
 import logging
-import os
 import time
 from enum import IntEnum
 
@@ -13,14 +13,11 @@ import torch
 import torch.distributed as dist
 from sglang.srt.runtime_context import get_parallel
 
+from sgl_npu_mega.integration.env import env_flag
+
 logger = logging.getLogger(__name__)
 
-def _env_truthy(name: str) -> bool:
-    """Return True for the common truthy spellings used by plugin switches."""
-    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-_VOTE_TIMING = _env_truthy("SGLANG_NPU_MK_VOTE_TIMING")
+_VOTE_TIMING = env_flag("MK_VOTE_TIMING")
 
 
 class TargetRoute(IntEnum):
