@@ -115,15 +115,13 @@ def dump_dag_nodes_to_file(
     """Write captured DAG nodes to a fixed file under ``tools/profile/``.
 
     Shared by Target and Draft. Reports use ``MK_PROFILE_DIR``, otherwise
-    ``MEGA_KERNEL_DIR/tools/profile`` or ``./tools/profile``. Writing a Native
-    graph report must not require an optional handwritten operator payload.
+    ``./tools/profile``. Writing a Native graph report must not require an
+    optional handwritten operator payload.
 
     ``nodes`` may be either a list of ``OpNode`` objects (pre-fusion) or
     a list of ``str`` op names (post-fusion from C++ ``Session.getOpNames()``).
     """
-    profile_dir = os.environ.get("MK_PROFILE_DIR") or os.path.join(
-        os.environ.get("MEGA_KERNEL_DIR") or ".", "tools", "profile"
-    )
+    profile_dir = os.environ.get("MK_PROFILE_DIR") or os.path.join(".", "tools", "profile")
     try:
         os.makedirs(profile_dir, exist_ok=True)
         dag_file = os.path.join(profile_dir, filename)

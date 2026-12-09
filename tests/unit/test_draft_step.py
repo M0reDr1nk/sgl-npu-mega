@@ -326,7 +326,7 @@ class StepwiseDispatchTests(unittest.TestCase):
     def test_round_slot_votes_before_it_looks_a_session_up(self):
         # "always" exercises the vote path; the default replicated mode skips
         # the collective and never defers on all_admit.
-        with patch.dict(os.environ, {"SGLANG_ASCEND_TP_VOTE": "always"}):
+        with patch.dict(os.environ, {"SGLANG_NPU_MK_TP_VOTE": "always"}):
             binding = Binding("nextn", "native", 7, Mock())
         backend = NS(get_draft_step_graph=Mock(return_value=object()))
         runtime, _, graph_runner = self._runtime(binding, backend=backend)

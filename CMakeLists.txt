@@ -104,7 +104,6 @@ message(STATUS "MK_SOURCE_DIR = ${MK_SOURCE_DIR}")
 
 set(MK_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/output")
 file(MAKE_DIRECTORY ${MK_OUTPUT_DIR})
-set(MK_OPERATOR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sgl_npu_mega/operators/ascendc/src")
 
 set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)

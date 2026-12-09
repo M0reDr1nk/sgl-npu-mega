@@ -42,7 +42,7 @@ class PathsOperatorHomeTests(unittest.TestCase):
     def test_explicit_payload_wins_over_packaged_wheel(self):
         with (
             patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
-            self._env(MK_OPERATOR_HOME=str(self.override), MEGA_KERNEL_HOME=""),
+            self._env(MK_OPERATOR_HOME=str(self.override)),
             warnings.catch_warnings(record=True) as caught,
         ):
             warnings.simplefilter("always")
@@ -56,7 +56,18 @@ class PathsOperatorHomeTests(unittest.TestCase):
     def test_packaged_wheel_is_used_without_an_override(self):
         with (
             patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
-            self._env(MK_OPERATOR_HOME="", MEGA_KERNEL_HOME=""),
+            self._env(),
+        ):
+            self.assertEqual(paths.resolve_operator_home(), self.wheel.resolve())
+            self.assertEqual(
+                paths.ascendc_payload_so(),
+                (self.wheel / paths.PAYLOAD_SO_NAME).resolve(),
+            )
+
+    def test_mega_kernel_home_is_not_a_payload_override(self):
+        with (
+            patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
+            self._env(MEGA_KERNEL_HOME=str(self.override)),
         ):
             self.assertEqual(paths.resolve_operator_home(), self.wheel.resolve())
             self.assertEqual(
@@ -71,7 +82,7 @@ class PathsOperatorHomeTests(unittest.TestCase):
         (self.override / paths.PAYLOAD_SO_NAME).unlink()
         with (
             patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
-            self._env(MK_OPERATOR_HOME=str(self.override), MEGA_KERNEL_HOME=""),
+            self._env(MK_OPERATOR_HOME=str(self.override)),
             warnings.catch_warnings(),
         ):
             warnings.simplefilter("ignore")
@@ -85,7 +96,7 @@ class PathsOperatorHomeTests(unittest.TestCase):
         (self.override / paths.LEGACY_PAYLOAD_SO_NAME).write_bytes(b"legacy")
         with (
             patch.object(paths, "packaged_ascendc_root", return_value=self.wheel),
-            self._env(MK_OPERATOR_HOME=str(self.override), MEGA_KERNEL_HOME=""),
+            self._env(MK_OPERATOR_HOME=str(self.override)),
             warnings.catch_warnings(),
         ):
             warnings.simplefilter("ignore")

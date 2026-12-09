@@ -30,7 +30,9 @@ __all__ = [
 
 def _weight_debug(message: str) -> None:
     """Emit verbose loader diagnostics only when explicitly requested."""
-    if os.environ.get("GLM52_WEIGHT_DEBUG", "0") == "1":
+    if os.environ.get("MK_GLM52_WEIGHT_DEBUG", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }:
         print(message, flush=True)
 
 

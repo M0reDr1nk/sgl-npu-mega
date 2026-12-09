@@ -15,7 +15,12 @@ from sglang.srt.runtime_context import get_parallel
 
 logger = logging.getLogger(__name__)
 
-_VOTE_TIMING = os.getenv("SGLANG_ASCEND_VOTE_TIMING") == "1"
+def _env_truthy(name: str) -> bool:
+    """Return True for the common truthy spellings used by plugin switches."""
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+_VOTE_TIMING = _env_truthy("SGLANG_NPU_MK_VOTE_TIMING")
 
 
 class TargetRoute(IntEnum):

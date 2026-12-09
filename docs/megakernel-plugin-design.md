@@ -21,7 +21,7 @@
 
 ### 0.1 整合了哪些文档
 
-原先关于「插件化接入」的设计散在 9 份文档里，且互相引用、互相覆盖。本文给出唯一现行口径，并给每份旧文档一个明确状态。**本文不删除任何旧文档**，只标注。
+原先关于「插件化接入」的设计散在 9 份文档里，且互相引用、互相覆盖。本文给出唯一现行口径，并给每份旧文档一个明确状态；已清理的历史记录以 git 历史为准。
 
 **`README.md`（`ba459b0` 重写）是当前最准确的单文件入口**：仓库边界、目录结构、环境要求、三仓安装顺序、`scripts/build.sh` 的六个步骤、部署自检、载荷解析顺序、launch 模式表、准入约束、CI、profile、运行期环境变量、已知遗留都在里面，；本文与 README 的分工：README 讲「怎么装、怎么跑、有哪些开关」，本文讲「为什么这么设计、哪层拥有什么、文档与代码哪里不一致」。
 
@@ -29,11 +29,10 @@
 | --- | --- | --- | --- |
 | `megakernel-plugin-layered-design.md`（3611 行） | **部分过时** | §0.4 现行方案 3；§2.2 的接口清单思路；§6 层间责任边界 | 保留 §0.4 与 §6，第 0–4 章、§3.8、§5.1 起、附录 B 标为历史（§10 逐条裁决）。长期应拆成「现行契约」+「历史方案存档」两份 |
 | `SGLang接入.md`（2960 行） | **部分过时** | §1 对 sgl-nvidia-mega 的分析；§3.1 图 backend 方案对比；§3.2 投机方案对比 | §1 可作为 NV 对照资料保留；§2、§3.3、§4 的实施章节按 §10 裁决更新或标历史 |
-| `接入实施计划.md` | **已过时** | §1 的三仓分工（需按 §10 修正挂载方式） | 标为历史。阶段 A–D 已被实际实现取代，§1 与 `layer_boundaries.md` §5 冲突 |
-| `architecture.md` | **部分过时** | 仓库边界、双/三份图、编译与缓存、性能验证边界 | 算子层一节已按 §7 修正（2026-12-07）；Catlass/SHMEM 已整体移除的描述也已更新。README 已在「已知遗留」里点名它 |
-| `layer_boundaries.md` | **现行** | 全文，尤其 §2.2 运行时对象、§2.4 三条执行缝、§5 明确不跨的东西 | 算子层（§3）与 `handoff` → `sglang_bridge` 命名均已修正（2026-12-07） |
-| `megakernel_oss接入适配.md` | **已作废** | 无 | 文首已自标被取代（2026-11-26）。整篇标历史 |
-| `megakernel_oss_python_refactor_sync.md`、`develop_merge_sync_plan.md` | **已完成记录** | 迁移过程与验证记录 | 标为迁移记录。`blockrt` → `blade` 已完成，操作步骤不再适用 |
+| `接入实施计划.md` | **已过时** | §1 的三仓分工（需按 §10 修正挂载方式） | 标为历史。阶段 A–D 已被实际实现取代，§1 与 `architecture.md` §7 冲突 |
+| `architecture.md` | **现行（已合并层边界文档）** | 全文，尤其 §2.2 运行时对象、§2.4 三条执行缝、§5 编译与缓存、§6 性能验证边界、§7 明确不跨的东西 | 已合并 `layer_boundaries.md` 并刷新图数量、分步 draft 与 ModelCache 口径；旧状态标记已删除 |
+| 早期接入适配记录 | **已删除（本轮清理）** | 无 | 原文自标被取代（2026-11-26），历史见 git；内容与 `blade` 现状不符 |
+| 两份迁移 / 同步记录 | **已删除（本轮清理）** | 迁移过程与验证记录见 git 历史 | `blockrt` → `blade` 已完成，操作步骤不再适用 |
 | `models_glm52_design_drift.md`、`models_glm52_layout_remediation.md` | **整改已完成，文档未更新** | §1 所有权表；§2 过时文档清单；§6/§7 不改项 | 整改 P0–P4 已落地（§9.1），但文档仍写 `handoff.py`、`prewarm.py` 留在 glm52 等已变化的事实，需刷新 |
 | `审核遗留.md` | **基线过时，未修项仍有效** | 「未修项」里仍成立的技术债（B8、B15、B19、N5、N7、N9、B21、B22、B23/B24、B27、B29、F10） | 基线表（sglang `codex/ascend-glm52-megakernel`、megakernel `codex/npu-graph-runtime`、子模块 pin）全部过时；F3 的结论已被代码推翻（§10） |
 | `blockrt_backend_改造与混图.md`（1012 行） | **分析文档** | §0.1 方案 3 细化；§4 混图策略；§7 多引擎扩展 | 标为设计分析。`blockrt` 路径、`python/blockrt` 目录已不存在 |
@@ -112,11 +111,11 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | blockrt 整图 backend 化（对齐 `BaseGraphBackend`） | ✅ 已采用 | `MegaGraphBackend(NPUCudaGraphBackend)` |
 | 单张 `GraphUnit` + `capture_units`，插件捕获不自带缓存 | ✅ 已采用 | 接入实施计划阶段 A 已落地 |
 | 混图：MK 算子与原生算子进同一张 Session | ✅ 已采用 | native `TiledOperator` 契约 + 单个按需手写的 AscendC 算子同图（§7） |
-| 一个 shape 只留 `_graphs` 一份图（阶段 C 验收） | ❌ 未采用 | 实际三份；`capture_backend.py` 未建；两侧 `ModelCache` 已删（§10.5.1 与 §0.2.1（ModelCache 行）） |
+| 一个 shape 只留 `_graphs` 一份图（阶段 C 验收） | ❌ 未采用 | 实际为宿主 `_graphs` + 三类 MK Session；`capture_backend.py` 未建；两侧 `ModelCache` 已删（§10.5.1 与 §0.2.1（ModelCache 行）） |
 | 方案 1 作为过渡阶段（阶段 B） | 🗑 未实施 | 直接走方案 3 |
 | 多引擎扩展（vLLM 复用） | ❌ 未实施 | `blockrt_backend_改造与混图.md` §7 仍是设计 |
 
-#### 0.2.5 执行与数据（`architecture.md`、`layer_boundaries.md`）
+#### 0.2.5 执行与数据（`architecture.md`）
 
 | 设计点 | 状态 | 说明 |
 | --- | --- | --- |
@@ -130,7 +129,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | 越过阈值切回通用图，不把短图用于长请求 | ✅ 已采用 | 【码】`target_route` 的 SHORT 条件含 `max(seq_lens) + steps + 1 <= index_topk` |
 | `MK_CACHE_DIR` 指定进程统一缓存根 | ✅ 已采用 | 【码】`blade/graph/compile/cache_paths.py:8` |
 | 每桶 capture 日志记录耗时与已分配显存增量 | ✅ 已采用 | 【码】`graph_backend.capture_one` 末尾 |
-| 三仓分工：SGLang 持 bucket/warmup/`_graphs`，插件持 Session | ✅ 已采用 | `layer_boundaries.md` §1 |
+| 三仓分工：SGLang 持 bucket/warmup/`_graphs`，插件持 Session | ✅ 已采用 | `architecture.md` §1 |
 | 插件不改 SGLang 源码、不 AROUND 包 `resolve_decode_backend` | ✅ 已遵守（2026-12-08） | decode/verify 遵守；分步 draft 的两个 AROUND hook 已删除，改为宿主显式调用的声明式槽（§10.5.1） |
 | 服务回放不查 `Glm52MegaKernel.model_cache` | ✅ 已采用 | 见 §0.2.1 |
 | 第二个模型新增 `models/<arch>/{spec,handoff,build}.py` + `register_spec` | ⚠️ 部分采用 | 目录与文件名不同（`sglang_bridge.py` 而非 `handoff.py`），`ModelConstraints` 参数化已就位 |
@@ -378,7 +377,7 @@ chain = self.draft_runtime.replay_draft_graph(
 
 宿主调用签名（插件钩子必须匹配）：head 是 `hook(runner, forward_batch)`（`decode_cuda_graph_runner.py:1523`），tail 是 `hook(runner, out, forward_batch, num_tokens)`（`decode_cuda_graph_runner.py:1582`、`eagle_draft_cuda_graph_runner.py:422-427`）。`plugin_kernels/npu/README.md` 已把这两个 hook 列表写成契约（§13 D-2）。
 
-**同一次 forward 只重放一种。** 旧文档统一说「双份图」，漏了 short 一份；`architecture.md` 的「三类图」是对的。
+**同一次 forward 只重放一种。** 旧文档统一说「双份图」，漏了 short 与分步单步 Session；`architecture.md` §2.3 的宿主图 + 三类 MK Session 是当前口径。
 
 ### 5.2 Target 路由
 
@@ -402,7 +401,7 @@ generic_ready 且 input_embeds is None
 
 【码】`routing.py` 用 `tp_group.cpu_group` 上的 **MIN `all_reduce`**：`agree_target_route(local)` 取全体最小路由，`all_admit(local)` 取全体是否都非零。
 
-`vote_mode` 由 `SGLANG_ASCEND_TP_VOTE` 决定（`binding.py:128-141`）：
+`vote_mode` 由 `SGLANG_NPU_MK_TP_VOTE` 决定（`binding.py:128-141`）：
 
 | 模式 | 行为 | 默认 |
 | --- | --- | --- |
@@ -517,7 +516,7 @@ generic_ready 且 input_embeds is None
 
 ### 7.2 与文档的冲突
 
-`architecture.md` 与 `layer_boundaries.md` 曾写「手写 `operators/ascendc/` 与 `operators/triton/` 暂未随本分支加入；服务路径不依赖 `blockrt_ops.so`，也不需要 CMake、Catlass 或 SHMEM」。**这与代码不符**，三份文档都已在 2026-12-07 改正（`architecture.md` 文首「已修正」与「算子和录图」一节、`layer_boundaries.md` 文首「已修正」与 §3、`README.md` 的 `ba459b0`）：
+`architecture.md` 与其合并进来的层边界文档曾写「手写 `operators/ascendc/` 与 `operators/triton/` 暂未随本分支加入；服务路径不依赖 `blockrt_ops.so`，也不需要 CMake、Catlass 或 SHMEM」。**这与代码不符**，相关文档已在 2026-12-07 改正（`architecture.md` 的「算子和录图」一节与 `README.md` 的 `ba459b0`）：
 
 - `glm5_2_layer.py:489-491` 在服务路径上调用手写 AscendC 算子；
 - `operators/ascendc/_payload.py` import 时就 `ensure_operator_home()` + 加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容）；
@@ -562,26 +561,25 @@ generic_ready 且 input_embeds is None
 | --- | --- | --- |
 | `SGLANG_NPU_MK_DRAFT_DECODE` | MK 是否执行 draft 模型 | 未设时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE` |
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | 递推步是否融合（`1` → `decode_loop`，`0` → `native`） | `0` |
-| `SGLANG_ASCEND_TP_VOTE` | `replicated` / `auto` / `always` | `replicated`；PD decode 强制 `always` |
-| `SGLANG_NPU_MK_PAGE_SLOTS` | 覆盖页表宽度（必须 2 的幂） | 按 `context_length` 向上取 2 的幂，下限 128 |
-| `SGLANG_ASCEND_AUDIT_DIR` / `SGLANG_ASCEND_AUDIT_ROUNDS` | 数值审计落盘 | 关 / 4 |
-| `SGLANG_ASCEND_DISPATCH_LOG_EVERY` | 每 N 次 dispatch 打一次计数 | `0`（关） |
-| `SGLANG_ASCEND_VOTE_TIMING` | 打印投票耗时 | 关 |
+| `SGLANG_NPU_MK_TP_VOTE` | `replicated` / `auto` / `always` | `replicated`；PD decode 强制 `always` |
+| `SGLANG_NPU_MK_VOTE_TIMING` | `1/true/yes/on` 打开投票耗时 | 关 |
 | `MK_PROFILE_FOLLOW_SGLANG` | profile 跟随 SGLang profiler | 开 |
 | `SGLANG_PROFILE_V2` | profile-follow 不支持 v2 | — |
-| `MK_PROFILE_DIR` / `MEGA_KERNEL_DIR` | DAG dump 目录 | **两条不同的回退链**（见下） |
-| `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` | AscendC payload 根 | 依次回退 |
+| `MK_PROFILE_DIR` | DAG dump 目录 | 未设时用 `blade.graph.constants.operator_home()/tools/profile` |
+| `MK_OPERATOR_HOME` | AscendC payload 根 | 显式 `MK_OPERATOR_HOME` → whl 载荷 → 开发树 `output/ascendc` |
 | `SGLANG_PLUGINS` | SGLang 通用插件白名单（需含 `npu_megakernel`） | 不限制 |
 | `MK_CACHE_DIR` | L4 编译缓存根 | `${XDG_CACHE_HOME:-~/.cache}/megakernel` |
+
+图内 page table 宽度由 `page_slots()` 自动推导：`context_length/page_size` 向上取 2 的幂，下限 128；不提供环境变量覆盖。dump、调试与审计变量（`MK_DUMP_*`、`MK_GLM52_MTP_DEBUG`、`MK_GLM52_WEIGHT_DEBUG`、`MK_DISPATCH_LOG_EVERY`、`MK_AUDIT_*`）见 [debug](debug.md)。
 
 **`MK_PROFILE_DIR` 的两条回退链不一样**（【码】实测）：
 
 | 调用点 | 回退链 |
 | --- | --- |
-| `graph_registry.dump_dag_nodes_to_file` | `MK_PROFILE_DIR` → `$MEGA_KERNEL_DIR/tools/profile` → `./tools/profile` |
-| `profile_follow._copy_dag_nodes`（关窗时把旧 DAG dump 拷进 capture 目录） | `MK_PROFILE_DIR` → `$MEGA_KERNEL_DIR/tools/profile` → `blade.graph.constants.operator_home()/tools/profile` → 异常则直接返回 |
+| `graph_registry.dump_dag_nodes_to_file` | `MK_PROFILE_DIR` → `./tools/profile` |
+| `profile_follow._copy_dag_nodes`（关窗时把旧 DAG dump 拷进 capture 目录） | `MK_PROFILE_DIR` → `blade.graph.constants.operator_home()/tools/profile` → 异常则直接返回 |
 
-README 只写了后者。两边最终落点不同，排查「DAG dump 写到哪里」时要分清是哪一条。
+`MEGA_KERNEL_DIR` 已弃用，插件不再读取；排查「DAG dump 写到哪里」时只需看 `MK_PROFILE_DIR` 与上述两条链。
 
 **已退役的变量**：`MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE`——出现即 `ValueError`（`policy.py:40-44`）。
 
@@ -618,7 +616,6 @@ README 只写了后者。两边最终落点不同，排查「DAG dump 写到哪�
 | M7 | **`fused_extend` 有实现无调用点** | 【码】`glm5_2_mtp_runtime.py:369-371` 有 `sglang_fused_extend_abi = 2` 与 `forward_mtp_sequence`；全仓无服务调用点 | 死能力；`clear_graph_cache` 还在清理 `_fused_extend_graph_runner` | 明确标注「未开放」，或删掉入口。分层设计 §0.0.4 已不再提 `fused_extend` 开关（§0.2.1（模式开关行）） |
 | M11 | **文档基线全部过期** | 分层设计文首写 `sglang main@b947a615` / `megakernel mega_rebuild@b2f757682` / `sgl-nvidia-mega cff001c`；审核遗留写 `codex/ascend-glm52-megakernel` + `codex/npu-graph-runtime` + 子模块 pin `754171010` | 按基线找不到代码 | 各旧文档文首加一行「基线已过期，现行基线见统一设计 §1.1」 |
 | M16 | **`SCHEDULING_MODE` 配错会静默禁用 MK** | 【码】`open_native_capture` 要求 `static`；不满足时 `_capture_unit` 只记 warning 并返回 `None` | `dynamic` 下所有 MK Session 都不录，服务全量退回宿主 NPU graph，无异常 | 见 §12.7 D1 |
-| M19 | **`SHMEM_HOME_PATH` 是硬门禁但当前算子不需要** | 【已解决 2026-12-08】SHMEM 与 Catlass 输入整体移除：`scripts/build.sh` / `CMakeLists.txt` / `set_env.sh` 不再解析 `SHMEM_HOME_PATH`，`build.py:_init_shmem` 删除（`ep_size > 1` 本就被 arg-time 门禁与 `glm5_2_layer.py` 拒绝），blade 侧 `blade.graph.compile.shmem`、`MK_CATLASS_ROOT` 与 Shmem 内存池一并移除 | 构建只需 CANN 与已安装的 `blade`；运行期不再需要 `shmem` Python 模块 | 门禁已删除，无需再区分「构建期头文件」与「运行期 Python 模块」 |
 
 ---
 
@@ -750,7 +747,7 @@ export PY=/path/to/python3
 export CANN_DIR=/usr/local/Ascend/cann-9.2.0
 source "$CANN_DIR/set_env.sh"
 export PATH="$(dirname "$PY"):$PATH"
-unset PYTHONPATH MEGA_KERNEL_HOME MEGA_KERNEL_DIR MK_OPERATOR_HOME MK_SOURCE_DIR MK_WHEEL_ARTIFACTS
+unset PYTHONPATH MEGA_KERNEL_HOME MK_OPERATOR_HOME MK_SOURCE_DIR
 ```
 
 ### 12.2 包边界（双 whl）
@@ -768,7 +765,7 @@ unset PYTHONPATH MEGA_KERNEL_HOME MEGA_KERNEL_DIR MK_OPERATOR_HOME MK_SOURCE_DIR
 **交叉点只有三处**：
 
 - 插件 CMake import 已安装的 `blade` 取 cmake 配置；
-- 手写算子路径把算子目录写进 `MK_OPERATOR_HOME`、源码目录写进 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`（写 `MK_KERNEL_MANIFEST`）；
+- 手写算子路径把算子目录写进 `MK_OPERATOR_HOME`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`（写 `MK_KERNEL_MANIFEST`）；
 - `ascendc_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`，后者在 `blade/lib` 而不在算子目录，所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`（`python -m blade.env` 负责这一段）。
 
 ### 12.3 两条构建路径
@@ -790,17 +787,16 @@ python -m pip wheel --no-deps .
 
 ```bash
 cd sgl-npu-mega
-export SHMEM_HOME_PATH=/path/to/shmem      # 目录里要有 include/shmem.h
 PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c 清 build/ output/ dist/
 ```
 
 【码】它做的事，按顺序（`ba459b0` 之后）：
 
-1. `source scripts/set_env.sh`，要求 `ASCEND_TOOLKIT_HOME`；要求 `SHMEM_HOME_PATH` 且含 `include/shmem.h`（否则退出）。
+1. `source scripts/set_env.sh`，要求 `ASCEND_TOOLKIT_HOME`（不需要 `SHMEM_HOME_PATH` / Catlass）。
 2. 固定 `ENABLE_PLATFORM_A5=ON`、`ENABLE_PLATFORM_A3=OFF`、`ENABLE_PRE_DISPATCH=ON`。**不再初始化 Catlass 子模块**（已删除）。
 3. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 -DBUILD_OPERATOR_EXAMPLES=OFF` → `cmake --build` → `cmake --install` 到 `output/ascendc/`。
 4. **断言产物存在**：`output/ascendc/ascendc_ops.so` 与 `output/ascendc/kernels/moe_init_routing.o`，缺一个就退出。
-5. `pip wheel --no-build-isolation --no-deps`（清掉 `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME`）→ `pip install --force-reinstall --no-deps`。
+5. `pip wheel --no-build-isolation --no-deps`（清掉 `MEGA_KERNEL_HOME`）→ `pip install --force-reinstall --no-deps`。
 6. **从 wheel 目录做干净环境校验**（不用开发树 `PYTHONPATH`、不用 `MK_OPERATOR_HOME`）：`load_native()` → `packaged_ascendc_root()` 非空 → `ensure_operator_home()` 写出的 `MK_OPERATOR_HOME` 与解析一致 → `ascendc_payload_so()` 是 `ascendc_ops.so` 且属于该目录 → `artifacts.json` 的 `operator_so` 是 `ascendc_ops`、`kernels` 含 `moe_init_routing` → import `sgl_npu_mega.operators` / `MegaGraphBackend`（若装了 sglang）/ `glm52.adapter` 的 `Target` 与 `NextN`。
 7. whl 拷到 `dist/`。
 
@@ -808,7 +804,7 @@ PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c 清 build/ output/ dist/
 
 wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`；`packaged_ascendc_root()` 依次探测 `operators/runtime`、`operators/ascendc`、`ascendc`。
 
-**SHMEM 的两副面孔**：`SHMEM_HOME_PATH` 是构建期硬门禁（`build.sh` 与 `CMakeLists.txt` 都要求），但当前唯一的手写算子 `moe_init_routing` 并不 include shmem；运行期真正需要的是 `shmem` Python 模块（`blade.graph.compile.shmem`），`build.py:_init_shmem` 在 `ep_size > 1` 时调用它。
+**SHMEM / Catlass 已整体移除（2026-12-08）**：`scripts/build.sh`、`CMakeLists.txt`、`set_env.sh` 都不再解析 `SHMEM_HOME_PATH` / `MK_CATLASS_ROOT`，`blade.graph.compile.shmem` 与 `build.py:_init_shmem` 已删除。构建只需 CANN 与已安装的 `blade`；运行期也不再需要 `shmem` Python 模块。
 
 ### 12.4 部署机
 
@@ -821,7 +817,7 @@ eval "$(python -m blade.env)"                       # 把 blade/lib 前插进 LD
 
 **必须保留 `mk-env`**：`ascendc_ops.so` 的 `$ORIGIN` RPATH 找不到另一个 whl 里的 `libmk_system_builder.so`（`packaging_and_wheel_build.md` P5，已验证）。
 
-**不要 source** `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`；**不要预设** `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE` / `MK_WHEEL_ARTIFACTS`。
+**不要 source** `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`；**不要预设** `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE`。
 
 **部署自检**（README 给出，能一次确认三仓版本与插件发现）：
 
@@ -844,8 +840,7 @@ import 期由代码写入的变量：
 | 变量 | 谁写 | 值 |
 | --- | --- | --- |
 | `MK_SOURCE_DIR` | `blade/__init__.py` | `setdefault` 为包根；显式 export 优先，路径不同时 `RuntimeWarning` |
-| `MK_OPERATOR_HOME` | `paths.ensure_operator_home()` | 解析顺序：目录或 `lib/` 里已有 `ascendc_ops.so`（或旧名 `blockrt_ops.so`）的 `MK_OPERATOR_HOME` → 同样条件的 `MEGA_KERNEL_HOME` → whl 内 `operators/runtime` → 开发树 `output/ascendc` |
-| `MK_OPERATOR_SOURCE_DIR` | 同上 | `setdefault` 为包内 `operators/ascendc` |
+| `MK_OPERATOR_HOME` | `paths.ensure_operator_home()` | 解析顺序：目录或 `lib/` 里已有 `ascendc_ops.so`（或旧名 `blockrt_ops.so`）的 `MK_OPERATOR_HOME` → whl 内 `operators/runtime` → 开发树 `output/ascendc` |
 | `MK_KERNEL_MANIFEST` | `blade.graph.artifacts.declare()` | 临时文件，`名字<TAB>绝对路径`；**C++ 第一次解析算子对象时只读一次**，所以 `import sgl_npu_mega` 必须发生在第一次构图之前（当前 import 顺序满足） |
 
 ### 12.5 启动模式（`scripts/launch.sh`）
@@ -861,7 +856,7 @@ import 期由代码写入的变量：
 | **`mega_spec_fused_draft`**（默认） | 1 | 1 | 1 | 1 | mega | mega | 1 |
 | `mega_spec_no_fuse_draft` | 1 | 1 | 1 | 0 | mega | mega | 0 |
 
-别名（带 warning 映射）：`mega_spec` / `mega_spec_fuse_draft` / `decode_loop` → `mega_spec_fused_draft`；`native` → `mega_spec_sglang_draft`；`off` → `sglang_spec`；`off_target` → `sglang_nospec`；`target` → `mega_nospec`。
+只接受上表中的 canonical 名称；其他值直接报 `Unknown launch mode`，不提供旧名映射。
 
 `--print-config` 只打印解析后的标志（`target_impl` / `draft_impl` / `draft_fused` / `supported`）并退出，不启动服务。
 
@@ -919,8 +914,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | D1 | **`SCHEDULING_MODE` 必须是 `static`** | 【码】`policy.open_native_capture` 要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`；`graph_backend._capture_unit` 捕获后只记 warning 并返回 `None` | `SCHEDULING_MODE=dynamic` 会让**所有 MK Session 都不录**，服务静默全量退回宿主 NPU graph——没有异常，只有 capture 日志里的 warning | 部署文档把「static」写成硬要求；`launch.sh` 已 `:-static` 兜底，但外部预设会覆盖它 |
 | D2 | **缺 payload 只打一次 warning** | 【码】`_payload.py` 加载失败只 warning；命中窗口且 `ASCENDC_OPS is None` 时 `_warn_missing_payload` 打一次 warning 后回退 | 走路径 A 出包时 direct-route 收益会消失，但日志里有一次性提示，服务不中断 | 已按「不阻断服务」定稿；排查时搜这条 warning |
 | D7 | **退役变量会让启动失败** | 【码】`policy.draft_mode()` 见到 `MK_FUSED_DRAFT` 或 `SGLANG_ASCEND_DRAFT_MODE` 即 `ValueError`；连带 `MK_FUSED_DRAFT_STEP_OPT` 永远到不了 | 旧部署脚本带着旧变量会直接报错 | 部署前确认这两个变量不在环境里 |
-| D8 | **不要设 `MEGA_KERNEL_HOME` / `MEGA_KERNEL_DIR`** | `packaging_and_wheel_build.md` §4.5 | 前者只在目录里已有 `ascendc_ops.so`（或旧名）时被当作覆盖并告警；后者已弃用 | 保持不设 |
-| D13 | **SHMEM 的构建期门禁与运行期需求不是一回事** | 【码】`build.sh` / `CMakeLists.txt` 要求 `SHMEM_HOME_PATH`，但 `moe_init_routing` 不 include shmem；运行期需要的是 `shmem` Python 模块（`blade.graph.compile.shmem`） | 构建机要准备 SHMEM 源码仓，运行期要装 Python 模块，容易被当成一件 | 文档里分开写（§9.2 M19） |
+| D8 | **不要预设 `MEGA_KERNEL_HOME`** | `packaging_and_wheel_build.md` §4.5 | 它只作为构建输出根，插件不再把它当载荷候选；`MEGA_KERNEL_DIR` 已弃用且插件不再读取 | 保持不设 |
 
 ---
 

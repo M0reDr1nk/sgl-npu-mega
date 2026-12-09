@@ -1,6 +1,5 @@
 """Unit tests for parameterized ModelConstraints in integration.policy."""
 
-import os
 import unittest
 import warnings
 from types import SimpleNamespace as NS
@@ -103,7 +102,7 @@ class PageSlotsFallbackTests(unittest.TestCase):
         def unavailable():
             raise ValueError("Global server args is not set yet!")
 
-        with patch.dict(os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": ""}), patch(
+        with patch(
             "sgl_npu_mega.integration.policy._read_server_args", side_effect=unavailable
         ):
             with warnings.catch_warnings(record=True) as caught:
@@ -115,24 +114,12 @@ class PageSlotsFallbackTests(unittest.TestCase):
             "a RuntimeWarning is expected when server args are unavailable",
         )
 
-    def test_explicit_page_slots_override_wins(self):
-        with patch.dict(os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": "256"}):
-            self.assertEqual(policy.page_slots(), 256)
-
-    def test_invalid_page_slots_override_raises(self):
-        for bad in ("0", "300"):
-            with self.subTest(value=bad), patch.dict(
-                os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": bad}
-            ):
-                with self.assertRaises(ValueError):
-                    policy.page_slots()
-
     def test_unavailable_server_args_do_not_pin_later_geometry(self):
         def unavailable():
             raise ValueError("Global server args is not set yet!")
 
         live = NS(page_size=128, context_length=131072)
-        with patch.dict(os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": ""}), warnings.catch_warnings():
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             with patch(
                 "sgl_npu_mega.integration.policy._read_server_args",

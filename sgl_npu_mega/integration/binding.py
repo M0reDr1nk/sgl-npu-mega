@@ -125,11 +125,11 @@ class Binding:
         # scheduler batches and captured graph availability are replicated across
         # TP ranks. auto: skip only replicated HOST declines. always: vote every
         # step (forced when PD decode is enabled).
-        requested_vote = os.getenv("SGLANG_ASCEND_TP_VOTE")
+        requested_vote = os.getenv("SGLANG_NPU_MK_TP_VOTE")
         if pd_decode:
             if requested_vote is not None:
                 logger.warning(
-                    "SGLANG_ASCEND_TP_VOTE=%r is ignored: PD decode forces 'always'",
+                    "SGLANG_NPU_MK_TP_VOTE=%r is ignored: PD decode forces 'always'",
                     requested_vote,
                 )
             self.vote_mode = "always"
@@ -137,23 +137,24 @@ class Binding:
             self.vote_mode = requested_vote if requested_vote is not None else "replicated"
         if self.vote_mode not in ("auto", "always", "replicated"):
             raise ValueError(
-                "SGLANG_ASCEND_TP_VOTE must be auto, always or replicated"
+                "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
             )
         self.shape_ok = shape_ok
         self._build_runtime = build_runtime
         self.hits = set()
-        self.audit = os.getenv("SGLANG_ASCEND_AUDIT_DIR")
+        # Debug-only route audit; never enable during timing runs.
+        self.audit = os.getenv("MK_AUDIT_DIR")
         self.counters = {}
-        # Env-gated route counters; 0 keeps per-dispatch work at one dict update.
+        # Debug-only per-dispatch counter; 0 keeps hot-path work at one dict update.
         self.dispatch_counts = {}
-        raw_log_every = os.getenv("SGLANG_ASCEND_DISPATCH_LOG_EVERY") or "0"
+        raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
         try:
             self.dispatch_log_every = int(raw_log_every)
         except ValueError:
             self.dispatch_log_every = -1
         if self.dispatch_log_every < 0:
             raise ValueError(
-                "SGLANG_ASCEND_DISPATCH_LOG_EVERY must be a non-negative "
+                "MK_DISPATCH_LOG_EVERY must be a non-negative "
                 f"integer, got {raw_log_every!r}"
             )
 

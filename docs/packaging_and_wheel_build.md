@@ -25,7 +25,7 @@
 交叉点只有这些：
 
 - 编译插件时，`sgl-npu-mega/CMakeLists.txt` import 已安装的 `blade`，用其中的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。源码树 `python/` 没有这份 cmake，不能当构建用的 blade。
-- 手写路径由 `sgl_npu_mega/operators/ascendc/_payload.py` 加载：把算子目录写成 `MK_OPERATOR_HOME`，把算子源码目录写成 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`。
+- 手写路径由 `sgl_npu_mega/operators/ascendc/_payload.py` 加载：把算子目录写成 `MK_OPERATOR_HOME`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`。
 - `ascendc_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`。这个库在 `blade` 包的 `blade/lib`，不在算子目录。所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`。
 - `SCHEDULING_MODE` 由 blade 在 `import blade.graph.compile.scheduling` 时读一次。两边默认都是 `static`。
 
@@ -74,8 +74,7 @@ bash scripts/build.sh -p A5 -c --install
 `setup.py` 的载荷目录按这个顺序找，**不读** `MEGA_KERNEL_HOME`：
 
 1. `bdist_wheel --artifact-home`
-2. `MK_WHEEL_ARTIFACTS`
-3. `<repo>/output`
+2. `<repo>/output`
 
 打进 whl 的对应关系：
 
@@ -183,11 +182,10 @@ site-packages/sgl_npu_mega/
 | --- | --- | --- | --- |
 | `SCHEDULING_MODE` | `static` | 不写。`blade/graph/compile/scheduling.py` 在 import 时读 | 进程启动前设为 `dynamic` 才启用 AICPU 调度和运行期融合 |
 | `MK_SOURCE_DIR` | `import blade` 且包内有 `blade/` 时 `setdefault` 为包根。C++ 未设置时用 `dladdr` 从 `libmk_system_builder.so` 上溯（`blade/lib` → 包根，`output/lib` → 仓库根） | `blade/__init__.py` | 显式 export 优先。与 whl 路径不同时发 `RuntimeWarning` |
-| `MK_OPERATOR_HOME` | 解析后**写入** `operators/runtime` | `paths.ensure_operator_home()` | 仅当 `MK_OPERATOR_HOME` 或 `MEGA_KERNEL_HOME` 指向的目录，或其 `lib/`，已经有 `ascendc_ops.so`（或旧名 `blockrt_ops.so`）时采用该目录，并在与 whl 路径不同时发 `RuntimeWarning` |
-| `MK_OPERATOR_SOURCE_DIR` | `setdefault` 为包内 `operators/ascendc` | 同上 | 显式 export 优先，给动态融合找算子源码。与 whl 内目录不同时发 `RuntimeWarning` |
+| `MK_OPERATOR_HOME` | 解析后**写入** `operators/runtime` | `paths.ensure_operator_home()` | 仅当 `MK_OPERATOR_HOME` 指向的目录，或其 `lib/`，已经有 `ascendc_ops.so`（或旧名 `blockrt_ops.so`）时采用该目录，并在与 whl 路径不同时发 `RuntimeWarning` |
 | `MK_KERNEL_MANIFEST` | `declare()` 写一个临时文件 `名字<TAB>绝对路径` | `blade.graph.artifacts.declare()` | 用户不设。C++ 第一次构图前必须已经 declare |
 
-`paths.resolve_operator_home()` 的顺序：目录或 `lib/` 里已有载荷库（`ascendc_ops.so` 优先、旧名 `blockrt_ops.so` 兜底）的 `MK_OPERATOR_HOME`，然后同样条件的 `MEGA_KERNEL_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blade.graph.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
+`paths.resolve_operator_home()` 的顺序：目录或 `lib/` 里已有载荷库（`ascendc_ops.so` 优先、旧名 `blockrt_ops.so` 兜底）的 `MK_OPERATOR_HOME`，然后 whl 内 `operators/runtime`，然后开发树 `output/ascendc`。`blade.graph.constants.operator_home()` 和 `graph.cpp` 只读 `MK_OPERATOR_HOME`。服务路径由插件先把解析结果写进 `MK_OPERATOR_HOME`。
 
 `import blade` 不加载设备扩展。只有 `SCHEDULING_MODE=dynamic`、`ASCEND_HOME_PATH` 已设置、whl 里有 AICPU tar、且 CANN 里还没有同名同大小的包时，它调用 `blade/cann/install.sh`。失败只警告。`ASCEND_HOME_PATH` 未设置时跳过，因此 `mk-env` 在没 source CANN 时仍能 import。
 
@@ -202,12 +200,12 @@ site-packages/sgl_npu_mega/
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | L4 编译缓存根 |
-| `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` | 见 §4.2 的解析顺序 | 指向含载荷库（`ascendc_ops.so` 或旧名 `blockrt_ops.so`）的目录时覆盖 wheel 内载荷并告警 |
+| `MK_OPERATOR_HOME` | 见 §4.2 的解析顺序 | 指向含载荷库（`ascendc_ops.so` 或旧名 `blockrt_ops.so`）的目录时覆盖 wheel 内载荷并告警 |
 | `MK_OPERATOR_SO` / `MK_OPERATOR_SO_NAME` | 未设置 | blade 侧直接指定载荷库的绝对路径 / 库名 |
 | `MK_KERNEL_MANIFEST` | `declare()` 维护 | C++ 第一次构图前必须已经 declare |
 | `SCHEDULING_MODE` | `static` | 必须 `static`：`dynamic` 会让 `open_native_capture()` 抛 `UnsupportedNativeCapture`，服务静默全量回退宿主 NPU graph |
 
-插件侧的模式开关（`SGLANG_NPU_MK_DRAFT_DECODE`、`SGLANG_NPU_FUSE_DRAFT_DECODE`）、投票（`SGLANG_ASCEND_TP_VOTE`）、页表宽度（`SGLANG_NPU_MK_PAGE_SLOTS`）、profile、audit、dump 等变量见 README 与统一设计 §8.2，这里不再重复。
+插件侧的模式开关（`SGLANG_NPU_MK_DRAFT_DECODE`、`SGLANG_NPU_FUSE_DRAFT_DECODE`）、投票（`SGLANG_NPU_MK_TP_VOTE`）、profile、audit 等变量见 README 与统一设计 §8.2，这里不再重复。dump 与调试变量见 [debug](debug.md)。
 
 **已退役 / 已移除**：`MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 出现即 `draft_mode()` 报错；`MK_TRITON_SUPPORT_ENABLE`、`MK_GLM52_FUSED_*`、`MK_MATMUL_ROPE_CAST_IN_PREV`、`MK_ALLREDUCE_*`、`MK_ALL_GATHER_ONEHOT`、`MK_PREWARM_*`、`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE` 已从两个仓移除，设置不再有任何效果。
 
@@ -215,10 +213,9 @@ site-packages/sgl_npu_mega/
 
 | 变量 | 原因 |
 | --- | --- |
-| `MEGA_KERNEL_HOME` | megakernel 的构建输出目录，给 `install.sh` 和开发机的库搜索路径用。blade 不再把它当成算子根。插件 `paths.py` 仅在该目录里已经有 `ascendc_ops.so`（或旧名 `blockrt_ops.so`）时仍会把它当作覆盖，并告警 |
-| `MEGA_KERNEL_DIR` | 已弃用。未设 `MK_PROFILE_DIR` 时使用 `$MEGA_KERNEL_DIR/tools/profile`。这个变量也没有时，改用算子目录下的 `tools/profile` |
+| `MEGA_KERNEL_HOME` | megakernel 的构建输出目录，给 `install.sh` 和开发机的库搜索路径用；插件运行期不再把它当作载荷候选 |
 
-开发脚本才会读、服务进程不读的变量：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、`MK_WHEEL_ARTIFACTS`、开发树 `PYTHONPATH`、`SG`、`DEVICE_ID`、`NPU_ID`、`DEVICE_IP`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`megakernel/set_env.sh` 不再写死设备和口令；需要时在 source 之前自行 export。`ci/run_profile.sh` 在口令未设置时直接退出。
+开发脚本才会读、服务进程不读的变量：`CANN_DIR`、`ARCH_PREFIX`、`ENABLE_PLATFORM_A3`、`ENABLE_PLATFORM_A5`、`ENABLE_PRE_DISPATCH`、开发树 `PYTHONPATH`、`SG`、`MK_DEVICE_OS_PASS`、`MK_TRITON_ASCEND_WHEEL`。`megakernel/set_env.sh` 不再写死设备和口令；需要时在 source 之前自行 export。`ci/run_profile.sh` 在口令未设置时直接退出。
 
 ---
 
@@ -236,7 +233,6 @@ import blade
 
 import sgl_npu_mega
   解析算子目录，写入 MK_OPERATOR_HOME
-  setdefault MK_OPERATOR_SOURCE_DIR
   declare() 绝对 .o 路径，写入 MK_KERNEL_MANIFEST
 
 import sgl_npu_mega.operators.ascendc._payload   (首次命中 direct-route 时)
@@ -295,7 +291,7 @@ dynamic 融合同样只解析 CANN toolkit；将来若有算子要 include Catla
 | --- | --- | --- |
 | P7 | 已按上面的方式改完。编译不读这条 `PYTHONPATH`：megakernel 的 CMake 直接编源码，插件 CMake 只接受带 `blade/cmake` 的已安装 blade | 保留。要跑源码树里的 blade 时，调用方自己把 `python/` 加到 `PYTHONPATH` |
 | P9 | 已从 `set_env.sh` 去掉。source 它不再选择算子目录。要用刚编出来的 `output/ascendc`，自己 export `MK_OPERATOR_HOME`，import 时 P12 仍会告警 | 保留 |
-| 两套算子根 | `paths.resolve_operator_home()` 在 `MEGA_KERNEL_HOME` 目录里已有 `blockrt_ops.so` 时仍会采用它并告警。blade 自己的 `operator_home()` 和 `graph.cpp` 已经不读这个变量 | 插件这条覆盖是 P12。blade 侧已经不再把构建输出当成算子目录 |
+| 算子根 | `paths.resolve_operator_home()` 只认 `MK_OPERATOR_HOME`、whl 载荷和开发树；`MEGA_KERNEL_HOME` 只作为构建输出根 | 插件与 blade 的算子根口径已统一为 `MK_OPERATOR_HOME` |
 | 未声明的 `.o` | C++ 和 Python 对未 `declare` 的名字仍回退 `kernels/` 和 `examples/operators/` | 旧 whl 还能跑。新调用方都应 declare。回退可以留到旧布局消失再删 |
 | `MK_KERNEL_MANIFEST` | C++ 第一次解析时读入，之后 `declare()` 不再更新 | `import sgl_npu_mega` 必须发生在第一次构图之前。当前插件 import 顺序满足这一点 |
 

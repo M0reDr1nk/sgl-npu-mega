@@ -327,8 +327,7 @@ class Glm52MTPProposer(nn.Module):
 
         The keyword list above is an explicit data-flow contract: the graph
         and serving call sites re-expand it on purpose instead of hiding it
-        behind ``**kwargs`` (see the R0801 note in
-        ``docs/models_glm52_pylint_refactor_plan.md``).
+        behind ``**kwargs``.
         """
         if num_spec_steps < 0:
             raise ValueError("num_spec_steps must be non-negative")
