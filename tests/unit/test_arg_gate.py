@@ -10,7 +10,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from sgl_npu_mega.integration import arg_gate
-from sgl_npu_mega.integration.policy import DEFAULT_MODEL_CONSTRAINTS
+from sgl_npu_mega.integration.supported_models import SUPPORTED_MODELS
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -256,13 +256,13 @@ class ArgGateTests(unittest.TestCase):
         # The gate only speaks for the architectures a spec is registered for.
         self.assertEqual(
             {call.kwargs["architecture"] for call in register_spec.call_args_list},
-            set(arg_gate.ARCHITECTURES),
+            set(SUPPORTED_MODELS),
         )
 
-    def test_default_constraints_match_the_glm52_spec(self):
+    def test_supported_table_entry_is_the_glm52_spec_constraints(self):
         from sgl_npu_mega.models.glm52.spec import GLM52_CONSTRAINTS
 
-        self.assertEqual(GLM52_CONSTRAINTS, DEFAULT_MODEL_CONSTRAINTS)
+        self.assertIs(GLM52_CONSTRAINTS, SUPPORTED_MODELS["GlmMoeDsaForCausalLM"])
 
     def test_gate_imports_no_device_stack(self):
         for path in (

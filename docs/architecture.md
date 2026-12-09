@@ -98,7 +98,7 @@ megakernel / blade
 
 `open_native_capture()` 是 native 录图门的唯一构造点：要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，然后 `MegaCapture(native_ops=TORCH_CAPTURE)`。不满足时抛 `UnsupportedNativeCapture`，`MegaGraphBackend._capture_unit` 丢掉这张 Session，已录好的 NPU graph 继续可用。
 
-**按需手写 AscendC / Triton** 是受支持的形态：不是「未加入」，而是按算子、按窗口回归。当前落地的只有 `operators/ascendc/moe_init_routing`，用 `blade.graph.ops` 的 `AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过 `try_direct_route` 调用（窗口 `DIRECT_ROUTE_MAX_ROUTES = 128`，窗口外回退 SDK 路径）。因此服务录图除了 `operators/native/` 的契约**还会**加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容；`operators/ascendc/_payload.py` 在 import 期加载，失败只记 warning；命中窗口却没有 payload 时 `try_direct_route` 打一次 warning 后回退，不阻断服务）。Triton 目录预留、随后加入。通信走 `torch.ops._c10d_functional`，由 Blade 的 SDK 通信按当前 ProcessGroup 保序，不在插件里再写一套 all-reduce 算子。
+**按需手写 AscendC / Triton** 是受支持的形态：不是「未加入」，而是按算子、按窗口回归。当前落地的只有 `operators/ascendc/moe_init_routing`，用 `blade.graph.ops` 的 `AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过 `try_direct_route` 调用（窗口 `DIRECT_ROUTE_MAX_ROUTES = 128`，窗口外回退 SDK 路径）。因此服务录图除了 `operators/native/` 的契约**还会**加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容；`operators/ascendc/_payload.py` 在 import 期加载，失败只记 warning；命中窗口却没有 payload 时 `try_direct_route` 打一次 warning 后回退，不阻断服务）。Triton 目前没有目录与算子，需要时按 `ascendc/` 的同样形态加入。通信走 `torch.ops._c10d_functional`，由 Blade 的 SDK 通信按当前 ProcessGroup 保序，不在插件里再写一套 all-reduce 算子。
 
 SHMEM 与 Catlass 输入已整体移除，构建与运行都不再需要；`operators/python/` 已撤销。发布包按带 AscendC 载荷的形态准备；服务命中 direct-route 窗口时才会 import `operators.ascendc`，未命中时不加载——这只是加载时机，不作为一种「native-only 部署形态」对外声称。
 

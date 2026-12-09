@@ -102,17 +102,6 @@ if (( use_spec )); then
     --speculative-num-steps "$n" --speculative-num-draft-tokens "$((n+1))"
     --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3)
 fi
-if (( ${#plugin[@]} )); then
-  eval "$("${PYTHON:-python3}" -c '
-import os, shlex
-from sgl_npu_mega.paths import ensure_operator_home
-ensure_operator_home()
-for key in ("MK_OPERATOR_HOME",):
-    val = os.environ.get(key, "")
-    if val:
-        print(f"export {key}={shlex.quote(val)}")
-')"
-fi
 # Concurrency and the captured batch sizes travel together: a batch size that
 # is served but never captured runs eager, which is an order of magnitude
 # slower and not comparable to the captured lane.

@@ -134,7 +134,7 @@ ci_bootstrap_wheel_test_env() {
     export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
     # Ensure the installed sgl_npu_mega wheel and its packaged ascendc payload are used.
-    unset MK_OPERATOR_HOME MEGA_KERNEL_HOME
+    unset MEGA_KERNEL_HOME
     if [[ -n "${PYTHONPATH:-}" ]]; then
         local cleaned="" part
         local -a parts=()

@@ -15,8 +15,8 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 
 from .audit import write_binding, write_metadata
 from .pd_decode import install_handoff_hook
+from .env import env_int
 from .policy import (
-    DEFAULT_MODEL_CONSTRAINTS,
     ModelConstraints,
     draft_mode,
     greedy,
@@ -43,7 +43,7 @@ def replicated_target_decline(
     rows,
     capture,
     *,
-    max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
+    max_window: int | None = None,
 ):
     """A HOST decision every TP rank reaches from the same replicated inputs.
 
@@ -115,7 +115,7 @@ class Binding:
         *,
         shape_ok=None,
         build_runtime=None,
-        constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+        constraints: ModelConstraints,
     ):
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
@@ -149,14 +149,14 @@ class Binding:
         self.dispatch_counts = {}
         raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
         try:
-            self.dispatch_log_every = int(raw_log_every)
+            self.dispatch_log_every = env_int(
+                "MK_DISPATCH_LOG_EVERY", default=0, minimum=0, strict=True
+            )
         except ValueError:
-            self.dispatch_log_every = -1
-        if self.dispatch_log_every < 0:
             raise ValueError(
                 "MK_DISPATCH_LOG_EVERY must be a non-negative "
                 f"integer, got {raw_log_every!r}"
-            )
+            ) from None
 
     def record(self, route, infos, select=None):
         """Record routed step metadata when audit output is enabled."""
@@ -274,7 +274,7 @@ def open_role(
     accept,
     shape_ok,
     build_runtime,
-    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+    constraints: ModelConstraints,
 ):
     """Run the shared install gates, then let this model accept the weights."""
     def decline(reason, *, expected=False):

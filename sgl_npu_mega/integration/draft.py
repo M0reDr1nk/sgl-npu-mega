@@ -5,7 +5,7 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from . import draft_step
-from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
+from .policy import greedy, window_fits
 from .routing import all_admit
 
 
@@ -22,9 +22,7 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
         return True
     if not greedy(batch):
         return True
-    max_window = getattr(
-        npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
-    ).max_window
+    max_window = npu_binding.constraints.max_window
     return not window_fits(
         batch, npu_binding.steps - 1, positive=True, max_window=max_window
     )
@@ -38,7 +36,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self.npu_binding = npu_binding
 
     def replay_draft_graph(
-        self, *, runner, batch, forward_batch, can_run_graph=False, shape_key=None
+        self, *, runner, batch, forward_batch, can_run_graph=False
     ):
         if self.npu_binding.mode != "decode_loop":
             # Stepwise mode: the fused suffix graph does not exist. SGLang drives
@@ -54,9 +52,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         ):
             return None
 
+        shape_key = None
         graph = None
         if (
-            (can_run_graph or shape_key is not None)
+            can_run_graph
             and not forward_batch.forward_mode.is_idle()
             and can_decode(
                 self.npu_binding, batch, forward_batch, self.worker.hot_token_id
@@ -66,18 +65,17 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
                 for req in batch.reqs
             ):
-                if shape_key is None:
-                    # The binding admits pure TP, so the local batch selects the bucket.
-                    bs = runner._pad_to_bucket(
-                        forward_batch.batch_size, runner.capture_bs
-                    )
-                    shape_key = runner._make_graph_key(
-                        bs,
-                        variant_label=runner._sampling_variant(forward_batch),
-                        attention_variant=runner._resolve_attention_variant(
-                            forward_batch, bs
-                        ),
-                    )
+                # The binding admits pure TP, so the local batch selects the bucket.
+                bs = runner._pad_to_bucket(
+                    forward_batch.batch_size, runner.capture_bs
+                )
+                shape_key = runner._make_graph_key(
+                    bs,
+                    variant_label=runner._sampling_variant(forward_batch),
+                    attention_variant=runner._resolve_attention_variant(
+                        forward_batch, bs
+                    ),
+                )
                 bridge = self.npu_binding.bridge
                 short = (getattr(bridge, "short_verify", False)
                          and max(int(length) for length in batch.seq_lens_cpu)
@@ -164,9 +162,7 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
             batch,
             count,
             positive=True,
-            max_window=getattr(
-                npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
-            ).max_window,
+            max_window=npu_binding.constraints.max_window,
         )
         and forward_batch.out_cache_loc is not None
         and forward_batch.out_cache_loc.numel() == size * npu_binding.steps

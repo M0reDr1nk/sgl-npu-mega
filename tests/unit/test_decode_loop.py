@@ -12,6 +12,7 @@ from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import EAGLEDraftCudaGraphRunner
 from sglang.srt.speculative.eagle_megakernel import init_eagle_draft_runtime
 from sgl_npu_mega.integration.binding import Binding
+from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.integration import draft
 
 ModelStub = torch.nn.Module
@@ -127,7 +128,7 @@ class TestDecode(unittest.TestCase):
         bridge = SimpleNamespace(
             model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
         )
-        npu_binding = Binding("nextn", "decode_loop", 7, bridge)
+        npu_binding = Binding("nextn", "decode_loop", 7, bridge, constraints=GLM52)
         session = object()
         sessions = {}
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
@@ -181,7 +182,7 @@ class TestDecode(unittest.TestCase):
             self.assertEqual(entries, [captured_key])
             for req in requests:
                 req.npu_draft_kv_generation = req.retraction_count
-            remote_seed = replay(shape_key=captured_key)
+            remote_seed = replay(can_run_graph=True)
             self.assertEqual(remote_seed.tolist(), [list(range(start, start + 7)) for start in starts])
             request.retraction_count += 1
             self.assertIsNone(replay(can_run_graph=True))

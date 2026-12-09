@@ -4,7 +4,7 @@
 > 仍可引用：§1 对 sgl-nvidia-mega 的对照分析、§3.1 方案对比、§3.2 投机方案对比。
 > **不要再当实施依据**：正文里的 AROUND 挂载、`plugin.py`、子模块 `for-sgl-npu-mega`、I1–I19 插桩表、把记录写进 `_graphs` 的伪代码、§4.2.2 的包结构（`integration/` 文件清单已变）。
 
-> **现行方案是方案 3。** 实施依据是 [megakernel-plugin-layered-design.md](megakernel-plugin-layered-design.md) §0.4。本文第 1 章是 NVIDIA 插件对照。第 2–4 章里写成「尚未落地 / 目标文件」的 `spec.py`、`registry.py`、`binding.py`、`dispatch.py`、`metadata.py`、`kv_pool.py`、`capture_backend.py` **不采用**。现行接缝是 `plugin.py`、`integration/` 和 `models/glm52/handoff.py`。图是同一个 `shape_key` 上的 NPU graph 加 Session，不是 `_graphs → list[GraphUnit]`。
+> **现行方案是方案 3。** 实施依据是 [megakernel-plugin-design.md](megakernel-plugin-design.md) §0.4。本文第 1 章是 NVIDIA 插件对照。第 2–4 章里写成「尚未落地 / 目标文件」的 `spec.py`、`registry.py`、`binding.py`、`dispatch.py`、`metadata.py`、`kv_pool.py`、`capture_backend.py` **不采用**。现行接缝是 `sgl_npu_mega/__init__.py` 的 `register()`、`integration/`，以及模型侧的 `spec.py` / `sglang_bridge.py` / `build.py`。图是同一个 `shape_key` 上的 NPU graph 加 Session，不是 `_graphs → list[GraphUnit]`。
 
 ## 1 sgl-nvidia-mega现有方案分析
 
@@ -1506,7 +1506,7 @@ flowchart LR
 
 **定位**：自研 Ascend NPU megakernel（下称 MK）把 decode 的整段执行序列（embedding → 逐层 attention/MoE → final norm → logits）由 MK 自己手写并融合，不再依赖 SGLang 的逐层 eager 调用；图捕获、缓存、预热也由 MK 侧掌握（或与 SGLang 分工，见 2.3）。
 
-**分层组成**（与 `megakernel-plugin-layered-design.md` 一致）：
+**分层组成**（与 `megakernel-plugin-design.md` 一致）：
 
 | 层 | 内容 | 职责 |
 | --- | --- | --- |
@@ -1695,7 +1695,7 @@ flowchart TB
 | 3 | **插件化 backend** | 同方案 2：**MK 整 step + 框架触发**；图结构归 MK，触发/缓存归 SGLang | SGLang runner（`_graphs`/bucket） | **sgl-npu-mega 包** | 保留 |
 | 4 | 基线：SGLang ACLGraph + 内部大颗粒融合算子替换 | SGLang 模型；`torch.npu.graph` | SGLang runner | 无 | 保留 |
 
-> **已选取的方案 3（2026-11-24，按现行实现）。** 捕获的是一次 forward 里的 MK 整 step。runner 仍按 bucket 调用 `capture_one`。同一个 `shape_key` 上，父类把整张 NPU graph 留在 `_graphs`，Session 留在 `MegaGraphBackend._sessions`。同一次 forward 只重放一种。分工和组图见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §4 和 §11，以及 [megakernel-plugin-layered-design.md](megakernel-plugin-layered-design.md) §5.0。
+> **已选取的方案 3（2026-11-24，按现行实现）。** 捕获的是一次 forward 里的 MK 整 step。runner 仍按 bucket 调用 `capture_one`。同一个 `shape_key` 上，父类把整张 NPU graph 留在 `_graphs`，Session 留在 `MegaGraphBackend._sessions`。同一次 forward 只重放一种。分工和组图见 [backend_plugin.md](backend_plugin.md) §3 和 §6，以及 [megakernel-plugin-design.md](megakernel-plugin-design.md) §5.0。
 >
 > 早先把方案 3 定义成「`_graphs` 改为 `list[GraphUnit]`、`capture_one` 上留 per-region 原语、按 region 预留分段多图」。那一版没有采用。方案 1（关图、MK 自持 `ModelCache`）也不是当前主路径。
 
@@ -1709,7 +1709,7 @@ flowchart TB
 
 `DecodeCudaGraphRunner.__init__` 调用 `resolve_decode_backend(self)`。`utils.py` 在 `device == "npu"` 时仍返回 `NPUCudaGraphBackend`。插件不改这几行，用 AROUND 换掉返回值。改源码「先问插件」那三行是早先的候选，没有采用。
 
-> 依据：`megakernel-plugin-layered-design.md` §0.4 与 §5.0。层边界、契约、KV 校验、每步 TP 投票和双份图都写在 §0.4。L4 的 `GraphCache` / `PrewarmDriver` 不在方案 3 上。
+> 依据：`megakernel-plugin-design.md` §0.4 与 §5.0。层边界、契约、KV 校验、每步 TP 投票和双份图都写在 §0.4。L4 的 `GraphCache` / `PrewarmDriver` 不在方案 3 上。
 >
 > 说明：此处**不复用**当前 `megakernel-native` 已存在的 `install_compiler`/`capture_fixed` 那套实现（它捕获 SGLang 原生算子，与本方案的「MK 整 step 图」定位不同）；新 backend 以「MK 定义图内容、框架触发缓存」为设计基线。
 
@@ -1747,7 +1747,7 @@ class GraphUnit:
 
 class NpuMegaKernelGraphBackend(NPUCudaGraphBackend):
     """bucket 与 can_run 沿用父类。capture_one 与 replay 按
-    blockrt_backend_改造与混图.md §11.3：warmup 不建图，记录走访才 Session.build。"""
+    backend_plugin.md §6.3：warmup 不建图，记录走访才 Session.build。"""
 
     # per-region 原语注册位：当前只有一条（整模型 = MK 整 step 捕获）；
     # 未来分段多图时按 region 指派不同原语（blockrt / 被动捕获 / ACLGraph），接口不变
@@ -1757,7 +1757,7 @@ class NpuMegaKernelGraphBackend(NPUCudaGraphBackend):
     def capture_one(self, shape_key, forward_fn, capture_inputs=None,
                     post_warmup_hook=None):
         # 1) warmup：真实执行，不打开捕获，不写 ModelCache，不调用 __capture。
-        #    详见 blockrt_backend_改造与混图.md §11.3。
+        #    详见 backend_plugin.md §6.3。
         for _ in range(2):
             self._device_module.synchronize(); self._tp_group.barrier()
             forward_fn()
@@ -1788,7 +1788,7 @@ class NpuMegaKernelGraphBackend(NPUCudaGraphBackend):
         return self._outputs[shape_key]
 ```
 
-**草稿要点（未采用）**：上面把记录步骤放进 `_graphs[shape_key]`。已选取的做法是 `_graphs` 仍放 NPU graph，Session 放 `_sessions`。捕获循环本身仍然不改，见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §11.3。
+**草稿要点（未采用）**：上面把记录步骤放进 `_graphs[shape_key]`。已选取的做法是 `_graphs` 仍放 NPU graph，Session 放 `_sessions`。捕获循环本身仍然不改，见 [backend_plugin.md](backend_plugin.md) §6.3。
 
 下面两张图仍按草稿画（`capture_backend.py`，Session 写入 `_graphs`）。已选取的存储见 3.1.1 开头。
 
@@ -1929,7 +1929,7 @@ flowchart LR
 2. **eager 路径是算子设计自带的**，不是方案 1 私产，方案 2/3 的 warmup/回退天然能跑；
 3. **方案 1 已在 GLM5/mtp 验证**——数值正确性、融合 kernel、地址绑定这些最高风险项在过渡期就全部落地，方案 2/3 新增风险收窄到框架接线层。
 
-**方案 1 的 prewarmer 怎么被触发。** 依据是 `blockrt/models/glm_5_2/glm5_2.py` 的 `_maybe_lazy_prewarm`，以及 `megakernel-plugin-layered-design.md` §5.6（谁发起预热）。
+**方案 1 的 prewarmer 怎么被触发。** 依据是 `blockrt/models/glm_5_2/glm5_2.py` 的 `_maybe_lazy_prewarm`，以及 `megakernel-plugin-design.md` §5.6（谁发起预热）。
 
 现在没有插在 SGLang 的 warmup 上。`Glm52MegaKernel.forward` 在第一次真实请求建完当前形状的图之后，调用 `_maybe_lazy_prewarm`。环境变量 `MK_PREWARM_BATCH_SIZES` 未设置时函数立刻返回。设置了（例如 `8,16,...,128`）才用这次请求的 `ForwardBatchInfo` 当模板，把列表里其余形状交给 `Glm52GraphPrewarmer.prewarm`。设计注释写明选这条路的原因：接入方改不了 SGLang，第一次真实请求自带 KV pool、`num_blocks` 和 mask，建图窗口又落在服务的 warmup 阶段里。约束也写在该函数上：每个实例只做一次；已经 `attach_prewarmer` 就不再做；`warm_run` 强制关掉，因为 replay 是集合通信，懒触发无法保证各 rank 同序，还会把垃圾写入 KV slot；失败只记日志，不让这次 forward 失败。MTP 另有 `_maybe_lazy_mtp_prewarm`，由 `MK_PREWARM_MTP` 驱动，触发点同样在 MTP forward 内部。
 
@@ -2189,7 +2189,7 @@ draft decode loop 融合后，sampler 有三种落点：
 
 ### 3.3 插桩方案
 
-根据 3.1 + `megakernel-plugin-layered-design.md` 分析。
+根据 3.1 + `megakernel-plugin-design.md` 分析。
 
 #### 3.3.1 插桩点总表
 
@@ -2392,7 +2392,7 @@ built = spec.build(model, hf_config, ctx)
 
 ## 4 megakernel接入方案(SGLang/sgl-npu-mega)
 
-本章基于第 2 章的已有实现与第 3 章的 SGLang 修改分析，给出接入的整体设计、选型结论、实施路线与回退验收；重点在 **SGLang 侧的修改方案**（4.3），以图示/时序/伪码表达「插件在 SGLang 侧怎么挂上、数据怎么流」，不展开逐函数实现——逐函数细节见 `megakernel-plugin-layered-design.md`。
+本章基于第 2 章的已有实现与第 3 章的 SGLang 修改分析，给出接入的整体设计、选型结论、实施路线与回退验收；重点在 **SGLang 侧的修改方案**（4.3），以图示/时序/伪码表达「插件在 SGLang 侧怎么挂上、数据怎么流」，不展开逐函数实现——逐函数细节见 `megakernel-plugin-design.md`。
 
 ### 4.1 方案整体情况
 
@@ -2458,7 +2458,7 @@ flowchart LR
 ### 4.2 各层级结构(对比现有sgl-nvidia-mega)
 
 #### 4.2.1 四层职责与所有权
-参考 `megakernel-plugin-layered-design.md` 的四层划分。
+参考 `megakernel-plugin-design.md` 的四层划分。
 
 | 层 | 归属 | 拥有 | 不拥有 |
 | --- | --- | --- | --- |
@@ -2650,7 +2650,7 @@ flowchart TB
 
 ### 4.3 sgl-npu-mega实现分析
 
-`megakernel-plugin-layered-design.md` 综合前面分析。本节先给出 SGLang 侧修改的端到端时序（谁在什么时点被调用、数据往哪流），再落到逐模块对接与构建流程；每类插桩的写法见 §3.3.3，backend 完整伪码见 §3.1.1。
+`megakernel-plugin-design.md` 综合前面分析。本节先给出 SGLang 侧修改的端到端时序（谁在什么时点被调用、数据往哪流），再落到逐模块对接与构建流程；每类插桩的写法见 §3.3.3，backend 完整伪码见 §3.1.1。
 
 #### 4.3.1 SGLang 侧修改的端到端时序
 

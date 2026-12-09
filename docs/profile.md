@@ -12,7 +12,7 @@ unset SGLANG_PROFILE_V2
 # 开窗（端口以实际启动参数为准，launch.sh 默认 18333）
 curl -X POST http://127.0.0.1:18333/start_profile \
   -H 'Content-Type: application/json' \
-  -d '{"activities": ["MK"], "mk_filter_level": 3, "mk_aicore": true}'
+  -d '{"activities": ["CPU", "GPU"]}'
 
 # 发若干推理请求后关窗
 curl -X POST http://127.0.0.1:18333/stop_profile
@@ -41,10 +41,10 @@ A5-10_<pid>_<ts>_ascend_pt/
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
-| `MK_PROFILE_FOLLOW_SGLANG` | 开 | `1/on/true/yes` 开启，`0/off/false/no` 关闭；其他值报错且**不安装**钩子 |
+| `MK_PROFILE_FOLLOW_SGLANG` | 开 | `1/on/true/yes/y` 开启，`0/off/false/no/n` 关闭；其他值报错且**不安装**钩子 |
 | `SGLANG_PROFILE_V2` | 未设置 | 设置后 profile-follow 不安装（不支持 v2），只打印错误 |
 | `MK_PROFILE_MAX_STEPS` | `2` | 单窗口内每个图 AICore 静态 launch 采集步数；显式 `0` 表示不限；非法值则本次不开 MK 窗口，SGLang 原生 profile 与推理继续 |
-| `MK_PROFILE_DIR` | 未设置 | 旧 DAG dump 的来源目录；未设置时用 `blade.graph.constants.operator_home()/tools/profile` |
+| `MK_PROFILE_DIR` | 未设置 | 旧 DAG dump 的来源目录；未设置时依次用 `blade.graph.constants.operator_home()/tools/profile`、`<cwd>/tools/profile` |
 | `MK_PROFILE_STRICT` | 关 | device profile 导出/校验失败向上返回 |
 | `MK_HOST_PROFILE_MAX_MB` | `1024` | host buffer 上限（MiB），硬上限 `16384` |
 

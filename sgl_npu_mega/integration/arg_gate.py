@@ -36,8 +36,8 @@ STEP = "handle_other_validations"
 
 # The architectures `sgl_npu_mega.register()` provides a spec for. A record
 # resolving any other model is not this plugin's business: `find_spec` declines
-# it and the host keeps serving, so the gate must not fail its startup.
-ARCHITECTURES = ("GlmMoeDsaForCausalLM", "GlmMoeDsaForCausalLMNextN")
+# it and the host keeps serving, so the gate must not fail its startup. The
+# table lives in ``supported_models`` and is the single place to add a model.
 
 _installed = False  # pylint: disable=invalid-name
 # Reason sets already warned about in this process. Resolution runs once per
@@ -62,7 +62,8 @@ def _failures(server_args) -> list:
     """Every pure-configuration reason this record cannot run the megakernel."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
 
-    from .policy import DEFAULT_MODEL_CONSTRAINTS, linear_config_failures
+    from .policy import linear_config_failures
+    from .supported_models import SUPPORTED_MODELS
 
     # `resolved_view` layers the resolution declarations over the raw record,
     # which is what `prepare` reads, so both see the same values.
@@ -81,12 +82,13 @@ def _failures(server_args) -> list:
             "[sgl_npu_mega] arg-time config gate skipped: architectures unknown"
         )
         return []
-    if not set(architectures) & set(ARCHITECTURES):
+    constraints = next(
+        (SUPPORTED_MODELS[name] for name in architectures if name in SUPPORTED_MODELS),
+        None,
+    )
+    if constraints is None:
         return []
-    # arg-time has no spec to read per-model constraints from, and importing one
-    # would pull the model and device stack in. DEFAULT_MODEL_CONSTRAINTS holds
-    # the values every registered architecture uses today; a test locks that.
-    return linear_config_failures(cfg, constraints=DEFAULT_MODEL_CONSTRAINTS)
+    return linear_config_failures(cfg, constraints=constraints)
 
 
 def _message(failures) -> str:

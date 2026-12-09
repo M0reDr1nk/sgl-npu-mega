@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 from sgl_npu_mega.integration import policy
 from sgl_npu_mega.integration.policy import (
-    DEFAULT_MODEL_CONSTRAINTS,
     ModelConstraints,
     linear_config,
     linear_config_failures,
@@ -15,6 +14,7 @@ from sgl_npu_mega.integration.policy import (
     open_native_capture,
     window_fits,
 )
+from sgl_npu_mega.integration.supported_models import GLM52
 
 
 def _cfg(**overrides):
@@ -55,13 +55,13 @@ def _cfg(**overrides):
 
 
 class PolicyConstraintTests(unittest.TestCase):
-    def test_default_constraints_match_glm52_defaults(self):
-        self.assertEqual(DEFAULT_MODEL_CONSTRAINTS.page_size, 128)
-        self.assertEqual(DEFAULT_MODEL_CONSTRAINTS.kv_cache_dtype, "fp8_e4m3")
-        self.assertEqual(DEFAULT_MODEL_CONSTRAINTS.tp_size, 8)
-        self.assertIsNone(DEFAULT_MODEL_CONSTRAINTS.max_window)
-        self.assertEqual(linear_config_failures(_cfg()), [])
-        self.assertTrue(linear_config(_cfg()))
+    def test_supported_constraints_match_glm52_defaults(self):
+        self.assertEqual(GLM52.page_size, 128)
+        self.assertEqual(GLM52.kv_cache_dtype, "fp8_e4m3")
+        self.assertEqual(GLM52.tp_size, 8)
+        self.assertIsNone(GLM52.max_window)
+        self.assertEqual(linear_config_failures(_cfg(), constraints=GLM52), [])
+        self.assertTrue(linear_config(_cfg(), constraints=GLM52))
 
     def test_custom_model_constraints_admit_non_glm_configs(self):
         custom = ModelConstraints(
@@ -74,7 +74,7 @@ class PolicyConstraintTests(unittest.TestCase):
         self.assertEqual(linear_config_failures(cfg, constraints=custom), [])
         self.assertTrue(linear_config(cfg, constraints=custom))
 
-        default_failures = "; ".join(linear_config_failures(cfg))
+        default_failures = "; ".join(linear_config_failures(cfg, constraints=GLM52))
         self.assertIn("page_size=64, expected 128", default_failures)
         self.assertIn("kv_cache_dtype='bf16', expected 'fp8_e4m3'", default_failures)
         self.assertIn("tp_size=4, expected 8", default_failures)

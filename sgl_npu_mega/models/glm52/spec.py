@@ -3,16 +3,12 @@
 from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 
 from sgl_npu_mega.integration.binding import open_role
-from sgl_npu_mega.integration.policy import ModelConstraints
 from sgl_npu_mega.integration.preflight_log import log_failure
+from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.build import build_runtime
 from sgl_npu_mega.models.glm52.sglang_bridge import accept, target_shape_ok
 
-GLM52_CONSTRAINTS = ModelConstraints(
-    page_size=128,
-    kv_cache_dtype="fp8_e4m3",
-    tp_size=8,
-)
+GLM52_CONSTRAINTS = GLM52
 
 
 def _prepare(label, runner, cfg):

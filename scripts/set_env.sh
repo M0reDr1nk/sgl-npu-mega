@@ -4,7 +4,7 @@
 #
 # Exports CANN and the source trees on PYTHONPATH.
 # Enabled runtime initialization resolves the operator payload from the
-# installed wheel. Export MK_OPERATOR_HOME to override that.
+# installed wheel and publishes it to blade through blade's config API.
 # Running this file does not leave those variables in the caller.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

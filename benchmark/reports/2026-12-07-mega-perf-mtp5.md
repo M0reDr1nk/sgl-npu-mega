@@ -96,3 +96,35 @@
   属 megakernel 侧构图内存边界，配置层无法快速绕过。
 - **BS4/BS8 首点（1K/1K）冷启动异常**：BS4 TTFT 17.4 s/TPOT 68 ms、BS8 TTFT 3.5 s/TPOT 65 ms，同组后续点正常，待重测、不用于结论。
 - 与 sglang 的逐点对比见 `2026-12-07-perf-compare-sglang-vs-mega.md`；quality 对比见 `2026-12-08-quality-gsm8k-mtp5.md`。
+
+## 4. 2026-12-09 补充测量（bs4 / ctx16384 / static_tune 预热 A/B）
+
+- run：`results/20261209_215906_mk_ki009_warmup_ab`
+- 形态：`mega_spec_fused_draft`，MTP=5，TP=8，bs4，ctx=16384，mem 0.75 / 0.74
+- 负载：每点 `requests: 8`，concurrency=4（两整波）；只改 `warmup_requests`（2 vs 8）
+- 目的：验证 `static_tune` 是否被预热挡在测量波之外（known issue MK-KI-009）
+
+| warmup | 点 | TTFT avg / p99 (ms) | TPOT avg (ms) | ITL p99 (ms) | out tok/s | 测量波内 static_tune |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 512/64 | 10714 / 27579 | 253.5 | 23655 | 9.6 | 2 组 |
+| 2 | 4096/64 | 10069 / 27280 | 245.3 | 20929 | 10.0 | 2 组 |
+| 2 | 512/80 | 627 / 647 | 8.6 | 28.8 | 240.3 | 0 |
+| 2 | 4096/80 | 902 / 1483 | 18.0 | 403.6 | 132.9 | 0 |
+| 8 | 512/64 | 525 / 606 | 12.3 | 299.2 | 192.8 | 0（3 组在 warmup 内） |
+| 8 | 4096/64 | 1004 / 1492 | 18.5 | 424.7 | 114.8 | 0（3 组在 warmup 内） |
+| 8 | 512/80 | 658 / 691 | 8.7 | 32.0 | 233.1 | 0 |
+| 8 | 4096/80 | 905 / 1486 | 18.2 | 406.4 | 131.8 | 0（1 组在 warmup 内） |
+
+判读：
+
+- `static_tune` 是**每个 graph session 首次 replay 时调一次**，不是进程启动开销；本次 16 个
+  graph（4 个 capture shape × 角色）× 8 卡 = 每份 `server.log` 128 行。
+- `warmup_requests: 2` 挡不住：换 ISL 会引入新 graph，前两个点的测量波内各命中 2 组调优，
+  TTFT p99 达 27.3–27.6 s；`8` 在本矩阵把 16 个 graph 都挡在测量波之外。
+- 8 不是通用常量：**每个新 shape 必须在进入测量波前单独预热**，否则仍会命中。
+- 表中 warmup=8 的数字取自其 raw `synthetic.csv`（同 run 内 point id 相同，后跑的 warmup=2
+  覆盖了 `summary.csv` 与 `metrics.json`）。
+
+另：同日的 MK-KI-007 复测（`results/20261209_224010_mk_ki007_bs4_ctx65536_mtp5`，
+ctx=65536 / bs4 / MTP=5）启动到 health 200 用 7m49s，4/4 capture 完成，无 abort/OOM，
+峰值 HBM 85,044 MB；该点 TTFT/TPOT 仍受 warmup=2 污染，不作为性能数据。

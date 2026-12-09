@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import torch
 from sgl_npu_mega.integration import policy as plugin
+from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52 import sglang_bridge as packed
 
 
@@ -427,7 +428,8 @@ class TestGlm52Bridge(unittest.TestCase):
                                         sampling_info=SimpleNamespace(is_all_greedy=True),
                                         return_logprob=False)
                 binding = Binding("target", "decode_loop", steps,
-                                  SimpleNamespace(short_verify=True, index_topk=2048), shape_ok=packed.target_shape_ok)
+                                  SimpleNamespace(short_verify=True, index_topk=2048), shape_ok=packed.target_shape_ok,
+                                  constraints=GLM52)
                 with patch.object(binding, "hit"):
                     expected = TargetRoute.SHORT
                     self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), expected)

@@ -11,8 +11,8 @@
 | `MK_DUMP_MODE` | `semantic`；`semantic` / `ops` / `both` | `semantic` 写层/语义锚点，`ops` 写图算子，`both` 两者都写 | `sgl_npu_mega/models/glm52/glm5_2_dump.py:252` |
 | `MK_DUMP_LAYERS` | 空；支持 `0,2-4` | 层过滤；只作用于 `layerN` 阶段，`final_norm`/`lm_head` 不受影响 | `glm5_2_dump.py:259` |
 | `MK_DUMP_NAME_REGEX` | 空 | 按 dump 名称正则过滤；`ops` 模式最常用，语义锚点也会被匹配；非法正则会抛 `re.error` | `glm5_2_dump.py:265` |
-| `MK_DUMP_INPUTS` | `1`；`0/false/no/off` 关闭 | 是否 dump 算子输入 | `glm5_2_dump.py:268` |
-| `MK_DUMP_WEIGHTS` | `0`；`1/true/yes/on` 打开 | 是否 dump 权重；`MK_DUMP_INPUTS=1` 时仍默认跳过参数张量，打开本变量才会写权重 | `glm5_2_dump.py:271` |
+| `MK_DUMP_INPUTS` | `1`；`0/false/no/n/off` 关闭 | 是否 dump 算子输入 | `glm5_2_dump.py:270` |
+| `MK_DUMP_WEIGHTS` | `0`；`1/true/yes/y/on` 打开 | 是否 dump 权重；`MK_DUMP_INPUTS=1` 时仍默认跳过参数张量，打开本变量才会写权重 | `glm5_2_dump.py:271` |
 
 补充：
 
@@ -26,16 +26,18 @@
 
 | 变量 | 默认 / 取值 | 作用 | 读取位置 |
 |---|---|---|---|
-| `MK_GLM52_MTP_DEBUG` | 空；`1/true/yes/on` | MTP 合成 `ForwardBatchInfo` 时打印 shape 指纹，用于定位捕获期 shape/接线问题 | `sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:407` |
-| `MK_GLM52_WEIGHT_DEBUG` | `0`；`1/true/yes/on` | 打印权重加载调试信息（tp size、融合权重形状等） | `sgl_npu_mega/models/glm52/weight_loader.py:33`；调用点 `:560,604,689,747,766` |
+| `MK_GLM52_MTP_DEBUG` | 空；`1/true/yes/y/on` | MTP 合成 `ForwardBatchInfo` 时打印 shape 指纹，用于定位捕获期 shape/接线问题 | `sgl_npu_mega/models/glm52/glm5_2_mtp_graph.py:407` |
+| `MK_GLM52_WEIGHT_DEBUG` | `0`；`1/true/yes/y/on` | 打印权重加载调试信息（tp size、融合权重形状等） | `sgl_npu_mega/models/glm52/weight_loader.py:33`；调用点 `:560,604,689,747,766` |
 | `MK_DISPATCH_LOG_EVERY` | `0`；非负整数 | 每 N 次 dispatch 打一条路由计数日志；`0` 关闭 | `sgl_npu_mega/integration/binding.py:150-158`；使用 `:170` |
+| `MK_VOTE_TIMING` | 空；`1/true/yes/y/on` | 打印每次 TP 投票的 `all_reduce` 耗时，用于定位投票开销 | `sgl_npu_mega/integration/routing.py:20`（import 时读一次） |
 
 说明：
 
 - `MK_GLM52_MTP_DEBUG` 由原 `MK_MTP_DEBUG` 改名而来；旧名不再读取。它只在 MTP 图捕获路径打印，普通 decode/replay 不会输出。
-- `MK_GLM52_WEIGHT_DEBUG` 由原 `GLM52_WEIGHT_DEBUG` 改名而来，并改为统一 truthy 解析（`1/true/yes/on`）；旧名不再读取。
+- `MK_GLM52_WEIGHT_DEBUG` 由原 `GLM52_WEIGHT_DEBUG` 改名而来，并改为统一 truthy 解析（`1/true/yes/y/on`）；旧名不再读取。
 - `MK_DISPATCH_LOG_EVERY` 由 `SGLANG_NPU_MK_DISPATCH_LOG_EVERY` 降级改名而来；旧名不再读取。非法值在 `Binding` 构造期报 `ValueError`，开启后会产生周期性日志，不要用于性能计时。
-- 这些变量都在模型加载/捕获或 binding 构造阶段读取，建议在进程启动前设置。
+- `MK_VOTE_TIMING` 由 `SGLANG_NPU_MK_VOTE_TIMING` 降级改名而来；旧名不再读取。它在 import 时读一次，必须进程启动前设置；只打印投票耗时，不要用于性能测试或生产计时。
+- 这些变量都在进程启动、模型加载/捕获或 binding 构造阶段读取，建议在进程启动前设置。
 
 ### 2.2 数值审计
 
