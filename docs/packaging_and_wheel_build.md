@@ -129,6 +129,25 @@ eval "$(python -m blade.env)"
 
 静态 Native 不需要 AICPU 包。动态模式自动注册失败只打警告，需要补装时再跑 `mk-install-cann`。不要 source `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`。
 
+### 2.4 开发模式：可编辑安装
+
+```bash
+cd sgl-npu-mega
+python -m pip install -e . --no-build-isolation --no-deps
+```
+
+- `import sgl_npu_mega` 直接指向仓库，entry point 仍是 `npu_megakernel = "sgl_npu_mega:register"`。
+- 可编辑安装**不带 wheel 载荷**，`resolve_operator_home()` 回退到 `<repo>/output/ascendc`；
+  需要先跑一次 `scripts/build.sh`（或保证该目录里有 `ascendc_ops.so` 与 `kernels/`）。
+- 若之前装过 wheel 且旧安装的 `RECORD` 缺失，`pip uninstall sgl-npu-mega` 会报
+  `No files were found to uninstall`，`site-packages/sgl_npu_mega/` 会遮蔽 editable 的 finder。
+  先手动删除 `site-packages/sgl_npu_mega/`、`sgl_npu_mega-0.3.2.dist-info/`、
+  `__editable__.sgl_npu_mega-0.3.2.pth`、`__editable___sgl_npu_mega_0_3_2_finder.py`，再重装。
+- 验证：`sgl_npu_mega.__file__` 指向仓库；`load_native()` + `ensure_operator_home()` 能解析到
+  `output/ascendc/ascendc_ops.so`；`pytest tests/unit -q` 全部通过（当前 237 passed）。
+- 可编辑安装只用于开发；部署仍用 `scripts/build.sh` 打出的带载荷 wheel，区别只是载荷位置
+  （源码树 `output/ascendc` vs wheel 内 `operators/runtime`）。
+
 ---
 
 ## 3. 安装后的目录

@@ -2,7 +2,7 @@
 
 本文是 MegaKernel（`blade`）与 SGLang NPU 宿主之间的图捕获、重放与混图方案。§1–§7 是现行口径；附录 A 是现行代码位置；附录 B 是设计收紧过程的历史记录，保留原章节编号，仅供追溯。
 
-与宿主对接的包结构与安装点见 [SGLang接入.md](SGLang接入.md)；出包、环境变量与加载约定见 [packaging_and_wheel_build.md](packaging_and_wheel_build.md)。
+与宿主对接的包结构与安装点见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §2 / §3；出包、环境变量与加载约定见 [packaging_and_wheel_build.md](packaging_and_wheel_build.md)。
 
 ## 1. 方案 3 的细化与已定决策
 
@@ -108,11 +108,11 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 ## 6. 插件 backend 接入 SGLang
 
-组图方式是 §3。本节只写这张 Session 怎么接到 SGLang 的 decode 图 runner。挂载点以 [SGLang接入.md](SGLang接入.md) 方案 3 为准，方法是否还能用父类实现，按 `NPUCudaGraphBackend` 的现有代码核对。
+组图方式是 §3。本节只写这张 Session 怎么接到 SGLang 的 decode 图 runner。挂载点以 [megakernel-plugin-design.md](megakernel-plugin-design.md) §2.2 / §4 为准，方法是否还能用父类实现，按 `NPUCudaGraphBackend` 的现有代码核对。
 
 ### 6.1 SGLang 侧已经定下的挂载
 
-[SGLang接入.md](SGLang接入.md) 的方案 3 把 bucket、捕获循环和 `_graphs` 留在 `DecodeCudaGraphRunner`。插件不改 `resolve_decode_backend` 的源码，也不注册 AROUND 钩子：
+现行方案 3（统一设计 §2.2）把 bucket、捕获循环和 `_graphs` 留在 `DecodeCudaGraphRunner`。插件不改 `resolve_decode_backend` 的源码，也不注册 AROUND 钩子：
 
 1. `model_runner.py:1261` 调 `install_npu_megakernel(self)`（`srt/kernel_plugins/npu/__init__.py:4`）。它只在 `runner.device == "npu"` 且 `enable_npu_megakernel` 为真时继续，然后 `runner.npu_binding = install_megakernels(runner)`。
 2. `install_megakernels`（`srt/kernel_plugins/npu/binding.py:14`）按架构名 `find_spec`、校验 role 与 `is_draft_worker`、跑 `spec.prepare(resources, cfg)`、在 TP 组内汇总签名；任一 rank decline 或报错就整体不装，通过后调 `npu_binding.build(runner.model)`（构建 runtime，并校验宿主权重存储没有被搬动或释放）。
@@ -519,7 +519,7 @@ SGLang 侧继续 `capture_decode_cuda_graph=False`），在此基础上扩展混
 
 ## 5. 实施路线
 
-分阶段实施见 [接入实施计划](接入实施计划.md)。本文只保留目标形态：backend 持有 `_graphs`，blockrt 只提供单张 `GraphUnit`。不把 `ModelCache` 泛化成带 FIFO / pin 的 blockrt 缓存库。
+本文只保留目标形态：backend 持有 `_graphs`，blockrt 只提供单张 `GraphUnit`。不把 `ModelCache` 泛化成带 FIFO / pin 的 blockrt 缓存库。
 
 ---
 

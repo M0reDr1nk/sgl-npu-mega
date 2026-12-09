@@ -27,11 +27,9 @@
 
 | 旧文档 | 状态 | 仍可引用的部分 | 处理建议 |
 | --- | --- | --- | --- |
-| `SGLang接入.md`（2964 行） | **部分过时** | §1 对 sgl-nvidia-mega 的分析；§3.1 图 backend 方案对比；§3.2 投机方案对比 | §1 可作为 NV 对照资料保留；§2、§3.3、§4 的实施章节按 §10 裁决更新或标历史 |
 | `architecture.md` | **现行（已合并层边界文档）** | 全文，尤其 §2.2 运行时对象、§2.4 三条执行缝、§5 编译与缓存、§6 性能验证边界、§7 明确不跨的东西 | 已合并 `layer_boundaries.md` 并刷新图数量、分步 draft 与 ModelCache 口径；旧状态标记已删除 |
 | 早期接入适配记录 | **已删除（本轮清理）** | 无 | 原文自标被取代（2026-11-26），历史见 git；内容与 `blade` 现状不符 |
 | 两份迁移 / 同步记录 | **已删除（本轮清理）** | 迁移过程与验证记录见 git 历史 | `blockrt` → `blade` 已完成，操作步骤不再适用 |
-| `models_glm52_design_drift.md` | **现行（2026-12-09 刷新）** | 仍不一致的文档事实与失效引用，见文内 §2 | 已对齐的条目已删除；后续新增偏离先补这里 |
 | `backend_plugin.md`（960 行） | **现行设计** | §1 决策与现状；§3 混图策略；§6 backend 接入；§7.1 多引擎扩展 | 正文是现行口径，历史设计变更在附录 B |
 | `packaging_and_wheel_build.md` | **现行（2026-12-07 重写，2026-12-08 更新）** | 全文 | 载荷名、目录树、变量表都已按实际代码更新；SHMEM 与 Catlass 已整体移除；运行期变量的权威清单在 `envs_list.md`，本文不再重复 |
 | `ci.md` | **现行（2026-12-07 重写）** | 全文 | 按 `scripts/ci/` 与 `tests/` 的实际内容重写，参数分类、设备检查、超时变量都已对齐 |
@@ -43,7 +41,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 
 **读法**：本表把旧设计文档里的每个实质性设计点，与代码现状逐条对齐。**✅ 已采用** 表示代码按该设计实现，可直接作为现行口径；**⚠️ 部分采用** 表示只落地了一部分，括号里写清缺什么；**❌ 未采用** 表示代码走了另一条路，裁决见 §10；**🗑 已否决** 表示文档自身已否决或已被明确排除。
 
-> 「出处」列写的是**旧文档**里的章节号（已删除的历史分层设计、`SGLang接入.md` 等），不是本文的章节号；本文自己的章节引用一律写成「见 §x.y」。
+> 「出处」列写的是**旧文档**里的章节号（历史设计稿，已删除，记录见 git），不是本文的章节号；本文自己的章节引用一律写成「见 §x.y」。
 
 #### 0.2.1 总体架构（历史分层设计）
 
@@ -74,7 +72,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | 兼容旧部署：旧 `MK_FUSED_DRAFT` 映射为整段 | §0.0.4 | ❌ 未采用（改为报错） | 【码】`policy.draft_mode()` 见到 `MK_FUSED_DRAFT` / `SGLANG_ASCEND_DRAFT_MODE` 即 `ValueError` |
 | 附录 B 的「新增一个模型六步」 | 附录 B | ⚠️ 部分采用 | 实际是 `spec.py` + `sglang_bridge.py` + `build.py` + `adapter.py` + `register_spec`。附录 B 的 `kv_pool.py` / `metadata.py` / `test_contract.py` 步骤未采用 |
 
-#### 0.2.2 宿主插桩点（历史分层设计 §1.3、`SGLang接入.md` §3.3）
+#### 0.2.2 宿主插桩点（历史分层设计 §1.3、历史接入文档 §3.3）
 
 | 插入点 | 设计 | 状态 | 实际落点 |
 | --- | --- | --- | --- |
@@ -90,7 +88,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | **I17** | 通用 `HookRegistry` | ✅ 已采用 | 【码】两处：profile 跟随（AFTER×2）、PD handoff（AFTER）；分步 draft 已改为宿主显式调用的声明式槽，不再用 AROUND（§10.5.1） |
 | **I19** | worker warmup 通知 | 🗑 方案 3 不需要 | `capture_one` 已完成 warmup，未实现 |
 
-#### 0.2.3 投机推理（`SGLang接入.md` §3.2）
+#### 0.2.3 投机推理（历史接入文档 §3.2）
 
 | 设计点 | 状态 | 说明 |
 | --- | --- | --- |
@@ -982,7 +980,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | L1 集成 | `sglang/python/sglang/srt/kernel_plugins/npu/{__init__,binding}.py` |
 | L1 消费点 | `sglang/.../model_executor/model_runner.py:1261`（`install_npu_megakernel`）、`.../runner_backend/utils.py:111`（`graph_backend`）、`.../speculative/eagle_megakernel.py:194-199`（`draft_runtime`）、`.../speculative/eagle_worker_v2.py:805`（`replay_draft_graph`） |
 | L1 capture hooks | `ModelRunner.capture_head_hooks`（target，`hook(runner, forward_batch)`）、`capture_tail_hooks`（nextn，`hook(runner, out, forward_batch, num_tokens)`）——2026-12-08 起插件用它们取真实 capture batch |
-| L1 契约文档 | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md`（声明式 draft 入口 + 两个 hook）；总表 `plugin_kernels/README.md` 的硬件表已列 `npu/` 行，但「How a plugin runs」主句仍只描述 stop-the-server 形态（本 fork 不改，见 `models_glm52_design_drift.md` §2） |
+| L1 契约文档 | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md`（声明式 draft 入口 + 两个 hook）；总表 `plugin_kernels/README.md` 的硬件表已列 `npu/` 行，「How a plugin runs」也已补上 NPU 的 warn + prepare-decline 形态 |
 | L1 server arg | `sglang/python/sglang/srt/arg_groups/fields/exec_.py:279` |
 | L2 安装与绑定 | `sgl_npu_mega/integration/binding.py`、`policy.py`、`routing.py`、`preflight_log.py` |
 | L2 图与回放 | `sgl_npu_mega/integration/graph_backend.py` |

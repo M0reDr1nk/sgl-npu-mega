@@ -6,10 +6,9 @@ SGLang 的 NPU MegaKernel 插件：提供 GLM-5.2 target / NextN draft 的整网
 
 | 模型 | 场景 | 硬件 | TP | PP | BS | Context | MTP steps | KV cache |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GLM-5.2 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-4 | 16K / 64K / 256K | — | fp8_e4m3 |
-| GLM-5.2 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-4 | 16K / 64K / 256K | 5 | fp8_e4m3 |
+| GLM-5.2 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | fp8_e4m3 |
+| GLM-5.2 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | fp8_e4m3 |
 
-> 上表是已验证范围：BS≥8 有历史 capture abort / OOM，MTP=3 的 abort 未复测，二者暂不列为可交付；详见 [docs/known_issues.md](docs/known_issues.md)。
 
 ## 安装
 
@@ -21,7 +20,7 @@ SGLang 的 NPU MegaKernel 插件：提供 GLM-5.2 target / NextN draft 的整网
 
 ### 三仓顺序
 
-固定为 **sglang → megakernel（blade）→ sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `blade`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.2`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [bladert/README.md]。
+固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.2`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [bladert/README.md]。
 
 公共环境：
 
@@ -64,6 +63,18 @@ PY
 
 若设置 `SGLANG_PLUGINS`（逗号分隔白名单），必须包含 `npu_megakernel`，否则插件不会被加载。
 
+开发 / 调试时可以改用可编辑安装（不覆盖上面的 wheel 部署路径）：
+
+```bash
+cd "$ROOT/sgl-npu-mega"
+"$PY" -m pip install -e . --no-build-isolation --no-deps
+```
+
+- 可编辑安装不带 wheel 载荷，`resolve_operator_home()` 回退到 `<repo>/output/ascendc`；先跑一次 `bash scripts/build.sh`（或保证该目录里有 `ascendc_ops.so` 与 `kernels/`）。
+- 验证：`sgl_npu_mega.__file__` 应指向仓库；`load_native()` + `ensure_operator_home()` 能解析到 `output/ascendc/ascendc_ops.so`；`python -m pytest tests/unit -q` 应当全部通过。
+- 若之前装过 wheel 且旧安装的 `RECORD` 缺失，`pip uninstall sgl-npu-mega` 会报 `No files were found to uninstall`，`site-packages/sgl_npu_mega/` 会遮蔽 editable finder。先手动删除 `site-packages/sgl_npu_mega/`、`sgl_npu_mega-0.3.2.dist-info/`、`__editable__.sgl_npu_mega-0.3.2.pth`、`__editable___sgl_npu_mega_0_3_2_finder.py`，再重装。
+
+
 ### 算子载荷解析顺序
 
 `sgl_npu_mega.paths.resolve_operator_home()`：
@@ -87,23 +98,63 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 
 ## 使用
 
-### Dispatch
+### 启动模式与开关
 
-模式名区分**两个独立维度**：谁执行 target / draft 的模型计算（`sglang` / `mega`），以及 draft 的多步是否融合成一次 MK 图（`fused` / `unfused`）。
+`scripts/launch.sh` 是本仓提供的参考启动脚本，模式名就是它的位置参数（例如 `bash scripts/launch.sh mega_spec_fused_draft`；不带参数时默认 `mega_spec_fused_draft`）。没有使用这个脚本时，按同一张表单独设置环境变量和启动参数即可。
 
-| 模式 | target 实现 | NextN | draft 实现 | 多步融合 | `MK_DRAFT` / `FUSE` |
-| --- | --- | --- | --- | --- | --- |
-| `sglang_nospec` | SGLang | 关 | — | — | `0` / `0` |
-| `sglang_spec` | SGLang | 开 | SGLang host EAGLE | — | `0` / `0` |
-| `mega_nospec` | MK | 关 | — | — | `0` / `0` |
-| `mega_spec_sglang_draft` | MK | 开 | SGLang host EAGLE | — | `0` / `0` |
-| `mega_spec_fused_draft` | MK | 开 | MK | 是（N−1 步一次图） | `1` / `1` |
-| `mega_spec_no_fuse_draft` | MK | 开 | MK | 否（每步一次图） | `1` / `0` |
+模式区分**两个独立维度**：谁执行 target / draft 的模型计算（`sglang` / `mega`），以及 draft 的多步是否融合成一次 MK 图（`fused` / `unfused`）。表中后四列就是不用 `launch.sh` 时需要单独配置的对应关系：
+
+| 模式（`launch.sh` 参数） | `SGLANG_NPU_MK_DRAFT_DECODE` | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `--enable-npu-megakernel` | `--speculative-*` | 行为 |
+| --- | ---: | ---: | --- | --- | --- |
+| `sglang_nospec` | `0` | `0` | 不加 | 不加 | target / draft 都走 SGLang，无投机 |
+| `sglang_spec` | `0` | `0` | 不加 | 加 | target 走 SGLang，draft 用宿主 EAGLE |
+| `mega_nospec` | `0` | `0` | 加 | 不加 | target 走 MK，无投机 |
+| `mega_spec_sglang_draft` | `0` | `0` | 加 | 加 | target 走 MK，draft 用宿主 EAGLE |
+| `mega_spec_fused_draft` | `1` | `1` | 加 | 加 | target 与 draft 都走 MK，N−1 步融合成一次图 |
+| `mega_spec_no_fuse_draft` | `1` | `0` | 加 | 加 | target 与 draft 都走 MK，每步一张图 |
 
 - `SGLANG_NPU_MK_DRAFT_DECODE=1`：MK 执行 draft 模型（切模型实现）。
 - `SGLANG_NPU_FUSE_DRAFT_DECODE=1`：把递推的 N−1 步融合成一次 MK 图（切 loop 归属）。
 - 融合要求 MK 先接管 draft 模型：`FUSE=1` 且 `MK_DRAFT=0` 直接报错；`MK_DRAFT` 未设置时跟随 `FUSE`。
 - 分步模式（`mega_spec_no_fuse_draft`）由宿主两个声明式槽接线：`EagleDraftRuntime.owns_draft_round`（这一轮由 MK 跑，宿主让出自己的 draft 图）与 `run_draft_step`（替换 `draft_forward` 里的单步模型 forward）。SGLang 继续驱动循环、**sampler 留在 SGLang，支持 top-k / top-p / temperature**；单步 MK Session 由 `MegaGraphBackend` 的 `_step_sessions` 按 shape 托管。融合模式只支持 top-1；draft extend 仍由 SGLang 执行。
+
+#### 在已有 sglang 启动命令上启用
+
+`launch.sh` 只是把下面的“必选参数 + 模式开关 + 捕获配置”拼好；手工维护启动脚本时按同样三块加：
+
+1. **环境变量（模式开关）**
+   - `SGLANG_NPU_MK_DRAFT_DECODE`（0/1）：MK 是否执行 draft 模型；未设置时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE`。
+   - `SGLANG_NPU_FUSE_DRAFT_DECODE`（0/1）：递推步是否融合成一次 MK 图；`FUSE=1` 必须同时 `DRAFT=1`，否则启动报错。
+   - `SCHEDULING_MODE=static`（blade 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
+   - `SGLANG_ENABLE_EMBED_REPLICATION=1`、`SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`：MK binding 的准入条件。
+   - `SGLANG_PLUGINS`：只有用白名单时才需要设置，且必须包含 `npu_megakernel`。
+   - 可选 `SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`）。
+2. **必选启动参数**：`--device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 --enable-npu-megakernel`（TP 约束由模型的 `ModelConstraints` 决定）。
+3. **图捕获与 draft**：`--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`，`--max-running-requests` 不要超过已捕获的最大 bs（未捕获的 batch 会走 eager）；启用 draft 时加 `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`。
+
+融合 draft（`mega_spec_fused_draft`）的最小示例：
+
+```bash
+SCHEDULING_MODE=static \
+SGLANG_ENABLE_EMBED_REPLICATION=1 \
+SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0 \
+SGLANG_NPU_MK_DRAFT_DECODE=1 \
+SGLANG_NPU_FUSE_DRAFT_DECODE=1 \
+"$PY" -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
+  --device npu --tp-size 8 --pp-size 1 --attention-backend ascend \
+  --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 \
+  --enable-npu-megakernel \
+  --speculative-algorithm NEXTN --speculative-eagle-topk 1 \
+  --speculative-num-steps 5 --speculative-num-draft-tokens 6 \
+  --speculative-draft-model-quantization modelslim \
+  --speculative-draft-kv-cache-dtype fp8_e4m3 \
+  --cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}' \
+  --max-running-requests 8
+```
+
+分步 draft 把 `SGLANG_NPU_FUSE_DRAFT_DECODE` 改为 `0`；只要 target 走 MK（`mega_nospec`）就保留 `--enable-npu-megakernel` 并去掉 `--speculative-*`；纯 sglang 基线则不设这两个开关、也不加 `--enable-npu-megakernel`。
+
+启动后看日志确认：出现 `NPU megakernel architecture=... role=... mode=...`，运行期有 `Ascend MK dispatch`。只有 decline 的 info/warning 而没有前者，说明该配置没有装上 MK，服务仍在原生 NPU 路径上。
 - 启动模式只接受上表中的 canonical 名称；其他值直接报 `Unknown launch mode`。
 - 启动模式名与 `integration/policy.py` 内部的 `draft_mode()` 是两套东西；`draft_mode()` 的取值不是启动别名，不要混用。
 - `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 是 retired 开关：只要出现在环境里，`draft_mode()` 直接报错。
@@ -190,7 +241,6 @@ cd benchmark
 | 主题 | 文档 |
 | --- | --- |
 | A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.md) |
-| SGLang 接入方案与双模式设计 | [docs/SGLang接入.md](docs/SGLang接入.md) |
 | Backend 插件与混图 | [docs/backend_plugin.md](docs/backend_plugin.md) |
 | Profile 采集 | [docs/profile.md](docs/profile.md) |
 | profile / DFX / 日志设计 | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
@@ -199,7 +249,6 @@ cd benchmark
 | 双 whl 边界、出包与运行期环境变量 | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md) |
 | CI 编排 | [docs/ci.md](docs/ci.md) |
 | 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
-| GLM-5.2 模型侧记录 | [docs/models_glm52_design_drift.md](docs/models_glm52_design_drift.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 | 运行时、builder、算子开发指南 | [../megakernel/README.md](../megakernel/README.md)、[../megakernel/docs/blade算子开发指南.md](../megakernel/docs/blade算子开发指南.md) |
 
