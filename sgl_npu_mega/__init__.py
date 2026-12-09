@@ -8,8 +8,8 @@ def register():
     Only provider paths are registered here; model imports and device resource
     allocation are deferred until the host looks up the architecture. Profile
     following and the arg-time config gate are installed here, without loading
-    the model. The draft slots need no installation: the host calls them on the
-    runtime the NextN binding supplies.
+    the model. The accepted NextN binding installs its draft dispatch when the
+    host creates the draft graph backend.
     """
     from sglang.kernels.plugin_kernels.npu.spec import register as register_spec
 

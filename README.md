@@ -144,7 +144,8 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 - `SGLANG_NPU_MK_DRAFT_DECODE=1`：MK 执行 draft 模型（切模型实现）。
 - `SGLANG_NPU_FUSE_DRAFT_DECODE=1`：把递推的 N−1 步融合成一次 MK 图（切 loop 归属）。
 - 融合要求 MK 先接管 draft 模型：`FUSE=1` 且 `MK_DRAFT=0` 直接报错；`MK_DRAFT` 未设置时跟随 `FUSE`。
-- 分步模式（`mega_spec_no_fuse_draft`）由宿主两个声明式槽接线：`EagleDraftRuntime.owns_draft_round`（这一轮由 MK 跑，宿主让出自己的 draft 图）与 `run_draft_step`（替换 `draft_forward` 里的单步模型 forward）。SGLang 继续驱动循环、**sampler 留在 SGLang，支持 top-k / top-p / temperature**；单步 MK Session 由 `MegaGraphBackend` 的 `_step_sessions` 按 shape 托管。融合模式只支持 top-1；draft extend 仍由 SGLang 执行。
+- 融合模式用现有 EAGLE 生命周期完成准入，由 `MegaGraphBackend.replay()` 回放精确 batch 尺寸的 BlockRT 图。融合只支持 top-1，draft extend 仍由 SGLang 执行。
+- 分步模式（`mega_spec_no_fuse_draft`）每轮选择一次单步 MK Session。命中时，插件让 SGLang 进入原生 `draft_forward()` 循环，并为每一步提供 MK logits。**采样留在 SGLang，支持 top-k / top-p / temperature**。缺图或准入失败时，SGLang 走原生图或 eager 路径。
 - 旧别名仍可用并打印提示：`mega_spec` / `mega_spec_fuse_draft` / `decode_loop` → `mega_spec_fused_draft`，`native` → `mega_spec_sglang_draft`，`off` → `sglang_spec`，`off_target` → `sglang_nospec`，`target` → `mega_nospec`。
 - 启动模式名与 `integration/policy.py` 内部的 `draft_mode()`（`native` / `decode_loop`）是两套东西，不要混用。
 - `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 是 retired 开关：只要出现在环境里，`draft_mode()` 直接报错。

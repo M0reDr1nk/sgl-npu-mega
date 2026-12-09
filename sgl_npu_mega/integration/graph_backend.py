@@ -296,8 +296,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return "draft_decode"
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
-        # Draft sessions are selected in execute_draft_graph. replay is the
-        # per-step NPU graph, or the target Session for this shape_key.
         if self.npu_binding.role == "target" and static_forward_batch is not None:
             batch = static_forward_batch
             # SGLang can pad to the capture bucket. MK stages the live batch.
@@ -313,8 +311,38 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 use_short = route == TargetRoute.SHORT
                 unit = short if use_short else generic
                 return self._replay_target(shape_key, batch, unit, short=use_short)
-        out = super().replay(shape_key, static_forward_batch, **kwargs)
-        return out
+        elif self.npu_binding.role == "nextn" and static_forward_batch is not None:
+            batch = static_forward_batch
+            runner = self._decode_runner
+            selection = vars(batch).pop("_npu_mk_draft_graph", None)
+            if (
+                selection is not None
+                and selection[0] is self
+                and selection[1] == shape_key
+                and runner.raw_bs == shape_key.size
+            ):
+                return self._replay_fused_draft(shape_key, batch, selection[2])
+        return super().replay(shape_key, static_forward_batch, **kwargs)
+
+    def _replay_fused_draft(self, shape_key, batch, unit):
+        runner = self._decode_runner
+        attention = runner.draft_attn_backend.attn_backends[0]
+        with forward_context(
+            ForwardContext(attn_backend=attention), forward_batch=batch
+        ):
+            tokens = self.execute_draft_graph(unit, batch, shape_key)
+        if tokens.shape != (runner.raw_bs, self.npu_binding.steps):
+            raise RuntimeError("Invalid NextN suffix width")
+        tokens = self._copy_output(
+            (shape_key, "tokens"), tokens, dtype=batch.spec_info.topk_index.dtype
+        )
+        worker = runner.eagle_worker
+        return (
+            worker._topk1_parents_prealloc[: runner.raw_bs],
+            worker._topk1_score_indices_prealloc[: runner.raw_bs],
+            tokens,
+            None,
+        )
 
     def _replay_target(self, shape_key, batch, unit, *, short):
         model = self._decode_runner.model_runner.model

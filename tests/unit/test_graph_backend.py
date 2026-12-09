@@ -449,6 +449,23 @@ class CaptureBackendTests(unittest.TestCase):
             backend.cleanup()
         self.assertIsNone(backend.get_draft_step_graph(shape_key))
 
+    def test_padded_draft_replay_uses_native_graph_even_with_a_session(self):
+        from sglang.srt.model_executor.runner.shape_key import ShapeKey
+
+        backend = _new_backend()
+        backend.npu_binding = NS(role="nextn")
+        backend._decode_runner = NS(raw_bs=1)
+        key = ShapeKey(size=2)
+        batch = NS(batch_size=2, _npu_mk_draft_graph=(backend, key, Mock()))
+        with (
+            patch.object(graph.NPUCudaGraphBackend, "replay", return_value="native") as native,
+            patch.object(backend, "_replay_fused_draft") as fused,
+        ):
+            self.assertEqual(backend.replay(key, batch), "native")
+        native.assert_called_once_with(key, batch)
+        fused.assert_not_called()
+        self.assertFalse(hasattr(batch, "_npu_mk_draft_graph"))
+
     def test_output_copies_reuse_two_generations_without_aliasing_session(self):
         backend = _new_backend()
         backend._output_copies = {}

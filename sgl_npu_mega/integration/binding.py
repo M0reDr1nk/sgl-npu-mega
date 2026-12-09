@@ -216,6 +216,10 @@ class Binding:
         # .graph_backend imports this module at top level, so this cannot move up.
         from .graph_backend import MegaGraphBackend
 
+        if self.role == "nextn":
+            worker = runner.eagle_worker
+            if getattr(worker.draft_runtime, "npu_binding", None) is not self:
+                worker.draft_runtime = self.draft_runtime(worker)
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):

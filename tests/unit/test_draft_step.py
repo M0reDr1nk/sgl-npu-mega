@@ -1,5 +1,6 @@
 import os
 import unittest
+from functools import partial
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -143,6 +144,9 @@ class DraftSwitchTests(unittest.TestCase):
 
     def test_both_draft_modes_get_the_plugin_graph_backend(self):
         draft_runner = object.__new__(EAGLEDraftCudaGraphRunner)
+        draft_runner.eagle_worker = NS(
+            draft_runner=NS(forward=Mock()), draft_forward=Mock(), draft_runtime=None
+        )
         target_runner = object()
         with patch(
             "sgl_npu_mega.integration.graph_backend.MegaGraphBackend"
@@ -153,6 +157,7 @@ class DraftSwitchTests(unittest.TestCase):
                     self.assertIs(
                         binding.graph_backend(draft_runner, False), backend.return_value
                     )
+                    self.assertIs(draft_runner.eagle_worker.draft_runtime.npu_binding, binding)
                     backend.assert_called_once_with(draft_runner, binding)
                     backend.reset_mock()
             binding = Binding("target", "native", 7, Mock())
@@ -190,7 +195,7 @@ class StepwiseDispatchTests(unittest.TestCase):
             forward=Mock(return_value="stock"),
         )
         install_model_forward(model)
-        return NS(model=model)
+        return NS(model=model, forward=Mock(return_value=NS(logits_output="stock")))
 
     def _graph_runner(self, backend=None, capture_bs=(1, 2, 4)):
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
@@ -198,13 +203,22 @@ class StepwiseDispatchTests(unittest.TestCase):
         runner._sampling_variant = lambda batch: None
         runner._resolve_attention_variant = lambda batch, bs: "dense"
         runner.backend = backend
+        runner.can_run_graph = Mock(return_value=True)
         return runner
 
-    def _runtime(self, binding, *, backend, model_runner=None):
-        model_runner = model_runner or self._runner()
+    def _runtime(self, binding, *, backend):
+        model_runner = self._runner()
         graph_runner = self._graph_runner(backend)
-        worker = NS(draft_runner=model_runner, cuda_graph_runner=graph_runner)
-        return NpuEagleDraftRuntime(worker, binding), model_runner, graph_runner
+
+        def stock_loop(forward_batch, *, greedy):
+            return [
+                model_runner.forward(forward_batch).logits_output
+                for _ in range(binding.steps - 1)
+            ]
+
+        worker = NS(draft_runner=model_runner, draft_forward=stock_loop)
+        NpuEagleDraftRuntime(worker, binding).bind_draft_graphs(graph_runner)
+        return worker, model_runner, graph_runner
 
     def _round_batch(self, binding, size=1):
         batch = self._batch(
@@ -272,14 +286,14 @@ class StepwiseDispatchTests(unittest.TestCase):
             self.assertTrue(draft_step.eligible(binding, self._runner(), batch))
 
     def test_recorded_step_needs_an_exact_captured_shape(self):
-        runner = self._graph_runner()
-        unit = object()
-        backend = NS(get_draft_step_graph=Mock(return_value=unit))
-        for size, expected in ((1, unit), (2, unit), (3, None), (4, unit), (5, None)):
+        binding = Binding("nextn", "native", 7, Mock())
+        backend = NS(get_draft_step_graph=Mock(return_value=object()))
+        _, _, runner = self._runtime(binding, backend=backend)
+        for size, native_graph in ((1, False), (2, False), (3, True), (4, False), (5, True)):
             with self.subTest(batch_size=size):
-                self.assertIs(
-                    draft_step.recorded_step(runner, backend, self._batch(size)),
-                    expected,
+                self.assertEqual(
+                    runner.can_run_graph(self._round_batch(binding, size)),
+                    native_graph,
                 )
         # The key is the one the host's execute() would replay.
         backend.get_draft_step_graph.assert_called_with(
@@ -287,34 +301,30 @@ class StepwiseDispatchTests(unittest.TestCase):
                 runner, 4, variant_label=None, attention_variant="dense"
             )
         )
-        # No plugin backend (host graph, or memory saver) means no step session.
-        self.assertIsNone(
-            draft_step.recorded_step(runner, NS(), self._batch(1))
-        )
-        self.assertIsNone(draft_step.recorded_step(None, backend, self._batch(1)))
+        self.assertEqual(backend.get_draft_step_graph.call_count, 3)
 
     def test_round_checks_and_selects_a_session_once_for_all_steps(self):
         binding = Binding("nextn", "native", 7, Mock())
         binding.vote_mode = "always"
         unit = object()
         backend = NS(npu_binding=binding, get_draft_step_graph=Mock(return_value=unit))
-        runtime, model_runner, graph_runner = self._runtime(binding, backend=backend)
+        worker, model_runner, graph_runner = self._runtime(binding, backend=backend)
         batch = self._round_batch(binding, size=2)
         with (
             patch.object(draft_step, "eligible", wraps=draft_step.eligible) as eligible,
             patch.object(draft, "all_admit", return_value=True) as vote,
             patch.object(draft_step, "run_step", return_value="mk") as step,
         ):
-            forward = runtime.select_draft_step_forward(
-                runner=graph_runner, forward_batch=batch
+            self.assertFalse(graph_runner.can_run_graph(batch))
+            self.assertEqual(
+                worker.draft_forward(batch, greedy=True), ["mk"] * (binding.steps - 1)
             )
-            for _ in range(binding.steps - 1):
-                step_batch = self._batch(batch_size=2)
-                self.assertEqual(forward(step_batch), "mk")
-                step.assert_called_with(
-                    model_runner, step_batch, backend=backend, unit=unit
-                )
+            step.assert_called_with(model_runner, batch, backend=backend, unit=unit)
             self.assertEqual(step.call_count, binding.steps - 1)
+            self.assertEqual(model_runner.forward(batch).logits_output, "stock")
+            self.assertEqual(
+                worker.draft_forward(batch, greedy=True), ["stock"] * (binding.steps - 1)
+            )
             eligible.assert_called_once_with(binding, model_runner, batch)
             vote.assert_called_once_with(True)
             backend.get_draft_step_graph.assert_called_once()
@@ -328,37 +338,91 @@ class StepwiseDispatchTests(unittest.TestCase):
                 backend = NS(
                     npu_binding=binding, get_draft_step_graph=Mock(return_value=unit)
                 )
-                runtime, _, graph_runner = self._runtime(binding, backend=backend)
+                worker, _, graph_runner = self._runtime(binding, backend=backend)
                 with patch.object(draft, "all_admit", return_value=False) as vote:
-                    self.assertIsNone(
-                        runtime.select_draft_step_forward(
-                            runner=graph_runner, forward_batch=batch
-                        )
+                    self.assertTrue(graph_runner.can_run_graph(batch))
+                    self.assertEqual(
+                        worker.draft_forward(batch, greedy=False),
+                        ["stock"] * (binding.steps - 1),
                     )
                 backend.get_draft_step_graph.assert_called_once()
                 vote.assert_called_once_with(unit is not None)
 
-    def test_round_declines_without_a_plugin_backend(self):
-        binding = Binding("nextn", "native", 7, Mock())
-        runtime, _, graph_runner = self._runtime(binding, backend=NS())
-        self.assertIsNone(
-            runtime.select_draft_step_forward(
-                runner=graph_runner, forward_batch=self._round_batch(binding)
-            )
-        )
+    def test_stock_worker_samples_each_step_from_mk_logits(self):
+        from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+        from sglang.srt.speculative import eagle_worker_v2 as host
 
-    def test_fused_and_target_bindings_do_not_select_a_step_forward(self):
-        for role, mode in (("nextn", "decode_loop"), ("target", "native")):
-            with self.subTest(role=role, mode=mode):
-                binding = Binding(role, mode, 7, Mock())
-                backend = NS(npu_binding=binding, get_draft_step_graph=Mock())
-                runtime, _, graph_runner = self._runtime(binding, backend=backend)
-                self.assertIsNone(
-                    runtime.select_draft_step_forward(
-                        runner=graph_runner, forward_batch=self._round_batch(binding)
-                    )
-                )
-                backend.get_draft_step_graph.assert_not_called()
+        binding = Binding("nextn", "native", 3, Mock())
+        backend = NS(get_draft_step_graph=Mock(return_value=object()))
+        runner = self._graph_runner(backend)
+        batch = self._round_batch(binding, size=2)
+        batch.draft_step_fold = None
+        batch.mm_input_embeds = None
+        batch.return_logprob = False
+        batch.sampling_info = NS(facts=NS(all_greedy=True))
+        batch.moe_num_token_non_padded = None
+        batch.mark_forward_metadata_ready = Mock()
+        batch.spec_info.topk_p = torch.ones(2, 1)
+        model_runner = self._runner()
+        model_runner.model_config = NS(model_is_mrope=False)
+        model_runner.canary_manager = None
+        stock_forward = model_runner.forward
+        worker = NS(
+            cuda_graph_runner=runner, draft_runner=model_runner, hot_token_id=None,
+            req_to_token_pool=None, target_worker=NS(model_runner=NS(runner_ids=None)),
+            topk=1, speculative_num_steps=3, speculative_num_draft_tokens=4,
+            tree_mask_mode=None, device="cpu", seed_dsa_topk_from_draft_extend=False,
+            index_share_for_mtp_iteration=False,
+            draft_attn_backend=NS(attn_backends=[Mock(), Mock()], init_forward_metadata=Mock()),
+            _topk1_parents_prealloc=torch.zeros(2, 2),
+            _topk1_score_indices_prealloc=torch.arange(3).repeat(2, 1),
+        )
+        worker.draft_forward = partial(host.EagleDraftWorker.draft_forward, worker)
+        worker._build_verify_draft_probs = partial(
+            host.EagleDraftWorker._build_verify_draft_probs, worker
+        )
+        worker.draft_runtime = NpuEagleDraftRuntime(worker, binding)
+        worker.draft_runtime.bind_draft_graphs(runner)
+
+        def step(_, forward_batch, **kwargs):
+            return LogitsProcessorOutput(
+                next_token_logits=torch.nn.functional.one_hot(
+                    forward_batch.input_ids + 1, 8
+                ).float(),
+                hidden_states=forward_batch.spec_info.hidden_states,
+            )
+
+        with (
+            patch.object(
+                host, "get_spec",
+                return_value=NS(speculative_use_rejection_sampling=False),
+            ),
+            patch.object(
+                host, "prepare_for_draft",
+                side_effect=lambda *args, **kwargs: (batch, runner.can_run_graph(batch), None),
+            ),
+            patch.object(
+                host, "build_eagle_verify_input", side_effect=lambda *args, **kwargs: args[4]
+            ),
+            patch.object(draft_step, "run_step", side_effect=step) as replay,
+        ):
+            result = host.EagleDraftWorker.draft(worker, NS(spec_info=batch.spec_info))
+        self.assertEqual(result.tolist(), [[0, 1, 2], [1, 2, 3]])
+        backend.get_draft_step_graph.assert_called_once()
+        self.assertEqual(replay.call_count, 2)
+        worker.draft_attn_backend.init_forward_metadata.assert_called_once_with(batch)
+        stock_forward.assert_not_called()
+
+    def test_step_failure_propagates_and_clears_the_forward_dispatch(self):
+        binding = Binding("nextn", "native", 7, Mock())
+        backend = NS(get_draft_step_graph=Mock(return_value=object()))
+        worker, model_runner, runner = self._runtime(binding, backend=backend)
+        batch = self._round_batch(binding)
+        with patch.object(draft_step, "run_step", side_effect=RuntimeError("MK failed")):
+            self.assertFalse(runner.can_run_graph(batch))
+            with self.assertRaisesRegex(RuntimeError, "MK failed"):
+                worker.draft_forward(batch, greedy=True)
+            self.assertEqual(model_runner.forward(batch).logits_output, "stock")
 
     def test_run_step_hands_the_replayed_hidden_to_the_host_logits(self):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -379,15 +443,6 @@ class StepwiseDispatchTests(unittest.TestCase):
         runner.model.logits_processor.assert_called_once_with(
             batch.input_ids, hidden, runner.model.lm_head, batch, None
         )
-
-    def test_draft_graph_replay_declines_in_stepwise_mode(self):
-        runtime = NpuEagleDraftRuntime(Mock(), Binding("nextn", "native", 7, Mock()))
-        self.assertIsNone(
-            runtime.replay_draft_graph(
-                runner=Mock(), batch=Mock(), forward_batch=Mock(), can_run_graph=True
-            )
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

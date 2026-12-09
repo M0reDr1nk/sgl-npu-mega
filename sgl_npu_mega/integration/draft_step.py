@@ -13,6 +13,9 @@ selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+from functools import wraps
+
 from .policy import window_fits
 
 
@@ -51,24 +54,37 @@ def eligible(binding, model_runner, forward_batch) -> bool:
     )
 
 
-def recorded_step(runner, backend, forward_batch):
-    """The step Session recorded for this batch's shape, or ``None``.
+def install_forward_dispatch(worker):
+    """Run the stock draft loop with a selected MK forward for this batch."""
+    from sglang.srt.model_executor.model_runner import ModelRunnerOutput
 
-    ``runner`` is the host's draft graph runner and ``backend`` its graph
-    backend. Sessions are recorded per captured shape, so a batch that would
-    need padding to reach a bucket has none and stays on the host.
-    """
-    if runner is None or getattr(backend, "get_draft_step_graph", None) is None:
-        return None
-    size = int(forward_batch.batch_size)
-    if size not in runner.capture_bs:
-        return None
-    shape_key = runner._make_graph_key(
-        size,
-        variant_label=runner._sampling_variant(forward_batch),
-        attention_variant=runner._resolve_attention_variant(forward_batch, size),
-    )
-    return backend.get_draft_step_graph(shape_key)
+    draft_runner = worker.draft_runner
+    stock_loop = worker.draft_forward
+    stock_forward = draft_runner.forward
+    selected_forward = ContextVar("npu_mk_draft_step_forward", default=None)
+
+    @wraps(stock_loop)
+    def draft_forward(forward_batch, *args, **kwargs):
+        step = vars(forward_batch).pop("_npu_mk_draft_step", None)
+        if step is None:
+            return stock_loop(forward_batch, *args, **kwargs)
+        token = selected_forward.set((forward_batch, step))
+        try:
+            return stock_loop(forward_batch, *args, **kwargs)
+        finally:
+            selected_forward.reset(token)
+
+    @wraps(stock_forward)
+    def forward(forward_batch, *args, **kwargs):
+        selection = selected_forward.get()
+        if selection is not None and selection[0] is forward_batch:
+            return ModelRunnerOutput(
+                logits_output=selection[1](forward_batch), can_run_graph=False
+            )
+        return stock_forward(forward_batch, *args, **kwargs)
+
+    worker.draft_forward = draft_forward
+    draft_runner.forward = forward
 
 
 def run_step(model_runner, forward_batch, backend, unit):

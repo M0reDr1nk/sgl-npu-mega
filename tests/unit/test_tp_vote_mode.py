@@ -217,7 +217,7 @@ class DraftDecline(unittest.TestCase):
 
 
 class DraftFastPath(unittest.TestCase):
-    def _replay(self, vote_mode, batch, forward_batch):
+    def _prepare(self, vote_mode, batch, forward_batch):
         binding_obj = object.__new__(Binding)
         binding_obj.role, binding_obj.mode, binding_obj.steps = (
             "nextn",
@@ -231,34 +231,41 @@ class DraftFastPath(unittest.TestCase):
         )
         worker = SimpleNamespace(hot_token_id=None)
         runtime = draft.NpuEagleDraftRuntime(worker, binding_obj)
-        runner = SimpleNamespace(backend=SimpleNamespace(npu_binding=binding_obj))
+        runner = SimpleNamespace(
+            backend=SimpleNamespace(npu_binding=binding_obj),
+            can_run_graph=Mock(return_value=True),
+            capture_bs=[1],
+        )
+        forward_batch.spec_info = object()
+        runtime.bind_draft_graphs(runner)
         with patch.object(draft, "all_admit", side_effect=bool) as vote:
-            result = runtime.replay_draft_graph(
+            active = runner.can_run_graph(forward_batch)
+            runtime.begin_draft_round(
                 runner=runner,
                 batch=batch,
-                forward_batch=forward_batch,
-                can_run_graph=True,
+                draft_input=forward_batch.spec_info,
+                active=active,
             )
-        return result, vote
+        return getattr(forward_batch, "_npu_mk_draft_graph", None), vote
 
     def test_replicated_decline_skips_admission(self):
         for batch in (make_batch(greedy=False), make_batch(seq_len=16385)):
-            result, vote = self._replay("auto", batch, make_forward())
+            result, vote = self._prepare("auto", batch, make_forward())
             self.assertIsNone(result)
             vote.assert_not_called()
 
     def test_admissible_batch_still_votes(self):
-        result, vote = self._replay("auto", make_batch(), make_forward())
+        result, vote = self._prepare("auto", make_batch(), make_forward())
         self.assertIsNone(result)
         vote.assert_called_once_with(False)
 
     def test_replicated_mode_uses_local_graph_state(self):
-        result, vote = self._replay("replicated", make_batch(), make_forward())
+        result, vote = self._prepare("replicated", make_batch(), make_forward())
         self.assertIsNone(result)
         vote.assert_not_called()
 
     def test_always_mode_votes_even_on_decline(self):
-        result, vote = self._replay("always", make_batch(greedy=False), make_forward())
+        result, vote = self._prepare("always", make_batch(greedy=False), make_forward())
         self.assertIsNone(result)
         vote.assert_called_once_with(False)
 
