@@ -1,7 +1,6 @@
 """A5 ConcatD for dense inputs along the last axis."""
 
-from blade.graph.ops import TiledOperator
-
+from ._helpers import a5_op, derive_op, register
 
 _CONCAT_TENSORS = {
     'attribute_values': {'concat_dim': (-1, 1)},
@@ -14,23 +13,13 @@ _CONCAT_TENSORS = {
     'outputs': [['y', 'bfloat16', ['row', 'column']]],
 }
 
-# The SDK chooses a distinct tiling key for the unequal-width query components.
-_CONCAT_MIXED_WIDTH = TiledOperator('ConcatD', {
-    **_CONCAT_TENSORS,
-    'coarse_keys': {'vector': {'32122': tuple(range(1, 65))}},
-    'workspace_count': 1,
-}, architecture='dav-c310', torch_attributes=('concat_dim', 'N'))
+_CONCAT_MIXED_WIDTH = a5_op(
+    'ConcatD', {**_CONCAT_TENSORS, 'workspace_count': 1},
+    coarse={'vector': '*'}, torch_attributes=('concat_dim', 'N'),
+)
+_CONCAT_PURE_COPY = derive_op(_CONCAT_MIXED_WIDTH, core_num=8)
 
-# Draft extend can select the SDK's column-split pure copy across eight AIVs;
-# each AIV copies independently, and the concatenated output is published only
-# after all copies finish.
-_CONCAT_PURE_COPY = TiledOperator('ConcatD', {
-    **_CONCAT_TENSORS,
-    'coarse_keys': {'vector': {'20004': 8}},
-    'workspace_count': 1,
-}, architecture='dav-c310', core_num=8, torch_attributes=('concat_dim', 'N'))
-
-ConcatD = TiledOperator('ConcatD', {  # pylint: disable=invalid-name
+ConcatD = a5_op('ConcatD', {  # pylint: disable=invalid-name
     **_CONCAT_TENSORS,
     'tail_by_key': {'32112': None},
     'constexpr_tiling': 'ConcatTilingDataCompact',
@@ -43,13 +32,12 @@ ConcatD = TiledOperator('ConcatD', {  # pylint: disable=invalid-name
     'tiling_checks': {'dim': 1, 'tensorNum': 2, 'dtypeSize': 2, 'isNonContiguous': 0,
                       'isFP4Type': 0, 'tailUbFactorDim0': 'ubFactorDim0', 'uoDim0': 1},
     'reads': {'left': ['row', None], 'right': ['row', None]},
-}, architecture='dav-c310', core_num=8, torch_attributes=('concat_dim', 'N'),
-    variants=(({'left_width': 512, 'right_width': 64}, _CONCAT_MIXED_WIDTH),
-              ({'row': range(14, 33), 'left_width': 6144, 'right_width': 6144}, _CONCAT_PURE_COPY)))
+}, core_num=8, torch_attributes=('concat_dim', 'N'), variants=(
+    ({'left_width': 512, 'right_width': 64}, _CONCAT_MIXED_WIDTH),
+    ({'row': range(14, 33), 'left_width': 6144, 'right_width': 6144}, _CONCAT_PURE_COPY),
+))
 
-
-ConcatDKVBytes = TiledOperator('ConcatD', {  # pylint: disable=invalid-name
-    'coarse_keys': {'vector': {'22221': 1, '32221': tuple(range(1, 9))}},
+ConcatDKVBytes = a5_op('ConcatD', {  # pylint: disable=invalid-name
     'workspace_count': 1,
     'attribute_values': {'concat_dim': (-1, 1)},
     'input_tensor_list': 'x',
@@ -58,4 +46,6 @@ ConcatDKVBytes = TiledOperator('ConcatD', {  # pylint: disable=invalid-name
     'inputs': [['latent', 'uint8', ['row', 512]], ['rope', 'uint8', ['row', 128]],
                ['scale', 'uint8', ['row', 16]]],
     'outputs': [['y', 'uint8', ['row', 656]]],
-}, architecture='dav-c310', core_num=8, torch_attributes=('concat_dim', 'N'))
+}, coarse={'vector': '*'}, core_num=8, torch_attributes=('concat_dim', 'N'))
+
+register('aten::cat', {2: ConcatD, 3: ConcatDKVBytes}, dispatch=0)

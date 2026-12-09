@@ -1,10 +1,8 @@
 """CANN GroupedMatmul for MXFP expert projections."""
 
-from blade.graph.ops import TiledOperator
+from ._helpers import a5_op, register
 
-
-_GROUPED_MATMUL = TiledOperator('GroupedMatmul', {
-    'coarse_keys': {'mix': {'74530817': (28, 32)}},
+_GROUPED_MATMUL = a5_op('GroupedMatmul', {
     'allow_sync_all': False, 'workspace_count': 1,
     'attribute_values': {'split_item': (3,), 'transpose_weight': (True,), 'transpose_x': (False,),
                          'group_type': (0,), 'group_list_type': (0, 1), 'act_type': (0,)},
@@ -29,11 +27,9 @@ _GROUPED_MATMUL = TiledOperator('GroupedMatmul', {
                ['group_list', 'int64', ['experts']],
                ['per_token_scale', 'float8_e8m0', ['rows', 'k64', 2]]],
     'outputs': [['y', 'bfloat16', ['rows', 'columns']]],
-}, architecture='dav-c310', torch_attributes=None)
+}, coarse={'mix': '*'}, torch_attributes=None)
 
-
-_GROUPED_MATMUL_MXFP8 = TiledOperator('GroupedMatmul', {
-    'coarse_keys': {'cube': {'1': 32}},
+_GROUPED_MATMUL_MXFP8 = a5_op('GroupedMatmul', {
     'independent_cube': True,
     'workspace_count': 1,
     'attribute_values': _GROUPED_MATMUL.contract['attribute_values'],
@@ -50,7 +46,9 @@ _GROUPED_MATMUL_MXFP8 = TiledOperator('GroupedMatmul', {
                ['group_list', 'int64', ['experts']],
                ['per_token_scale', 'float8_e8m0', ['rows', 'k64', 2]]],
     'outputs': [['y', 'bfloat16', ['rows', 'columns']]],
-}, architecture='dav-c310', torch_attributes=None)
+}, coarse={'cube': '*'}, torch_attributes=None)
 
-
-GroupedMatmul = [_GROUPED_MATMUL, _GROUPED_MATMUL_MXFP8]  # pylint: disable=invalid-name
+GroupedMatmul = register(  # pylint: disable=invalid-name
+    'npu::npu_grouped_matmul',
+    [_GROUPED_MATMUL, _GROUPED_MATMUL_MXFP8],
+)
