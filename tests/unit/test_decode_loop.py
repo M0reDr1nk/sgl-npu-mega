@@ -129,7 +129,8 @@ class TestDecode(unittest.TestCase):
         )
         npu_binding = Binding("nextn", "decode_loop", 7, bridge)
         session = object()
-        sessions = {}
+        larger_key = ShapeKey(size=4, attention_variant="dense")
+        sessions = {larger_key: object()} if size == 3 else {}
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
         runner.capture_bs = [1, 2, 4]
         runner._sampling_variant = lambda batch: None
@@ -155,11 +156,14 @@ class TestDecode(unittest.TestCase):
             patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):
             self.assertIsNone(replay(can_run_graph=True))
-            bucket = 4 if size == 3 else size
-            runner.backend.get_draft_graph.assert_called_once_with(
-                ShapeKey(size=bucket, attention_variant="dense")
-            )
+            runner.backend.get_draft_graph.assert_called_once_with(captured_key)
             vote.assert_not_called()
+            if size == 3:
+                with patch.object(npu_binding, "vote_mode", "always"):
+                    for kwargs in ({"can_run_graph": True}, {"shape_key": larger_key}):
+                        self.assertIsNone(replay(**kwargs))
+                        vote.assert_called_once_with(False)
+                        vote.reset_mock()
             runner.backend.get_draft_graph.reset_mock()
             self.assertIsNone(replay(can_run_graph=False))
             runner.backend.get_draft_graph.assert_not_called()

@@ -55,8 +55,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             return None
 
         graph = None
+        batch_size = getattr(forward_batch, "batch_size", 0)
         if (
             (can_run_graph or shape_key is not None)
+            and (shape_key is None or getattr(shape_key, "size", None) == batch_size)
             and not forward_batch.forward_mode.is_idle()
             and can_decode(
                 self.npu_binding, batch, forward_batch, self.worker.hot_token_id
@@ -67,15 +69,12 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 for req in batch.reqs
             ):
                 if shape_key is None:
-                    # The binding admits pure TP, so the local batch selects the bucket.
-                    bs = runner._pad_to_bucket(
-                        forward_batch.batch_size, runner.capture_bs
-                    )
+                    # MK replays unpadded inputs, so its graph must match this batch.
                     shape_key = runner._make_graph_key(
-                        bs,
+                        batch_size,
                         variant_label=runner._sampling_variant(forward_batch),
                         attention_variant=runner._resolve_attention_variant(
-                            forward_batch, bs
+                            forward_batch, batch_size
                         ),
                     )
                 bridge = self.npu_binding.bridge
@@ -96,7 +95,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             ForwardContext(attn_backend=attention), forward_batch=forward_batch
         ):
             tokens = backend.execute_draft_graph(graph, forward_batch, shape_key)
-        if tokens.shape != (forward_batch.batch_size, self.npu_binding.steps):
+        if tokens.shape != (batch_size, self.npu_binding.steps):
             raise RuntimeError("Invalid NextN suffix width")
         return backend._copy_output((shape_key, "tokens"), tokens,
                                     dtype=forward_batch.spec_info.topk_index.dtype)
