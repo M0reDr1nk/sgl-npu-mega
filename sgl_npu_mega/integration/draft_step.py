@@ -7,9 +7,8 @@ selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 ``SGLANG_NPU_FUSE_DRAFT_DECODE=0``; the fused half lives in
 ``graph_backend.MegaGraphBackend.execute_draft_graph``.
 
-``NpuEagleDraftRuntime`` implements the host's two declarative draft slots
-(``owns_draft_round`` / ``run_draft_step``) on top of this module; the single-step
-Sessions themselves are recorded and closed by ``MegaGraphBackend``.
+``NpuEagleDraftRuntime`` selects a single-step Session once per round.
+``MegaGraphBackend`` records and closes those Sessions.
 """
 
 from __future__ import annotations
@@ -17,15 +16,8 @@ from __future__ import annotations
 from .policy import window_fits
 
 
-def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool:
-    """Check the top-1 round before graph dispatch, or its current single step."""
-    if getattr(binding, "role", None) != "nextn":
-        return False
-
-    from .binding import Binding, all_admit
-
-    if not isinstance(binding, Binding) or binding.mode != "native":
-        return False
+def eligible(binding, model_runner, forward_batch) -> bool:
+    """Check the top-1 seed and KV layout for the whole round."""
     size = forward_batch.batch_size
     if not forward_batch.forward_mode.is_decode() or size < 1:
         return False
@@ -38,15 +30,13 @@ def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool
     if get_is_capture_mode() or (probe is not None and probe()):
         return False
 
-    # The round carries all write slots. draft_forward selects one per request
-    # for each call to the step slot.
+    # draft_forward selects one write slot per request for each step.
     seed = getattr(forward_batch, "spec_info", None)
-    ids = getattr(seed, "topk_index", None) if whole_round else forward_batch.input_ids
-    ids_shape = (size, 1) if whole_round else (size,)
-    num_slots = size * (binding.steps if whole_round else 1)
+    ids = getattr(seed, "topk_index", None)
     hidden = getattr(seed, "hidden_states", None)
-    admitted = (
-        getattr(ids, "shape", None) == ids_shape
+    num_slots = size * binding.steps
+    return (
+        getattr(ids, "shape", None) == (size, 1)
         and getattr(forward_batch.out_cache_loc, "shape", None) == (num_slots,)
         and getattr(forward_batch.positions, "shape", None) == (size,)
         and hidden is not None
@@ -59,9 +49,6 @@ def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool
             max_window=binding.constraints.max_window,
         )
     )
-    if binding.vote_mode == "replicated":
-        return admitted
-    return all_admit(admitted)
 
 
 def recorded_step(runner, backend, forward_batch):
@@ -74,15 +61,12 @@ def recorded_step(runner, backend, forward_batch):
     if runner is None or getattr(backend, "get_draft_step_graph", None) is None:
         return None
     size = int(forward_batch.batch_size)
-    if size < 1 or not runner.capture_bs or size > runner.capture_bs[-1]:
-        return None
-    bs = runner._pad_to_bucket(size, runner.capture_bs)
-    if bs != size:
+    if size not in runner.capture_bs:
         return None
     shape_key = runner._make_graph_key(
-        bs,
+        size,
         variant_label=runner._sampling_variant(forward_batch),
-        attention_variant=runner._resolve_attention_variant(forward_batch, bs),
+        attention_variant=runner._resolve_attention_variant(forward_batch, size),
     )
     return backend.get_draft_step_graph(shape_key)
 
