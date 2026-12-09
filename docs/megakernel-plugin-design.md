@@ -29,14 +29,12 @@
 | --- | --- | --- | --- |
 | `megakernel-plugin-layered-design.md`（2858 行） | **部分过时** | §0.4 现行方案 3；§2.2 的接口清单思路；§6 层间责任边界 | 保留 §0.4 与 §6，第 0–4 章、§3.8、§5.1 起、附录 B 标为历史（§10 逐条裁决）。长期应拆成「现行契约」+「历史方案存档」两份 |
 | `SGLang接入.md`（2964 行） | **部分过时** | §1 对 sgl-nvidia-mega 的分析；§3.1 图 backend 方案对比；§3.2 投机方案对比 | §1 可作为 NV 对照资料保留；§2、§3.3、§4 的实施章节按 §10 裁决更新或标历史 |
-| `接入实施计划.md` | **已过时** | §1 的三仓分工（需按 §10 修正挂载方式） | 标为历史。阶段 A–D 已被实际实现取代，§1 与 `architecture.md` §7 冲突 |
 | `architecture.md` | **现行（已合并层边界文档）** | 全文，尤其 §2.2 运行时对象、§2.4 三条执行缝、§5 编译与缓存、§6 性能验证边界、§7 明确不跨的东西 | 已合并 `layer_boundaries.md` 并刷新图数量、分步 draft 与 ModelCache 口径；旧状态标记已删除 |
 | 早期接入适配记录 | **已删除（本轮清理）** | 无 | 原文自标被取代（2026-11-26），历史见 git；内容与 `blade` 现状不符 |
 | 两份迁移 / 同步记录 | **已删除（本轮清理）** | 迁移过程与验证记录见 git 历史 | `blockrt` → `blade` 已完成，操作步骤不再适用 |
 | `models_glm52_design_drift.md` | **现行（2026-12-09 刷新）** | 仍不一致的文档事实与失效引用，见文内 §2 | 已对齐的条目已删除；后续新增偏离先补这里 |
-| `审核遗留.md` | **基线过时，未修项仍有效** | 「未修项」里仍成立的技术债（B15、B19、N5、N7、N9、B21、B23/B24、B27、B29、F10） | 基线表（sglang `codex/ascend-glm52-megakernel`、megakernel `codex/npu-graph-runtime`、子模块 pin）全部过时 |
 | `backend_plugin.md`（960 行） | **现行设计** | §1 决策与现状；§3 混图策略；§6 backend 接入；§7.1 多引擎扩展 | 正文是现行口径，历史设计变更在附录 B |
-| `packaging_and_wheel_build.md` | **现行（2026-12-07 重写，2026-12-08 更新）** | 全文 | 载荷名、目录树、变量表都已按实际代码更新；SHMEM 与 Catlass 已整体移除；运行期变量的权威清单移到 README，本文不再重复 |
+| `packaging_and_wheel_build.md` | **现行（2026-12-07 重写，2026-12-08 更新）** | 全文 | 载荷名、目录树、变量表都已按实际代码更新；SHMEM 与 Catlass 已整体移除；运行期变量的权威清单在 `envs_list.md`，本文不再重复 |
 | `ci.md` | **现行（2026-12-07 重写）** | 全文 | 按 `scripts/ci/` 与 `tests/` 的实际内容重写，参数分类、设备检查、超时变量都已对齐 |
 | `known_issues.md` | **现行（2026-12-08 重写）** | 未解决条目全文 | 只保留 OPEN 项；见 §11.2 |
 
@@ -283,7 +281,7 @@ sgl_npu_mega/
 
 ```
 architecture = type(runner.model).__name__
-group = get_parallel().tp_group.cpu_group          # 在 try 之外（审核遗留 N9）
+group = get_parallel().tp_group.cpu_group          # 在 try 之外（N9）
 try:
     spec = find_spec(architecture)                 # 无 spec → decline
     (spec.role == "nextn") != runner.is_draft_worker → decline
@@ -632,7 +630,7 @@ decode / verify 走 `MegaGraphBackend`；分步 draft 由宿主的 `owns_draft_r
 
 ## 11. 未决问题
 
-### 11.1 技术债（来自 `审核遗留.md`）
+### 11.1 技术债
 
 > 2026-12-09 复核：N5 描述已纠正、N7 已核实零读取点、B19 已完成实测（单层等价路径）；本表不再有需要设备才能定的条目。N7、C4 与 `note_opaque_launch` / `uses_capture_batch` 定为扩展点保留，不删。设备侧未验证项只在 [known_issues.md](known_issues.md) 跟踪。
 
@@ -642,7 +640,7 @@ decode / verify 走 `MegaGraphBackend`；分步 draft 由宿主的 `owns_draft_r
 | N5 | 捕获前多跑一次宿主 forward（父类已跑过一次） | **描述已纠正（2026-12-08）**：`capture_native()` 恰好一次且不可省（唯一产生 `_graphs[shape_key]` 的调用，fallback / draft 主路径 / `can_run()` 都依赖）；多出的是 MK 侧 1–2 次 `record()` forward。「降级为一次 warmup」只是可选优化，未单独立项 |
 | N7 | `_capture_inputs` 只写不读，`graph_backend` 每个 shape 前清成 `None` | **已核实零读取点（2026-12-08）**：三仓 + site-packages 无读者（含反射式）。2026-12-09 定案：保留为扩展点，不删（性能调优阶段可能重新启用），只在文档标注 |
 | B15 | `draft_kv_ring` 分页 draft KV 只留扩展点，当前不实现 | 就绪条件仍要求 `draft_kv_ring is None` |
-| F10 | `Req.npu_draft_kv_generation` 是动态属性 | 确认 `Req` 不是序列化字段表后补默认 `None` |
+| F10 | `Req.npu_draft_kv_generation` 是动态属性 | `Req` 是普通类（`schedule_batch.py:443`，非 dataclass/slots），动态属性可正常随对象传递；不为它改宿主，保持 `getattr` 读法 |
 | N9 | `get_parallel()` 在安装的 `try` 之外 | 保持不动（并行状态坏了就让该 rank 抛） |
 | B21 / B23 / B24 / B27 / B29 | 捕获契约与既有行为 | 明确不改 |
 

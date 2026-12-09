@@ -201,7 +201,6 @@ cd benchmark
 | CI 编排 | [docs/ci.md](docs/ci.md) |
 | 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
 | GLM-5.2 模型侧记录 | [docs/models_glm52_design_drift.md](docs/models_glm52_design_drift.md) |
-| 审核遗留 | [docs/审核遗留.md](docs/审核遗留.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 | 运行时、builder、算子开发指南 | [../megakernel/README.md](../megakernel/README.md)、[../megakernel/docs/blade算子开发指南.md](../megakernel/docs/blade算子开发指南.md) |
 
