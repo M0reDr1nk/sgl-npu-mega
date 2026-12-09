@@ -1695,7 +1695,7 @@ flowchart TB
 | 3 | **插件化 backend** | 同方案 2：**MK 整 step + 框架触发**；图结构归 MK，触发/缓存归 SGLang | SGLang runner（`_graphs`/bucket） | **sgl-npu-mega 包** | 保留 |
 | 4 | 基线：SGLang ACLGraph + 内部大颗粒融合算子替换 | SGLang 模型；`torch.npu.graph` | SGLang runner | 无 | 保留 |
 
-> **已选取的方案 3（2026-11-24，按现行实现）。** 捕获的是一次 forward 里的 MK 整 step。runner 仍按 bucket 调用 `capture_one`。同一个 `shape_key` 上，父类把整张 NPU graph 留在 `_graphs`，Session 留在 `MegaGraphBackend._sessions`。同一次 forward 只重放一种。分工和组图见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §4 和 §11，以及 [megakernel-plugin-layered-design.md](megakernel-plugin-layered-design.md) §5.0。
+> **已选取的方案 3（2026-11-24，按现行实现）。** 捕获的是一次 forward 里的 MK 整 step。runner 仍按 bucket 调用 `capture_one`。同一个 `shape_key` 上，父类把整张 NPU graph 留在 `_graphs`，Session 留在 `MegaGraphBackend._sessions`。同一次 forward 只重放一种。分工和组图见 [backend_plugin.md](backend_plugin.md) §3 和 §6，以及 [megakernel-plugin-layered-design.md](megakernel-plugin-layered-design.md) §5.0。
 >
 > 早先把方案 3 定义成「`_graphs` 改为 `list[GraphUnit]`、`capture_one` 上留 per-region 原语、按 region 预留分段多图」。那一版没有采用。方案 1（关图、MK 自持 `ModelCache`）也不是当前主路径。
 
@@ -1747,7 +1747,7 @@ class GraphUnit:
 
 class NpuMegaKernelGraphBackend(NPUCudaGraphBackend):
     """bucket 与 can_run 沿用父类。capture_one 与 replay 按
-    blockrt_backend_改造与混图.md §11.3：warmup 不建图，记录走访才 Session.build。"""
+    backend_plugin.md §6.3：warmup 不建图，记录走访才 Session.build。"""
 
     # per-region 原语注册位：当前只有一条（整模型 = MK 整 step 捕获）；
     # 未来分段多图时按 region 指派不同原语（blockrt / 被动捕获 / ACLGraph），接口不变
@@ -1757,7 +1757,7 @@ class NpuMegaKernelGraphBackend(NPUCudaGraphBackend):
     def capture_one(self, shape_key, forward_fn, capture_inputs=None,
                     post_warmup_hook=None):
         # 1) warmup：真实执行，不打开捕获，不写 ModelCache，不调用 __capture。
-        #    详见 blockrt_backend_改造与混图.md §11.3。
+        #    详见 backend_plugin.md §6.3。
         for _ in range(2):
             self._device_module.synchronize(); self._tp_group.barrier()
             forward_fn()
@@ -1788,7 +1788,7 @@ class NpuMegaKernelGraphBackend(NPUCudaGraphBackend):
         return self._outputs[shape_key]
 ```
 
-**草稿要点（未采用）**：上面把记录步骤放进 `_graphs[shape_key]`。已选取的做法是 `_graphs` 仍放 NPU graph，Session 放 `_sessions`。捕获循环本身仍然不改，见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §11.3。
+**草稿要点（未采用）**：上面把记录步骤放进 `_graphs[shape_key]`。已选取的做法是 `_graphs` 仍放 NPU graph，Session 放 `_sessions`。捕获循环本身仍然不改，见 [backend_plugin.md](backend_plugin.md) §6.3。
 
 下面两张图仍按草稿画（`capture_backend.py`，Session 写入 `_graphs`）。已选取的存储见 3.1.1 开头。
 

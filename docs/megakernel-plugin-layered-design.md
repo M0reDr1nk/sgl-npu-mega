@@ -1838,7 +1838,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
 钩子签名是宿主契约：head 是 `hook(runner, forward_batch)`（`srt/model_executor/runner/decode_cuda_graph_runner.py:1523`），tail 是 `hook(runner, out, forward_batch, num_tokens)`（`:1582`；`srt/speculative/eagle_draft_cuda_graph_runner.py:429-434`），`plugin_kernels/npu/README.md` 已把这两个列表写成契约（历史差异）。`uses_capture_batch = True` 只影响宿主是否传 `capture_inputs`；插件自己的准入判断不再依赖它。
 
-父类 `capture_one` 仍把 NPU graph 放进 `_graphs`。`can_run` 仍看 `shape_key in self._graphs`。组图细节见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §4 和 §11。
+父类 `capture_one` 仍把 NPU graph 放进 `_graphs`。`can_run` 仍看 `shape_key in self._graphs`。组图细节见 [backend_plugin.md](backend_plugin.md) §3 和 §6。
 
 #### 5.0.1a 宿主侧已经有的 bucket 和 NPU graph
 

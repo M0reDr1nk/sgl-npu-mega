@@ -42,7 +42,7 @@
 | `审核遗留.md` | 基线已过期；已修复/已关闭条目已删除，剩余未修项并入统一设计 §11.1 | 仅保留仍未修的技术债 |
 | `megakernel-plugin-layered-design.md` | 文首已把 §0.1–§0.3、第 1–4 章、§3.8、§5.1 起、附录 B 标为历史 | 正文仍写 `ModelCache` 留在模型源码、`operators/{python,triton,ascendc}`、`plugin.py`、`PrewarmDriver` / `GraphCache`；均为旧口径 |
 | `SGLang接入.md` | 文首已标正文历史 | 文首自称「现行接缝是 `plugin.py`、`integration/` 和 `models/glm52/handoff.py`」也过期；正文仍写 AROUND 挂载、`plugin.py`、`capture_backend.py`、`_Dispatch`、子模块 `for-sgl-npu-mega`，以及把记录写进 `_graphs` 的伪代码 |
-| `blockrt_backend_改造与混图.md` | 文首已标分析文档、路径已失效 | 仍用 `python/blockrt`、`sglang_npu/` 路径，以及 D1 模型自管图、D3 旧混图口径、D4 `model_execution_backend=megakernel` |
+| `backend_plugin.md` | 已重写为现行口径，历史记录移到附录 B | 附录 B 仍用 `python/blockrt`、`sglang_npu/` 路径，以及 D1 模型自管图、D3 旧混图口径、D4 `model_execution_backend=megakernel` |
 | `dfx_profile_log_design.md` | DFX 设计文档，未进统一设计的文档地图，也未标历史 | 仍把入口写成 `sgl_npu_mega.plugin.register` / `plugin.py`；现行入口是 `sgl_npu_mega/__init__.py:register` |
 
 ### 2.1 旧文档仍在重复、已被代码推翻的四条

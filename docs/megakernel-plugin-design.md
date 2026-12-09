@@ -35,7 +35,7 @@
 | 两份迁移 / 同步记录 | **已删除（本轮清理）** | 迁移过程与验证记录见 git 历史 | `blockrt` → `blade` 已完成，操作步骤不再适用 |
 | `models_glm52_design_drift.md` | **现行（2026-12-09 刷新）** | 仍成立的文档/代码偏离，见文内 §1–§3 | 已删除已落地的旧条目；后续新增偏离先补这里 |
 | `审核遗留.md` | **基线过时，未修项仍有效** | 「未修项」里仍成立的技术债（B15、B19、N5、N7、N9、B21、B23/B24、B27、B29、F10） | 基线表（sglang `codex/ascend-glm52-megakernel`、megakernel `codex/npu-graph-runtime`、子模块 pin）全部过时 |
-| `blockrt_backend_改造与混图.md`（1012 行） | **分析文档** | §0.1 方案 3 细化；§4 混图策略；§7 多引擎扩展 | 标为设计分析。`blockrt` 路径、`python/blockrt` 目录已不存在 |
+| `backend_plugin.md`（960 行） | **现行设计** | §1 决策与现状；§3 混图策略；§6 backend 接入；§7.1 多引擎扩展 | 正文是现行口径，历史设计变更在附录 B |
 | `packaging_and_wheel_build.md` | **现行（2026-12-07 重写，2026-12-08 更新）** | 全文 | 载荷名、目录树、变量表都已按实际代码更新；SHMEM 与 Catlass 已整体移除；运行期变量的权威清单移到 README，本文不再重复 |
 | `ci.md` | **现行（2026-12-07 重写）** | 全文 | 按 `scripts/ci/` 与 `tests/` 的实际内容重写，参数分类、设备检查、超时变量都已对齐 |
 | `known_issues.md` | **现行（2026-12-08 重写）** | 未解决条目全文 | 只保留 OPEN 项；见 §11.2 |
@@ -104,7 +104,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | 方案 4（extend loop 也融合） | 🗑 留作目标形态 | 未实施 |
 | 多 rank 一致性由插件保证 | ✅ 已采用 | `all_admit` / `replicated_draft_decline` |
 
-#### 0.2.4 图与缓存（`blockrt_backend_改造与混图.md`、`接入实施计划.md`）
+#### 0.2.4 图与缓存（`backend_plugin.md`、`接入实施计划.md`）
 
 | 设计点 | 状态 | 说明 |
 | --- | --- | --- |
@@ -113,7 +113,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | 混图：MK 算子与原生算子进同一张 Session | ✅ 已采用 | native `TiledOperator` 契约 + 单个按需手写的 AscendC 算子同图（§7） |
 | 一个 shape 只留 `_graphs` 一份图（阶段 C 验收） | ❌ 未采用 | 实际为宿主 `_graphs` + 三类 MK Session；`capture_backend.py` 未建；两侧 `ModelCache` 已删（§10.5.1 与 §0.2.1（ModelCache 行）） |
 | 方案 1 作为过渡阶段（阶段 B） | 🗑 未实施 | 直接走方案 3 |
-| 多引擎扩展（vLLM 复用） | ❌ 未实施 | `blockrt_backend_改造与混图.md` §7 仍是设计 |
+| 多引擎扩展（vLLM 复用） | ❌ 未实施 | `backend_plugin.md` §7.1 仍是设计 |
 
 #### 0.2.5 执行与数据（`architecture.md`）
 

@@ -191,7 +191,7 @@ cd benchmark
 | A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.md) |
 | SGLang 接入方案与双模式设计 | [docs/SGLang接入.md](docs/SGLang接入.md) |
 | 插件分层设计 | [docs/megakernel-plugin-layered-design.md](docs/megakernel-plugin-layered-design.md) |
-| BlockRT 后端改造与混图 | [docs/blockrt_backend_改造与混图.md](docs/blockrt_backend_改造与混图.md) |
+| Backend 插件与混图 | [docs/backend_plugin.md](docs/backend_plugin.md) |
 | Profile 采集 | [docs/profile.md](docs/profile.md) |
 | profile / DFX / 日志设计 | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
