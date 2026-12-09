@@ -54,7 +54,8 @@ if [[ "$clean" -eq 1 ]]; then
 fi
 env -u MEGA_KERNEL_HOME \
     "$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
-"$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
+(cd "$wheels" && env -u PYTHONPATH \
+    "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl)
 # Import from the wheel only (no dev-tree PYTHONPATH or operator-home environment override).
 (cd "$wheels" && env -u PYTHONPATH -u MEGA_KERNEL_HOME "$python" -c '
 import importlib.util
