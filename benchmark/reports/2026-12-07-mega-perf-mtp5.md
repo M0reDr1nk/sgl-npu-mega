@@ -125,6 +125,21 @@
 - 表中 warmup=8 的数字取自其 raw `synthetic.csv`（同 run 内 point id 相同，后跑的 warmup=2
   覆盖了 `summary.csv` 与 `metrics.json`）。
 
+同日补跑的 BS=16 五点（`results/20261210_004134_bs16_mtp5_fused_w32`，MTP=5、
+ctx=32768、16 请求、warmup 32）：
+
+| ISL/OSL | TTFT ms | TPOT ms | ITL p50 | ITL p99 | out tok/s | accept |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1K/1K | 1642 | 16.8 | 52.5 | 58.6 | 630.3 | 3.42 |
+| 1K/4K | 1565 | 13.7 | 58.3 | 60.0 | 954.0 | 4.04 |
+| 4K/2K | 4192 | 16.0 | 57.5 | 60.0 | 742.9 | 3.68 |
+| 8K/1K | 7191 | 21.1 | 56.8 | 60.2 | 524.0 | 3.33 |
+| 16K/1K | 13369 | 26.5 | 57.1 | 60.1 | 369.6 | 3.34 |
+
+五点均 16/16 完成、无 abort/OOM；启动到 health 约 4m11s（内核缓存已热）；248 行
+`static_tune`（31 个 graph × 8 卡）全部落在 warmup 内，p99 未受污染。与 sglang 的逐点对比见
+`2026-12-07-perf-compare-sglang-vs-mega.md`。
+
 另：同日的 MK-KI-007 复测（`results/20261209_224010_mk_ki007_bs4_ctx65536_mtp5`，
 ctx=65536 / bs4 / MTP=5）启动到 health 200 用 7m49s，4/4 capture 完成，无 abort/OOM，
 峰值 HBM 85,044 MB；该点 TTFT/TPOT 仍受 warmup=2 污染，不作为性能数据。
