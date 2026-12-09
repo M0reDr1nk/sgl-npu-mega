@@ -1,6 +1,6 @@
 # 已知问题
 
-> **📌 现行（2026-12-09 更新）。** 本文只保留**未解决**条目。已解决条目（MK-KI-001 / 002 / 003 / 005 / 006 / 008 / 010 / 011 / 012 / 013，以及 MK-KI-009 的 B/C 类与两次复测结论）已删除；MK-KI-004（数值等价门禁定义）已关闭、不再跟踪。历史记录见 git 历史（`git log --follow docs/known_issues.md`）。
+> **📌 现行（2026-12-09 更新）。** 本文只保留**未解决**条目；已解决与已关闭条目已删除，历史记录见 git 历史（`git log --follow docs/known_issues.md`）。
 >
 > 与统一设计的对应关系见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §11.2；设计 vs 实现差异的待办清单见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md)。
 

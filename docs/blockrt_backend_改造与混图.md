@@ -854,7 +854,6 @@ def replay(shape_key, batch):
 | T4 | 建图时换槽 | `bindCapturedIo` 在 `bindOpHandles` 之后把槽改成参数包和函数，并重写包内地址。static 调用 `prepareCaptured`。需要重新编译 `ascendmk_rt` |
 | T5 | target 与 draft 都记录模型自己的 build | 宿主 `forward_fn` 在 `MegaCapture` 之外。Session 只记录 `build_target` / `build_draft`。记录结束后若 `rejected` 或多段，关掉全部 runtime，不写入 `_sessions` |
 | T6 | 挂载已落地 | 插件 backend 和 AROUND 已接上。SGLang 的 `runner.model.forward` 不是 `Glm52MegaKernel.forward`，服务路径不查 `ModelCache`。`ModelCache` / `execute_only` 留在模型源码里，这条接入走不到 |
-| T7 | 已关闭 | 当前 `init_cuda_graphs` 在 `model_runner.py:1265`，没有因为 megakernel 关掉 capture |
 | T8 | 已接到模型记录 | `CaptureAux` 在模型 build 打开的 `MegaCapture` 里记 view 别名。宿主 forward 不进这张 capture |
 | T9 | 不建 steps 列表 | 主机步骤留在一次 `Session.run` 的前后。走访被拆开时关掉各段 runtime，改走 NPU graph，不按段重放 |
 | T10 | 已接到走访 | `.item()` 在这次 `MegaCapture` 里结束节点组。多段或 kind 1 夹在中间则不保存 Session，重放 NPU graph |

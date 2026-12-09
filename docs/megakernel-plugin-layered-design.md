@@ -5,11 +5,11 @@
 > **不要再当实施依据**：§0.1–§0.3、第 1–4 章、§3.1.0 的 `plugins/` 十一文件、§3.8 的 KV registry/pool 子类、§5.1 起的 `GraphCache`/`PrewarmDriver`/TinyLFU、附录 B。
 > **已改写**：§0.0.4 的模式选择已按现行代码改成「两个独立 env + 四种组合」，不再提 `--npu-mtp-mode`；`fused_extend` 仍是未开放能力。§3.1 的包结构已按 2026-12-07 的实际目录重写（`blade==0.3.2`、`__init__.py` 入口、`integration/` 13 文件、`models/glm52/sglang_bridge.py`、`operators/{native,ascendc,triton}`）；§3.2 起仍是方案 1 的历史描述。
 > 文首基线（`sglang main@b947a615` 等）已过期，现行基线见统一设计 §1.1。
-> **2026-12-08 基线更新**：`sgl-npu-mega` 已到 `develop@dcac073`；分步 draft 的接缝（§1.3「分步 draft 的接缝」，两个声明式槽）、录图取 capture batch 的方式（§5.0.1）与 `replay_draft_graph` 签名（§3.5）都已是现行口径；差异分析见统一设计 §5.5、§13。
+> **2026-12-08 基线更新**：`sgl-npu-mega` 已到 `develop@dcac073`；分步 draft 的接缝（§1.3「分步 draft 的接缝」，两个声明式槽）、录图取 capture batch 的方式（§5.0.1）与 `replay_draft_graph` 签名（§3.5）都已是现行口径；差异分析见统一设计 §5.5、§10。
 
 ### 状态标记总表（2026-12-08）
 
-**读法**：`✅ 已采用` 按本文实现且是现行口径；`⚠️ 部分采用` 只落地一部分（缺口写在说明里）；`❌ 未采用` 代码走了另一条路；`🗑 已否决/弃用` 文档自身或后续裁决已排除；`🕘 历史` 仅作记录、勿据此施工。权威裁决见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §0.2 / §10 / §13。
+**读法**：`✅ 已采用` 按本文实现且是现行口径；`⚠️ 部分采用` 只落地一部分（缺口写在说明里）；`❌ 未采用` 代码走了另一条路；`🗑 已否决/弃用` 文档自身或后续裁决已排除；`🕘 历史` 仅作记录、勿据此施工。权威裁决见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §0.2 / §10。
 
 | 章节 / 候选 | 状态 | 实际落点 / 缺口 |
 | --- | --- | --- |
@@ -1381,7 +1381,7 @@ def replay_draft_graph(
     return None
 ```
 
-插件实现是 `NpuEagleDraftRuntime.replay_draft_graph`（`integration/draft.py:40-102`）。`can_run_graph=False` 的 rank 也会被调用（参与 TP 准入）；shape key 由插件自己用 `_pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant` 重建（`draft.py:69-80`），与宿主 `execute()` 的选 key 路径一致。插件签名多一个 `shape_key=None`（`draft.py:40-42`），宿主已不再传，属待清理残留（统一设计 §13 D-3 / B1，**实现待修改**），**不是契约的一部分**。
+插件实现是 `NpuEagleDraftRuntime.replay_draft_graph`。`can_run_graph=False` 的 rank 也会被调用（参与 TP 准入）；shape key 由插件自己用 `_pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant` 重建，与宿主 `execute()` 的选 key 路径一致。签名与宿主声明一致；旧 worker 的 `shape_key` 兼容参数已删，门禁只看 `can_run_graph`（历史差异 B1）。
 
 **旧设计**：REPLACE `NPUSRTPlatform.post_load_model` 再装 `_Dispatch`（§3.2、§3.6、§3.11 保留的历史描述），未采用。
 
@@ -1466,7 +1466,7 @@ KV 池由 SGLang 的 `KVCacheConfigurator._build_ascend_mla_kv_pool` 原样构�
 | SHMEM 引导 | 没有 `init_shmem` 包装：L3 `models/glm52/build.py:7-10` 直接调 `blade.graph.compile.shmem.init_shmem`（调用点 `:77`） | C1 |
 | 数值 dump | `models/glm52/glm5_2_dump.py`（`glm5_2_kernel.py:588` 调 `dump_layer_outputs`） | A1 |
 
-**A3 仍是缺口**（**实现待修改**）：dump 命名已统一到 `glm5_2_dump.py`（统一设计 §13 D-4），但没有覆盖率报告与 `summary()` 契约，不要把这一项写成已解决。
+**A3 仍是缺口**（**实现待修改**）：dump 命名已统一到 `glm5_2_dump.py`（历史差异），但没有覆盖率报告与 `summary()` 契约，不要把这一项写成已解决。
 
 > 本表按方案 1 写；T8 行的 `KvLayoutRegistry` / pool 薄子类未采用，现行实现见 §3.8.1。
 
@@ -1836,7 +1836,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             self._capture_session(shape_key, batch)
 ```
 
-钩子签名是宿主契约：head 是 `hook(runner, forward_batch)`（`srt/model_executor/runner/decode_cuda_graph_runner.py:1523`），tail 是 `hook(runner, out, forward_batch, num_tokens)`（`:1582`；`srt/speculative/eagle_draft_cuda_graph_runner.py:429-434`），`plugin_kernels/npu/README.md` 已把这两个列表写成契约（统一设计 §13 D-2）。`uses_capture_batch = True` 只影响宿主是否传 `capture_inputs`；插件自己的准入判断不再依赖它。
+钩子签名是宿主契约：head 是 `hook(runner, forward_batch)`（`srt/model_executor/runner/decode_cuda_graph_runner.py:1523`），tail 是 `hook(runner, out, forward_batch, num_tokens)`（`:1582`；`srt/speculative/eagle_draft_cuda_graph_runner.py:429-434`），`plugin_kernels/npu/README.md` 已把这两个列表写成契约（历史差异）。`uses_capture_batch = True` 只影响宿主是否传 `capture_inputs`；插件自己的准入判断不再依赖它。
 
 父类 `capture_one` 仍把 NPU graph 放进 `_graphs`。`can_run` 仍看 `shape_key in self._graphs`。组图细节见 [blockrt_backend_改造与混图.md](blockrt_backend_改造与混图.md) §4 和 §11。
 

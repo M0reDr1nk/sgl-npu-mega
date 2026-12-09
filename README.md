@@ -29,7 +29,7 @@ export PY=/path/to/python3
 export CANN_DIR=/usr/local/Ascend/cann-9.2.0
 source "$CANN_DIR/set_env.sh"
 export PATH="$(dirname "$PY"):$PATH"
-unset PYTHONPATH MEGA_KERNEL_HOME MK_OPERATOR_HOME MK_SOURCE_DIR
+unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 ```
 
 ### 本仓构建
@@ -66,11 +66,10 @@ PY
 
 `sgl_npu_mega.paths.resolve_operator_home()`：
 
-1. `MK_OPERATOR_HOME` 指向的目录若含 `ascendc_ops.so`（或 `lib/ascendc_ops.so`）则优先——旧布局的 `blockrt_ops.so` 仍被接受；与 wheel 内载荷不一致时发 `RuntimeWarning`；
-2. 否则用 wheel 内的 `operators/runtime`；
-3. 都没有则回退到 `<repo>/output/ascendc`。
+1. wheel 内的 `operators/runtime`；
+2. 否则回退到 `<repo>/output/ascendc`。
 
-`ensure_operator_home()` 在 import 时把结果写回 `MK_OPERATOR_HOME`，并通过 `blade.graph.artifacts.declare()` 把 `artifacts.json` / `kernels/*.o` 里的算子名绑定到绝对 `.o` 路径。
+不提供环境变量覆盖。`ensure_operator_home()` 在运行时初始化时把结果通过 `blade.graph.constants.set_operator_home()` 交给 blade，再通过 `blade.graph.artifacts.declare()` 把 `artifacts.json` / `kernels/*.o` 里的算子名绑定到绝对 `.o` 路径。载荷覆盖请安装不同的 wheel，而不是改环境变量。
 
 ## 快速开始
 
@@ -131,7 +130,7 @@ sgl-npu-mega/
 │   │   ├── native/           # 服务路径的算子契约（每个 CANN 算子一个 TiledOperator）
 │   │   ├── ascendc/          # 手写 AscendC 算子源码（当前仅 moe_init_routing）+ 打包后的 runtime 载荷（ascendc_ops.so）
 │   │   └── triton/           # 预留，随后加入 Triton 算子
-│   ├── paths.py              # 算子载荷解析（MK_OPERATOR_HOME / wheel payload / output/ascendc）
+│   ├── paths.py              # 算子载荷解析（wheel payload / output/ascendc）
 │   └── _runtime_env.py       # paths 的兼容导入路径
 ├── scripts/
 │   ├── build.sh              # CMake 构建 + 打 wheel + 安装 + 干净环境校验
@@ -183,8 +182,7 @@ cd benchmark
 | `SGLANG_NPU_MK_DRAFT_DECODE` | 跟随 `FUSE` | `1` 表示 MK 执行 draft 模型；只能 `0`/`1`，其他值报错；`FUSE=1` 且本变量 `0` 会报错 |
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 把递推 N−1 步融合成一次 MK 图；只能 `0`/`1`，其他值报错 |
 | `SGLANG_NPU_MK_TP_VOTE` | `replicated` | `auto` / `always` / `replicated`；PD decode 强制 `always` 并忽略本变量；其他值报错 |
-| `SGLANG_NPU_MK_VOTE_TIMING` | 未设置 | `1/true/yes/on` 打开投票计时；import 时读一次，必须进程启动前设置 |
-| `MK_OPERATOR_HOME` | 见上文解析顺序 | 指向含 `ascendc_ops.so`（旧名 `blockrt_ops.so`）的目录时覆盖 wheel 内载荷并告警 |
+| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade 的编译/算子缓存根；指向已有缓存目录可复用编译产物，建议使用绝对路径并在进程启动前设置（import 时读取） |
 
 ## 文档索引
 
@@ -197,11 +195,11 @@ cd benchmark
 | Profile 采集 | [docs/profile.md](docs/profile.md) |
 | profile / DFX / 日志设计 | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
-| 环境变量整改计划 | [docs/环境变量整改计划.md](docs/环境变量整改计划.md) |
+| 环境变量清单 | [docs/envs_list.md](docs/envs_list.md) |
 | 双 whl 边界、出包与运行期环境变量 | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md) |
 | CI 编排 | [docs/ci.md](docs/ci.md) |
 | 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
-| GLM-5.2 模型侧记录 | [docs/models_glm52_design_drift.md](docs/models_glm52_design_drift.md)、[docs/models_glm52_layout_remediation.md](docs/models_glm52_layout_remediation.md) |
+| GLM-5.2 模型侧记录 | [docs/models_glm52_design_drift.md](docs/models_glm52_design_drift.md) |
 | 审核遗留 / 接入实施计划 | [docs/审核遗留.md](docs/审核遗留.md)、[docs/接入实施计划.md](docs/接入实施计划.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 | 运行时、builder、算子开发指南 | [../megakernel/README.md](../megakernel/README.md)、[../megakernel/docs/blade算子开发指南.md](../megakernel/docs/blade算子开发指南.md) |
