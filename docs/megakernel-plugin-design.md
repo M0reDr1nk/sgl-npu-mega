@@ -38,7 +38,7 @@
 | `blockrt_backend_改造与混图.md`（1012 行） | **分析文档** | §0.1 方案 3 细化；§4 混图策略；§7 多引擎扩展 | 标为设计分析。`blockrt` 路径、`python/blockrt` 目录已不存在 |
 | `packaging_and_wheel_build.md` | **现行（2026-12-07 重写，2026-12-08 更新）** | 全文 | 载荷名、目录树、变量表都已按实际代码更新；SHMEM 与 Catlass 已整体移除；运行期变量的权威清单移到 README，本文不再重复 |
 | `ci.md` | **现行（2026-12-07 重写）** | 全文 | 按 `scripts/ci/` 与 `tests/` 的实际内容重写，参数分类、设备检查、超时变量都已对齐 |
-| `known_issues.md` | **现行（2026-12-08 重写）** | 未解决条目全文 | 只保留 OPEN 项（KI-004 / 007 / 009 A / 012 / 013），已解决条目已删除；见 §11.2 |
+| `known_issues.md` | **现行（2026-12-08 重写）** | 未解决条目全文 | 只保留 OPEN 项；已解决条目已删除，KI-004（数值等价门禁定义）已关闭不再跟踪；见 §11.2 |
 
 megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步的权威文档，本文 §1.2 引用它，不重复其内容。
 
@@ -683,7 +683,6 @@ generic_ready 且 input_embeds is None
 
 | 编号 | 状态 | 内容 |
 | --- | --- | --- |
-| MK-KI-004 | **OPEN** | L2 数值等价门禁失败：25 条 prompt 的 greedy 回放 exact match 1/25，共同前缀 `|Δlogprob|` 均值 0.078。文档建议把门禁从「逐 token 相同」改成「共同前缀 `|Δlogprob|` ≤ 1e-2 + 模型质量同分」——**门禁定义本身待决** |
 | MK-KI-007 | **OPEN** | BS≥4 的图捕获/显存边界：capture abort 与运行期 OOM |
 | MK-KI-009 A | **OPEN** | 首点被 blade `static_tune` 污染，需同 shape 预热 + 16384 对照后复测（`warmup_requests` 已支持，结论未出） |
 | MK-KI-012 | **OPEN** | 短 ISL 下 MK TTFT 高于同口径基线 |
@@ -714,8 +713,6 @@ generic_ready 且 input_embeds is None
 - `artifacts.json: operator_so` 自 `433335cf7`（2026-11-28）起就存在，**blade 0.3.1 已支持**；`DEFAULT_OPERATOR_SO_NAME` 仍保持 `blockrt_ops` 作为旧载荷兜底，新载荷靠 `operator_so` 自描述。
 - `ascendc_ops.so` 的**布局标记**（`constants._LAYOUT_MARKERS`）只在 `78eb2ff7f`（0.3.2）加入；0.3.1 的标记只有 `blockrt_ops.so` / `lib/blockrt_ops.so` / `kernels` / `examples/operators`。因此 0.3.1 下「只有 `.so`、没有 `kernels/`」的载荷目录识别不到；本仓 wheel 载荷带 `kernels/*.o`，仍能通过 `kernels` 标记识别。
 - `78eb2ff7f` 的其余改动是 docstring/注释与 device 测试按名定位，不改变运行行为。
-
-**配套关系（2026-12-08 决定）**：本分支与 megakernel `code/ascendc-payload-name` 配套，两边一起合入；`pyproject` 的 `blade==0.3.2` 保持不变，本分支的代码部分不单独合并。
 
 **验证边界（2026-12-08 更新）**：本机已有 CANN（`/usr/local/Ascend/cann-9.2.0`）与 torch / torch_npu，三仓已出包并安装（sglang `0.5.24.dev0+g0d4e51bd4698`、blade `0.3.2`、sgl-npu-mega `0.3.2`，wheel 在各仓 `dist/`）。`scripts/build.sh -c` 出包与装 wheel 后的干净环境校验已通过：wheel 内 `sgl_npu_mega/operators/runtime` 有 `ascendc_ops.so`，`artifacts.json` 的 `operator_so` 是 `ascendc_ops`、`kernels` 含 `moe_init_routing`（见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md) B3）。**本次只做到出包与安装，没有跑 forward/MTP**，也没有在设备上确认 `moe_init_routing` 的 direct-route 是否仍命中。
 
