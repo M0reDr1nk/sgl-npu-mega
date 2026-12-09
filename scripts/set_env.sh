@@ -2,7 +2,7 @@
 # Plugin environment for the current shell.
 # Usage: source scripts/set_env.sh
 #
-# Exports CANN, SHMEM library path, and the source trees on PYTHONPATH.
+# Exports CANN and the source trees on PYTHONPATH.
 # Enabled runtime initialization resolves the operator payload from the
 # installed wheel. Export MK_OPERATOR_HOME to override that.
 # Running this file does not leave those variables in the caller.
@@ -20,38 +20,6 @@ if [[ -f "${CANN_DIR}/set_env.sh" ]]; then
     source "${CANN_DIR}/set_env.sh"
 fi
 export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
-
-# Compile-time SHMEM headers come from SHMEM_HOME_PATH. Point it at the shmem
-# source tree (include/shmem.h) or an install prefix (shmem/include/shmem.h).
-# Do not source shmem's own scripts/set_env.sh: that script rewrites
-# SHMEM_HOME_PATH to the scripts directory.
-if [[ -z "${SHMEM_HOME_PATH:-}" ]]; then
-    for _shmem_candidate in \
-        /usr/local/Ascend/shmem/latest \
-        "${_plugin_root}/../shmem/install" \
-        "${_plugin_root}/../shmem" \
-        "${_plugin_root}/../../shmem/install" \
-        "${_plugin_root}/../../shmem" \
-        "${HOME}/shmem/install" \
-        "${HOME}/shmem"; do
-        if [[ -f "${_shmem_candidate}/include/shmem.h" || -f "${_shmem_candidate}/shmem/include/shmem.h" ]]; then
-            export SHMEM_HOME_PATH="$_shmem_candidate"
-            break
-        fi
-    done
-    unset _shmem_candidate
-fi
-if [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/install/shmem/lib" ]]; then
-    case ":${LD_LIBRARY_PATH:-}:" in
-        *":${SHMEM_HOME_PATH}/install/shmem/lib:"*) ;;
-        *) export LD_LIBRARY_PATH="${SHMEM_HOME_PATH}/install/shmem/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
-    esac
-elif [[ -n "${SHMEM_HOME_PATH:-}" && -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
-    case ":${LD_LIBRARY_PATH:-}:" in
-        *":${SHMEM_HOME_PATH}/shmem/lib:"*) ;;
-        *) export LD_LIBRARY_PATH="${SHMEM_HOME_PATH}/shmem/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
-    esac
-fi
 
 # blade reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"

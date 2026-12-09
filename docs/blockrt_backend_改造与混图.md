@@ -1,5 +1,9 @@
 # blockrt 图捕获/重放/缓存 backend 化 + 单算子混图混跑改造方案
 
+> **📌 状态：设计分析文档（2026-12-07）。** 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)；本文哪些设计点已采用见该文 §0.2.4（backend 化 ✅、单张 `GraphUnit` + `capture_units` ✅、混图 ✅、多引擎扩展 ❌）。
+> **不要再当实施依据**：`megakernel/python/blockrt` 与 `python/megakernel` 路径已不存在（现在是 `blade/`）、D1「保留模型自管图」、D3「mk 与原生算子收进同一张 Session」的旧口径、D4 的 `model_execution_backend=megakernel`、`sglang_npu/` 路径。
+> 仍可引用：§0.1 方案 3 细化、§4 混图策略、§7 多引擎扩展的设计分析。
+
 > 本文的 blockrt 捕获、重放和缓存仍以 `megakernel/python/blockrt`、`megakernel/python/megakernel` 为准。
 > 和 SGLang 的对接以 [SGLang接入.md](SGLang接入.md) 为准，尤其是方案 3（4.2.2 的当前包结构、3.1 的 backend 工厂）。
 >

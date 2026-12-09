@@ -24,7 +24,7 @@ _ROUTE_COUNTS = a5_op('MoeInitRoutingV3', {
                 ['expanded_row_idx', 'int32', ['routes']],
                 ['expert_tokens_count_or_cumsum', 'int64', [256]],
                 ['expanded_scale', 'float8_e8m0', ['routes', 192]]],
-}, retained_outputs=_ROW_MAP, reuse_workspace=False, torch_attributes=(
+}, retained_outputs=_ROW_MAP, reuse_workspace=True, torch_attributes=(
     'active_num', 'expert_capacity', 'expert_num', 'drop_pad_mode', 'expert_tokens_num_type',
     'expert_tokens_num_flag', 'quant_mode', 'active_expert_range', 'row_idx_type',
 ))

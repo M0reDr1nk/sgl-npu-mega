@@ -5,13 +5,11 @@ from __future__ import annotations
 import dataclasses
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Any
 
 import torch
 from torch import nn
 
-from blade.graph.cache.model import ModelCache
 from blade.graph.compile.graph_unit import GraphUnit
 from blade.graph.compile.scheduling import moe_callback_options
 
@@ -24,7 +22,6 @@ from sgl_npu_mega.models.glm52.glm5_2_mtp import (
     Glm52MTPProposer,
 )
 from sgl_npu_mega.integration.tensor_bind import (
-    AddressChangedError as _StagingAddressChanged,
     FieldBinder,
     copy_into as _copy_into,
     fast_pool_snapshot as _pool_snapshot,
@@ -35,15 +32,6 @@ from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
 )
-
-_MASK64 = 0xFFFFFFFFFFFFFFFF
-_GOLDEN = 0x9E3779B97F4A7C15
-
-
-def _mix(value: int, item: int) -> int:
-    value ^= item + _GOLDEN + (value << 6) + (value >> 2)
-    return value & _MASK64
-
 
 def _alloc_staging(src: torch.Tensor) -> torch.Tensor:
     """Allocate a fixed buffer on ``src``'s device and copy ``src`` into it."""
@@ -100,101 +88,8 @@ def _debug_fbi_shape_fingerprint(tag: str, fbi: ForwardBatchInfo | None) -> str:
     return f"{tag}=[{','.join(parts)}]"
 
 
-_VALUE_HASH_FIELDS = frozenset(
-    {
-        "block_tables",
-        "slot_mapping",
-        "kv_seq_len",
-        "q_seq_len",
-        "index_rope_positions",
-        "mla_cos_cache",
-        "mla_sin_cache",
-    }
-)
-
-
-def _hash_tensor_values(t: torch.Tensor | None) -> int:
-    """Value fingerprint of one tensor, folded through ``_mix``."""
-    if t is None or not isinstance(t, torch.Tensor) or t.numel() == 0:
-        return 0
-    h = 0
-    for item in t.detach().cpu().reshape(-1).tolist():
-        h = _mix(h, hash(item))
-    return h
-
-
-def _hash_value_fields(fbi: ForwardBatchInfo | None) -> int:
-    """Hash the paged/indexer field VALUES that change per KV layout.
-
-    Experimental (MK_MTP_VALUE_HASH=1): if the compiled MTP graph bakes
-    geometry from these tensors' host values at build time, then two requests
-    that differ only in slot_mapping / kv_seq_len / block_tables (same shape,
-    same topology key) must NOT share one cached graph.  This folds the values
-    into the key so a layout mismatch rebuilds instead of replaying a graph
-    captured for different paging geometry (the synthetic-vs-real bs=2 crash).
-    """
-    if fbi is None:
-        return 0
-    subset = os.environ.get("MK_MTP_VALUE_HASH_FIELDS", "").strip()
-    if subset:
-        fields = _VALUE_HASH_FIELDS & frozenset(
-            f.strip() for f in subset.split(",") if f.strip()
-        )
-    else:
-        fields = _VALUE_HASH_FIELDS
-    h = 0
-    for name in sorted(fields):
-        value = getattr(fbi, name, None)
-        if isinstance(value, torch.Tensor):
-            h = _mix(h, _hash_tensor_values(value))
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                if isinstance(item, torch.Tensor):
-                    h = _mix(h, _hash_tensor_values(item))
-    return h
-
-
-def _hash_fbi(fbi: ForwardBatchInfo | None) -> int:
-    """Hash only the batch-info fields that change the captured graph topology.
-
-    Token/request content (slot_mapping, block_tables, kv_seq_len, ...) is a
-    per-call input that is copied into stable staging buffers, so hashing its
-    values would rebuild the graph every step.  Persistent pool addresses are
-    process-lifetime and verified by the staging layer instead.  Only
-    ``num_blocks`` / ``mask_type`` / ``num_tokens`` (which influence the
-    paged-attention shape) must land in the key so different KV geometries no
-    longer alias the same cache entry.
-
-    With MK_MTP_VALUE_HASH=1 the paged/indexer field values are folded in too
-    (see ``_hash_value_fields``) — diagnostic mode to prove whether a cached
-    graph bakes geometry from those values at build time.
-    """
-    if fbi is None:
-        return 0
-    h = 0
-    h = _mix(h, int(getattr(fbi, "num_blocks", 0) or 0))
-    h = _mix(h, int(getattr(fbi, "mask_type", 0) or 0))
-    h = _mix(h, int(getattr(fbi, "num_tokens", 0) or 0))
-    h = _mix(h, int(getattr(fbi, "short_context_indices", None) is not None))
-    if os.environ.get("MK_MTP_VALUE_HASH", "0").strip().lower() in (
-        "1", "true", "yes", "on",
-    ):
-        h = _mix(h, _hash_value_fields(fbi))
-    return h
-
-
-def _hash_fbi_seq(fbis: Sequence[ForwardBatchInfo] | None) -> int:
-    """Combine the topology hash of every recurrent step's batch info."""
-    h = 0
-    for fbi in fbis or ():
-        h = _mix(h, _hash_fbi(fbi))
-    if fbis is not None:
-        h = _mix(h, len(fbis))
-    return h
-
-
 class _MTPGraphStaging:
-    """Stable graph-bound buffers for one cache key.
+    """Stable graph-bound buffers for one recorded graph.
 
     A captured MTP DAG reads its inputs at fixed addresses.  SGLang hands the
     runner fresh Python tensors on every step, so without stable storage those
@@ -346,36 +241,13 @@ class _MTPStagedFBI:
         )
 
 
-@dataclass(frozen=True)
-class Glm52MTPGraphCacheKey:
-    """Immutable identity of a recorded MTP draft graph."""
-
-    batch_size: int
-    first_num_tokens: int
-    num_spec_steps: int
-    num_mtp_layers: int
-    first_batch_info_hash: int
-    next_batch_infos_hash: int
-    return_step_logits: bool
-
-    def hash(self) -> int:
-        """Return a stable hash of all cache-key fields."""
-        value = 0
-        for item in (
-            self.batch_size,
-            self.first_num_tokens,
-            self.num_spec_steps,
-            self.num_mtp_layers,
-            self.first_batch_info_hash,
-            self.next_batch_infos_hash,
-            int(self.return_step_logits),
-        ):
-            value = _mix(value, int(item))
-        return value
-
-
 class Glm52MTPGraphRunner(nn.Module):
-    """Run ``Glm52MTPProposer`` through DAGCapture and ModelCache."""
+    """Record ``Glm52MTPProposer`` through DAGCapture and replay the Session.
+
+    Nothing is cached here: the serving paths record one Session per captured
+    shape and own its lifetime (``MegaGraphBackend``), and the offline callers
+    keep the ``GraphUnit`` they recorded.
+    """
 
     def __init__(
         self,
@@ -384,7 +256,6 @@ class Glm52MTPGraphRunner(nn.Module):
         device_id: int | None = None,
         num_experts: int = 256,
         skip_steps: int = 2,
-        cache_capacity: int = 16,
     ) -> None:
         super().__init__()
         self.proposer = proposer
@@ -393,29 +264,8 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         self.num_experts = num_experts
         self.skip_steps = skip_steps if num_experts else 0
-        capacity_env = os.getenv("MK_MTP_GRAPH_CAPACITY", "").strip()
-        if capacity_env:
-            try:
-                cache_capacity = max(1, int(capacity_env))
-            except ValueError:
-                pass
-        self.graph_cache = ModelCache(capacity=cache_capacity)
-        # On a real serving build (warm_run=True) bind the caller's stable
-        # per-step metadata buffers directly and only stage the per-call tensors;
-        # a hit then costs a few pointer comparisons instead of ~46 copies + 24
-        # address walks.
-        self._full_staging_keys: set[int] = set()
-        self._last_call_was_miss = False
         self._in_sequence_call = False
-        self._pending_draft: (
-            tuple[
-                _MTPGraphStaging,
-                Glm52MTPDraftOutput,
-                torch.Tensor,
-                torch.Tensor | None,
-            ]
-            | None
-        ) = None
+
     def _build_recorded(self, capture, shape=None):
         graph = capture.build(
             device_id=self.device_id,
@@ -446,36 +296,6 @@ class Glm52MTPGraphRunner(nn.Module):
             )
         return graph
 
-    def build_open_draft_capture(self):
-        """Build the Session recorded by the surrounding run_once walk."""
-        from blade.graph.capture import current_capture
-
-        pending = self._pending_draft
-        capture = current_capture()
-        if pending is None or capture is None:
-            raise RuntimeError("Draft run_once did not record an open capture")
-        staging, output, draft_token_ids_tensor, later_sample_indices = pending
-        shape = {
-            "batch_size": int(staging.token_indices_to_sample.numel()),
-            "input_ids": list(staging.input_ids.shape),
-            "num_spec_steps": int(staging.num_spec_steps),
-        }
-        graph = self._build_recorded(capture, shape=shape)
-
-        def _update(**kwargs):
-            return staging.sync_inputs(**kwargs)
-
-        unit = GraphUnit(
-            replay=graph.run,
-            outputs=output,
-            update=_update,
-            runtime=graph,
-        )
-        unit.staging = staging
-        unit.bound_inputs = (draft_token_ids_tensor, later_sample_indices)
-        self._pending_draft = None
-        return unit
-
     def _capture(
         self,
         first_batch_info: ForwardBatchInfo,
@@ -488,7 +308,6 @@ class Glm52MTPGraphRunner(nn.Module):
         draft_token_ids_tensor: torch.Tensor,
         later_sample_indices: torch.Tensor | None,
         return_step_logits: bool,
-        build: bool = True,
     ) -> tuple[Any, Glm52MTPDraftOutput]:
         from blade.graph.capture import current_capture
 
@@ -521,10 +340,6 @@ class Glm52MTPGraphRunner(nn.Module):
             # graph-external raw positions must NOT enter retainedOutputIndices.
             return output
 
-        # An outer MegaCapture is the draft run_once walk. Record into it and
-        # let that walk build one Session after the rest of the forward.
-        if active is not None and not build:
-            return None, fill(active)
         if active is None:
             from sgl_npu_mega.integration.policy import open_native_capture
 
@@ -553,10 +368,9 @@ class Glm52MTPGraphRunner(nn.Module):
         return_step_logits: bool,
         bind_direct: bool,
         tune_serving_capture: bool,
-        defer_build: bool,
         draft_output_buffer: torch.Tensor | None,
         debug_key: str = "serving",
-    ) -> tuple[GraphUnit | None, Glm52MTPDraftOutput, _MTPGraphStaging]:
+    ) -> tuple[GraphUnit, Glm52MTPDraftOutput, _MTPGraphStaging]:
         batch_size = token_indices_to_sample.numel()
         # This buffer is fed to the embedding gather as token ids during
         # capture. torch.empty leaves whatever the allocator had there, and
@@ -653,16 +467,7 @@ class Glm52MTPGraphRunner(nn.Module):
             draft_token_ids_tensor,
             later_sample_indices,
             return_step_logits,
-            build=not defer_build,
         )
-        if graph is None:
-            self._pending_draft = (
-                staging,
-                output,
-                draft_token_ids_tensor,
-                later_sample_indices,
-            )
-            return None, output, staging
 
         def _update(**kwargs):
             return staging.sync_inputs(**kwargs)
@@ -678,7 +483,7 @@ class Glm52MTPGraphRunner(nn.Module):
             runtime=graph,
         )
         unit.staging = staging
-        # Keep the capture-time buffers alive for as long as the unit is cached.
+        # Keep the capture-time buffers alive for as long as the unit lives.
         unit.bound_inputs = (draft_token_ids_tensor, later_sample_indices)
         return unit, output, staging
 
@@ -697,8 +502,7 @@ class Glm52MTPGraphRunner(nn.Module):
         tune_serving_capture: bool = False,
         draft_output_buffer: torch.Tensor | None = None,
     ) -> GraphUnit:
-        """Capture one suffix GraphUnit for SGLang serving without ModelCache hashing."""
-        self._last_call_was_miss = True
+        """Record one suffix GraphUnit; the caller owns its lifetime."""
         unit, _output, _staging = self._capture_graph_unit(
             first_batch_info=first_batch_info,
             input_ids=input_ids,
@@ -710,7 +514,6 @@ class Glm52MTPGraphRunner(nn.Module):
             return_step_logits=return_step_logits,
             bind_direct=bind_serving_inputs,
             tune_serving_capture=tune_serving_capture,
-            defer_build=False,
             draft_output_buffer=draft_output_buffer,
             debug_key="serving",
         )
@@ -727,174 +530,35 @@ class Glm52MTPGraphRunner(nn.Module):
         *,
         next_batch_infos: Sequence[ForwardBatchInfo] | None = None,
         return_step_logits: bool = False,
-        warm_run: bool = True,
         capture_only: bool = False,
         bind_serving_inputs: bool = False,
         tune_serving_capture: bool = False,
         draft_output_buffer: torch.Tensor | None = None,
     ) -> Glm52MTPDraftOutput | GraphUnit:
-        """Record the suffix graph on a miss, then replay it and return the draft output."""
-        if capture_only:
-            return self.record_suffix(
-                first_batch_info=first_batch_info,
-                input_ids=input_ids,
-                positions=positions,
-                target_hidden_states=target_hidden_states,
-                token_indices_to_sample=token_indices_to_sample,
-                num_spec_steps=num_spec_steps,
-                next_batch_infos=next_batch_infos,
-                return_step_logits=return_step_logits,
-                bind_serving_inputs=bind_serving_inputs,
-                tune_serving_capture=tune_serving_capture,
-                draft_output_buffer=draft_output_buffer,
-            )
-        key = Glm52MTPGraphCacheKey(
-            batch_size=token_indices_to_sample.numel(),
-            first_num_tokens=input_ids.numel(),
+        """Record one suffix graph for these inputs, then replay it once.
+
+        Nothing is retained: a caller that replays the same shape repeatedly
+        records once and keeps the returned ``GraphUnit``.
+        """
+        unit = self.record_suffix(
+            first_batch_info=first_batch_info,
+            input_ids=input_ids,
+            positions=positions,
+            target_hidden_states=target_hidden_states,
+            token_indices_to_sample=token_indices_to_sample,
             num_spec_steps=num_spec_steps,
-            num_mtp_layers=self.proposer.mtp_model.num_mtp_layers,
-            first_batch_info_hash=_hash_fbi(first_batch_info),
-            next_batch_infos_hash=_hash_fbi_seq(next_batch_infos),
+            next_batch_infos=next_batch_infos,
             return_step_logits=return_step_logits,
+            bind_serving_inputs=bind_serving_inputs,
+            tune_serving_capture=tune_serving_capture,
+            draft_output_buffer=draft_output_buffer,
         )
-        key_hash = key.hash()
-        batch_size = token_indices_to_sample.numel()
-        if os.environ.get("MK_MTP_DEBUG", "").strip().lower() in (
-            "1", "true", "yes", "on",
-        ) and (not warm_run or batch_size > 1):
-            print(
-                f"[MTP-DEBUG] forward key={key_hash} bs={batch_size} "
-                f"first_n={key.first_num_tokens} steps={num_spec_steps} "
-                f"fbi={key.first_batch_info_hash} "
-                f"next={key.next_batch_infos_hash} "
-                f"nxt_count={len(next_batch_infos or ())} warm={warm_run}",
-                flush=True,
-            )
-
-        # Cached graphs bind fixed external tensor addresses.  Every graph is
-        # captured against the key's staging buffers (see _MTPGraphStaging); on
-        # a hit the caller's fresh per-step tensors are copied into those fixed
-        # buffers before replay.  Without this the DAG would keep reading stale
-        # data at the originally bound addresses.
-        units = self.graph_cache.get_graph(key)
-        self._last_call_was_miss = units is None
-        if units is None:
-            from blade.graph.capture import current_capture
-
-            unit, output, staging = self._capture_graph_unit(
-                first_batch_info=first_batch_info,
-                input_ids=input_ids,
-                positions=positions,
-                target_hidden_states=target_hidden_states,
-                token_indices_to_sample=token_indices_to_sample,
-                num_spec_steps=num_spec_steps,
-                next_batch_infos=next_batch_infos,
-                return_step_logits=return_step_logits,
-                bind_direct=warm_run and key_hash not in self._full_staging_keys,
-                tune_serving_capture=False,
-                defer_build=current_capture() is not None,
-                draft_output_buffer=draft_output_buffer,
-                debug_key=str(key_hash),
-            )
-            if unit is None:
-                return output
-            graph = unit.runtime
-            self.graph_cache.insert_graph(key, [unit])
-            torch.npu.synchronize()
-            print("[forward]cached graph", flush=True)
-        else:
-            unit = units[0]
-            graph = unit.runtime
-            staging = unit.staging
-            try:
-                unit.update(
-                    first_batch_info=first_batch_info,
-                    input_ids=input_ids,
-                    positions=positions,
-                    target_hidden_states=target_hidden_states,
-                    token_indices_to_sample=token_indices_to_sample,
-                    next_batch_infos=next_batch_infos,
-                )
-            except _StagingAddressChanged as exc:
-                # Caller buffers are not stable for this key; drop the bound
-                # graph and rebuild it with full staging (correctness first).
-                print(
-                    f"[MTP-STAGING][WARN] {exc}; rebuilding with full staging",
-                    flush=True,
-                )
-                self._full_staging_keys.add(key_hash)
-                self.clear()
-                return self.forward(
-                    first_batch_info=first_batch_info,
-                    input_ids=input_ids,
-                    positions=positions,
-                    target_hidden_states=target_hidden_states,
-                    token_indices_to_sample=token_indices_to_sample,
-                    num_spec_steps=num_spec_steps,
-                    next_batch_infos=next_batch_infos,
-                    return_step_logits=return_step_logits,
-                    warm_run=warm_run,
-                )
-        if warm_run:
-            debug = os.environ.get("MK_MTP_DEBUG", "").strip().lower() in (
-                "1", "true", "yes", "on",
-            )
-            if debug and batch_size > 1:
-                print(
-                    f"[MTP-DEBUG] about to replay bs={batch_size} "
-                    f"key={key_hash}",
-                    flush=True,
-                )
-                print(
-                    "[MTP-DEBUG] real first: "
-                    + _debug_fbi_shape_fingerprint(
-                        "first", first_batch_info
-                    )
-                    + " NEXT["
-                    + ";".join(
-                        _debug_fbi_shape_fingerprint(
-                            f"n{i}", nxt
-                        )
-                        for i, nxt in enumerate(next_batch_infos or ())
-                    )
-                    + "]",
-                    flush=True,
-                )
-                print(
-                    "[MTP-DEBUG] staged first: "
-                    + _debug_fbi_shape_fingerprint(
-                        "first", staging.first_info()
-                    )
-                    + " NEXT["
-                    + ";".join(
-                        _debug_fbi_shape_fingerprint(
-                            f"n{i}", nxt
-                        )
-                        for i, nxt in enumerate(staging.next_infos() or ())
-                    )
-                    + "]",
-                    flush=True,
-                )
-                torch.npu.synchronize()
-            graph.run()
-            if debug and batch_size > 1:
-                torch.npu.synchronize()
-                print(
-                    f"[MTP-DEBUG] replay bs={batch_size} key={key_hash} "
-                    "completed",
-                    flush=True,
-                )
-            # MegaKernel joins its private AICore stream back into the caller's
-            # stream with a device-side completion event.  Consumers submitted by
-            # SGLang therefore remain ordered without blocking the Python thread.
+        if capture_only:
+            return unit
+        unit.replay()
         return unit.outputs
-
-    def clear(self) -> None:
-        """Drop every cached graph. Outputs and staging live on each GraphUnit."""
-        self.graph_cache.clear()
 
 
 __all__ = [
-    "Glm52MTPGraphCacheKey",
     "Glm52MTPGraphRunner",
 ]

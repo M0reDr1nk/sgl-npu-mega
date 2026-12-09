@@ -6,9 +6,6 @@ import paths used by ``adapter``, tests and serving code.
 """
 
 from sgl_npu_mega.models.glm52.glm5_2_kernel import Glm52MegaKernel
-from sgl_npu_mega.models.glm52.glm5_2_mtp_runtime import (
-    Glm52MTPMegaKernel,
-    Glm52MTPPhaseOutput,
-)
+from sgl_npu_mega.models.glm52.glm5_2_mtp_runtime import Glm52MTPMegaKernel
 
-__all__ = ["Glm52MegaKernel", "Glm52MTPMegaKernel", "Glm52MTPPhaseOutput"]
+__all__ = ["Glm52MegaKernel", "Glm52MTPMegaKernel"]

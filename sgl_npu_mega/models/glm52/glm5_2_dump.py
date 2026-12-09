@@ -233,7 +233,10 @@ def dump_layer_outputs(
 ) -> None:
     """Implement ``Glm52MegaKernel.dump_layer_outputs``; see that method."""
     if kernel._last_graph is None:
-        raise RuntimeError("forward() must be called before dump_layer_outputs().")
+        raise RuntimeError(
+            "build_graph_for() and replay_unit() must be called before "
+            "dump_layer_outputs()."
+        )
     capture_stats = getattr(kernel._last_graph, "_capture_memory_stats", {})
     if not capture_stats.get("tensor_dump_enabled", False):
         raise RuntimeError(

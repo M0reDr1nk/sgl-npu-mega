@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Internal helpers for scripts/ci/*.sh — not meant to be sourced alone by operators.
-# Resolves CANN and SHMEM (the only off-box inputs) and exports runtime test env.
+# Resolves CANN (the only off-box input) and exports runtime test env.
 
 ci_repo_root() {
     local here
@@ -40,35 +40,6 @@ ci_resolve_cann_dir() {
             return 0
         fi
     done
-    return 1
-}
-
-ci_resolve_shmem_home() {
-    local root="$1" d candidate
-    if [[ -n "${SHMEM_HOME_PATH:-}" ]]; then
-        if [[ -f "${SHMEM_HOME_PATH}/include/shmem.h" ]] \
-            || [[ -f "${SHMEM_HOME_PATH}/shmem/include/shmem.h" ]]; then
-            printf '%s\n' "$SHMEM_HOME_PATH"
-            return 0
-        fi
-        echo "SHMEM_HOME_PATH=${SHMEM_HOME_PATH} does not contain include/shmem.h" >&2
-        return 1
-    fi
-    for d in \
-        /usr/local/Ascend/shmem/latest \
-        "${root}/../shmem/install" \
-        "${root}/../shmem" \
-        "${root}/../../shmem/install" \
-        "${root}/../../shmem" \
-        "${HOME}/shmem/install" \
-        "${HOME}/shmem"; do
-        [[ -d "$d" ]] || continue
-        if [[ -f "$d/include/shmem.h" ]] || [[ -f "$d/shmem/include/shmem.h" ]]; then
-            printf '%s\n' "$d"
-            return 0
-        fi
-    done
-    echo "Set SHMEM_HOME_PATH to the shmem install or source tree (include/shmem.h)." >&2
     return 1
 }
 
@@ -123,22 +94,7 @@ ci_bootstrap_npu_test_env() {
 
 ci_bootstrap_operator_test_env() {
     ci_bootstrap_npu_test_env || return 1
-    local shmem npu_count
-    shmem=$(ci_resolve_shmem_home "$SGL_NPU_MEGA_ROOT") || return 1
-    export SHMEM_HOME_PATH="$shmem"
-
-    local shmem_lib=""
-    if [[ -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
-        shmem_lib="${SHMEM_HOME_PATH}/shmem/lib"
-    elif [[ -d "${SHMEM_HOME_PATH}/install/shmem/lib" ]]; then
-        shmem_lib="${SHMEM_HOME_PATH}/install/shmem/lib"
-    fi
-    if [[ -n "$shmem_lib" ]]; then
-        case ":${LD_LIBRARY_PATH:-}:" in
-            *":${shmem_lib}:"*) ;;
-            *) export LD_LIBRARY_PATH="${shmem_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
-        esac
-    fi
+    local npu_count
 
     export JOBS="${JOBS:-8}"
     export ALLGATHER_STRESS_ITERS="${ALLGATHER_STRESS_ITERS:-1}"
@@ -159,7 +115,7 @@ ci_bootstrap_operator_test_env() {
 
 # Export runtime env for Python wheel tests (forward / MTP) without source-tree overrides.
 ci_bootstrap_wheel_test_env() {
-    local root py cann shmem npu_count
+    local root py cann npu_count
     root=$(ci_repo_root)
     py=$(ci_resolve_python) || {
         echo "python3 with blade installed is required" >&2
@@ -169,13 +125,11 @@ ci_bootstrap_wheel_test_env() {
         echo "Set CANN_DIR or install CANN under /usr/local/Ascend/cann" >&2
         return 1
     }
-    shmem=$(ci_resolve_shmem_home "$root") || return 1
 
     export CANN_DIR="$cann"
     # shellcheck disable=SC1091
     source "$CANN_DIR/set_env.sh"
     export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
-    export SHMEM_HOME_PATH="$shmem"
     export PYTHON="$py"
     export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
@@ -198,19 +152,6 @@ ci_bootstrap_wheel_test_env() {
 
     if "$py" -c 'import blade' >/dev/null 2>&1; then
         eval "$("$py" -m blade.env)"
-    fi
-
-    local shmem_lib=""
-    if [[ -d "${SHMEM_HOME_PATH}/shmem/lib" ]]; then
-        shmem_lib="${SHMEM_HOME_PATH}/shmem/lib"
-    elif [[ -d "${SHMEM_HOME_PATH}/install/shmem/lib" ]]; then
-        shmem_lib="${SHMEM_HOME_PATH}/install/shmem/lib"
-    fi
-    if [[ -n "$shmem_lib" ]]; then
-        case ":${LD_LIBRARY_PATH:-}:" in
-            *":${shmem_lib}:"*) ;;
-            *) export LD_LIBRARY_PATH="${shmem_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
-        esac
     fi
 
     export DEVICE_ID="${DEVICE_ID:-0}"

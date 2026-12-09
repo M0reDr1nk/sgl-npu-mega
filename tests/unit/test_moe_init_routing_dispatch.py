@@ -13,6 +13,16 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "sgl_npu_mega" / "operators" / "ascendc" / "moe_init_routing.py"
 
 
+def test_native_routing_reuses_scratch_and_keeps_inverse_map():
+    from sgl_npu_mega.operators.native.moe_init_routing_v3 import MoeInitRoutingV3
+
+    assert len(MoeInitRoutingV3) == 2
+    for route in MoeInitRoutingV3:
+        assert route.reuse_workspace
+        assert route.retained_outputs == {"expanded_row_idx"}
+        assert route.contract["resident_vector_sync"]
+
+
 class _Device:
     def __init__(self, kind: str):
         self.type = kind
@@ -86,7 +96,7 @@ def _fake_modules():
     graph.__path__ = []
     graph.ops = ops
     payload = types.ModuleType("sgl_npu_mega.operators.ascendc._payload")
-    payload.BLOCKRT_OPS = None
+    payload.ASCENDC_OPS = None
     modules = {
         "blade": blade,
         "blade.graph": graph,
@@ -172,6 +182,7 @@ class DirectRouteWindowTests(unittest.TestCase):
 
     def test_missing_payload_and_quant_failure_fall_back(self):
         hidden, ids, experts = self._inputs(8, 6144, 8)
+        self.module._payload_warning_emitted = False
         self.assertIsNone(
             self.module.try_direct_route(hidden, ids, experts, _Capture())
         )
@@ -180,7 +191,7 @@ class DirectRouteWindowTests(unittest.TestCase):
         torch_npu = types.ModuleType("torch_npu")
         torch_npu.npu_dynamic_mx_quant = missing
         with (
-            patch.object(self.module, "BLOCKRT_OPS", object()),
+            patch.object(self.module, "ASCENDC_OPS", object()),
             patch.dict(sys.modules, {"torch_npu": torch_npu}),
             self.assertLogs(self.module.logger, level="WARNING"),
         ):
@@ -188,6 +199,21 @@ class DirectRouteWindowTests(unittest.TestCase):
                 self.module.try_direct_route(hidden, ids, experts, _Capture())
             )
         missing.assert_called_once()
+
+    def test_missing_payload_warns_once_and_keeps_serving(self):
+        hidden, ids, experts = self._inputs(8, 6144, 8)
+        self.module._payload_warning_emitted = False
+        with self.assertLogs(self.module.logger, level="WARNING") as logs:
+            self.assertIsNone(
+                self.module.try_direct_route(hidden, ids, experts, _Capture())
+            )
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("operator payload is missing", logs.output[0])
+        with patch.object(self.module.logger, "warning") as warn:
+            self.assertIsNone(
+                self.module.try_direct_route(hidden, ids, experts, _Capture())
+            )
+        warn.assert_not_called()
 
 
 if __name__ == "__main__":

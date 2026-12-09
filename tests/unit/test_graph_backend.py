@@ -1,20 +1,93 @@
+"""MegaGraphBackend: capture admission, replay routing and output copies."""
+
+import ast
+import inspect
 import os
+import pathlib
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, call, patch
 
+import sglang
 import torch
 
 from sgl_npu_mega.integration import graph_backend as graph
 from sgl_npu_mega.integration.binding import Binding, TargetRoute
 from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 
+# The host owns both hook lists and decides how many positional arguments it
+# passes; the plugin only chooses which list to append to.
+HOST_HOOK_ARITY = {"capture_head_hooks": 2, "capture_tail_hooks": 4}
+
+
+def _hook_list_kind(node, aliases):
+    """Name the hook list an expression refers to, following plain aliases."""
+    if isinstance(node, ast.Attribute):
+        return node.attr if node.attr in HOST_HOOK_ARITY else None
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id)
+    return None
+
+
+def _host_hook_call_sites():
+    """Every host call of a capture hook as ``(path, line, list, source, args, star, kw)``.
+
+    The host modules cannot be imported without an NPU device, so the installed
+    sources are parsed instead. A renamed list, a moved call site, or a new one
+    therefore fails here rather than silently at capture time on a card.
+    """
+    root = pathlib.Path(sglang.__file__).resolve().parent / "srt"
+    sites = []
+    for path in sorted(root.rglob("*.py")):
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not any(name in source for name in HOST_HOOK_ARITY):
+            continue
+        tree = ast.parse(source)
+        aliases = {}
+        for _ in range(3):  # e.g. hooks = self.model_runner.capture_tail_hooks
+            for node in ast.walk(tree):
+                targets = getattr(node, "targets", None)
+                if not isinstance(node, ast.Assign) or len(targets) != 1:
+                    continue
+                if not isinstance(targets[0], ast.Name):
+                    continue
+                kind = _hook_list_kind(node.value, aliases)
+                if kind:
+                    aliases[targets[0].id] = kind
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
+                continue
+            kind = _hook_list_kind(node.iter, aliases)
+            if kind is None:
+                continue
+            for inner in ast.walk(node):
+                if not isinstance(inner, ast.Call) or not isinstance(inner.func, ast.Name):
+                    continue
+                if inner.func.id != node.target.id:
+                    continue
+                sites.append(
+                    (
+                        str(path.relative_to(root)),
+                        inner.lineno,
+                        kind,
+                        ast.unparse(inner),
+                        len(inner.args),
+                        any(isinstance(arg, ast.Starred) for arg in inner.args),
+                        len(inner.keywords),
+                    )
+                )
+    return sites
+
 
 def _new_backend():
     backend = object.__new__(graph.MegaGraphBackend)
     backend._output_copies = {}
     backend._graphs = {}
+    backend._step_sessions = {}
     return backend
 
 
@@ -24,6 +97,125 @@ class CaptureBackendTests(unittest.TestCase):
             vote = patch.object(graph, name, side_effect=lambda value: value)
             vote.start()
             self.addCleanup(vote.stop)
+
+    def test_plugin_capture_hooks_take_the_host_number_of_arguments(self):
+        """Each hook the plugin appends must accept exactly the host's arguments."""
+        shape_key = object()
+        batch = NS(batch_size=1)
+        for role, attribute, host_call in (
+            ("target", "capture_head_hooks", lambda runner: (runner, batch)),
+            ("nextn", "capture_tail_hooks", lambda runner: (runner, "out", batch, 8)),
+        ):
+            arity = len(host_call(None))
+            with self.subTest(role=role):
+                backend = _new_backend()
+                backend._device_module = Mock()
+                backend._sessions = {}
+                backend._short_verify_sessions = {}
+                backend._capture_session = Mock()
+                npu_binding = backend.npu_binding = Mock(role=role)
+                npu_binding.target_route.return_value = TargetRoute.GENERIC
+                npu_binding.bridge.short_verify = False
+                hooks = []
+                runner = backend._decode_runner = NS(
+                    model_runner=NS(**{attribute: hooks})
+                )
+                installed = []
+
+                def check_signature(hook):
+                    parameters = inspect.signature(hook).parameters
+                    self.assertEqual(
+                        len(parameters),
+                        arity,
+                        f"{attribute} hook takes {len(parameters)} arguments, "
+                        f"the host passes {arity}",
+                    )
+                    for name, parameter in parameters.items():
+                        self.assertIs(
+                            parameter.kind,
+                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                            f"{attribute} hook parameter {name!r} is not positional",
+                        )
+                        self.assertIs(
+                            parameter.default,
+                            inspect.Parameter.empty,
+                            f"{attribute} hook parameter {name!r} has a default",
+                        )
+
+                def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
+                    installed.append(hooks[-1])
+                    check_signature(hooks[-1])
+                    forward_fn()
+
+                def forward_fn():
+                    for hook in hooks:
+                        # The host passes the graph runner first, then the batch.
+                        hook(*host_call(runner))
+
+                with (
+                    patch.object(
+                        graph.NPUCudaGraphBackend,
+                        "capture_one",
+                        side_effect=capture_native,
+                    ),
+                    patch(
+                        "sgl_npu_mega.integration.draft.forward_ready",
+                        return_value=True,
+                    ),
+                ):
+                    backend.capture_one(shape_key, forward_fn)
+
+                self.assertEqual(hooks, [], "the hook outlived the capture")
+                self.assertEqual(len(installed), 1)
+                hook = installed[0]
+                # The batch reaches the plugin through the host's own slot, so a
+                # reordering that keeps the count would still break the capture.
+                self.assertEqual(
+                    backend._capture_session.call_args.args, (shape_key, batch)
+                )
+                with self.assertRaises(TypeError):
+                    hook(*host_call(runner), "one too many")
+
+    def test_host_calls_capture_hooks_with_the_contract_arity(self):
+        """Every host call site passes 2 head / 4 tail positional arguments."""
+        sites = _host_hook_call_sites()
+        self.assertTrue(
+            sites,
+            "no host capture hook call site found under "
+            f"{pathlib.Path(sglang.__file__).resolve().parent / 'srt'}",
+        )
+        found = set()
+        for relative, line, kind, source, args, starred, keywords in sites:
+            where = f"{relative}:{line}"
+            with self.subTest(site=where):
+                self.assertFalse(
+                    starred, f"{where} spreads *args into a {kind} hook: {source}"
+                )
+                self.assertEqual(
+                    keywords, 0, f"{where} passes keywords to a {kind} hook: {source}"
+                )
+                self.assertEqual(
+                    args,
+                    HOST_HOOK_ARITY[kind],
+                    f"{where} calls a {kind} hook with {args} arguments, "
+                    f"the contract is {HOST_HOOK_ARITY[kind]}: {source}",
+                )
+            found.add((relative, kind))
+        # A renamed list or a moved call site has to fail here, not on a card.
+        self.assertEqual(
+            found,
+            {
+                ("model_executor/runner/decode_cuda_graph_runner.py", "capture_head_hooks"),
+                ("model_executor/runner/decode_cuda_graph_runner.py", "capture_tail_hooks"),
+                ("speculative/eagle_draft_cuda_graph_runner.py", "capture_tail_hooks"),
+                (
+                    "speculative/eagle_draft_extend_cuda_graph_runner.py",
+                    "capture_tail_hooks",
+                ),
+            },
+            "the host's capture hook call sites changed: "
+            + ", ".join(f"{path}:{kind}" for path, kind in sorted(found)),
+        )
 
     def test_switch_is_independent_and_legacy_values_fail(self):
         self.addCleanup(draft_mode.cache_clear)
@@ -58,6 +250,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._tp_group = Mock()
         backend._device_module = Mock()
         npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
+        npu_binding.mode = "decode_loop"
         npu_binding.bridge.short_verify = False
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
         batch = NS(
@@ -138,6 +331,107 @@ class CaptureBackendTests(unittest.TestCase):
         with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True):
             backend.cleanup()
         self.assertIsNone(backend.get_draft_graph(first_key))
+
+    def test_stepwise_draft_records_one_step_per_shape_and_replays_it(self):
+        backend = _new_backend()
+        hooks = []
+        runner = backend._decode_runner = NS(
+            model_runner=NS(capture_tail_hooks=hooks),
+            draft_attn_backend=NS(attn_backends=[object()]),
+        )
+        backend._sessions = {}
+        backend._short_verify_sessions = {}
+        backend._step_sessions = {}
+        backend._selected_rows = {}
+        backend._output_copies = {}
+        backend._graphs = {}
+        backend._outputs = {}
+        backend._tp_group = Mock()
+        backend._device_module = Mock()
+        npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
+        npu_binding.mode = "native"
+        # A short variant is fused-only; the stepwise mode must not record one.
+        npu_binding.bridge.short_verify = True
+        seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
+        batch = NS(
+            batch_size=1,
+            req_pool_indices=torch.tensor([0]),
+            spec_info=seed,
+            positions=torch.tensor([128]),
+            out_cache_loc=torch.arange(7),
+            input_ids=torch.tensor([19]),
+        )
+        step = NS(
+            info=NS(block_tables=torch.ones(1, 128)),
+            ids=batch.input_ids,
+            positions=batch.positions,
+            hidden=seed.hidden_states,
+        )
+        npu_binding.bridge.suffix.return_value = (step, ())
+        unit = Mock(outputs=NS(final_hidden_states=torch.ones(2, 4)))
+        npu_binding.runtime.capture_step_graph.return_value = unit
+        shape_key = object()
+        # draft_forward hands one step at a time: one write slot per request.
+        step_batch = NS(**{**vars(batch), "out_cache_loc": batch.out_cache_loc[:1]})
+
+        def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
+            forward_fn()
+            backend._graphs[key] = object()
+
+        def forward_fn():
+            for hook in hooks:
+                hook(runner, None, batch, batch.batch_size)
+
+        with (
+            patch.object(
+                graph.NPUCudaGraphBackend, "capture_one", side_effect=capture_native
+            ),
+            patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch(
+                "sgl_npu_mega.integration.policy.open_native_capture",
+                side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
+            ),
+        ):
+            backend.capture_one(shape_key, forward_fn)
+
+        # The host graph stays available as the fallback and the fused slots
+        # stay empty: this mode owns one step, not the whole round.
+        self.assertIn(shape_key, backend._graphs)
+        self.assertEqual(backend._sessions, {})
+        self.assertEqual(backend._short_verify_sessions, {})
+        self.assertIs(backend.get_draft_step_graph(shape_key), unit)
+        self.assertIsNone(backend.get_draft_graph(shape_key))
+        # One write slot per request, and SGLang keeps logits and sampling.
+        slots = npu_binding.bridge.suffix.call_args.args[-1]
+        self.assertEqual(tuple(slots.shape), (1, 1))
+        recorded = npu_binding.runtime.capture_step_graph.call_args.kwargs
+        self.assertEqual(recorded["num_spec_steps"], 1)
+        self.assertIsNone(recorded["next_batch_infos"])
+        self.assertIs(recorded["first_batch_info"], step.info)
+        self.assertEqual(step.info.block_tables.sum().item(), 0)
+        npu_binding.runtime.capture_suffix_graph.assert_not_called()
+        unit.replay.assert_not_called()
+
+        hidden = backend.execute_draft_step(unit, step_batch)
+        self.assertEqual(tuple(hidden.shape), (1, 4))
+        self.assertEqual(
+            tuple(npu_binding.bridge.suffix.call_args.args[-1].shape), (1, 1)
+        )
+        self.assertEqual(
+            npu_binding.bridge.suffix.call_args.args[-1].data_ptr(),
+            step_batch.out_cache_loc.data_ptr(),
+        )
+        update = unit.update.call_args.kwargs
+        self.assertIs(update["first_batch_info"], step.info)
+        self.assertIsNone(update["next_batch_infos"])
+        self.assertEqual(update["input_ids"].tolist(), [19])
+        self.assertEqual(update["token_indices_to_sample"].tolist(), [0])
+        unit.replay.assert_called_once()
+        npu_binding.hit.assert_any_call("replay_draft_decode_step")
+
+        with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True):
+            backend.cleanup()
+        self.assertIsNone(backend.get_draft_step_graph(shape_key))
 
     def test_output_copies_reuse_two_generations_without_aliasing_session(self):
         backend = _new_backend()

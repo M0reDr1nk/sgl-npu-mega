@@ -1,5 +1,9 @@
 # 将 `develop` 回合到 `sync/megakernel-oss-20261128`（sgl-npu-mega）
 
+> **📌 状态：已完成记录（2026-12-07）。** 合并已实施并提交，本文作为过程记录保留。
+> 文中的 `sgl_npu_mega/operators/python/matmul.py` 等冲突文件已不存在（`operators/python/` 已撤销），操作步骤不要当实施依据。
+> 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)。
+
 > 状态：**已实施并提交（merge `bfc9e9b`）**
 > 仓：`sgl-npu-mega`
 > 当前分支：`sync/megakernel-oss-20261128`（`9aba2e7`）

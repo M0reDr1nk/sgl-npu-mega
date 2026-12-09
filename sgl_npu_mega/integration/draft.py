@@ -4,6 +4,7 @@ import torch
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
+from . import draft_step
 from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
 from .routing import all_admit
 
@@ -41,7 +42,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
     ):
         if self.npu_binding.mode != "decode_loop":
             # Stepwise mode: the fused suffix graph does not exist. SGLang drives
-            # the loop and integration/draft_step.py runs each MK draft step.
+            # the loop and owns_draft_round / run_draft_step run each MK step.
             return None
         backend = getattr(runner, "backend", None)
         if getattr(backend, "npu_binding", None) is not self.npu_binding:
@@ -99,6 +100,35 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             raise RuntimeError("Invalid NextN suffix width")
         return backend._copy_output((shape_key, "tokens"), tokens,
                                     dtype=forward_batch.spec_info.topk_index.dtype)
+
+    def owns_draft_round(self, *, runner, forward_batch):
+        """Whether MK runs this round's steps, so the host must not replay its graph.
+
+        The verdict is reached before any rank looks a Session up, so the TP vote
+        inside ``eligible`` runs on every rank whether or not this one has a
+        Session for the batch's shape.
+        """
+        if self.npu_binding.mode != "native":
+            return False
+        backend = getattr(runner, "backend", None)
+        if not draft_step.eligible(
+            self.npu_binding, self.worker.draft_runner, forward_batch, whole_round=True
+        ):
+            return False
+        return draft_step.recorded_step(runner, backend, forward_batch) is not None
+
+    def run_draft_step(self, *, runner, forward_batch, stock):
+        """One MK draft step's logits output, or the host's own forward."""
+        if self.npu_binding.mode != "native":
+            return stock()
+        graph_runner = getattr(self.worker, "cuda_graph_runner", None)
+        backend = getattr(graph_runner, "backend", None)
+        if not draft_step.eligible(self.npu_binding, runner, forward_batch):
+            return stock()
+        unit = draft_step.recorded_step(graph_runner, backend, forward_batch)
+        if unit is None:
+            return stock()
+        return draft_step.run_step(runner, forward_batch, backend, unit)
 
 
 def forward_ready(forward_batch):

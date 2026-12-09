@@ -1,5 +1,7 @@
 # glm52 pylint 剩余项整改方案：R0801 与 glm5_2.py 规模/复杂度
 
+> **2026-12-08 补充**：文中提到的 `Glm52MTPPhaseOutput` 与 `forward_mtp_phase` 已随分步 draft 改造删除（宿主声明式槽 + `MegaGraphBackend._step_sessions`，见统一设计 §10.5.1）；facade 的导出清单以当前代码为准。
+>
 > 基准：`lint_fix` 分支 `report/pylint_report.txt`（pylint 4.1.5，9.16/10，306 条带代码消息 + 5 个重复代码块）。
 > 状态：阶段 A/B/C 与边界收敛（P1/P2/P3）已实施；阶段 A 的 --dump 验证、真实 NPU 权重加载验证仍待办。
 > 已做一次独立代码核查并按结果修订。

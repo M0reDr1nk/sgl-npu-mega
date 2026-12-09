@@ -28,10 +28,8 @@ from blade.graph.compile.scheduling import SCHEDULING_MODE
 import numpy as np
 import time
 import json
-import logging
 import os
 import statistics
-
 # Same name as scripts/launch.sh. MODEL_PATH is accepted as a fallback.
 MODEL_PATH = os.environ.get("MODEL") or os.environ.get("MODEL_PATH") or ""
 NUM_TOKENS = 8
@@ -57,7 +55,7 @@ def main():
                         help="Number of input tokens in the synthetic execution batch")
     parser.add_argument(
         "--batch-sizes", type=str, default="",
-        help="Comma-separated batch sizes to run sequentially in one process/model cache",
+        help="Comma-separated batch sizes to run sequentially in one process",
     )
     parser.add_argument("--print_output", action="store_true",
                         help="Print the full output tensor after each iteration")
@@ -107,7 +105,6 @@ def main():
             parser.error("Benchmark requires ENABLE_PROFILE=OFF")
         if args.print_output or args.report_memory:
             parser.error("Benchmark cannot print tensors or collect per-iteration memory reports")
-        logging.getLogger("blade.graph.cache.model").setLevel(logging.WARNING)
     if (args.check_output or args.output_dir or args.reference_dir) and args.iterations < 1:
         parser.error("Output validation requires at least one forward iteration")
 
@@ -135,10 +132,6 @@ def main():
         rank=rank,
         world_size=world_size,
     )
-    if ep_size > 1:
-        from blade.graph.compile.shmem import init_shmem
-
-        init_shmem(rank, world_size)
 
     # ── Load weights (TP2 splits weights by rank) ───────────────────────
     modle_args = ModelArgsGLM5()
@@ -238,14 +231,15 @@ def main():
     for num_tokens in batch_sizes:
         forward_batch_info, input_ids, positions = build_request(num_tokens)
 
+        # One capture per batch size; every iteration replays that unit.
+        built = glm5_mega.build_graph_for(forward_batch_info, input_ids, positions)
+        unit = built[0]
+        dist.barrier()
         if SCHEDULING_MODE == "static":
             # All TP ranks replay the same graph sequence during calibration.
             # Valid test inputs are bound before sampling; serving uses prewarm.
-            built, _ = glm5_mega.build_graph_for(forward_batch_info, input_ids, positions)
-            dist.barrier()
-            # build_graph_for returns list[GraphUnit]. Static calibration lives
-            # on each captured Session (GraphUnit.runtime).
-            graphs = [unit.runtime for unit in built] if isinstance(built, list) else [built]
+            # Static calibration lives on each captured Session (GraphUnit.runtime).
+            graphs = [item.runtime for item in built]
             tuning = [graph._warmup_static() for graph in graphs]
             dist.barrier()
             print(f"[rank {rank}] BS {num_tokens} static warmup: {tuning}", flush=True)
@@ -255,7 +249,7 @@ def main():
             # Capture, compilation, AICPU initialization and static calibration
             # must finish before measuring either scheduling mode.
             for _ in range(args.warmup_iterations):
-                output = glm5_mega.forward(forward_batch_info, input_ids, positions, None, None)
+                output = glm5_mega.replay_unit(unit, forward_batch_info, input_ids, positions)
                 torch.npu.synchronize()
             torch.npu.synchronize()
             dist.barrier()
@@ -279,8 +273,8 @@ def main():
             if args.benchmark:
                 begin_event.record()
             start = time.perf_counter_ns()
-            output = glm5_mega.forward(
-                forward_batch_info, input_ids, positions, None, None,
+            output = glm5_mega.replay_unit(
+                unit, forward_batch_info, input_ids, positions,
             )
             submitted = time.perf_counter_ns()
             if args.benchmark:
@@ -314,7 +308,6 @@ def main():
                     "device": device_id,
                     "batch_size": num_tokens,
                     "iteration": i + 1,
-                    "resident_graphs": len(glm5_mega.model_cache),
                     "before_allocated": memory_before["allocated"],
                     "before_reserved": memory_before["reserved"],
                     "after_allocated": after_allocated,

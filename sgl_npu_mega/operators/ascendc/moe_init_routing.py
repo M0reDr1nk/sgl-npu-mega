@@ -4,7 +4,9 @@ The kernel ranks every route (token, top-k slot) by expert id, scatters the
 already MX-quantized activation and E8M0 scale rows, and emits the token-major
 inverse map plus per-expert token counts. ``try_direct_route`` is the capture
 entry point: it narrows the operator to the small-batch window where direct
-ranking beats the generic SDK routing and silently falls back otherwise.
+ranking beats the generic SDK routing, and falls back otherwise. When the
+window is hit but the payload is missing, it warns once and falls back — the
+service keeps running, but the fallback must not be invisible.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from torch import Tensor
 
 from blade.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
 
-from sgl_npu_mega.operators.ascendc._payload import BLOCKRT_OPS
+from sgl_npu_mega.operators.ascendc._payload import ASCENDC_OPS
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,9 @@ _ROUTING = OpType.register("MOE_INIT_ROUTING")
 DIRECT_ROUTE_MAX_ROUTES = 128
 _DIRECT_ROUTE_GROUP = 4
 _DIRECT_ROUTE_DMA_ALIGN = 32
+
+#: One warning per process: the check runs on every MoE layer of every step.
+_payload_warning_emitted = False
 
 
 @register("mk_ascendc", op_type=_ROUTING, kernel_type=KernelType.AscendC_VEC)
@@ -125,6 +130,21 @@ def _vector_blocks(device) -> int:
         return 1
 
 
+def _warn_missing_payload() -> None:
+    """Make an eligible-but-fallen-back direct route visible once per process."""
+    global _payload_warning_emitted
+
+    if _payload_warning_emitted:
+        return
+    _payload_warning_emitted = True
+    logger.warning(
+        "AscendC direct routing was eligible but the operator payload is "
+        "missing; using the generic SDK routing for the rest of this process. "
+        "Install the platform wheel or rebuild with scripts/build.sh to get "
+        "the direct path."
+    )
+
+
 def try_direct_route(
     hidden: Tensor, expert_ids: Tensor, experts: int, capture
 ) -> tuple[Tensor, Tensor, Tensor, Tensor] | None:
@@ -132,7 +152,8 @@ def try_direct_route(
     if not _within_direct_window(hidden, expert_ids, experts, capture):
         return None
 
-    if BLOCKRT_OPS is None:
+    if ASCENDC_OPS is None:
+        _warn_missing_payload()
         return None
 
     import torch_npu  # pylint: disable=import-outside-toplevel

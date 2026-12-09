@@ -25,7 +25,7 @@ Usage::
 Reference: vLLM ``DeepseekV2ForCausalLM`` / ``DeepseekV2Model``.
 """
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 import torch
 from torch import nn
@@ -131,7 +131,7 @@ class _Glm52ModelCore(nn.Module):
         positions: Optional[Tensor] = None,
         intermediate_tensors: Optional[Dict[str, Tensor]] = None,
         inputs_embeds: Optional[Tensor] = None,
-    ) -> Tuple[Tensor, Tensor]:
+    ) -> Tensor:
         """Run the decoder stack and return the final-normalized hidden states."""
         if intermediate_tensors is not None:
             hidden_states = intermediate_tensors["hidden_states"]

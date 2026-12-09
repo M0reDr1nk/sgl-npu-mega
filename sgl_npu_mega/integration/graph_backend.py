@@ -32,6 +32,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self.npu_binding = npu_binding
         self._sessions = {}
         self._short_verify_sessions = {}
+        self._step_sessions = {}
         self._selected_rows = {}
         self._output_copies = {}
 
@@ -91,7 +92,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if route:
             self._capture_session(shape_key, batch)
         if route == TargetRoute.SHORT or (
-            route and self.npu_binding.role == "nextn"
+            route
+            and self.npu_binding.role == "nextn"
+            and self.npu_binding.mode == "decode_loop"
             and self.npu_binding.bridge.short_verify
         ):
             self._capture_session(shape_key, batch, short=True)
@@ -122,7 +125,16 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         The copied batch gets new request-slot tensors. ``block_tables``
         zeroed below belongs to the handoff's own staging buffer.
         """
+        stepwise = (
+            self.npu_binding.role == "nextn"
+            and self.npu_binding.mode != "decode_loop"
+        )
+        if stepwise and short:
+            # The stepwise mode replays one step at a time; it has no short variant.
+            return
         role = self._capture_role(batch) + ("_short" if short else "")
+        if stepwise:
+            role = "draft_decode_step"
         batch = copy(batch)
         batch.req_pool_indices = torch.zeros_like(batch.req_pool_indices)
         batch.positions = torch.arange(
@@ -152,7 +164,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             unit = self._capture_unit(build_target, role)
         else:
             seed = batch.spec_info
-            steps = self.npu_binding.steps - 1
             attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
             attention_backends = getattr(attention_backend, "attn_backends", None)
             unit = None
@@ -161,26 +172,19 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 with forward_context(
                     ForwardContext(attn_backend=attention), forward_batch=batch
                 ):
-                    inputs = self._draft_inputs(
-                        batch,
-                        torch.zeros_like(seed.topk_index.reshape(-1)),
-                        torch.zeros_like(seed.hidden_states),
-                        bind_output=True, short=short,
-                    )
-                for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
-                    info.block_tables.zero_()
-
-                def build_draft():
-                    return self.npu_binding.runtime.capture_suffix_graph(
-                        num_spec_steps=steps, **inputs
-                    )
-
-                unit = self._capture_unit(build_draft, role)
+                    if stepwise:
+                        build = self._step_build(batch, seed)
+                    else:
+                        build = self._suffix_build(batch, seed, short)
+                unit = self._capture_unit(build, role)
         # Commit readiness once, before any rank can expose this Session.
         # A rejected capture on one rank discards it on every rank, including
         # an older cached entry; replay never needs another readiness vote.
         admitted = all_admit(unit is not None)
-        sessions = self._short_verify_sessions if short else self._sessions
+        if stepwise:
+            sessions = self._step_sessions
+        else:
+            sessions = self._short_verify_sessions if short else self._sessions
         previous = sessions.get(shape_key)
         if previous is None and unit is None:
             return
@@ -196,6 +200,57 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return
         sessions[shape_key] = unit
         self.npu_binding.hit("capture_" + role)
+
+    def _suffix_build(self, batch, seed, short):
+        """Stage the fused suffix and return the builder of its Session."""
+        steps = self.npu_binding.steps - 1
+        inputs = self._draft_inputs(
+            batch,
+            torch.zeros_like(seed.topk_index.reshape(-1)),
+            torch.zeros_like(seed.hidden_states),
+            bind_output=True, short=short,
+        )
+        for info in (inputs["first_batch_info"], *inputs["next_batch_infos"]):
+            info.block_tables.zero_()
+
+        def build_draft():
+            return self.npu_binding.runtime.capture_suffix_graph(
+                num_spec_steps=steps, **inputs
+            )
+
+        return build_draft
+
+    def _step_build(self, batch, seed):
+        """Stage one draft step and return the builder of its single-step Session.
+
+        The stepwise mode replays one MK step per host draft step, so the
+        Session covers one write slot per request and leaves logits and sampling
+        to SGLang.
+        """
+        size = int(batch.batch_size)
+        slots = torch.zeros_like(batch.out_cache_loc[:size]).unsqueeze(0)
+        step, _ = self.npu_binding.bridge.suffix(
+            batch,
+            torch.zeros_like(seed.topk_index.reshape(-1)),
+            batch.positions,
+            torch.zeros_like(seed.hidden_states),
+            slots,
+        )
+        step.info.block_tables.zero_()
+        token_indices_to_sample = self._sample_rows(size, step.ids.device)
+
+        def build_step():
+            return self.npu_binding.runtime.capture_step_graph(
+                first_batch_info=step.info,
+                input_ids=step.ids,
+                positions=step.positions,
+                target_hidden_states=step.hidden,
+                token_indices_to_sample=token_indices_to_sample,
+                num_spec_steps=1,
+                next_batch_infos=None,
+            )
+
+        return build_step
 
     @staticmethod
     def _close_unit(unit):
@@ -306,6 +361,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         copies[key] = (buffers, 1 - index)
         return result
 
+    def _sample_rows(self, size, device):
+        """The stable ``[0..size)`` row selection every recorded graph binds."""
+        rows = self._selected_rows.get(size)
+        if rows is None:
+            rows = torch.arange(size, dtype=torch.int64, device=device)
+            self._selected_rows[size] = rows
+        return rows
+
     def _draft_inputs(self, batch, ids, hidden, *, bind_output=False, short=False):
         # Only the first N-1 locations are written by the recurrent graph.
         steps = self.npu_binding.steps
@@ -320,14 +383,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             first.positions,
             first.hidden,
         )
-        if size not in self._selected_rows:
-            self._selected_rows[size] = torch.arange(size, dtype=torch.int64, device=ids.device)
         inputs = {
             "first_batch_info": info,
             "input_ids": ids,
             "positions": positions,
             "target_hidden_states": hidden,
-            "token_indices_to_sample": self._selected_rows[size],
+            "token_indices_to_sample": self._sample_rows(size, ids.device),
             "next_batch_infos": later,
         }
         if bind_output:
@@ -342,6 +403,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 return unit
         return self._sessions.get(shape_key)
 
+    def get_draft_step_graph(self, shape_key):
+        """Return the recorded single-step draft session for ``shape_key``."""
+        return self._step_sessions.get(shape_key)
+
     def execute_draft_graph(self, unit, batch, shape_key):
         """Replay one draft session with the current seed and return its token ids."""
         # The caller has already agreed to this Session across TP ranks.
@@ -355,10 +420,42 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self.npu_binding.hit("replay_draft_decode")
         return unit.outputs.token_ids
 
+    def execute_draft_step(self, unit, batch):
+        """Replay one recorded draft step and return its recurrent hidden states.
+
+        Runs inside the host's per-step forward context, which already carries
+        the draft attention backend and this step's ``ForwardBatch``.
+        """
+        seed = batch.spec_info
+        step, _ = self.npu_binding.bridge.suffix(
+            batch,
+            batch.input_ids,
+            batch.positions,
+            seed.hidden_states,
+            batch.out_cache_loc.unsqueeze(0),
+        )
+        unit.update(
+            first_batch_info=step.info,
+            input_ids=step.ids,
+            positions=step.positions,
+            target_hidden_states=step.hidden,
+            token_indices_to_sample=self._sample_rows(
+                int(batch.batch_size), step.ids.device
+            ),
+            next_batch_infos=None,
+        )
+        unit.replay()
+        self.npu_binding.hit("replay_draft_decode_step")
+        return unit.outputs.final_hidden_states[: batch.input_ids.numel()]
+
     def cleanup(self):
-        if self._sessions or self._short_verify_sessions:
+        if self._sessions or self._short_verify_sessions or self._step_sessions:
             self._device_module.synchronize()
-            for sessions in (self._sessions, self._short_verify_sessions):
+            for sessions in (
+                self._sessions,
+                self._short_verify_sessions,
+                self._step_sessions,
+            ):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
