@@ -18,7 +18,7 @@ def directory(npu_binding):
 def write_metadata(npu_binding, route, infos, select):
     """Persist routed step metadata and optional selected rows for offline audit."""
     number = npu_binding.counters.get(route, 0)
-    if number >= int(os.getenv("SGLANG_ASCEND_AUDIT_ROUNDS", "4")):
+    if number >= int(os.getenv("MK_AUDIT_ROUNDS", "4")):
         return
     npu_binding.counters[route] = number + 1
     fields = (

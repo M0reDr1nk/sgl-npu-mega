@@ -404,7 +404,7 @@ class Glm52MTPGraphRunner(nn.Module):
             next_batch_infos=next_batch_infos,
             bind_direct=bind_direct,
         )
-        if os.environ.get("MK_MTP_DEBUG", "").strip().lower() in (
+        if os.environ.get("MK_GLM52_MTP_DEBUG", "").strip().lower() in (
             "1", "true", "yes", "on",
         ):
             print(

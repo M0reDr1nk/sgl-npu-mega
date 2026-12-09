@@ -204,7 +204,7 @@ SGLang 分配 `NPUMLATokenToKVPool`。L2 不子类化，也不做 `KvLayoutRegis
 > - **捕获期**：对 route 做一次 TP MIN 投票（`agree_target_route`），任一 rank 不满足则全体不录这张 key 的 MK Session；宿主 NPU graph 始终录。
 > - **回放期**：默认 `replicated`，**不做逐步集合通信**。scheduler 的 batch 与已捕获图的可用性在 TP rank 间是复制的，各 rank 本地得出同一结论。
 > - **replicated 成立的不变量（必须写进契约）**：`replicated_target_decline` / `replicated_draft_decline` 的每个 `True` 分支都同时让 GENERIC 路由的某个条件失败，因此「返回 `True`」蕴含「所有 rank 的 route 都是 HOST」，全体可以一起跳过 collective 而不死锁。**任何可能在部分 rank 单独成立的准入条件（shape、handoff、PD readiness）都不能放进 replicated 路径**，必须走 `auto` / `always` 的投票。
-> - `SGLANG_ASCEND_TP_VOTE=auto`：仅当 HOST 结论只由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出时跳过集合通信。`always`：每步投票。**PD decode 强制 `always`** 并忽略该变量。
+> - `SGLANG_NPU_MK_TP_VOTE=auto`：仅当 HOST 结论只由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出时跳过集合通信。`always`：每步投票。**PD decode 强制 `always`** 并忽略该变量。
 > - 保守部署用 `always`；`replicated` 是默认值。
 
 捕获和 replay 的准入判断由 `target_route`（旧名 `target_supported`）给出。捕获时的 batch 没有 `sampling_info`，所以捕获不查 `greedy`；replay 再查 `greedy`、embedding 和 proxy。序列长度用 `window_fits`，上界由 `page_slots() * page_size` 决定（默认按 `context_length` 向上取 2 的幂，下限 128 页，对齐 SGLang 页表宽度）。
@@ -1461,7 +1461,7 @@ KV 池由 SGLang 的 `KVCacheConfigurator._build_ascend_mla_kv_pool` 原样构�
 | 模块 | 内容 | 对应 GAP |
 |---|---|---|
 | `integration/routing.py` | `TargetRoute`（`HOST` / `GENERIC` / `SHORT`，`:21-26`）；`_minimum_tp_vote` 在 `tp_group.cpu_group` 上做 MIN `all_reduce`（`:29-40`）；`agree_target_route`（`:43-45`）与 `all_admit`（`:48-50`） | C3 |
-| `integration/audit.py` | `directory`（`:9-16`）、`write_metadata`（`:18-37`）、`write_binding`（`:40` 起）；由 `SGLANG_ASCEND_AUDIT_DIR` 打开（`binding.py:145`、`:160-163`），每 rank 一个目录，写路由后的 step 元数据与权重 / KV 布局 | A1 / A2 |
+| `integration/audit.py` | `directory`（`:9-16`）、`write_metadata`（`:18-37`）、`write_binding`（`:40` 起）；由 `MK_AUDIT_DIR`（调试用）打开（`binding.py:146`、`:160-163`），每 rank 一个目录，写路由后的 step 元数据与权重 / KV 布局 | A1 / A2 |
 | `integration/graph_registry.py` | `record_graph`（`:20-64`）在内存里按 `(role, graph_id)` 留最近 64 次构建；`flush_graph_registry`（`:66-105`）在 profile 停止时落盘（`profile_follow.py:183-186`、`:337`）；`dump_dag_nodes_to_file`（`:107-168`）输出 DAG 节点 | A1 / A2 |
 | SHMEM 引导 | 没有 `init_shmem` 包装：L3 `models/glm52/build.py:7-10` 直接调 `blade.graph.compile.shmem.init_shmem`（调用点 `:77`） | C1 |
 | 数值 dump | `models/glm52/glm5_2_dump.py`（`glm5_2_kernel.py:588` 调 `dump_layer_outputs`） | A1 |

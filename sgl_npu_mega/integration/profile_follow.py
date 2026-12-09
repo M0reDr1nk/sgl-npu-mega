@@ -197,16 +197,12 @@ def _copy_dag_nodes(output: str) -> None:
     if source:
         directory = Path(source)
     else:
-        legacy = os.environ.get("MEGA_KERNEL_DIR")
-        if legacy:
-            directory = Path(legacy) / "tools" / "profile"
-        else:
-            try:
-                from blade.graph.constants import operator_home
+        try:
+            from blade.graph.constants import operator_home
 
-                directory = Path(operator_home()) / "tools" / "profile"
-            except Exception:
-                return
+            directory = Path(operator_home()) / "tools" / "profile"
+        except Exception:
+            return
     sources = [directory / name for name in ("dag_nodes_target.txt", "dag_nodes_draft.txt")]
     for src in sources:
         if not src.is_file():

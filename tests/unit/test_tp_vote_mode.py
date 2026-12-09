@@ -1,11 +1,11 @@
-"""SGLANG_ASCEND_TP_VOTE mode parsing and the replicated-decline fast paths."""
+"""SGLANG_NPU_MK_TP_VOTE mode parsing and the replicated-decline fast paths."""
 
 import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from sgl_npu_mega.integration import binding, draft
+from sgl_npu_mega.integration import binding, draft, routing
 from sgl_npu_mega.integration.binding import (
     Binding,
     TargetRoute,
@@ -42,7 +42,7 @@ def clean_env(extra=None):
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("SGLANG_ASCEND")
+        if not key.startswith(("SGLANG_ASCEND", "SGLANG_NPU_MK"))
     }
     if extra:
         env.update(extra)
@@ -68,24 +68,24 @@ class VoteModeParsing(unittest.TestCase):
     def test_env_selects_mode(self):
         for mode in ("auto", "always", "replicated"):
             self.assertEqual(
-                make_binding(env={"SGLANG_ASCEND_TP_VOTE": mode}).vote_mode, mode
+                make_binding(env={"SGLANG_NPU_MK_TP_VOTE": mode}).vote_mode, mode
             )
 
     def test_unknown_mode_is_rejected(self):
         for bad in ("never", "bogus", ""):
             with self.assertRaisesRegex(ValueError, "auto, always or replicated"):
-                make_binding(env={"SGLANG_ASCEND_TP_VOTE": bad})
+                make_binding(env={"SGLANG_NPU_MK_TP_VOTE": bad})
 
     def test_pd_decode_forces_always(self):
         binding_obj = make_binding(
-            pd_decode=True, env={"SGLANG_ASCEND_TP_VOTE": "replicated"}
+            pd_decode=True, env={"SGLANG_NPU_MK_TP_VOTE": "replicated"}
         )
         self.assertEqual(binding_obj.vote_mode, "always")
 
     def test_pd_decode_warns_when_env_is_set(self):
         with self.assertLogs(binding.logger, level="WARNING") as logs:
             binding_obj = make_binding(
-                pd_decode=True, env={"SGLANG_ASCEND_TP_VOTE": "replicated"}
+                pd_decode=True, env={"SGLANG_NPU_MK_TP_VOTE": "replicated"}
             )
         self.assertEqual(binding_obj.vote_mode, "always")
         self.assertIn("ignored", logs.output[0])
@@ -135,7 +135,7 @@ class TargetRouteFastPath(unittest.TestCase):
         return route, vote
 
     def test_replicated_decline_skips_the_vote(self):
-        binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "auto"})
+        binding_obj = make_binding(env={"SGLANG_NPU_MK_TP_VOTE": "auto"})
         for batch in (
             make_batch(mode="extend"),
             make_batch(bs=0, rows=0),
@@ -148,13 +148,13 @@ class TargetRouteFastPath(unittest.TestCase):
 
     def test_admissible_batch_still_votes_in_auto(self):
         route, vote = self._route(
-            make_binding(env={"SGLANG_ASCEND_TP_VOTE": "auto"}), make_batch()
+            make_binding(env={"SGLANG_NPU_MK_TP_VOTE": "auto"}), make_batch()
         )
         self.assertEqual(route, TargetRoute.GENERIC)
         vote.assert_called_once_with(TargetRoute.GENERIC)
 
     def test_local_host_without_decline_still_votes_in_auto(self):
-        binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "auto"})
+        binding_obj = make_binding(env={"SGLANG_NPU_MK_TP_VOTE": "auto"})
         route, vote = self._route(binding_obj, make_batch(), generic_ready=False)
         self.assertEqual(route, TargetRoute.HOST)
         vote.assert_called_once_with(TargetRoute.HOST)
@@ -166,7 +166,7 @@ class TargetRouteFastPath(unittest.TestCase):
         vote.assert_not_called()
 
     def test_always_mode_votes_even_on_decline(self):
-        binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": "always"})
+        binding_obj = make_binding(env={"SGLANG_NPU_MK_TP_VOTE": "always"})
         route, vote = self._route(binding_obj, make_batch(bs=0, rows=0))
         self.assertEqual(route, TargetRoute.HOST)
         vote.assert_called_once_with(TargetRoute.HOST)
@@ -261,6 +261,50 @@ class DraftFastPath(unittest.TestCase):
         result, vote = self._replay("always", make_batch(greedy=False), make_forward())
         self.assertIsNone(result)
         vote.assert_called_once_with(False)
+
+
+class EnvTruthyTests(unittest.TestCase):
+    def test_truthy_spellings(self):
+        for value in ("1", "true", "TRUE", "yes", "on", " on "):
+            with self.subTest(value=value), patch.dict(
+                os.environ, {"TEST_ENV_FLAG": value}, clear=True
+            ):
+                self.assertTrue(routing._env_truthy("TEST_ENV_FLAG"))
+
+    def test_other_spellings_are_false(self):
+        for value in ("", "0", "false", "no", "off", "2"):
+            with self.subTest(value=value), patch.dict(
+                os.environ, {"TEST_ENV_FLAG": value}, clear=True
+            ):
+                self.assertFalse(routing._env_truthy("TEST_ENV_FLAG"))
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(routing._env_truthy("TEST_ENV_FLAG"))
+
+
+class DebugEnvTests(unittest.TestCase):
+    def test_debug_dispatch_log_every_is_read(self):
+        self.assertEqual(
+            make_binding(env={"MK_DISPATCH_LOG_EVERY": "2"}).dispatch_log_every, 2
+        )
+
+    def test_old_dispatch_name_is_ignored(self):
+        self.assertEqual(
+            make_binding(env={"SGLANG_NPU_MK_DISPATCH_LOG_EVERY": "2"}).dispatch_log_every,
+            0,
+        )
+
+    def test_invalid_debug_dispatch_log_every_raises(self):
+        with self.assertRaisesRegex(ValueError, "non-negative integer"):
+            make_binding(env={"MK_DISPATCH_LOG_EVERY": "-1"})
+
+    def test_debug_audit_dir_is_read(self):
+        self.assertEqual(make_binding(env={"MK_AUDIT_DIR": "/tmp/audit"}).audit, "/tmp/audit")
+
+    def test_old_audit_name_is_ignored(self):
+        self.assertIsNone(
+            make_binding(env={"SGLANG_NPU_MK_AUDIT_DIR": "/tmp/audit"}).audit
+        )
 
 
 if __name__ == "__main__":

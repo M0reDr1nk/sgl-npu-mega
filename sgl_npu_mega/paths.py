@@ -57,31 +57,28 @@ def _operator_home_from(path: Path) -> Path:
 def resolve_operator_home() -> Path:
     """AscendC payload root passed to blade as ``MK_OPERATOR_HOME``.
 
-    Precedence: an explicit payload directory, the installed wheel payload, then
-    the development build tree. A native-only install has no payload and keeps
-    blade's own resolution untouched.
+    Precedence: an explicit ``MK_OPERATOR_HOME`` payload directory, the
+    installed wheel payload, then the development build tree. A native-only
+    install has no payload and keeps blade's own resolution untouched.
     """
     packaged = packaged_ascendc_root()
     packaged_resolved = packaged.resolve() if packaged is not None else None
-    for key in ("MK_OPERATOR_HOME", "MEGA_KERNEL_HOME"):
-        raw = os.environ.get(key, "").strip()
-        if not raw:
-            continue
+    raw = os.environ.get("MK_OPERATOR_HOME", "").strip()
+    if raw:
         path = Path(raw).expanduser()
-        if not _has_payload_so(path):
-            continue
-        resolved = _operator_home_from(path)
-        if packaged_resolved is not None and resolved != packaged_resolved:
-            payload = _payload_so(resolved)
-            warnings.warn(
-                f"{key}={resolved} contains "
-                f"{payload.name if payload is not None else PAYLOAD_SO_NAME} and overrides "
-                f"the installed wheel payload at {packaged_resolved}. "
-                "Unset it to use the wheel.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-        return resolved
+        if _has_payload_so(path):
+            resolved = _operator_home_from(path)
+            if packaged_resolved is not None and resolved != packaged_resolved:
+                payload = _payload_so(resolved)
+                warnings.warn(
+                    f"MK_OPERATOR_HOME={resolved} contains "
+                    f"{payload.name if payload is not None else PAYLOAD_SO_NAME} and overrides "
+                    f"the installed wheel payload at {packaged_resolved}. "
+                    "Unset it to use the wheel.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            return resolved
     if packaged is not None:
         return packaged.resolve()
     return (_PKG_ROOT.parent / "output" / "ascendc").resolve()
