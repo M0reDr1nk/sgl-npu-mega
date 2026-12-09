@@ -32,3 +32,25 @@
 ```
 
 quality.json 的 `performance` 块提供 `ttft_ms / decode_tpot_ms / chunk_itl_ms / accept_length / accept_rate` 的逐请求分布（avg/p50/p90/p99/min/max/n）。
+
+## 4. 2026-12-09 补充：bs2 / MTP=5 / GSM8K 100 题复测
+
+- baseline：`results/20261209_210713_mega_quality_gsm8k_mtp5` 里的 `sglang_spec` 组
+- candidate：同 run 的 `mega_spec_fused_draft`，以及 `results/20261209_213411_mega_quality_gsm8k_mtp5`
+  的 `mega_spec_no_fuse_draft`
+- 形态：ctx=16384，4-shot CoT，greedy，`limit: 100`，bs2（客户端并发 2）
+- 目的：在重建后的 wheel 上快速复核三档实现的精度与接受长度
+
+| mode | accuracy | unparsed | TTFT p50 (ms) | TPOT p50 (ms) | accept len |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sglang_spec | 99.0（99/100） | 0 | 353.9 | 9.02 | 4.388 |
+| mega_spec_fused_draft | 98.0（98/100） | 0 | 354.0 | 7.59 | 4.380 |
+| mega_spec_no_fuse_draft | 99.0（99/100） | 0 | 360.4 | 8.84 | 4.385 |
+
+判读：
+
+- fused 与基线只差第 87 题（10080 vs 9360，模型算术分歧；McNemar p=1.0）；no_fuse 与基线
+  **逐题完全一致**。
+- 100 题在 98–99% 区间，与 1319 题的 96.7–97.0% 不是同一口径（样本少、方差大），只作快速
+  回归用，不能替代全量结论。
+- mega 两组服务日志都有 `Ascend MK dispatch` 标记；无 traceback / abort。

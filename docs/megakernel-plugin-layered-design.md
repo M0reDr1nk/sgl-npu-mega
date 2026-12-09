@@ -3,7 +3,7 @@
 > **📌 状态：部分过时（2026-12-07）。** 现行统一口径见 [megakernel-plugin-design.md](megakernel-plugin-design.md)；本文哪些设计点已被代码采用见该文 §0.2，逐条裁决见 §10。
 > 仍可引用：§0.4 现行方案 3、§6 层间责任边界、§2.2 的接口清单思路。
 > **不要再当实施依据**：§0.1–§0.3、第 1–4 章、§3.1.0 的 `plugins/` 十一文件、§3.8 的 KV registry/pool 子类、§5.1 起的 `GraphCache`/`PrewarmDriver`/TinyLFU、附录 B。
-> **已改写**：§0.0.4 的模式选择已按现行代码改成「两个独立 env + 四种组合」，不再提 `--npu-mtp-mode`；`fused_extend` 仍是未开放能力。§3.1 的包结构已按 2026-12-07 的实际目录重写（`blade==0.3.2`、`__init__.py` 入口、`integration/` 13 文件、`models/glm52/sglang_bridge.py`、`operators/{native,ascendc,triton}`）；§3.2 起仍是方案 1 的历史描述。
+> **已改写**：§0.0.4 的模式选择已按现行代码改成「两个独立 env + 四种组合」，不再提 `--npu-mtp-mode`；`fused_extend` 仍是未开放能力。§3.1 的包结构已按 2026-12-07 的实际目录重写（`blade==0.3.2`、`__init__.py` 入口、`integration/` 15 文件、`models/glm52/sglang_bridge.py`、`operators/{native,ascendc}`；`operators/triton/` 目前没有目录）；§3.2 起仍是方案 1 的历史描述。
 > 文首基线（`sglang main@b947a615` 等）已过期，现行基线见统一设计 §1.1。
 > **2026-12-08 基线更新**：`sgl-npu-mega` 已到 `develop@dcac073`；分步 draft 的接缝（§1.3「分步 draft 的接缝」，两个声明式槽）、录图取 capture batch 的方式（§5.0.1）与 `replay_draft_graph` 签名（§3.5）都已是现行口径；差异分析见统一设计 §5.5、§10。
 

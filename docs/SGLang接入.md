@@ -4,7 +4,7 @@
 > 仍可引用：§1 对 sgl-nvidia-mega 的对照分析、§3.1 方案对比、§3.2 投机方案对比。
 > **不要再当实施依据**：正文里的 AROUND 挂载、`plugin.py`、子模块 `for-sgl-npu-mega`、I1–I19 插桩表、把记录写进 `_graphs` 的伪代码、§4.2.2 的包结构（`integration/` 文件清单已变）。
 
-> **现行方案是方案 3。** 实施依据是 [megakernel-plugin-layered-design.md](megakernel-plugin-layered-design.md) §0.4。本文第 1 章是 NVIDIA 插件对照。第 2–4 章里写成「尚未落地 / 目标文件」的 `spec.py`、`registry.py`、`binding.py`、`dispatch.py`、`metadata.py`、`kv_pool.py`、`capture_backend.py` **不采用**。现行接缝是 `plugin.py`、`integration/` 和 `models/glm52/handoff.py`。图是同一个 `shape_key` 上的 NPU graph 加 Session，不是 `_graphs → list[GraphUnit]`。
+> **现行方案是方案 3。** 实施依据是 [megakernel-plugin-layered-design.md](megakernel-plugin-layered-design.md) §0.4。本文第 1 章是 NVIDIA 插件对照。第 2–4 章里写成「尚未落地 / 目标文件」的 `spec.py`、`registry.py`、`binding.py`、`dispatch.py`、`metadata.py`、`kv_pool.py`、`capture_backend.py` **不采用**。现行接缝是 `sgl_npu_mega/__init__.py` 的 `register()`、`integration/`，以及模型侧的 `spec.py` / `sglang_bridge.py` / `build.py`。图是同一个 `shape_key` 上的 NPU graph 加 Session，不是 `_graphs → list[GraphUnit]`。
 
 ## 1 sgl-nvidia-mega现有方案分析
 

@@ -202,12 +202,12 @@ site-packages/sgl_npu_mega/
 
 ### 4.4 运行期开关
 
-运行期环境变量的权威清单在仓库根 README 的「运行期环境变量」一节。这里只列与打包和加载直接相关的：
+运行期环境变量的权威清单在 [envs_list.md](envs_list.md)。这里只列与打包和加载直接相关的：
 
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | L4 编译缓存根 |
-| `SCHEDULING_MODE` | `static` | 必须 `static`：`dynamic` 会让 `open_native_capture()` 抛 `UnsupportedNativeCapture`，服务静默全量回退宿主 NPU graph |
+| `SCHEDULING_MODE` | `static` | 当前只支持 `static`：`dynamic` 下 `open_native_capture()` 抛 `UnsupportedNativeCapture`，每个 Session 打 warning 后回退宿主 NPU graph（arg-time 门也会 warning） |
 
 插件侧的模式开关（`SGLANG_NPU_MK_DRAFT_DECODE`、`SGLANG_NPU_FUSE_DRAFT_DECODE`）、投票（`SGLANG_NPU_MK_TP_VOTE`）、profile、audit 等变量见 README 与统一设计 §8.2，这里不再重复。dump 与调试变量见 [debug](debug.md)。
 

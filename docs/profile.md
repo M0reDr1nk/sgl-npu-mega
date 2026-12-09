@@ -12,7 +12,7 @@ unset SGLANG_PROFILE_V2
 # 开窗（端口以实际启动参数为准，launch.sh 默认 18333）
 curl -X POST http://127.0.0.1:18333/start_profile \
   -H 'Content-Type: application/json' \
-  -d '{"activities": ["MK"], "mk_filter_level": 3, "mk_aicore": true}'
+  -d '{"activities": ["CPU", "GPU"]}'
 
 # 发若干推理请求后关窗
 curl -X POST http://127.0.0.1:18333/stop_profile

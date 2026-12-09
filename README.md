@@ -6,8 +6,10 @@ SGLang 的 NPU MegaKernel 插件：提供 GLM-5.2 target / NextN draft 的整网
 
 | 模型 | 场景 | 硬件 | TP | PP | BS | Context | MTP steps | KV cache |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GLM-5.2 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-8 | 16K / 64K / 256K | — | fp8_e4m3 |
-| GLM-5.2 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-8 | 16K / 64K / 256K | 3 / 5 / 7 | fp8_e4m3 |
+| GLM-5.2 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-4 | 16K / 64K / 256K | — | fp8_e4m3 |
+| GLM-5.2 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-4 | 16K / 64K / 256K | 5 | fp8_e4m3 |
+
+> 上表是已验证范围：BS≥8 有历史 capture abort / OOM，MTP=3 的 abort 未复测，二者暂不列为可交付；详见 [docs/known_issues.md](docs/known_issues.md)。
 
 ## 安装
 
@@ -116,20 +118,19 @@ CI 与测试的命令、阶段和环境变量见 [docs/ci.md](docs/ci.md)。
 | **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.md) |
 | **sglang** | 框架、调度器、KV 池、图 runner 生命周期；只通过 `sglang.srt.plugins` entry point 发现插件 | [sglang/README.md](../sglang/README.md) |
 
-`pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径并安装 profile-follow / draft-step 钩子，不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
+`pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径，并安装 profile-follow 与参数解析期告警门（`arg_gate`）；分步 draft 的两个声明式槽由宿主在 runtime 上调用，不需要安装。它不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
 
 ## 目录结构
 
 ```text
 sgl-npu-mega/
 ├── sgl_npu_mega/
-│   ├── integration/          # graph_backend、draft/draft_step、policy、binding、routing、audit、graph_registry、profile_follow、pd_decode、tensor_bind
+│   ├── integration/          # graph_backend、draft/draft_step、policy、binding、routing、arg_gate、env、supported_models、audit、graph_registry、profile_follow、pd_decode、tensor_bind、preflight_log
 │   ├── models/glm52/         # GLM-5.2 target / NextN：adapter、build、spec、权重加载、MTP 图与运行时
 │   ├── layers/               # communicator、layernorm、linear、moe、quant_linear
 │   ├── operators/
 │   │   ├── native/           # 服务路径的算子契约（每个 CANN 算子一个 TiledOperator）
-│   │   ├── ascendc/          # 手写 AscendC 算子源码（当前仅 moe_init_routing）+ 打包后的 runtime 载荷（ascendc_ops.so）
-│   │   └── triton/           # 预留，随后加入 Triton 算子
+│   │   └── ascendc/          # 手写 AscendC 算子源码（当前仅 moe_init_routing）+ 打包后的 runtime 载荷（ascendc_ops.so）
 │   ├── paths.py              # 算子载荷解析（wheel payload / output/ascendc）
 │   └── _runtime_env.py       # paths 的兼容导入路径
 ├── scripts/
@@ -200,7 +201,7 @@ cd benchmark
 | CI 编排 | [docs/ci.md](docs/ci.md) |
 | 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
 | GLM-5.2 模型侧记录 | [docs/models_glm52_design_drift.md](docs/models_glm52_design_drift.md) |
-| 审核遗留 / 接入实施计划 | [docs/审核遗留.md](docs/审核遗留.md)、[docs/接入实施计划.md](docs/接入实施计划.md) |
+| 审核遗留 | [docs/审核遗留.md](docs/审核遗留.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 | 运行时、builder、算子开发指南 | [../megakernel/README.md](../megakernel/README.md)、[../megakernel/docs/blade算子开发指南.md](../megakernel/docs/blade算子开发指南.md) |
 
