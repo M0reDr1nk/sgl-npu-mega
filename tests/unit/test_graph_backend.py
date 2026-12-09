@@ -109,7 +109,7 @@ class CaptureBackendTests(unittest.TestCase):
         stock = Mock(return_value="native forward")
         model = NS(forward=stock)
         mk_forward.install_model_forward(model)
-        backend._decode_runner = NS(model_runner=NS(model=model))
+        backend._decode_runner = NS(model_runner=NS(model=model), bs=1)
         return stock
 
     def test_plugin_capture_hooks_take_the_host_number_of_arguments(self):
@@ -690,6 +690,14 @@ class CaptureBackendTests(unittest.TestCase):
             short.replay.assert_not_called()
             generic.runtime.warmup_static.assert_called_once()
             short.runtime.warmup_static.assert_called_once()
+
+            backend._decode_runner.bs = 2
+            self.assertEqual(backend.replay(key, batch), "host")
+            host.assert_called_once_with(key, batch)
+            generic.update.assert_not_called()
+            short.update.assert_not_called()
+            host.reset_mock()
+            backend._decode_runner.bs = 1
 
             self.assertEqual(backend.replay(key, batch).next_token_logits.sum().item(), 0)
             short.update.assert_called_once_with(

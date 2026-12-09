@@ -18,7 +18,7 @@ _HADAMARD_128 = TiledOperator('MatMulV3', {
 }, architecture='dav-c310', torch_attributes=None)
 _ROUTER_BF16 = TiledOperator('MatMulV3', {
     **_COLMAJOR_IO,
-    'coarse_keys': {'mix': {'4162': 32}, 'cube': {'65602': (1, 28, 32)}},
+    'coarse_keys': {'mix': {'4162': (28, 32)}, 'cube': {'65602': (1, 28, 32)}},
     'allow_sync_all': True,
     'independent_cube': True,
     'workspace_count': 1,
@@ -43,7 +43,7 @@ _ROUTER = TiledOperator('MatMulV3', {
     'inputs': [['x1', 'bfloat16', ['row', 6144]], ['x2', 'bfloat16', [256, 6144]]],
     'outputs': [['y', 'float32', ['row', 256]]],
     'attribute_values': _COLMAJOR_ATTRS, 'dimension_maximums': {'row': 32},
-    'coarse_keys': {'mix': {'4162': 32}, 'cube': {'65602': (1, 28, 32)}},
+    'coarse_keys': {'mix': {'4162': (28, 32)}, 'cube': {'65602': (1, 28, 32)}},
     'allow_sync_all': True,
     'independent_cube': True,
     'workspace_count': 1,

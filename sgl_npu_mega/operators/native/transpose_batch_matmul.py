@@ -44,7 +44,7 @@ _MATMUL_HEADS = TiledOperator('TransposeBatchMatMul', {
 
 TransposeBatchMatMul = TiledOperator('TransposeBatchMatMul', {  # pylint: disable=invalid-name
     **_TENSORS,
-    'coarse_keys': {'cube': {'8193': 32}},
+    'coarse_keys': {'cube': {'8193': (28, 32)}},
 }, architecture='dav-c310', torch_attributes=_ATTRIBUTES, variants=(
     ({'row': range(1, 33), 'head': 8, 'inner': 512, 'column': 256}, _MATMUL_HEADS),
 ))

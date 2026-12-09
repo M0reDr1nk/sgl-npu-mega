@@ -6,7 +6,7 @@ from blade.graph.ops import TiledOperator
 # Expert boundaries come from prefix sums at replay. All MIX blocks
 # complete before the two full outputs become available.
 _GATEUP = {
-    'coarse_keys': {'mix': {'1': 32}},
+    'coarse_keys': {'mix': {'1': (28, 32)}},
     'workspace_count': 1, 'allow_sync_all': False,
     'input_list_slots': ('weight', 'weight_scale'),
     'empty_input_lists': {'weight_assist_matrix': 'float32'},

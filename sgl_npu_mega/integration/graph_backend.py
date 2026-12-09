@@ -300,8 +300,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # per-step NPU graph, or the target Session for this shape_key.
         if self.npu_binding.role == "target" and static_forward_batch is not None:
             batch = static_forward_batch
-            generic = self._sessions.get(shape_key)
-            short = self._short_verify_sessions.get(shape_key)
+            # SGLang can pad to the capture bucket. MK stages the live batch.
+            exact_bs = batch.batch_size == self._decode_runner.bs
+            generic = self._sessions.get(shape_key) if exact_bs else None
+            short = self._short_verify_sessions.get(shape_key) if exact_bs else None
             route = self.npu_binding.target_route(
                 batch,
                 generic_ready=generic is not None,
