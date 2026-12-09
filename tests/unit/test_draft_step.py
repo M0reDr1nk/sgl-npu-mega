@@ -17,6 +17,7 @@ from sgl_npu_mega.integration.policy import (
     mk_draft_enabled,
     stepwise_mk_draft,
 )
+from sgl_npu_mega.integration.supported_models import GLM52
 
 
 def _clear_caches():
@@ -71,6 +72,7 @@ def _open_nextn():
         accept=lambda model, pool, *, draft: ([], Mock()),
         shape_ok=lambda batch, steps: True,
         build_runtime=Mock(),
+        constraints=GLM52,
     )
 
 
@@ -148,20 +150,20 @@ class DraftSwitchTests(unittest.TestCase):
         ) as backend:
             for mode in ("native", "decode_loop"):
                 with self.subTest(mode=mode):
-                    binding = Binding("nextn", mode, 7, Mock())
+                    binding = Binding("nextn", mode, 7, Mock(), constraints=GLM52)
                     self.assertIs(
                         binding.graph_backend(draft_runner, False), backend.return_value
                     )
                     backend.assert_called_once_with(draft_runner, binding)
                     backend.reset_mock()
-            binding = Binding("target", "native", 7, Mock())
+            binding = Binding("target", "native", 7, Mock(), constraints=GLM52)
             # Only the runner class a role expects gets a backend.
             self.assertIsNone(binding.graph_backend(target_runner, False))
             self.assertIsNone(
-                Binding("nextn", "native", 7, Mock()).graph_backend(target_runner, False)
+                Binding("nextn", "native", 7, Mock(), constraints=GLM52).graph_backend(target_runner, False)
             )
             self.assertIsNone(
-                Binding("nextn", "native", 7, Mock()).graph_backend(
+                Binding("nextn", "native", 7, Mock(), constraints=GLM52).graph_backend(
                     draft_runner, enable_memory_saver=True
                 )
             )
@@ -210,7 +212,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         return batch
 
     def test_round_admission_uses_the_round_seed(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         runner = self._runner()
         batch = self._batch(input_ids=None, out_cache_loc=torch.arange(binding.steps))
         batch.spec_info.topk_index = torch.tensor([[42]])
@@ -233,13 +235,13 @@ class StepwiseDispatchTests(unittest.TestCase):
         self.assertFalse(draft_step.eligible(binding, runner, batch, whole_round=True))
 
     def test_eligible_step_does_not_require_greedy(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         batch = self._batch()
         # No sampling_info at all: the unfused mode keeps SGLang's full sampler.
         self.assertTrue(draft_step.eligible(binding, self._runner(), batch))
 
     def test_ineligible_shapes_fall_back(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         runner = self._runner()
         for overrides in (
             {"batch_size": 0},
@@ -256,7 +258,13 @@ class StepwiseDispatchTests(unittest.TestCase):
 
     def test_step_and_round_use_the_fused_decode_window_limit(self):
         binding = Binding(
-            "nextn", "native", 7, Mock(), constraints=ModelConstraints(max_window=128)
+            "nextn",
+            "native",
+            7,
+            Mock(),
+            constraints=ModelConstraints(
+                page_size=128, kv_cache_dtype="fp8_e4m3", tp_size=8, max_window=128
+            ),
         )
         runner = self._runner()
         batch = self._batch(batch_size=2, seq_lens_cpu=[8, 122])
@@ -271,11 +279,11 @@ class StepwiseDispatchTests(unittest.TestCase):
         self.assertTrue(draft_step.eligible(binding, runner, batch, whole_round=True))
 
     def test_fused_binding_is_left_to_the_suffix_graph(self):
-        binding = Binding("nextn", "decode_loop", 7, Mock())
+        binding = Binding("nextn", "decode_loop", 7, Mock(), constraints=GLM52)
         self.assertFalse(draft_step.eligible(binding, self._runner(), self._batch()))
 
     def test_never_taken_over_inside_a_device_graph_capture(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         with patch.object(
             torch.npu, "is_current_stream_capturing", return_value=True
         ):
@@ -288,7 +296,7 @@ class StepwiseDispatchTests(unittest.TestCase):
             self.assertTrue(draft_step.eligible(binding, self._runner(), self._batch()))
 
     def test_target_runner_is_never_taken_over(self):
-        binding = Binding("target", "native", 7, Mock())
+        binding = Binding("target", "native", 7, Mock(), constraints=GLM52)
         self.assertFalse(draft_step.eligible(binding, self._runner(), self._batch()))
 
     def test_recorded_step_needs_an_exact_captured_shape(self):
@@ -314,7 +322,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         self.assertIsNone(draft_step.recorded_step(None, backend, self._batch(1)))
 
     def test_round_slot_defers_to_the_host_without_a_session(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         backend = NS(get_draft_step_graph=Mock(return_value=None))
         runtime, _, graph_runner = self._runtime(binding, backend=backend)
         batch = self._round_batch(binding)
@@ -327,7 +335,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         # "always" exercises the vote path; the default replicated mode skips
         # the collective and never defers on all_admit.
         with patch.dict(os.environ, {"SGLANG_NPU_MK_TP_VOTE": "always"}):
-            binding = Binding("nextn", "native", 7, Mock())
+            binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         backend = NS(get_draft_step_graph=Mock(return_value=object()))
         runtime, _, graph_runner = self._runtime(binding, backend=backend)
         batch = self._round_batch(binding)
@@ -341,7 +349,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         backend.get_draft_step_graph.assert_not_called()
 
     def test_fused_mode_never_owns_the_round_or_a_step(self):
-        binding = Binding("nextn", "decode_loop", 7, Mock())
+        binding = Binding("nextn", "decode_loop", 7, Mock(), constraints=GLM52)
         backend = NS(get_draft_step_graph=Mock(return_value=object()))
         runtime, model_runner, graph_runner = self._runtime(binding, backend=backend)
         self.assertFalse(
@@ -358,7 +366,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         backend.get_draft_step_graph.assert_not_called()
 
     def test_step_slot_runs_one_recorded_step_or_defers(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         backend = NS(get_draft_step_graph=Mock(return_value=None))
         runtime, model_runner, _ = self._runtime(binding, backend=backend)
         stock = Mock(return_value="stock")
@@ -382,7 +390,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         stock.assert_called_once()
 
     def test_step_slot_declines_without_a_plugin_backend(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = Binding("nextn", "native", 7, Mock(), constraints=GLM52)
         runtime, model_runner, _ = self._runtime(binding, backend=NS())
         stock = Mock(return_value="stock")
         self.assertEqual(
@@ -414,7 +422,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         )
 
     def test_draft_graph_replay_declines_in_stepwise_mode(self):
-        runtime = NpuEagleDraftRuntime(Mock(), Binding("nextn", "native", 7, Mock()))
+        runtime = NpuEagleDraftRuntime(Mock(), Binding("nextn", "native", 7, Mock(), constraints=GLM52))
         self.assertIsNone(
             runtime.replay_draft_graph(
                 runner=Mock(), batch=Mock(), forward_batch=Mock(), can_run_graph=True

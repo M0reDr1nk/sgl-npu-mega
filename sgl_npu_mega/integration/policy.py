@@ -8,15 +8,18 @@ from functools import lru_cache
 
 @dataclass(frozen=True)
 class ModelConstraints:
-    """Per-model serving admission constraints checked by integration.policy."""
+    """Per-model serving admission constraints checked by integration.policy.
 
-    page_size: int = 128
-    kv_cache_dtype: str = "fp8_e4m3"
-    tp_size: int = 8
+    Every model states its own values; there is no shared default. The arg-time
+    gate reads them from ``integration.supported_models`` because it cannot
+    import a model module.
+    """
+
+    page_size: int
+    kv_cache_dtype: str
+    tp_size: int
     max_window: int | None = None
 
-
-DEFAULT_MODEL_CONSTRAINTS = ModelConstraints()
 
 def open_native_capture():
     """Create a MegaCapture for native tiles, rejecting non-static/A5 setups."""
@@ -77,7 +80,7 @@ def stepwise_mk_draft():
 def linear_config_failures(
     args,
     *,
-    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+    constraints: ModelConstraints,
 ):
     """Every serving gate that rejects this process, in check order."""
     failures = []
@@ -150,7 +153,7 @@ def linear_config_failures(
 def linear_config(
     args,
     *,
-    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+    constraints: ModelConstraints,
 ):
     """Return ``True`` when the linear layout passes the model's admission checks."""
     return not linear_config_failures(args, constraints=constraints)
@@ -281,7 +284,7 @@ def window_fits(
     ahead,
     *,
     positive=False,
-    max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
+    max_window: int | None = None,
 ):
     """Return ``True`` when every sequence fits the paged window after ``ahead`` tokens."""
     lengths = batch.seq_lens_cpu

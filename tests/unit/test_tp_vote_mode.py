@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sgl_npu_mega.integration import binding, draft, routing
+from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.integration.binding import (
     Binding,
@@ -60,6 +61,7 @@ def make_binding(*, pd_decode=False, env=None):
             SimpleNamespace(short_verify=True),
             pd_decode=pd_decode,
             shape_ok=lambda batch, steps: True,
+            constraints=GLM52,
         )
 
 
@@ -203,42 +205,42 @@ class DraftDecline(unittest.TestCase):
     def test_declines_idle(self):
         self.assertTrue(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(), make_forward(idle=True)
+                SimpleNamespace(steps=7, constraints=GLM52), make_batch(), make_forward(idle=True)
             )
         )
 
     def test_declines_empty_batch(self):
         self.assertTrue(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(), make_forward(bs=0)
+                SimpleNamespace(steps=7, constraints=GLM52), make_batch(), make_forward(bs=0)
             )
         )
 
     def test_admits_multi_batch(self):
         self.assertFalse(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(bs=2), make_forward(bs=2)
+                SimpleNamespace(steps=7, constraints=GLM52), make_batch(bs=2), make_forward(bs=2)
             )
         )
 
     def test_declines_non_greedy(self):
         self.assertTrue(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(greedy=False), make_forward()
+                SimpleNamespace(steps=7, constraints=GLM52), make_batch(greedy=False), make_forward()
             )
         )
 
     def test_declines_long_window(self):
         self.assertTrue(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(seq_len=16385), make_forward()
+                SimpleNamespace(steps=7, constraints=GLM52), make_batch(seq_len=16385), make_forward()
             )
         )
 
     def test_admits_greedy_single_row(self):
         self.assertFalse(
             replicated_draft_decline(
-                SimpleNamespace(steps=7), make_batch(), make_forward()
+                SimpleNamespace(steps=7, constraints=GLM52), make_batch(), make_forward()
             )
         )
 
@@ -252,6 +254,7 @@ class DraftFastPath(unittest.TestCase):
             7,
         )
         binding_obj.pd_decode = False
+        binding_obj.constraints = GLM52
         binding_obj.vote_mode = vote_mode
         binding_obj.bridge = SimpleNamespace(
             model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))

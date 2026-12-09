@@ -53,13 +53,11 @@
 3. **`ModelCache` 去留。** 旧文允许它留在模型源码、服务 replay 不查；接入计划阶段 C 要求删除查表。代码走了第三条：target 与 MTP 两侧的缓存/离线 `forward` 均已删除，服务只查 `_sessions`；只剩 `fused_extend` 未来扩展分支的 `_fused_extend_graph_runner.graph_cache` 清理（M7），服务不经过它。
 4. **算子目录。** 旧文按 `operators/{python,triton,ascendc}` 分，`layers/` 含 `activation`、`elementwise`。现行是 `operators/native` + `operators/ascendc/moe_init_routing`；`operators/python/` 已撤销，`operators/triton/` 目录并不存在；`layers/` 是 `communicator`、`layernorm`、`linear`、`moe`、`quant_linear`。
 
-## 3. 仍成立的代码偏离
+## 3. 代码偏离（当前无）
 
-| 代码 | 现状 | 为何仍算偏离 | 影响与建议 |
-|---|---|---|---|
-| `integration/policy.py` 的 `DEFAULT_MODEL_CONSTRAINTS` 与 `arg_gate.py` 的 `ARCHITECTURES` | `ModelConstraints()` 的默认值仍是 GLM 的 `page_size=128` / `fp8_e4m3` / `tp_size=8`；`arg_gate` 写死两个 GLM architecture 名 | 统一设计 §2 把单模型部署参数划给 `models/<arch>`。arg-time 阶段拿不到 spec，只能用 `DEFAULT_MODEL_CONSTRAINTS` 对已注册模型做告警 | 只影响参数解析期：第二个模型要把 architecture 名加进 `ARCHITECTURES` 才有 arg-time 告警，加进去后又会继承 GLM 默认约束；不加则完全没有 arg-time 告警。`prepare` / `open_role` 已按 `spec.py` 传入的 `ModelConstraints` 独立校验，不会拒绝。建议在 arg-time 注册表里补每架构约束，或等宿主在解析期暴露 spec 后再改。`tests/unit/test_arg_gate.py` 与 `test_policy_constraints.py` 目前把默认值锁成预期行为 |
+原 `integration/policy.py` 的 `DEFAULT_MODEL_CONSTRAINTS` 与 `arg_gate.py` 的 `ARCHITECTURES` 已于 2026-12-09 收敛到 `integration/supported_models.py` 的 `SUPPORTED_MODELS`：表即支持列表，`models/<arch>/spec.py` 引用表里的同一条目，`arg_gate` 查表取每架构约束；`ModelConstraints` 不再有默认值，`policy` / `binding` / `draft` 的约束参数改为必填。该偏离不再成立。
 
-除这一处外，`integration/` 没有对 `models/` 的 import，`models/glm52` 里也没有再发现应属 `integration/`、`layers/` 或包根的公共机制。
+其余方面：`integration/` 没有对 `models/` 的 import，`models/glm52` 里也没有再发现应属 `integration/`、`layers/` 或包根的公共机制。
 
 ## 4. 与整改方案的关系
 

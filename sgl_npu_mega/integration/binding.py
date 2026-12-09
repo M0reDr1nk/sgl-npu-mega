@@ -17,7 +17,6 @@ from .audit import write_binding, write_metadata
 from .pd_decode import install_handoff_hook
 from .env import env_int
 from .policy import (
-    DEFAULT_MODEL_CONSTRAINTS,
     ModelConstraints,
     draft_mode,
     greedy,
@@ -44,7 +43,7 @@ def replicated_target_decline(
     rows,
     capture,
     *,
-    max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
+    max_window: int | None = None,
 ):
     """A HOST decision every TP rank reaches from the same replicated inputs.
 
@@ -116,7 +115,7 @@ class Binding:
         *,
         shape_ok=None,
         build_runtime=None,
-        constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+        constraints: ModelConstraints,
     ):
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
@@ -275,7 +274,7 @@ def open_role(
     accept,
     shape_ok,
     build_runtime,
-    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+    constraints: ModelConstraints,
 ):
     """Run the shared install gates, then let this model accept the weights."""
     def decline(reason, *, expected=False):

@@ -5,7 +5,7 @@ from sglang.srt.model_executor.forward_context import ForwardContext, forward_co
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from . import draft_step
-from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
+from .policy import greedy, window_fits
 from .routing import all_admit
 
 
@@ -22,9 +22,7 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
         return True
     if not greedy(batch):
         return True
-    max_window = getattr(
-        npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
-    ).max_window
+    max_window = npu_binding.constraints.max_window
     return not window_fits(
         batch, npu_binding.steps - 1, positive=True, max_window=max_window
     )
@@ -164,9 +162,7 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
             batch,
             count,
             positive=True,
-            max_window=getattr(
-                npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
-            ).max_window,
+            max_window=npu_binding.constraints.max_window,
         )
         and forward_batch.out_cache_loc is not None
         and forward_batch.out_cache_loc.numel() == size * npu_binding.steps

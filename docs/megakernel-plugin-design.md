@@ -195,6 +195,7 @@ sgl_npu_mega/
 │   ├── draft.py           # NpuEagleDraftRuntime（融合 draft 回放 + 两个声明式槽）
 │   ├── draft_step.py      # 分步 draft 的 eligible / run_step（声明式槽的实现体）
 │   ├── arg_gate.py        # 参数解析期告警门（只 warning，不拦启动）
+│   ├── supported_models.py # 支持模型表：arch → ModelConstraints（arg-time 门查它，spec 引用同一条目）
 │   ├── env.py             # 插件层环境变量解析（env_flag / env_int）
 │   ├── pd_decode.py       # PD draft KV 就绪钩子
 │   ├── profile_follow.py  # 跟随 SGLang profiler 开关 MK profiling
@@ -359,7 +360,7 @@ chain = self.draft_runtime.replay_draft_graph(
 | **T4 回放** | graph runner → `MegaGraphBackend.replay` | `target_route()` 选 Session；`unit.update(info, ids, positions)` → `unit.replay()`；输出拷进插件双缓冲 | 路由为 HOST → `super().replay()` |
 | **T5 draft 回放** | `eagle_worker_v2:805` → `replay_draft_graph(..., can_run_graph=)` | 插件按 `can_run_graph` 与 batch 自行选 shape key → 全 rank 准入 → `execute_draft_graph` → 返回 token ids | 返回 `None` → 宿主走原生 draft（`can_run_graph` 为真时重放宿主 draft 图） |
 
-**不支持就告警并回退，只有异常才 fail-fast。** 参数解析期 `arg_gate` 用 `linear_config_failures` 按 `DEFAULT_MODEL_CONSTRAINTS` 对已注册架构做一次纯配置检查，命中只记 warning（同一组原因每进程一次）并让服务继续；真正的准入在 T1 `prepare`，返回 `Decline` 时宿主记 info/warning 并保留原生 NPU graph。快速失败只用于非预期状态：`prepare` 抛异常或各 rank 签名不一致 → `RuntimeError`（T1 行）。因此“把禁用原因一次列全、在启动时拦下”的 NV 式语义没有采用——这是有意的契约：可预期的“不支持”走告警 + 原生回退，只有异常参数/非预期状态才中止启动。
+**不支持就告警并回退，只有异常才 fail-fast。** 参数解析期 `arg_gate` 用 `linear_config_failures` 按 `integration/supported_models.py` 的 `SUPPORTED_MODELS` 表对已注册架构做一次纯配置检查，命中只记 warning（同一组原因每进程一次）并让服务继续；真正的准入在 T1 `prepare`，返回 `Decline` 时宿主记 info/warning 并保留原生 NPU graph。快速失败只用于非预期状态：`prepare` 抛异常或各 rank 签名不一致 → `RuntimeError`（T1 行）。因此“把禁用原因一次列全、在启动时拦下”的 NV 式语义没有采用——这是有意的契约：可预期的“不支持”走告警 + 原生回退，只有异常参数/非预期状态才中止启动。
 
 ---
 
