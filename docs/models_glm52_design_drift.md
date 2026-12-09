@@ -1,8 +1,8 @@
 # sgl-npu-mega 设计与代码偏离分析
 
-> **刷新：2026-12-09，基线 `sgl-npu-mega@8e7727b`。** P0–P4 整改已全部落地（历史方案已删除，记录见 git）。本文只保留刷新时仍成立的偏离；已消除的旧条目不再列出。
+> **刷新：2026-12-09，基线 `sgl-npu-mega@361a1a30`。** P0–P4 整改已全部落地（历史方案已删除，记录见 git）。本文只保留刷新时仍成立的偏离；已消除的旧条目不再列出。
 >
-> 判定口径：统一设计 §2（四层所有权）、§9.2（真正的中间态）、§10（逐项裁决），以及 `architecture.md` 的仓库边界。当前 `models/glm52` 6575 行、`integration` 2563 行、`layers` 448 行；公共机制迁出后，模型包不再承担跨模型骨架。
+> 判定口径：统一设计 §2（四层所有权）、§9.2（真正的中间态）、§10（逐项裁决），以及 `architecture.md` 的仓库边界。当前 `models/glm52` 6570 行、`integration` 2636 行、`layers` 448 行；公共机制迁出后，模型包不再承担跨模型骨架。
 
 ## 结论
 
@@ -10,7 +10,7 @@
 
 - `integration/` 不再 import `models/`；`profile_follow.py` 与 `graph_backend.py` 都不依赖模型包。
 - `graph_registry.py`、`tensor_bind.py`、包根 `parallel.py` 与 `layers/` 的层原语都已就位；`glm5_2_attention.py` 已改为 import `layers/`。
-- `profile_metadata.py`、`prewarm.py`、`execute_only.py` 与 target/MTP 两侧的 `ModelCache` 均已删除；`glm5_2_mtp_runtime.clear_graph_cache` 仍会清 `_fused_extend_graph_runner.graph_cache`，但该分支没有服务调用点（统一设计 §9.2 M7）。
+- `profile_metadata.py`、`prewarm.py`、`execute_only.py` 与 target/MTP 两侧的 `ModelCache` 均已删除；`glm5_2_mtp_runtime.clear_graph_cache` 仍会清 `_fused_extend_graph_runner.graph_cache`，但该分支属于未来扩展、服务路径没有调用点（统一设计 §9.2 M7）。
 - 服务重放仍由 `MegaGraphBackend` 的 `_sessions` / `_short_verify_sessions` / `_step_sessions` 托管，没有退回缓存入口。
 
 刷新后仍不一致的只剩两类：
@@ -36,20 +36,21 @@
 
 | 文档 | 当前状态 | 仍不一致的点 |
 |---|---|---|
-| `megakernel-plugin-design.md`（统一设计） | **现行主文档**，绝大多数结论已与代码对齐 | §1.3 的 `integration/` 清单漏了 `arg_gate.py`，且仍写 `register()` 安装 draft 钩子（实际装 `profile_follow` + `arg_gate`，draft 槽不需要安装）；§4 仍写「没有 arg-time 校验」；§7.1 与 §1.3 仍把 `operators/triton/` 写成存在的预留目录（代码无此目录） |
 | `README.md` | 现行入口文档 | 「`register()` 只发布 … 并安装 profile-follow / draft-step 钩子」已过时（现装 `profile_follow` + `arg_gate`）；目录树仍列 `operators/triton/` |
 | `architecture.md` | 现行；仓库边界、三类 MK Session、算子边界都与代码一致 | 仅「Triton 目录预留」一句暗示了不存在的 `operators/triton/`；其余不再列为偏离 |
 | `审核遗留.md` | 基线已过期；已修复/已关闭条目已删除，剩余未修项并入统一设计 §11.1 | 仅保留仍未修的技术债 |
 | `megakernel-plugin-layered-design.md` | 文首已把 §0.1–§0.3、第 1–4 章、§3.8、§5.1 起、附录 B 标为历史 | 正文仍写 `ModelCache` 留在模型源码、`operators/{python,triton,ascendc}`、`plugin.py`、`PrewarmDriver` / `GraphCache`；均为旧口径 |
 | `SGLang接入.md` | 文首已标正文历史 | 文首自称「现行接缝是 `plugin.py`、`integration/` 和 `models/glm52/handoff.py`」也过期；正文仍写 AROUND 挂载、`plugin.py`、`capture_backend.py`、`_Dispatch`、子模块 `for-sgl-npu-mega`，以及把记录写进 `_graphs` 的伪代码 |
 | `backend_plugin.md` | 已重写为现行口径，历史记录移到附录 B | 附录 B 仍用 `python/blockrt`、`sglang_npu/` 路径，以及 D1 模型自管图、D3 旧混图口径、D4 `model_execution_backend=megakernel` |
-| `dfx_profile_log_design.md` | DFX 设计文档，未进统一设计的文档地图，也未标历史 | 仍把入口写成 `sgl_npu_mega.plugin.register` / `plugin.py`；现行入口是 `sgl_npu_mega/__init__.py:register` |
+| `dfx_profile_log_design.md` | 2026-12-09 已重写对齐；仍未进统一设计的文档地图 | 入口已改为 `install_profile_follow()`，不再写 `sgl_npu_mega.plugin.register` / `plugin.py`；残留只有「未进 §0.1 文档地图」这一点 |
+
+`megakernel-plugin-design.md` 的四处滞后（§1.3 的 `integration/` 清单、§4 的 arg-time 口径、§7.1 与 §1.3 的 `operators/triton/` 目录）已于 2026-12-09 修正，不再列入上表。
 
 ### 2.1 旧文档仍在重复、已被代码推翻的四条
 
 1. **挂载方式。** 旧文写 `register()` 用 `HookRegistry.AROUND` 包住 `resolve_decode_backend`，并且不改宿主源码。当前 SGLang 在 NPU 分支直接调用 `npu_binding.graph_backend()`；插件 `register()` 只登记 spec，并安装 profile 与 arg-time 钩子。
 2. **一个 shape 几张图。** 旧文统一说「双份图」（`_graphs` + `_sessions`），或要求「一个 shape 只留 `_graphs`」。代码是宿主 `_graphs` + 三类 MK Session：`_sessions`、`_short_verify_sessions`、`_step_sessions`。
-3. **`ModelCache` 去留。** 旧文允许它留在模型源码、服务 replay 不查；接入计划阶段 C 要求删除查表。代码走了第三条：target 与 MTP 两侧的缓存/离线 `forward` 均已删除，服务只查 `_sessions`；只剩 `fused_extend` 死分支的 `_fused_extend_graph_runner.graph_cache` 清理（M7），服务不经过它。
+3. **`ModelCache` 去留。** 旧文允许它留在模型源码、服务 replay 不查；接入计划阶段 C 要求删除查表。代码走了第三条：target 与 MTP 两侧的缓存/离线 `forward` 均已删除，服务只查 `_sessions`；只剩 `fused_extend` 未来扩展分支的 `_fused_extend_graph_runner.graph_cache` 清理（M7），服务不经过它。
 4. **算子目录。** 旧文按 `operators/{python,triton,ascendc}` 分，`layers/` 含 `activation`、`elementwise`。现行是 `operators/native` + `operators/ascendc/moe_init_routing`；`operators/python/` 已撤销，`operators/triton/` 目录并不存在；`layers/` 是 `communicator`、`layernorm`、`linear`、`moe`、`quant_linear`。
 
 ## 3. 仍成立的代码偏离
@@ -62,4 +63,4 @@
 
 ## 4. 与整改方案的关系
 
-本文件只登记刷新时仍成立的偏离，不定施工顺序。P0–P4 的历史记录见 git；真正的中间态见统一设计 §9.2（`fused_extend`、文档基线、`SCHEDULING_MODE`），技术债见 §11.1。
+本文件只登记刷新时仍成立的偏离，不定施工顺序。P0–P4 的历史记录见 git；真正的中间态见统一设计 §9.2（文档基线），技术债见 §11.1（`fused_extend` 已定为未来扩展项，`SCHEDULING_MODE=dynamic` 已定为后续模式，两者当前都不开放）。

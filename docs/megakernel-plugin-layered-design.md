@@ -20,7 +20,7 @@
 | **§0.4.1 方案 1**：关掉 SGLang 图 + MK 自持 `ModelCache` + `_Dispatch` 替换 `model.forward` | 🗑 已否决 | 未实施；target 与 MTP 两侧 `ModelCache` 均已删除 |
 | **方案 4**：draft extend loop 也融合 | 🗑 留作目标形态 | 未实施 |
 | **方案 5**：decode loop 融合/不融合双模式，共用同一份单步 model | ✅ 已采用 | 融合 = `execute_draft_graph`；不融合 = 宿主 `owns_draft_round` / `run_draft_step` 两个声明式槽 |
-| **路线 C**（extend 只换单步 model） | ❌ 未采用 | draft extend 仍走宿主；`forward_mtp_sequence` 有实现无调用点 |
+| **路线 C**（extend 只换单步 model） | ❌ 未采用 | draft extend 仍走宿主；`forward_mtp_sequence` 是未来扩展项，当前不开放 |
 | §0.1 / §0.3 的层级图与数据流（按方案 1 画） | 🕘 历史 | 现行边界见 §0.4 |
 | §1.3 插入点 **I1 / I2**（参数解析期默认值 + fail-fast） | ⚠️ 部分采用 | 校验半边在 `arg_gate.py` 实现，但**只 warning + 回退原生，不 fail-fast**；I1 的默认值（强制关图、`decode.bs` 快照）不采用 |
 | **I3 / I6 / I7 / I8 / I9 / I13 / I14 / I15 / I18** | 🗑 判定不可达或不用 | 未动 |
@@ -130,7 +130,7 @@ Ascend NPU 上要跑 MegaKernel（MK）——一个把整个 decode step 融合�
 | `1` | `1` | MK | 一次 MK 调用生成余下候选 | 融合模式，仅 top-1 |
 | `0` | `1` | 非法 | — | 启动报错：MK 不能融合一个它不执行的模型的 draft 步 |
 
-`fused_extend`（extend 也进同一次 MK 调用）不在这两个开关里：`forward_mtp_sequence` / `sglang_fused_extend_abi` 有实现但服务路径没有调用点，当前不开放（见统一设计 §9.2 M7；**实现待修改：删入口或标未开放，待定**）。
+`fused_extend`（extend 也进同一次 MK 调用）不在这两个开关里：`forward_mtp_sequence` / `sglang_fused_extend_abi` 保留为未来扩展项，服务路径没有调用点，当前不开放（见统一设计 §9.2 M7）。
 
 **退役变量。** `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 出现即 `ValueError`（`integration/policy.py` 的 `draft_mode()`），不再做兼容映射；`MK_FUSED_DRAFT_STEP_OPT` 因此永远到不了。
 

@@ -19,7 +19,7 @@
 | `SGLANG_PLUGINS` | 不限制 | 读 SGLang `srt/plugins` | 通用插件白名单；设置时必须包含 `npu_megakernel`，否则插件不加载 |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | 读 `integration/binding.py`；写 `scripts/launch.sh` | 非零时 MK binding 拒绝安装；服务启动脚本显式设为 `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1`（launch 写入） | 写 `scripts/launch.sh`；读 `models/glm52/sglang_bridge.py` | embedding 必须是 replicated；不满足时桥接层给出明确错误 |
-| `SCHEDULING_MODE` | `static` | 读 `blade.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | MK native capture 要求 `static`；`dynamic` 会在 `open_native_capture()` 抛 `UnsupportedNativeCapture`；改值需重启进程 |
+| `SCHEDULING_MODE` | `static` | 读 `blade.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | MK native capture 要求 `static`；`dynamic` 是后续要支持的模式，当前不拦截，`open_native_capture()` 抛 `UnsupportedNativeCapture` 后 MK 不录图并回退宿主；改值需重启进程 |
 | `MK_SOURCE_DIR` | 自动发现 | 读 `blade.graph.paths` | blade 包根覆盖；通常不需要 export，部署文档不建议预设 |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 blade `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
 | `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 blade builder `memory_planner.cpp` | 非空则关闭显存复用 |

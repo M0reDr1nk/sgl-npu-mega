@@ -2,7 +2,7 @@
 
 > **📌 现行（2026-12-09 更新）。** 本文只保留**未解决**条目；已解决与已关闭条目已删除，历史记录见 git 历史（`git log --follow docs/known_issues.md`）。
 >
-> 与统一设计的对应关系见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §11.2；设计 vs 实现差异的待办清单见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md)。
+> 与统一设计的对应关系见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §11.1（技术债）；设计 vs 实现差异的待办清单见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md)。设备侧未验证的条目只在本文件跟踪，统一设计不重复登记。
 
 面向 `sgl-npu-mega` 的 megakernel（MK）插件。每条记录包含现象、证据、影响范围、
 已排除的原因和后续处理。
@@ -57,17 +57,69 @@
 判读：BS=4 的 12 组调优全部发生在启动后首两个测量点内；BS=8 的 13 组调优同样集中在
 第一个点。紧随其后的 ISL=1024 就恢复到 +1.6%~+2.4%，与“调优完成后干净”一致。
 
-**当前状态（2026-12-08）**
+**2026-12-09 预热复测（bs4 / MTP=5 / ctx 16384）**
+
+配置：`benchmark/tmp/mk_ki009_warmup_ab.yml`，TP=8、`mega_spec_fused_draft`、bs4、
+ctx 16384、mem 0.74、`requests: 8`、`warmup_requests: 8`；产物在
+`benchmark/results/20261209_215906_mk_ki009_warmup_ab/`（`summary.csv` + 每点
+`metrics.json`）；点按 512-64 → 4096-64 → 512-80 → 4096-80 执行。
+
+| 点 | TTFT ms | TPOT ms | accept len | 判读 |
+| --- | ---: | ---: | ---: | --- |
+| ISL 512 / OSL 64 | 10714 | 253.5 | 3.030 | 该 bucket 首次使用，落在调优窗 |
+| ISL 4096 / OSL 64 | 10069 | 245.3 | 3.030 | 换 ISL 引入新 bucket，再次调优 |
+| ISL 512 / OSL 80 | 627 | 8.6 | 3.137 | 同 bucket 已热，干净 |
+| ISL 4096 / OSL 80 | 902 | 18.0 | 2.936 | 同 bucket 已热，干净 |
+
+证据：每份 `servers/*/server.log` 各 128 行 `[static_tune]`（**16 个 graph 组 × 8 device**），
+两个 server（mem 0.75 / 0.74）合计 256 行；graph id 覆盖 1–16。调优发生在该 graph
+首次使用时：ISL 512 与 ISL 4096 各引入一批新 graph，因此各自的首次测量被污染；
+OSL 64→80 不引入新 graph，不再调优。
+（两行 accept 同为 3.029585798816568 是因为 `completion_tokens=512 / verify_ct=169` 相同，
+不是聚合错误。）
+
+判读：`static_tune` 是**按 graph bucket** 触发的一次性开销，不是进程启动开销；
+`warmup_requests: 8` 只预热当前 bucket，换 ISL 引入新 bucket 后首点仍会被污染。
+
+**协议（待落实到 benchmark）**：每个新 bucket 先发一轮丢弃请求（或按点预热后再计时，
+并丢掉首点），再统计性能；落实到 `benchlib` 后本条可关闭。
+
+**当前状态（2026-12-09 复测后）**
 
 - `static_tune` 仍在 blade 侧（`blade/graph/compile/static_tuning.py`；
   `blade/graph/compile/runtime.py` 打印 `[static_tune]`），污染机制没有消失。
 - 现行 benchmark 已支持预热：`benchmark/benchlib` 的 `warmup_requests`
   （`benchmark/configs/runs/mega_perf_mtp5.yml` 等已设 2，loadgen 传 `--num-warmups`），
-  但还没有“同 shape 预热 + 16384 对照”的复测结论。
+  2026-12-09 复测确认它只覆盖当前 bucket，见上表。
 - 原始矩阵产物与报告随 `benchmark/agentx/` 移除，上表数字只能作为历史记录。
 
 **处理**：复测时先跑一次同 shape 预热（或让 `static_tune` 结果落盘复用），再开始正式
 测量，并至少带上 16384 作为对照；满足该条件后本条可关闭。
+
+---
+
+## MK-KI-010（OPEN）KV-B 与宿主 `kv_b` 并存的 HBM 重复占用（待上机量测）
+
+统一设计 §9.2 的 B19 原判断是「KV-B 预处理释放了原存储」。2026-12-08 复核的结论是
+**部分成立、因果说反**：生产路径上 `resize_(0)` 根本不执行；真正的问题是两份权重同时
+驻留。
+
+**证据**
+
+- `models/glm52/build.py:14-19` 的 `host_owned` 由 `model.state_dict(keep_vars=True)`
+  的 `.detach()` 逐张量收集 storage 首地址，因此所有 live 权重必然在 `host_owned` 内。
+- `models/glm52/glm5_2_attention.py:398-399` 的 `source.data_ptr() not in kept` 因此
+  恒假，`resize_(0)` 不执行；`build.py:20-49` 的重建分支当前不可达。
+- `UntypedStorage.resize_(0)` 不看引用计数（CPU 实测：持有者一起变 `data_ptr()==0`）。
+  所以 `kept` / `host_owned_storages` 是**防 use-after-free 的安全护栏**，不是「持有者
+  阻止释放」的活性护栏。
+
+**影响**：TP=8 时每 rank 约 286 MB（`w_kc + w_vc` 与宿主 `kv_b_proj.weight` 并存），
+按 `model_args.py` 默认值估算，尚未计入容量表。
+
+**处理**：上机量一层 attention 构造前后的 `torch.npu.memory_allocated()` 差值，并记录
+`w_kc` / `w_vc` / `kv_b_proj.weight` 的 `data_ptr` 与 `nbytes`；用实测值替换 286 MB 的
+估算并写进容量表。确认 `resize_(0)` 确实不执行后本条关闭。
 
 ---
 
