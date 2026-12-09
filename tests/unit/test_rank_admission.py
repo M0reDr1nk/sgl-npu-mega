@@ -41,10 +41,16 @@ def vote(rank, path):
 
             backend = object.__new__(MegaGraphBackend)
             backend._device_module = Mock()
+            scratch = torch.arange(128, 256)
+            allocator = Mock(page_size=128)
+            allocator.alloc.return_value = scratch
+            backend._decode_runner = SimpleNamespace(
+                model_runner=SimpleNamespace(token_to_kv_pool_allocator=allocator)
+            )
             previous = Mock()
             backend._sessions = {"shape": previous}
             backend._short_verify_sessions = {}
-            backend.npu_binding = SimpleNamespace(role="target", runtime=Mock())
+            backend.npu_binding = SimpleNamespace(role="target", runtime=Mock(), hit=Mock())
             candidate = Mock() if rank == 0 else None
             backend._capture_unit = lambda build, role: candidate
             backend._build_target_step = lambda *args, **kwargs: SimpleNamespace(
@@ -53,6 +59,7 @@ def vote(rank, path):
                 positions=torch.arange(8),
             )
             batch = SimpleNamespace(
+                batch_size=1,
                 req_pool_indices=torch.zeros(1, dtype=torch.int64),
                 positions=torch.arange(8), input_ids=torch.zeros(8, dtype=torch.int64),
                 out_cache_loc=torch.arange(8),
@@ -63,6 +70,24 @@ def vote(rank, path):
             previous.runtime.close.assert_called_once()
             if candidate is not None:
                 candidate.runtime.close.assert_called_once()
+                candidate.runtime.warmup_static.assert_not_called()
+            assert allocator.free.call_args.args[0] is scratch
+
+            # Warmup itself runs only after every rank has a Session.
+            warmed = Mock()
+            backend._capture_unit = Mock(return_value=warmed)
+            backend._capture_session("shape", batch)
+            warmed.runtime.warmup_static.assert_called_once()
+            assert backend._sessions["shape"] is warmed
+
+            # One rank unable to obtain scratch pages leaves every rank on
+            # the native path without attempting to capture or warm up.
+            allocator.alloc.return_value = scratch if rank == 0 else None
+            backend._capture_unit.reset_mock()
+            backend._capture_session("shape", batch)
+            backend._capture_unit.assert_not_called()
+            assert backend._sessions == {}
+            warmed.runtime.close.assert_called_once()
     finally:
         dist.destroy_process_group()
 

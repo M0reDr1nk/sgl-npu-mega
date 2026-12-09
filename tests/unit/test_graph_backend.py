@@ -13,6 +13,7 @@ import sglang
 import torch
 
 from sgl_npu_mega.integration import graph_backend as graph
+from sgl_npu_mega.integration import forward as mk_forward
 from sgl_npu_mega.integration.binding import Binding, TargetRoute
 from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 
@@ -97,6 +98,19 @@ class CaptureBackendTests(unittest.TestCase):
             vote = patch.object(graph, name, side_effect=lambda value: value)
             vote.start()
             self.addCleanup(vote.stop)
+        scratch = patch.object(
+            graph, "warmup_batch",
+            side_effect=lambda backend, batch, *, draft: nullcontext(batch),
+        )
+        scratch.start()
+        self.addCleanup(scratch.stop)
+
+    def _install_target_forward(self, backend):
+        stock = Mock(return_value="native forward")
+        model = NS(forward=stock)
+        mk_forward.install_model_forward(model)
+        backend._decode_runner = NS(model_runner=NS(model=model))
+        return stock
 
     def test_plugin_capture_hooks_take_the_host_number_of_arguments(self):
         """Each hook the plugin appends must accept exactly the host's arguments."""
@@ -310,6 +324,8 @@ class CaptureBackendTests(unittest.TestCase):
             self.assertEqual(hooks, [existing_hook])
         self.assertEqual(native.call_count, 4)
         second.replay.assert_not_called()
+        first.runtime.warmup_static.assert_called_once()
+        second.runtime.warmup_static.assert_called_once()
         self.assertIsNone(backend.get_draft_graph("uncaptured"))
         self.assertIs(backend.get_draft_graph(first_key), first)
         self.assertIs(backend.get_draft_graph(second_key), second)
@@ -408,7 +424,7 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertEqual(recorded["num_spec_steps"], 1)
         self.assertIsNone(recorded["next_batch_infos"])
         self.assertIs(recorded["first_batch_info"], step.info)
-        self.assertEqual(step.info.block_tables.sum().item(), 0)
+        unit.runtime.warmup_static.assert_called_once()
         npu_binding.runtime.capture_suffix_graph.assert_not_called()
         unit.replay.assert_not_called()
 
@@ -542,8 +558,9 @@ class CaptureBackendTests(unittest.TestCase):
             self.assertNotIn(8, backend._graphs)
             self.assertEqual(native.call_count, 4)
 
-    def test_capture_never_replays_and_replay_never_builds(self):
+    def test_target_is_warmed_before_publication_and_replay_never_builds(self):
         backend = _new_backend()
+        stock = self._install_target_forward(backend)
         backend._device_module = Mock()
         backend._tp_group = Mock()
         backend._sessions = {}
@@ -569,6 +586,9 @@ class CaptureBackendTests(unittest.TestCase):
             positions=batch.positions,
         )
         unit = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
+        unit.runtime.warmup_static.side_effect = lambda: self.assertEqual(
+            backend._sessions, {}
+        )
         npu_binding.runtime.capture_target_graph.return_value = [unit]
         forward = Mock()
         shape_key = object()
@@ -580,8 +600,8 @@ class CaptureBackendTests(unittest.TestCase):
             patch.object(
                 graph.NPUCudaGraphBackend, "capture_one", side_effect=keep_npu_graph
             ) as native,
-            patch.object(graph, "get_forward_context"),
-            patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch.object(mk_forward, "get_forward_context"),
+            patch.object(mk_forward, "forward_context", return_value=nullcontext()),
             patch(
                 "sgl_npu_mega.integration.policy.open_native_capture",
                 side_effect=lambda: nullcontext(NS(rejected=False, segments=tuple)),
@@ -592,12 +612,14 @@ class CaptureBackendTests(unittest.TestCase):
             native.assert_called_once()
             self.assertIn(shape_key, backend._graphs)
             unit.replay.assert_not_called()
+            unit.runtime.warmup_static.assert_called_once()
             npu_binding.target_route.return_value = TargetRoute.HOST
             self.assertEqual(backend.replay(shape_key, batch), "npu")
             unit.replay.assert_not_called()
             npu_binding.target_route.return_value = TargetRoute.GENERIC
             first = backend.replay(shape_key, batch)
             second = backend.replay(shape_key, batch)
+            stock.assert_not_called()
             unit.outputs[0].zero_()
             self.assertEqual(first.next_token_logits.sum().item(), 16)
             self.assertNotEqual(
@@ -616,6 +638,7 @@ class CaptureBackendTests(unittest.TestCase):
 
     def test_verify_switches_between_megakernel_variants_before_replay(self):
         backend = _new_backend()
+        self._install_target_forward(backend)
         backend._device_module = Mock()
         backend._sessions = {}
         backend._short_verify_sessions = {}
@@ -655,8 +678,8 @@ class CaptureBackendTests(unittest.TestCase):
             patch.object(graph, "agree_target_route", identity_vote),
             patch.object(graph.NPUCudaGraphBackend, "capture_one") as capture,
             patch.object(graph.NPUCudaGraphBackend, "replay", return_value="host") as host,
-            patch.object(graph, "get_forward_context"),
-            patch.object(graph, "forward_context", return_value=nullcontext()),
+            patch.object(mk_forward, "get_forward_context"),
+            patch.object(mk_forward, "forward_context", return_value=nullcontext()),
             patch.object(
                 backend, "_capture_unit", side_effect=lambda build, role: build()
             ),
@@ -665,6 +688,8 @@ class CaptureBackendTests(unittest.TestCase):
             capture.assert_called_once()
             generic.replay.assert_not_called()
             short.replay.assert_not_called()
+            generic.runtime.warmup_static.assert_called_once()
+            short.runtime.warmup_static.assert_called_once()
 
             self.assertEqual(backend.replay(key, batch).next_token_logits.sum().item(), 0)
             short.update.assert_called_once_with(

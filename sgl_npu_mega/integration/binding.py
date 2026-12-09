@@ -188,6 +188,10 @@ class Binding:
         before = _weight_storages(model)
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         _assert_host_weights_intact(model, before)
+        if self.role == "target" or self.mode == "native":
+            from .forward import install_model_forward
+
+            install_model_forward(model)
         if self.audit:
             write_binding(self, model)
 

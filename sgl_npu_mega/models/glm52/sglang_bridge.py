@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 import torch
@@ -11,6 +13,24 @@ from sglang.srt.model_executor.forward_context import (
 )
 
 from sgl_npu_mega.integration.policy import page_slots
+
+
+_request_table_override = ContextVar("sgl_npu_mega_request_table", default=None)
+
+
+@contextmanager
+def use_request_table(table):
+    """Use isolated request mappings while staging startup inputs."""
+    token = _request_table_override.set(table)
+    try:
+        yield
+    finally:
+        _request_table_override.reset(token)
+
+
+def _request_table():
+    table = _request_table_override.get()
+    return get_req_to_token_pool().req_to_token if table is None else table
 
 
 @dataclass
@@ -418,7 +438,7 @@ class Glm52PackedDecodeBridge:
         # Slice the page starts before gathering the row. This also bounds reads
         # when the request table is narrower than the graph's page columns.
         width = buffers.block_tables.shape[1]
-        table = get_req_to_token_pool().req_to_token[:, : width * block_size : block_size]
+        table = _request_table()[:, : width * block_size : block_size]
         slots = table.index_select(0, forward_batch.req_pool_indices.long())
         pages = slots.div(block_size, rounding_mode="floor")
         pages = pages.repeat(kv_seq_len.numel() // pages.shape[0], 1)
@@ -457,7 +477,7 @@ class Glm52PackedDecodeBridge:
 
             stage_target(
                 b, ids, positions, batch.out_cache_loc.reshape(-1),
-                batch.req_pool_indices, get_req_to_token_pool().req_to_token,
+                batch.req_pool_indices, _request_table(),
                 self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                 split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),
@@ -533,6 +553,16 @@ class Glm52PackedDecodeBridge:
 class NextNBridge(Glm52PackedDecodeBridge):
     """Bridge that stages NextN/MTP suffix steps on top of the packed decode bridge."""
 
+    def clear_warmup_prefix(self, slots):
+        """Initialize the one-token seed in the allocator's scratch pages."""
+        cache = self._shared_cache
+        for keys, index, scale in zip(
+            cache.k_cache, cache.index_k_buffer, cache.index_k_scale_buffer
+        ):
+            keys.view(torch.uint8).flatten(0, 1).index_fill_(0, slots, 0)
+            index.view(torch.uint8).index_fill_(0, slots, 0)
+            scale.index_fill_(0, slots, 1)
+
     def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
         """Stage the suffix seed and return per-step decode inputs."""
         size = batch.batch_size
@@ -583,7 +613,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
 
             stage_target(
                 b, ids, positions, slots.reshape(-1), batch.req_pool_indices,
-                get_req_to_token_pool().req_to_token,
+                _request_table(),
                 self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                 steps=count, split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),

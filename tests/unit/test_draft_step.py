@@ -9,6 +9,7 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 )
 
 from sgl_npu_mega.integration import draft_step
+from sgl_npu_mega.integration.forward import install_model_forward
 from sgl_npu_mega.integration.binding import Binding, open_role
 from sgl_npu_mega.integration.draft import NpuEagleDraftRuntime
 from sgl_npu_mega.integration.policy import (
@@ -184,9 +185,12 @@ class StepwiseDispatchTests(unittest.TestCase):
         return batch
 
     def _runner(self):
-        return NS(
-            model=NS(config=NS(hidden_size=8), logits_processor=Mock(), lm_head=Mock()),
+        model = NS(
+            config=NS(hidden_size=8), logits_processor=Mock(), lm_head=Mock(),
+            forward=Mock(return_value="stock"),
         )
+        install_model_forward(model)
+        return NS(model=model)
 
     def _graph_runner(self, backend=None, capture_bs=(1, 2, 4)):
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
