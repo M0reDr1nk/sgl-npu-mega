@@ -126,7 +126,7 @@ bash scripts/launch.sh mega_spec_sglang_draft
 bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 ```
 
-`launch.sh` 固定 `--tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128`，默认 `--context-length 16384 --max-running-requests 1 --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static 0.67 --port 18333`，capture batch 由 `--cuda-graph-config` 给出。可覆盖环境变量：`STEPS`（默认 7）、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS`（默认 1）。并发与 capture batch 必须一起调：被服务但没被 capture 的 batch 会走 eager，量级更慢且不可比。
+`launch.sh` 固定 `--tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128`，默认 `--context-length 16384 --max-running-requests 1 --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static 0.67 --port 18333`，capture batch 由 `--cuda-graph-config` 给出。可覆盖环境变量：`STEPS`（默认 7）、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS`（默认 1）。并发与 capture batch 必须一起调：实际 batch 大小未匹配 MK 捕获形状时，有可用原生图就回放原生图，否则走原生 eager。
 
 ### Dispatch
 
@@ -145,7 +145,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 - `SGLANG_NPU_FUSE_DRAFT_DECODE=1`：把递推的 N−1 步融合成一次 MK 图（切 loop 归属）。
 - 融合要求 MK 先接管 draft 模型：`FUSE=1` 且 `MK_DRAFT=0` 直接报错；`MK_DRAFT` 未设置时跟随 `FUSE`。
 - 融合模式用现有 EAGLE 生命周期完成准入，由 `MegaGraphBackend.replay()` 回放精确 batch 尺寸的 BlockRT 图。融合只支持 top-1，draft extend 仍由 SGLang 执行。
-- 分步模式（`mega_spec_no_fuse_draft`）每轮选择一次单步 MK Session。命中时，插件让 SGLang 进入原生 `draft_forward()` 循环，并为每一步提供 MK logits。**采样留在 SGLang，支持 top-k / top-p / temperature**。缺图或准入失败时，SGLang 走原生图或 eager 路径。
+- 分步模式（`mega_spec_no_fuse_draft`）每轮选择一次单步 MK Session。命中时，插件让 SGLang 进入原生 `draft_forward()` 循环，每一步由 backend 回放单步 Session，logits 由原生循环采样。缺图或准入失败时，SGLang 走原生图或 eager 路径。
 - 旧别名仍可用并打印提示：`mega_spec` / `mega_spec_fuse_draft` / `decode_loop` → `mega_spec_fused_draft`，`native` → `mega_spec_sglang_draft`，`off` → `sglang_spec`，`off_target` → `sglang_nospec`，`target` → `mega_nospec`。
 - 启动模式名与 `integration/policy.py` 内部的 `draft_mode()`（`native` / `decode_loop`）是两套东西，不要混用。
 - `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 是 retired 开关：只要出现在环境里，`draft_mode()` 直接报错。
@@ -160,7 +160,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 - 必须关闭：`enable_return_hidden_states`、`enable_return_routed_experts`、`enable_return_indexer_topk`、`enable_hisparse`、`enable_hierarchical_cache`、`enable_watermark`、`enable_lora`、`enable_two_batch_overlap`、`speculative_adaptive`、`enable_multi_layer_eagle`、`speculative_use_rejection_sampling`；`return_hidden_states_mode` 必须为 `None`；
 - 投机参数：`speculative_algorithm ∈ {NEXTN, EAGLE}`、`speculative_eagle_topk == 1`、`speculative_num_steps > 1`、`speculative_num_draft_tokens == speculative_num_steps + 1`。
 
-`greedy(batch)` 决定单个 batch 能否走 MK 图（必须 all-greedy、无 logit 编辑、无 grammar / logit processor / logit bias / penalty）。图内 page table 宽度由 `page_slots()` 决定：默认按 `context_length / page_size` 向上取 2 的幂（最小 128），可用 `SGLANG_NPU_MK_PAGE_SLOTS` 覆盖（必须是正的 2 的幂）。
+Target 和融合 Draft 的 MK 准入检查 `greedy(batch)`（必须 all-greedy、无 logit 编辑、无 grammar / logit processor / logit bias / penalty）。图内 page table 宽度由 `page_slots()` 决定：默认按 `context_length / page_size` 向上取 2 的幂（最小 128），可用 `SGLANG_NPU_MK_PAGE_SLOTS` 覆盖（必须是正的 2 的幂）。
 
 ### CI 与测试
 

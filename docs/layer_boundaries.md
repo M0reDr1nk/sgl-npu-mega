@@ -3,7 +3,7 @@
 > **📌 状态：现行（2026-12-07 复核）。** 本文与代码一致的部分见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §2、§5、§6。
 > **已修正（2026-12-07）**：§3 的算子层原写「手写 `operators/triton/` 与 `operators/ascendc/` 暂未随本分支加入；服务录图只使用 `operators/native/`，不加载 `blockrt_ops.so`」——现已改为「native 是默认、手写 AscendC 按算子按窗口回归」，并把 `blade.graph.ops` 一行拆成 `TiledOperator`（native）与 `AscendCOp`（手写）两条。
 > **已改为 `sglang_bridge`**（2026-12-07）：指向模块的 `handoff` 都已换成 `models/glm52/sglang_bridge.py`。§2.2 表的「PD decode 的 handoff 钩子」指的是 KV 交接这个概念（`integration/pd_decode.py`），不是模块名。
-> **仍需注意**：§5「明确不跨的东西」仍是有效约束；分步 draft 原先的两个宿主钩子已于 2026-12-08 改为宿主显式调用的声明式槽（`owns_draft_round` / `run_draft_step`），不再违反「不改 SGLang 源码」这一条（统一设计 §10.5.1）。
+> **仍需注意**：分步 Draft 通过实例级包装接入单步 Session，见统一设计 §10.5.1。
 
 > 依据：2026-12-02 的 `sgl_npu_mega` 源码。判定以 import、entry point 和运行时对象为准，不以历史设计稿里的方案 1 伪代码为准。
 >
@@ -49,7 +49,7 @@ MegaKernel / Blade
 2. `install_profile_follow()`：AFTER 钩在 `SchedulerProfilerManager._start_profile` / `_stop_profile`。
 3. `install_arg_gate()`：用 `register_resolution_hook("handle_other_validations")` 在参数解析期跑纯配置门禁（warning + 回退原生，不抛异常）。
 
-分步 draft 不需要安装任何钩子：宿主在 `EagleDraftRuntime` 上调用 provider 的 `owns_draft_round` / `run_draft_step` 两个声明式槽（统一设计 §10.5.1）。
+分步 Draft 由 `draft_step.install_forward_dispatch()` 包装当前 worker 的 `draft_forward` 和 `draft_runner.forward`（统一设计 §10.5.1）。
 
 宿主按架构延迟 import spec。`spec.prepare_*` 调用 `integration.binding.open_role`，把模型自己的 `accept`、`shape_ok`、`build_runtime` 和 `ModelConstraints` 交进去。`open_role` 先跑公共门（`decode.backend == full`、`linear_config_failures`、物理 request id），再调用模型的 `accept`。拒绝时返回 SGLang 的 `Decline`，服务继续走宿主原路径。
 
@@ -62,7 +62,7 @@ MegaKernel / Blade
 | `ForwardBatch`、KV pool、`req_to_token` | `sglang_bridge` 读 pool，用 `target_metadata.stage_target` 把本步写进 MK 的固定缓冲 | 不拥有 pool 的分配和淘汰 |
 | `LogitsProcessor` / `ModelRunnerOutput` | 分步 draft 把 MK 的 hidden 交回宿主 logits，再交给宿主采样器 | 融合 suffix 路径自己回放 token；分步路径不采样 |
 | `get_parallel()` | 取 tp group，做安装期和录图期的 all-reduce 投票 | 不创建并行组 |
-| `HookRegistry` | profile、PD decode 的 handoff 钩子 | 不包 `resolve_decode_backend`；分步 draft 不再走 HookRegistry（改为宿主声明式槽）。宿主直接调 `npu_binding.graph_backend()` |
+| `HookRegistry` | profile、PD decode 的 handoff 钩子 | 不包 `resolve_decode_backend`；分步 Draft 使用实例级包装。宿主直接调 `npu_binding.graph_backend()` |
 
 ### 2.3 一张 shape 上的两套图
 
@@ -70,21 +70,21 @@ MegaKernel / Blade
 
 1. 全体 rank 对 route 做一次 `MIN` 投票（`agree_target_route`）。
 2. 始终录宿主 NPU graph（`_graphs[shape_key]`），给采样、布局、超窗、未准入的 batch。
-3. route 不是 HOST 时再录一张 MK Session（`_sessions`）；短上下文 verify 再录 `_short_verify_sessions`。
+3. route 允许时录制 MK Session。Target 和融合 Draft 的通用图存入 `_sessions`，短上下文图存入 `_short_verify_sessions`。分步 Draft 的单步图存入 `_step_sessions`。
 
-回放只读调度器已经复制到各 rank 的 batch。普通 decode / verify 不再逐步 CPU 投票。PD decode 的 KV readiness 是 rank 本地状态，仍走 `all_admit`。
+回放只读调度器已经复制到各 rank 的 batch。默认 `replicated` 模式下，普通 Decode / Verify 不发起 CPU 投票。PD decode 的 KV readiness 是 rank 本地状态，仍走 `all_admit`。
 
-回放读到的 Session 输出拷进插件自己的双缓冲再交给宿主。宿主只按当步消费这些张量，不能长期持有。`SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 在安装期就被拒绝。
+Target 和融合 Draft 的 Session 输出拷进插件自己的双缓冲再交给宿主。宿主只按当步消费这些张量，不能长期持有。`SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 在安装期就被拒绝。
 
 ### 2.4 三条执行缝
 
 | 路径 | 谁驱动循环 | MK 做什么 | 回退 |
 |---|---|---|---|
 | Target decode / verify | SGLang runner | `sglang_bridge` 填 `ForwardBatchInfo`，`capture_target_graph` / Session `replay` | route 为 HOST 时 `NPUCudaGraphBackend.replay` |
-| 融合 draft（`SGLANG_NPU_FUSE_DRAFT_DECODE=1`） | `MegaGraphBackend.execute_draft_graph` | 一次录完 suffix，回放 token | 无 fused graph 时宿主 draft backend |
-| 分步 draft（MK draft 开、融合关） | SGLang 的 draft 循环和采样器 | `HookType.AROUND` 替换 `ModelRunner.forward` 的一步；`can_run_graph` 被 REPLACE 成 false，避免同一 forward 录两次 | 不满足 `_eligible` 时调用原来的 `ModelRunner.forward` |
+| 融合 draft（`SGLANG_NPU_FUSE_DRAFT_DECODE=1`） | 图 runner | `MegaGraphBackend.replay()` 回放整轮 Session | 无匹配 Session 时使用原生图或原生 eager |
+| 分步 draft（MK draft 开、融合关） | SGLang 的 draft 循环和采样器 | 整轮选中单步 Session 后，`can_run_graph()` 对该轮返回 `False`，循环的每一步由 `execute_draft_step()` 回放 | 整轮未准入或缺图时使用原生图或原生 eager |
 
-分步路径要求 batch 1、单 token、物理 slot、bf16 hidden，且当前 stream 不在 NPU graph capture 里。
+分步路径要求实际 batch 大小匹配单步 Session、每个请求每步一个 token、物理 slot 和 bf16 hidden，且当前 stream 不在 NPU graph capture 中。
 
 ## 3. 和 MegaKernel / Blade 的交界
 
@@ -95,7 +95,6 @@ MegaKernel / Blade
 | `blade.graph.capture` | `MegaCapture`、`current_capture`、`layer_scope`、`UnsupportedNativeCapture` | 模型用原生 `torch` / `torch_npu` 写出计算；Blade 按重载匹配契约。插件不维护算子指针表 |
 | `blade.graph.ops` | `TiledOperator`：`operators/native/*.py`，由 `TORCH_CAPTURE` 按 `aten::` / `npu::` 键挂上；`AscendCOp` + `@register`：`operators/ascendc/moe_init_routing.py`（手写，按窗口回归） | 契约描述 tile、dtype、轴；编译和子函数缓存在 Blade |
 | `blade.graph.compile` | `capture_units`、`GraphUnit`、`moe_callback_options` | 插件提供 record / build 回调和 `GraphUnit.update`；编译、静态队列、MoE callback 在 Blade |
-| `blade.graph.cache.ModelCache` | 仅 `Glm52MegaKernel.forward` 与 `Glm52MTPGraphRunner.forward` 的离线入口 | **服务回放不查它**。服务 Session 在 `MegaGraphBackend._sessions` |
 | `blade.graph.native` | `load_native`、`load_pybind_module("ascendmk_rt")` | 插件负责 `ensure_operator_home()`；设备运行时在 Blade |
 | `blade.graph.profiling` | profile stop 时 `convert_profile_dir` | 插件只开关环境变量并把 graph registry 写到 SGLang 的 capture 目录 |
 
@@ -120,6 +119,6 @@ MegaKernel / Blade
 
 - 插件不改 SGLang 源码，也不在 `register()` 里用 AROUND 包住 `resolve_decode_backend`。
 - 插件不实现 L4 的 `PrewarmDriver`、`GraphCache` 或 `capture_backend.py`。`MK_PREWARM_*` 懒预热和 `execute_only` 已从模型包删除。
-- 服务回放不查 `Glm52MegaKernel.model_cache`。那条 cache 只服务离线 `forward` / 整网测试。
+- 服务回放使用 `MegaGraphBackend` 管理的 Session。
 - Blade 不解释 speculative verify、短上下文 `index_topk` 或 GLM 的 page 布局；这些判断停在 `Binding.target_route` 和 `sglang_bridge`。
 - 第二个模型应新增 `models/<arch>/{spec,sglang_bridge,build}.py` 并 `register_spec`，而不是往 `integration/` 里加模型目录或 GLM 常量。

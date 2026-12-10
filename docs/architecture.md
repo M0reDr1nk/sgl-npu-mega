@@ -42,19 +42,19 @@ CMake 与 CANN；SHMEM 与 Catlass 输入已整体移除，构建与运行都不
 ## 回放和输出所有权
 
 `integration/graph_backend.py` 复用 `NPUCudaGraphBackend` 生命周期。录图时全 TP
-确认每个 Session 的就绪状态，普通回放只读各 rank 一致的调度批次，不逐步 CPU 投票。
+确认每个 Session 的就绪状态。默认 `replicated` 模式下，回放使用各 rank 一致的调度批次，不额外发起 CPU 投票。
 PD Draft 的 KV readiness 是本地状态，仍须全体准入。
 
-每个桶保留宿主原生图，供不受 MK 支持的采样、布局和长上下文使用；另录通用 MK Session，
-满足条件时再录短上下文 Session。三者有额外启动和显存成本，capture 日志记录每桶耗时、
-已分配显存增量与三类图是否存在；增量是 allocator 统计，不是图对象独占字节数。
+每个桶保留宿主原生图，供不受 MK 支持的采样、布局和长上下文使用。Target 和融合 Draft 录通用 MK Session，
+满足条件时再录短上下文 Session。分步 Draft 录单步 Session。额外 Session 有启动和显存成本。capture 日志记录每桶耗时、
+已分配显存增量，以及原生图、通用图和短上下文图是否存在；增量是 allocator 统计，不是图对象独占字节数。
 当前不存在保证永不回退的部署模式，因此不能无条件删除原生图或通用 Session。
 
 短上下文采用逐 token 的 `position + 1` 顺序前缀，范围受 `index_topk` 与 MTP 步数约束。
 长上下文 Draft 复用首步 QLI 时保持首步 KV 可见长度。两类拓扑和缓存键分离，越过阈值后
 切回通用图，不能把短图继续用于长请求。
 
-Session 输出通过预分配双缓冲交给宿主，保留隔离、避免逐次分配；准入仍拒绝
+Target 和融合 Draft 的 Session 输出通过预分配双缓冲交给宿主，保留隔离、避免逐次分配；准入仍拒绝
 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM`。返回张量只按 runner 的逐步消费契约使用，不能长期持有。
 
 ## 编译与缓存
@@ -73,7 +73,7 @@ MlaPrologV3 与 interleaved 分解路径遵循宿主 MLA/RoPE 布局选择，不
 一次写出，图内直接读取。分解路径的投影 Gather 仍承担连续存储物化，删除前须补齐通用 stride
 接入并做数值验证。
 
-Verify → 宿主 Draft Extend → MK Draft Suffix 是当前执行边界。已禁用的旧 FusedMTP proposer
+Verify → 宿主 Draft Extend → MK Draft Decode 是当前执行边界。已禁用的旧 FusedMTP proposer
 删除；Extend 进入 Session 必须另行验证采样、隐藏状态交接和 KV 生命周期，不能靠恢复旧开关。
 
 硬件同步方向与消费者 prewait 必须在相同 tile 排布、精度通过后用 A5 单变量实测决定。
