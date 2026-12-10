@@ -1,0 +1,38 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+ * BladeRT is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+// Invoke the SDK-supplied SuperKernel Lite object with MK's pointer slots.
+#include "kernel_operator.h"
+
+struct PkNativeSystemArgs;
+
+extern "C" __aicore__ void SDK_IMPLEMENTATION(uint64_t argsOffset);
+
+extern "C" __attribute__((noinline)) __aicore__ void SDK_CHILD(
+    __gm__ const uint64_t *args, const PkNativeSystemArgs *)
+{
+    // Lite accepts a word offset from the current launch's parameter base.
+    // Lite 使用相对于当前 launch 参数基址的字偏移。
+    const auto base = static_cast<int64_t>(get_para_base());
+    const auto offset = (reinterpret_cast<int64_t>(args) - base) / static_cast<int64_t>(sizeof(*args));
+    SDK_IMPLEMENTATION(static_cast<uint64_t>(offset));
+}
+
+extern "C" __global__ __aicore__ void SDK_GLOBAL(GM_ADDR, GM_ADDR, GM_ADDR)
+{
+    SDK_IMPLEMENTATION(0);
+}
+
+static const FunLevelKType mkType __attribute__((used, section(".ascend.meta.SDK_GLOBAL"))) = {
+    {{F_TYPE_KTYPE, sizeof(unsigned int)}, K_TYPE_AIV}};
+SK_BIND(SDK_GLOBAL, 0, SDK_CHILD, SDK_CHILD,
+    SDK_CHILD, SDK_CHILD);

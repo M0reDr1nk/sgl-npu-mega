@@ -38,6 +38,7 @@ from . import (  # noqa: F401
     transpose as _transpose,
     transpose_batch_matmul as _transpose_batch_matmul,
 )
+from .. import collectives as _collectives  # noqa: F401
 
 # Backward-compatible alias
 _TORCH_CAPTURE = TORCH_CAPTURE

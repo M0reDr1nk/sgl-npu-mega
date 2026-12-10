@@ -85,6 +85,11 @@ Notes / 注意事项
   ``uint8`` storage for ``float8_e8m0``) must still declare ``input_layouts`` /
   ``input_storage_dtypes`` explicitly.
   特殊物理排布（NZ、FP4 打包、uint8 存 e8m0）仍需显式声明。
+- Non-CANN / SDK operators that manage their own compilation or runtime state
+  (e.g. ``operators/collectives/``) live in a sibling subpackage and register
+  via ``collective_op(...)`` (or any object implementing ``capture_torch(...)``).
+  非 CANN 的自定义/SDK 算子（如 ``operators/collectives/``）放在同级子包中，
+  通过 ``collective_op(...)``（或实现 ``capture_torch(...)``）调用 ``register(...)`` 接入。
 """
 
 from blade.graph.ops import TiledOperator
