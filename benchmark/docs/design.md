@@ -3,7 +3,6 @@
 - 状态：已实施
 - 日期：2026-12-07
 - 入口：`benchmark/bench`
-- 长版分析：`benchmark/REFACTOR_DESIGN.md`
 
 ## 1. 分层
 

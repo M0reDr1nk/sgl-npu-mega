@@ -94,6 +94,23 @@ sglang fork 的 2 行改动）；或让 runner/backend 不再互相持有。修�
 
 ---
 
+## MK-KI-012（OPEN）sglang bs2 长上下文的 accept length 确定性待验证
+
+**现象**：2026-12-07 的 accept 稳定性对比里，sglang bs2 64K/4K 的 id0 相对 bs1 出现 −1.90 的 accept
+偏差，且两次运行生成相同 token 数但 verify 次数与 correct drafts 不同（真实 token 序列不同）。
+mega 侧没有这种按 id 的分层，任何 ISL、任何请求都可能偏 0.3–1.3，说明 fused draft 对 batch 形状更敏感。
+
+**待验证**（需要 8 张空卡）：
+
+1. sglang bs2 64K/4K 重复跑两次，确认 id0 的 −1.90 是否逐位复现：复现 → 批次形状的确定性差异；
+   不复现 → sglang 侧存在非确定性。
+2. 同 bs2 配置只发 2 个请求（单批），验证“第一请求对受影响、第二请求对与 bs1 相同”的假设。
+
+**影响**：只影响长上下文、小样本下 accept 的逐请求比较；点均值结论仍按 2 倍标准误判断。
+复现性验证与数据见 `benchmark/docs/accept-length.md` §3–§4。
+
+---
+
 ## 附：基准测试必须用 greedy
 
 `integration/binding.py` 的 `target_route` 用 `greedy(batch)` 做门控（`binding.py:230`；`replicated_target_decline` 另有 `:64`）。
@@ -101,8 +118,7 @@ temperature > 0 时 target 直接走 HOST，**测到的不是 MK**。
 
 现行入口是 `benchmark/bench`（`benchlib.cli`），greedy 由
 `benchmark/configs/defaults.yml` 的 `workload.extra_inputs` 固定 `temperature: 0` + `seed: 42`（`top_k: 1` 在 quality 配置的 `generation_kwargs`）；
-旧的 `bench_perf.sh` 与 `PERF_EXTRA_INPUTS` 已不存在（只有旧文档
-`benchmark/PERF_SCENARIOS_ALL_BS_MTP3.md` 还在引用）。
+旧的 `bench_perf.sh`、`PERF_EXTRA_INPUTS` 与 `PERF_SCENARIOS_ALL_BS_MTP3.md` 均已删除。
 
 ---
 
