@@ -1,6 +1,7 @@
 """Native fallback graphs and BlockRT sessions share one NPU runner lifetime."""
 
 import logging
+from contextlib import contextmanager
 from functools import partial
 from time import perf_counter
 
@@ -21,7 +22,6 @@ from .forward import (
     run_model_forward,
 )
 from .routing import TargetRoute, agree_target_route, all_admit
-from .warmup import warmup_batch
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,25 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return bridge.build_target_verify(batch, ids, positions)
         return bridge.build(batch, ids, positions)
 
+    @contextmanager
+    def _borrow_capture_kv(self, batch_size, tokens_per_request):
+        """Borrow whole KV pages per request until capture and tuning finish."""
+        allocator = self._decode_runner.model_runner.token_to_kv_pool_allocator
+        page_size = allocator.page_size
+        slots_per_request = (
+            (tokens_per_request + page_size - 1) // page_size * page_size
+        )
+        slots = allocator.alloc(batch_size * slots_per_request)
+        try:
+            if not all_admit(slots is not None):
+                yield None
+                return
+            yield slots.reshape(batch_size, slots_per_request)
+        finally:
+            if slots is not None:
+                self._device_module.synchronize()
+                allocator.free(slots)
+
     def _capture_session(self, shape_key, batch, *, short=False):
         """Record and calibrate a Session before publishing it for replay."""
         draft = self.npu_binding.role == "nextn"
@@ -134,7 +153,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if stepwise:
             role = "draft_decode_step"
         unit = None
-        with warmup_batch(self, batch, draft=draft) as prepared:
+        with self.npu_binding.bridge.prepare_capture_batch(
+            batch, steps=self.npu_binding.steps, borrow_kv=self._borrow_capture_kv
+        ) as prepared:
             if prepared is not None:
                 build = self._session_builder(
                     prepared, draft=draft, stepwise=stepwise, short=short

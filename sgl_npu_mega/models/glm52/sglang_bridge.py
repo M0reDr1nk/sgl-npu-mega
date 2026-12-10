@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, replace
 
 import torch
@@ -31,6 +32,35 @@ def use_request_table(table):
 def _request_table():
     table = _request_table_override.get()
     return get_req_to_token_pool().req_to_token if table is None else table
+
+
+@contextmanager
+def _prepare_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
+    """Give the capture batch valid GLM positions and isolated KV mappings."""
+    size = batch.batch_size
+    prefix = int(init_prefix is not None)
+    with borrow_kv(size, prefix + width) as request_table:
+        if request_table is None:
+            yield None
+            return
+
+        prepared = copy(batch)
+        prepared.req_pool_indices = torch.arange(
+            size, dtype=batch.req_pool_indices.dtype, device=request_table.device
+        )
+        prepared.out_cache_loc = request_table[:, prefix : prefix + width].flatten()
+        positions = torch.arange(
+            prefix,
+            prefix + (1 if prefix else width),
+            dtype=batch.positions.dtype,
+            device=request_table.device,
+        )
+        prepared.positions = positions.repeat(size)
+        if init_prefix is not None:
+            init_prefix(request_table[:, 0].contiguous())
+
+        with use_request_table(request_table):
+            yield prepared
 
 
 @dataclass
@@ -536,6 +566,11 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
+    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
+        """Lay out the Target query tokens starting at position zero."""
+        width = batch.input_ids.numel() // batch.batch_size
+        return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
+
     def build(self, forward_batch, input_ids, positions):
         """Build step inputs for one decode iteration."""
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
@@ -552,6 +587,15 @@ class Glm52PackedDecodeBridge:
 
 class NextNBridge(Glm52PackedDecodeBridge):
     """Bridge that stages NextN/MTP suffix steps on top of the packed decode bridge."""
+
+    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
+        """Use the same slots after a one-token prefix in both draft modes."""
+        return _prepare_capture_batch(
+            batch,
+            width=steps,
+            borrow_kv=borrow_kv,
+            init_prefix=self.clear_warmup_prefix,
+        )
 
     def clear_warmup_prefix(self, slots):
         """Initialize the one-token seed in the allocator's scratch pages."""

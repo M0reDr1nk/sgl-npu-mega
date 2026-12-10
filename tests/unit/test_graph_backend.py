@@ -92,18 +92,19 @@ def _new_backend():
     return backend
 
 
+def _capture_bridge(**attributes):
+    return Mock(
+        prepare_capture_batch=Mock(side_effect=lambda batch, **_: nullcontext(batch)),
+        **attributes,
+    )
+
+
 class CaptureBackendTests(unittest.TestCase):
     def setUp(self):
         for name in ("agree_target_route", "all_admit"):
             vote = patch.object(graph, name, side_effect=lambda value: value)
             vote.start()
             self.addCleanup(vote.stop)
-        scratch = patch.object(
-            graph, "warmup_batch",
-            side_effect=lambda backend, batch, *, draft: nullcontext(batch),
-        )
-        scratch.start()
-        self.addCleanup(scratch.stop)
 
     def _install_target_forward(self, backend):
         stock = Mock(return_value="native forward")
@@ -263,7 +264,9 @@ class CaptureBackendTests(unittest.TestCase):
         backend._outputs = {}
         backend._tp_group = Mock()
         backend._device_module = Mock()
-        npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
+        npu_binding = backend.npu_binding = Mock(
+            role="nextn", steps=7, bridge=_capture_bridge()
+        )
         npu_binding.mode = "decode_loop"
         npu_binding.bridge.short_verify = False
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
@@ -364,7 +367,9 @@ class CaptureBackendTests(unittest.TestCase):
         backend._outputs = {}
         backend._tp_group = Mock()
         backend._device_module = Mock()
-        npu_binding = backend.npu_binding = Mock(role="nextn", steps=7)
+        npu_binding = backend.npu_binding = Mock(
+            role="nextn", steps=7, bridge=_capture_bridge()
+        )
         npu_binding.mode = "native"
         # A short variant is fused-only; the stepwise mode must not record one.
         npu_binding.bridge.short_verify = True
@@ -584,7 +589,9 @@ class CaptureBackendTests(unittest.TestCase):
         backend._short_verify_sessions = {}
         backend._graphs = {}
         backend._outputs = {}
-        npu_binding = backend.npu_binding = Mock(role="target", steps=7)
+        npu_binding = backend.npu_binding = Mock(
+            role="target", steps=7, bridge=_capture_bridge()
+        )
         npu_binding.target_route.return_value = TargetRoute.GENERIC
         mode = NS(is_target_verify=lambda: True, is_decode=lambda: False)
         batch = NS(
@@ -659,7 +666,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._device_module = Mock()
         backend._sessions = {}
         backend._short_verify_sessions = {}
-        bridge = Mock(short_verify=True, index_topk=2048)
+        bridge = _capture_bridge(short_verify=True, index_topk=2048)
         npu_binding = backend.npu_binding = Binding(
             "target", "native", 7, bridge, shape_ok=lambda batch, steps: True
         )

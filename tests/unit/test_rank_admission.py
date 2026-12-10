@@ -38,6 +38,7 @@ def vote(rank, path):
             # rejects it. Both the new and old cached Session are released.
             from unittest.mock import Mock
             from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+            from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge
 
             backend = object.__new__(MegaGraphBackend)
             backend._device_module = Mock()
@@ -50,7 +51,10 @@ def vote(rank, path):
             previous = Mock()
             backend._sessions = {"shape": previous}
             backend._short_verify_sessions = {}
-            backend.npu_binding = SimpleNamespace(role="target", runtime=Mock(), hit=Mock())
+            bridge = Glm52PackedDecodeBridge(SimpleNamespace(config=SimpleNamespace()))
+            backend.npu_binding = SimpleNamespace(
+                role="target", steps=7, runtime=Mock(), hit=Mock(), bridge=bridge
+            )
             candidate = Mock() if rank == 0 else None
             backend._capture_unit = lambda build, role: candidate
             backend._build_target_step = lambda *args, **kwargs: SimpleNamespace(
