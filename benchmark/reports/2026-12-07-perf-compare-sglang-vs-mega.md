@@ -7,7 +7,7 @@
 - 采样：greedy（temperature=0，top_k=1），prompt seed=42
 - 每点请求数：4（accept/尾延迟的统计噪声约 ±0.3）；BS16 五点用 16 请求、warmup 32
 - 原始产物在 `benchmark/results/`（gitignore），本报告只保留汇总表
-- 单栈报告：`2026-12-07-sglang-perf-mtp5.md`、`2026-12-07-mega-perf-mtp5.md`；quality 对比见 `2026-12-08-quality-gsm8k-mtp5.md`
+- 本报告是仓库内保留的唯一 benchmark 结论；单栈逐点明细已移除（历史见 git），质量汇总见 §4
 
 > **服务端配置差异**：mega 的 BS1/2/4 用 ctx=262144；BS8 用 **65536**；
 > BS16 用 32768（2026-12-09 单点已产出）。BS8/BS16 与其它档不是纯实现比较。
@@ -115,3 +115,31 @@
 - 时延结论取 p50/p99，不取 avg：bs2 长 ISL 的 avg 会被上述抢占停顿拉高（例如 128K/1K 的 ITL avg 64.1 ms，p50 只有 37.3 ms）。
 - accept length 只在同 BS、同 OSL 下比较；OSL=1K 与 OSL≥2K 的点整体相差约 0.8（decode 前段接受率偏低）。
 - 表格生成命令：`./bench table results/<candidate> --baseline results/<baseline>`；详细分析与复现性验证见 `docs/accept-length.md`。
+
+## 4. 质量对比（GSM8K，2026-12-08/09）
+
+### 4.1 全量 1319 题（MTP=5，ctx=16384，4-shot CoT，greedy）
+
+- baseline：`results/20261208_005038_sglang_quality_gsm8k_mtp5`（sglang_spec）
+- candidate：`results/20261208_030627_mega_quality_gsm8k_mtp5`（mega_spec_fused_draft；bs16 用 `mem=0.65`，其余 0.75）
+- 客户端并发 = 该 group 的 BS；原始逐点产物在 `benchmark/results/`（gitignore）
+
+| BS | acc sglang | acc mega | Δ | accept sglang | accept mega | TTFT sglang | TTFT mega | TPOT sglang | TPOT mega | ITL sglang | ITL mega |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 96.74 | 97.04 | +0.30 | 4.44 | 4.42 | 364 | 357 | 6.76 | 5.20 | 27.3 | 21.0 |
+| 2 | 96.74 | 96.66 | -0.08 | 4.44 | 4.43 | 419 | 437 | 8.96 | 7.62 | 36.2 | 30.8 |
+| 4 | 96.74 | 96.97 | +0.23 | 4.44 | 4.43 | 462 | 603 | 13.02 | 12.63 | 52.6 | 50.9 |
+| 8 | 96.66 | 96.66 | +0.00 | 4.43 | 4.44 | 575 | 688 | 21.33 | 23.17 | 86.2 | 93.6 |
+| 16 | 96.66 | 96.89 | +0.23 | 4.44 | 4.43 | 703 | 731 | 36.48 | 39.15 | 147.4 | 158.2 |
+
+判读：五档准确率都在 96.66–97.04，最大差 0.37 个点（约 5 题），1319 题的二项标准误约 0.5 个点，不构成系统性差异；accept length 两栈都在 4.42–4.44。时延上 mega 在 bs1/bs2 的 TPOT 更低，bs4 之后接近或略高，TTFT 从 bs4 起略高；bs16 的 `mem=0.65` 与其它档不同，比较时需注意。
+
+### 4.2 bs2 / 100 题快速复核（2026-12-09，重建后的 wheel）
+
+| mode | accuracy | unparsed | TTFT p50 (ms) | TPOT p50 (ms) | accept len |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sglang_spec | 99.0（99/100） | 0 | 353.9 | 9.02 | 4.388 |
+| mega_spec_fused_draft | 98.0（98/100） | 0 | 354.0 | 7.59 | 4.380 |
+| mega_spec_no_fuse_draft | 99.0（99/100） | 0 | 360.4 | 8.84 | 4.385 |
+
+fused 与基线只差第 87 题（10080 vs 9360，算术分歧；McNemar p=1.0），no_fuse 与基线逐题一致。100 题与 1319 题不是同一口径，只作快速回归，不能替代全量结论；两组 mega 服务日志都有 `Ascend MK dispatch`，无 traceback / abort。
