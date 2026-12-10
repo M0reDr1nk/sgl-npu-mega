@@ -139,7 +139,3 @@ ctx=32768、16 请求、warmup 32）：
 五点均 16/16 完成、无 abort/OOM；启动到 health 约 4m11s（内核缓存已热）；248 行
 `static_tune`（31 个 graph × 8 卡）全部落在 warmup 内，p99 未受污染。与 sglang 的逐点对比见
 `2026-12-07-perf-compare-sglang-vs-mega.md`。
-
-另：同日的 MK-KI-007 复测（`results/20261209_224010_mk_ki007_bs4_ctx65536_mtp5`，
-ctx=65536 / bs4 / MTP=5）启动到 health 200 用 7m49s，4/4 capture 完成，无 abort/OOM，
-峰值 HBM 85,044 MB；该点 TTFT/TPOT 仍受 warmup=2 污染，不作为性能数据。

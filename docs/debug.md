@@ -54,9 +54,21 @@
 - 审计文件是 PyTorch `.pt`，内容包含路由 step 元数据和可选选中行；不在正常服务路径消费。
 - 这两个变量运行期读取：`AUDIT_DIR` 在 `Binding` 构造时读，`AUDIT_ROUNDS` 在每轮审计写入时读。
 
+### 2.3 路由与投票
+
+| 变量 | 默认 / 取值 | 作用 | 读取位置 |
+|---|---|---|---|
+| `SGLANG_NPU_MK_TP_VOTE` | `replicated`；`replicated` / `auto` / `always` | TP 逐 step 投票策略：`replicated` 依赖 batch 在 TP rank 间复制，跳过集合通信；`auto` 只在本地条件可能分叉时投票；`always` 每步投票。PD decode 强制 `always` 并忽略本变量（记 warning）；非法值在 `Binding` 构造期 `ValueError` | `sgl_npu_mega/integration/binding.py:128-141` |
+
+说明：
+
+- 这是**排障开关**，不是性能调优旋钮。默认 `replicated` 是生产口径；只有怀疑各 rank 路由分叉、或要对比投票开销时才改 `auto` / `always`。
+- 它确实会改变路由/投票语义，和本文其它只读写日志的变量不同；测投票耗时配合 `MK_VOTE_TIMING` 使用。
+- 变量在 `Binding` 构造（安装阶段）读取，必须在进程启动前设置。
+
 ## 3. 与生产开关的边界
 
-- 本文变量不参与 MK 准入、路由或图宽度计算。
+- 除 `SGLANG_NPU_MK_TP_VOTE` 外，本文变量不参与 MK 准入、路由或图宽度计算；该变量只改变投票策略，默认值即生产口径。
 - 图内 page table 宽度现在完全由 server args 自动推导（`context_length/page_size` 向上取 2 的幂，最小 128），不再提供环境变量覆盖。
 - 生产部署只需关注根 README 的「运行期环境变量」；dump/调试/审计开关不应进入部署脚本。
 
