@@ -1,5 +1,6 @@
 import os
 import unittest
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
@@ -13,12 +14,12 @@ from sgl_npu_mega.integration import draft, draft_step
 from sgl_npu_mega.integration.binding import Binding, open_role
 from sgl_npu_mega.integration.draft import NpuEagleDraftRuntime
 from sgl_npu_mega.integration.policy import (
-    ModelConstraints,
     draft_mode,
     mk_draft_enabled,
     stepwise_mk_draft,
 )
 
+from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
 
 
@@ -74,6 +75,7 @@ def _open_nextn():
         accept=lambda model, pool, *, draft: ([], Mock()),
         shape_ok=lambda batch, steps: True,
         build_runtime=Mock(),
+        constraints=GLM52,
     )
 
 
@@ -154,21 +156,21 @@ class DraftSwitchTests(unittest.TestCase):
         ) as backend:
             for mode in ("native", "decode_loop"):
                 with self.subTest(mode=mode):
-                    binding = Binding("nextn", mode, 7, Mock())
+                    binding = Binding("nextn", mode, 7, Mock(), constraints=GLM52)
                     self.assertIs(
                         binding.graph_backend(draft_runner, False), backend.return_value
                     )
                     self.assertIs(draft_runner.eagle_worker.draft_runtime.npu_binding, binding)
                     backend.assert_called_once_with(draft_runner, binding)
                     backend.reset_mock()
-            binding = Binding("target", "native", 7, Mock())
+            binding = Binding("target", "native", 7, Mock(), constraints=GLM52)
             # Only the runner class a role expects gets a backend.
             self.assertIsNone(binding.graph_backend(target_runner, False))
             self.assertIsNone(
-                Binding("nextn", "native", 7, Mock()).graph_backend(target_runner, False)
+                Binding("nextn", "native", 7, Mock(), constraints=GLM52).graph_backend(target_runner, False)
             )
             self.assertIsNone(
-                Binding("nextn", "native", 7, Mock()).graph_backend(
+                Binding("nextn", "native", 7, Mock(), constraints=GLM52).graph_backend(
                     draft_runner, enable_memory_saver=True
                 )
             )
@@ -176,9 +178,9 @@ class DraftSwitchTests(unittest.TestCase):
 
 
 class StepwiseDispatchTests(unittest.TestCase):
-    def _binding(self, steps=7, **kwargs):
+    def _binding(self, steps=7, *, constraints=GLM52):
         bridge = NextNBridge(NS(config=NS(hidden_size=8)))
-        return Binding("nextn", "native", steps, bridge, **kwargs)
+        return Binding("nextn", "native", steps, bridge, constraints=constraints)
 
     def _batch(self, batch_size=1, **overrides):
         batch = NS(
@@ -268,7 +270,7 @@ class StepwiseDispatchTests(unittest.TestCase):
             self.assertFalse(draft_step.eligible(binding, batch))
 
     def test_round_uses_the_fused_decode_window_limit(self):
-        binding = self._binding(constraints=ModelConstraints(max_window=128))
+        binding = self._binding(constraints=replace(GLM52, max_window=128))
         batch = self._round_batch(binding, size=2)
         batch.seq_lens_cpu = [8, 122]
         self.assertTrue(draft_step.eligible(binding, batch))

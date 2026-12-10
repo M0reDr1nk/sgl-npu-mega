@@ -29,34 +29,20 @@ Fusing requires MK to own the draft model. In the stepwise mode SGLang keeps
 driving the loop and its full sampler (top-k / top-p / temperature); the fused
 mode only supports top-1.
 
-Accepted aliases (mapped with a warning):
-  mega_spec               -> mega_spec_fused_draft
-  mega_spec_fuse_draft    -> mega_spec_fused_draft
-  off                     -> sglang_spec
-  off_target              -> sglang_nospec
-  target                  -> mega_nospec
-  native                  -> mega_spec_sglang_draft
-  decode_loop             -> mega_spec_fused_draft
-
 --print-config  Print resolved flags and exit without starting the server.
                 Fields: target_impl, draft_impl, draft_fused, supported.
 
 Environment: MODEL (required), STEPS, MEM, CONTEXT_LENGTH, HOST, PORT, PYTHON,
              MAX_RUNNING_REQUESTS (default 1), CUDA_GRAPH_BS (default 1).
-The internal draft mode (integration/policy.py) is independent of these names:
-SGLANG_NPU_FUSE_DRAFT_DECODE=1 yields "decode_loop", 0 yields "native".
+The internal draft mode (integration/policy.py) is selected by
+SGLANG_NPU_FUSE_DRAFT_DECODE and is not a launch mode alias.
 EOF
 }
 
-normalize_mode() {
+canonical_mode() {
   case "$1" in
     sglang_nospec|sglang_spec|mega_nospec|mega_spec_sglang_draft|\
     mega_spec_fused_draft|mega_spec_no_fuse_draft) printf '%s\n' "$1" ;;
-    mega_spec|mega_spec_fuse_draft|decode_loop) printf 'mega_spec_fused_draft\n' ;;
-    native)      printf 'mega_spec_sglang_draft\n' ;;
-    off_target)  printf 'sglang_nospec\n' ;;
-    off)         printf 'sglang_spec\n' ;;
-    target)      printf 'mega_nospec\n' ;;
     *) return 1 ;;
   esac
 }
@@ -69,19 +55,11 @@ esac
 mode=${1:-mega_spec_fused_draft}
 if (( $# )); then shift; fi
 
-legacy=""
-case "$mode" in
-  off|off_target|target|native|decode_loop|mega_spec|mega_spec_fuse_draft)
-    legacy=$mode ;;
-esac
-canonical=$(normalize_mode "$mode") || {
+canonical=$(canonical_mode "$mode") || {
   echo "Unknown launch mode: $mode" >&2
   usage >&2
   exit 2
 }
-if [[ -n "$legacy" ]]; then
-  echo "[launch.sh] mode '$mode' is an alias; use '$canonical'" >&2
-fi
 
 # Two independent dimensions: who executes the models, and whether the
 # recurrent draft steps are fused. `supported` marks what the serving path
@@ -123,17 +101,6 @@ if (( use_spec )); then
   spec+=(--speculative-algorithm NEXTN --speculative-eagle-topk 1
     --speculative-num-steps "$n" --speculative-num-draft-tokens "$((n+1))"
     --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3)
-fi
-if (( ${#plugin[@]} )); then
-  eval "$("${PYTHON:-python3}" -c '
-import os, shlex
-from sgl_npu_mega.paths import ensure_operator_home
-ensure_operator_home()
-for key in ("MK_OPERATOR_HOME",):
-    val = os.environ.get(key, "")
-    if val:
-        print(f"export {key}={shlex.quote(val)}")
-')"
 fi
 # Concurrency and the captured batch sizes travel together: a batch size that
 # is served but never captured runs eager, which is an order of magnitude

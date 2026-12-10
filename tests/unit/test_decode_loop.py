@@ -12,6 +12,7 @@ from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import EAGLEDraftCudaGraphRunner
 from sgl_npu_mega.integration.binding import Binding
 from sgl_npu_mega.integration import draft, graph_backend
+from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
 
 ModelStub = torch.nn.Module
@@ -126,7 +127,7 @@ class TestDecode(unittest.TestCase):
         bridge = NextNBridge(SimpleNamespace(config=SimpleNamespace(hidden_size=1)))
         bridge.short_verify = short
         bridge.draft_round_inputs = Mock(return_value={})
-        npu_binding = Binding("nextn", "decode_loop", 7, bridge)
+        npu_binding = Binding("nextn", "decode_loop", 7, bridge, constraints=GLM52)
         npu_binding.hit = Mock()
         session = SimpleNamespace(update=Mock(), replay=execute, outputs=SimpleNamespace())
         larger_key = ShapeKey(size=4, attention_variant="dense")

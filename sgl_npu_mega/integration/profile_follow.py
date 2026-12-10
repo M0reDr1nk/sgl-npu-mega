@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from sgl_npu_mega.integration.env import env_flag
+
 logger = logging.getLogger(__name__)
 
 _START = (
@@ -19,9 +21,6 @@ _STOP = (
     "sglang.srt.managers.scheduler_components.profiler_manager."
     "SchedulerProfilerManager._stop_profile"
 )
-_ON = {"1", "on", "true", "yes"}
-_OFF = {"0", "off", "false", "no"}
-_V2_ON = {"1", "true", "yes", "y", "on"}
 _WRITTEN = (
     "ENABLE_PROFILE",
     "ENABLE_PROFILE_AICORE",
@@ -39,35 +38,22 @@ _window_started_at = 0.0  # pylint: disable=invalid-name
 _installed = False  # pylint: disable=invalid-name
 
 
-def _flag(name: str) -> str | None:
-    value = os.environ.get(name)
-    if value is None:
-        return None
-    text = value.strip().lower()
-    return text or None
-
-
 def follow_enabled() -> bool:
     """Return whether profile-follow is enabled (default: on)."""
-    value = _flag("MK_PROFILE_FOLLOW_SGLANG")
-    if value is None:
-        return True
-    if value in _ON:
-        return True
-    if value in _OFF:
+    try:
+        return env_flag("MK_PROFILE_FOLLOW_SGLANG", default=True, strict=True)
+    except ValueError:
+        logger.error(
+            "[sgl_npu_mega] MK_PROFILE_FOLLOW_SGLANG=%s is not a recognized switch; "
+            "profile follow is not installed",
+            os.environ.get("MK_PROFILE_FOLLOW_SGLANG"),
+        )
         return False
-    logger.error(
-        "[sgl_npu_mega] MK_PROFILE_FOLLOW_SGLANG=%s is not a recognized switch; "
-        "profile follow is not installed",
-        os.environ.get("MK_PROFILE_FOLLOW_SGLANG"),
-    )
-    return False
 
 
 def profile_v2_enabled() -> bool:
     """Return whether SGLang profile v2 is enabled, which profile-follow does not support."""
-    value = _flag("SGLANG_PROFILE_V2")
-    return value in _V2_ON
+    return env_flag("SGLANG_PROFILE_V2", default=False)
 
 
 def _profile_step_budget() -> str | None:
@@ -190,23 +176,12 @@ def _copy_dag_nodes(output: str) -> None:
     """Stage the legacy DAG dumps next to the raw data for op labels."""
     import shutil
 
+    from sgl_npu_mega.integration.graph_registry import profile_dir
+
     destination = Path(output)
     if not destination.is_dir():
         return
-    source = os.environ.get("MK_PROFILE_DIR")
-    if source:
-        directory = Path(source)
-    else:
-        legacy = os.environ.get("MEGA_KERNEL_DIR")
-        if legacy:
-            directory = Path(legacy) / "tools" / "profile"
-        else:
-            try:
-                from blade.graph.constants import operator_home
-
-                directory = Path(operator_home()) / "tools" / "profile"
-            except Exception:
-                return
+    directory = profile_dir()
     sources = [directory / name for name in ("dag_nodes_target.txt", "dag_nodes_draft.txt")]
     for src in sources:
         if not src.is_file():

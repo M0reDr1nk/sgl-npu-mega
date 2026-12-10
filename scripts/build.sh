@@ -52,22 +52,22 @@ wheel_args=(--no-build-isolation --no-deps)
 if [[ "$clean" -eq 1 ]]; then
     wheel_args+=(--no-cache-dir)
 fi
-env -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME \
+env -u MEGA_KERNEL_HOME \
     "$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
 "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
-# Import from the wheel only (no dev-tree PYTHONPATH or operator-home override).
-(cd "$wheels" && env -u PYTHONPATH -u MK_OPERATOR_HOME -u MEGA_KERNEL_HOME "$python" -c '
+# Import from the wheel only (no dev-tree PYTHONPATH or operator-home environment override).
+(cd "$wheels" && env -u PYTHONPATH -u MEGA_KERNEL_HOME "$python" -c '
 import importlib.util
 import json
-import os
+from blade.graph.constants import operator_home
 from blade.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
 payload = paths.packaged_ascendc_root()
 assert payload, "wheel missing sgl_npu_mega/operators/runtime"
 home = paths.ensure_operator_home()
-assert os.environ.get("MK_OPERATOR_HOME") == str(home), (
-    f"MK_OPERATOR_HOME={os.environ.get('MK_OPERATOR_HOME')} != {home}"
+assert operator_home() == home, (
+    f"operator_home()={operator_home()} != {home}"
 )
 so_path = paths.ascendc_payload_so()
 assert so_path.name == paths.PAYLOAD_SO_NAME, (

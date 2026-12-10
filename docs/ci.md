@@ -1,6 +1,6 @@
 # CI
 
-> **📌 现行（2026-12-07 按 `scripts/ci/` 与 `tests/` 的实际内容重写）。** 统一入口是 `scripts/ci/ci.sh`，编排细节见下；`scripts/build.sh`、`scripts/launch.sh`、`scripts/set_env.sh` 仍是构建与启动入口，CI 只调用它们。
+> 统一入口是 `scripts/ci/ci.sh`，编排细节见下；`scripts/build.sh`、`scripts/launch.sh`、`scripts/set_env.sh` 仍是构建与启动入口。
 
 编排在 `scripts/ci/`，用例在 `tests/`。这个分法和 SGLang 一样：`scripts/` 负责构建和安装，`scripts/ci/` 负责怎么跑，`tests/` 放用例。这里不引入 SGLang 的 workflow 矩阵和夜间评测。
 
@@ -39,6 +39,7 @@ bash scripts/ci/ci.sh forward weights=synthetic         # 整网，进程内构�
 bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # 真实权重，卡 0 和 1
 bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空卡等待
 bash scripts/ci/ci.sh all -c                            # 显式写全三段
+bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1  # 显式阶段 + forward 参数
 ```
 
 参数分类（`ci.sh` 的解析顺序）：
@@ -63,7 +64,7 @@ python3 -m unittest discover -s tests/unit -p "test_*.py" -v
 python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # 有 ops 参数时改为 unittest <args>
 ```
 
-**forward**：`ci_bootstrap_wheel_test_env` 后调用 `scripts/ci/run_glm52.sh`。它每 rank 一个进程跑 `tests/models/test_glm52_forward.py`，然后用 `run_glm52_mtp.sh` 跑 `tests/models/test_glm52_mtp.py`。
+**forward**：`ci_bootstrap_wheel_test_env` 后调用 [scripts/ci/run_glm52.sh](../scripts/ci/run_glm52.sh)。它每 rank 一个进程跑 `tests/models/test_glm52_forward.py`，然后用 [run_glm52_mtp.sh](../scripts/ci/run_glm52_mtp.sh) 跑 `tests/models/test_glm52_mtp.py`。
 
 ## 设备检查与超时
 
@@ -99,7 +100,7 @@ python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --w
 python -m unittest discover -s tests/unit -p 'test_*.py'
 ```
 
-`run_glm52.sh` 读取的环境变量：`MODEL` / `MODEL_PATH`、`GLM_WEIGHTS`（`real` | `synthetic`）、`NUM_LAYERS`（15）、`ITERATIONS`（100）、`BATCH_SIZE`（8）、`MTP_TEST_ARGS`（`--iterations 100`）、`OUTPUT_DIR`（默认 `<repo>/report`），以及上表的超时变量。
+`run_glm52.sh` 读取的环境变量：`MODEL` / `MODEL_PATH`、`GLM_WEIGHTS`（`real` | `synthetic`，未设置时跟随 `MODEL`）、`NUM_LAYERS`（15）、`ITERATIONS`（100）、`BATCH_SIZE`（8）、`MTP_TEST_ARGS`（`--iterations 100`）、`OUTPUT_DIR`（默认 `<repo>/report`），以及上表的超时变量。
 
 整网日志与 `forward_results.json` 写到 `report/`。
 

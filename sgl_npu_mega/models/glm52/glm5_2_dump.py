@@ -12,6 +12,8 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from sgl_npu_mega.integration.env import env_flag
+
 
 def tensor_to_numpy(t: torch.Tensor):
     """Copy a device tensor to host as a numpy array, casting non-numpy dtypes
@@ -265,12 +267,8 @@ def dump_layer_outputs(
         name_regex if name_regex is not None else os.getenv("MK_DUMP_NAME_REGEX", "")
     ).strip()
     name_filter = re.compile(name_filter_value) if name_filter_value else None
-    dump_inputs = os.getenv("MK_DUMP_INPUTS", "1").strip().lower() not in {
-        "0", "false", "no", "off",
-    }
-    dump_weights = os.getenv("MK_DUMP_WEIGHTS", "0").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+    dump_inputs = env_flag("MK_DUMP_INPUTS", default=True)
+    dump_weights = env_flag("MK_DUMP_WEIGHTS", default=False)
     parameter_storage = {
         (int(t.data_ptr()), int(t.numel())) for t in kernel.param_dict.values()
     }

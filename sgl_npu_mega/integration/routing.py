@@ -1,11 +1,11 @@
 """Cross-rank routing votes shared by binding, draft, and graph backends.
 
-This module deliberately has no intra-package imports so that execution
-modules can depend on it without forming an import cycle.
+This module only imports the dependency-free env helper in addition to stdlib,
+torch, and SGLang's runtime context, so execution modules can depend on it
+without forming an import cycle.
 """
 
 import logging
-import os
 import time
 from enum import IntEnum
 
@@ -13,9 +13,11 @@ import torch
 import torch.distributed as dist
 from sglang.srt.runtime_context import get_parallel
 
+from sgl_npu_mega.integration.env import env_flag
+
 logger = logging.getLogger(__name__)
 
-_VOTE_TIMING = os.getenv("SGLANG_ASCEND_VOTE_TIMING") == "1"
+_VOTE_TIMING = env_flag("MK_VOTE_TIMING")
 
 
 class TargetRoute(IntEnum):

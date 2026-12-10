@@ -1,99 +1,13 @@
 # 已知问题
 
-> **📌 现行（2026-12-08）。** 本文只保留**未解决**条目。已解决条目（MK-KI-001 / 002 / 003 / 005 / 006 / 008 / 010 / 011，以及 MK-KI-009 的 B/C 类与两次复测结论）已删除，历史记录见 git 历史（`git log --follow docs/known_issues.md`）。
+> **📌 现行（2026-12-10 更新）。** 本文只保留**未解决**条目；已解决与已关闭条目已删除，历史记录见 git 历史（`git log --follow docs/known_issues.md`）。
 >
-> 与统一设计的对应关系见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §11.2；设计 vs 实现差异的待办清单见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md)。
->
-> **实验产物**：`benchmark/agentx/`（25 条 accuracy prompt、Plan D 矩阵原始产物与报告）已随 `develop` 的 `5d997c5` 整目录移除，本文不再引用其路径。仓内现存的报告在 `benchmark/reports/`；质量口径走 AISBench GSM8K（`benchmark/configs/aisbench/`、`benchmark/benchlib/evaluators/ais_bench.py`）。
+> 与统一设计的对应关系见 [megakernel-plugin-design.md](megakernel-plugin-design.md) §11.1（技术债）与 §11.3（保留的扩展点）。设备侧未验证的条目只在本文件跟踪，统一设计不重复登记。
 
 面向 `sgl-npu-mega` 的 megakernel（MK）插件。每条记录包含现象、证据、影响范围、
 已排除的原因和后续处理。
 
-状态：除 MK-KI-013（已修，保留记录）外，本文其余条目均为 `OPEN`（未修复）。
-
----
-
-## MK-KI-004（OPEN）L2 数值等价门禁失败：greedy 回放与基线不能逐 token 对齐
-
-**现象**
-
-2026-12-02 用 25 条固定 prompt 做 greedy 回放（`temperature=0, top_k=1`，每条 160 token）：
-
-| 指标 | 结果 | 原门禁（已随 `benchmark/agentx` 移除） |
-| --- | --- | --- |
-| exact match | 1/25（0.04） | 25/25 |
-| 平均 token match | 0.2008 | 100% |
-| 平均共同前缀 | 30.3 token | – |
-| 共同前缀 `\|Δlogprob\|` 均值 / 最大 | 0.078 / 0.344（个别 0.86） | ≤1e-6 |
-
-输出文本连贯、无 EOS 或截断，accept 3.664（基线 3.484），所以不是 logits 塌陷，
-而是“logits 接近但不相同，在近邻 token 上翻转后轨迹整体分叉”。
-
-**关键证据**
-
-- 多数 prompt 的共同前缀上 `|Δlogprob|` 只有 0.02–0.03（如 `code_cpp_reverse`
-  87 token 前缀 0.0287），属正常 kernel 数值差；
-- 少数 prompt 第 0–1 个 token 就分叉且语义完全不同：`translate`、`code_rust_lifetime`、
-  `debug_python`，`|Δlogprob|` 到 0.86。首 token 的 logprob 说明这是“两个高概率
-  token 互换”，不是崩坏：`translate` 基线 -0.631 / MK -0.696；`code_rust_lifetime`
-  -0.594 / -1.072；`debug_python` -1.965 / -2.063。即 MK 与原生相差 1e-2 量级，
-  足够翻转 greedy 的近邻选择。
-- 2026-12-01 的“8 条 exact 全一致”来自 native migration 合入前的树；当前树不再满足。
-
-**影响**
-
-- “改动不得改变输出”这条硬门禁当前无法宣称满足。
-- 不改变“MK 短上下文更快”的性能结论（accept 与吞吐都正常）。
-
-**当前状态（2026-12-08）**
-
-- **门禁与套件都已不在仓内**：25 条 prompt 与对比报告随 `benchmark/agentx/` 移除；
-  仓内现行质量口径是 AISBench GSM8K（`benchmark/configs/aisbench/quality_gsm8k*.py`、
-  `benchmark/benchlib/evaluators/ais_bench.py`，最近一次结果见
-  `benchmark/reports/2026-12-08-quality-gsm8k-mtp5.md`），**没有逐 token 数值等价门禁**。
-- 当前树（`develop@dcac073` + 本分支）**没有新的 L2 数据**；要复测必须先恢复或重建
-  一套固定 prompt 与对比脚本。
-
-**下一步**
-
-1. 重建固定 prompt 套件与对比脚本，建议落到 `benchmark/benchlib/`，避免再次随目录删除。
-2. 跑 `sglang_nospec` vs `mega_nospec`（无投机）的同一组 prompt：若同样分叉，问题在
-   target 的 attention/indexer 数值；若一致，问题在 spec（draft/verify）拼装。
-3. 对第 0–1 token 就分叉的 prompt dump 首 token 的 top-5 logits 与 `kv_seq_len`，
-   确认是否落在 SHORT 路由里、logits 差距有多大。
-4. 判定标准需要重新定义：要求 greedy 逐 token 相同等于要求两套 kernel **逐位相同**，
-   对重写的 attention/MoE 不现实。建议改成“共同前缀 `|Δlogprob|` ≤ 1e-2”+
-   “模型质量（GSM8K 等）与基线同分”，token 一致率只作诊断指标；改门禁前先跑第 2 步
-   确认差异来自 target 数值而不是拼装 bug。
-
----
-
-## MK-KI-007（OPEN）BS≥4 的图捕获/显存边界：capture abort 与运行期 OOM
-
-**现象**（2026-12-03 矩阵，MEM 0.75/0.80，TP=8，greedy）：
-
-| 配置 | 结果 |
-| --- | --- |
-| ctx=65536 / BS=4 / MTP=3 | capture 推进中 `[PK_ASSERT] blade/builder/include/memory/buffer_manager.h:44` → `Fatal Python error: Aborted`，scheduler exit=-6，3 次重试全失败 |
-| ctx=32768 / BS=8 / MTP=3 | 同上（捕获 56 条后 abort，两次重试同样失败） |
-| ctx=32768 / BS=8 / MTP=5 | 启动 2020 s 成功，ISL=4096 点 NPU OOM（需 758 MiB，剩 218 MiB） |
-| ctx=32768 / BS=8 / MTP=7 | 启动 1021 s 成功，ISL=1024 点 NPU OOM（需 74 MiB，剩 37.8 MiB） |
-
-同配置 sglang 基线全部正常。BS=1（256K）与 BS=2（128K）三档 MTP 均完整跑通。
-
-**影响范围**：MK 在 BS≥8 时不可用；BS=4 能否启动取决于 MTP 与运行点，mtp3 不可用。
-启动时间随 BS 线性增长（bs1 ≈ 11–14 min，bs4 ≈ 19–26 min，bs8 ≈ 17–34 min）。
-
-**当前状态（2026-12-08）**
-
-- 现行 run 配置已按实测 OOM 收窄：`benchmark/configs/runs/mega_perf_mtp5.yml` 把 BS=8 的
-  ctx 降到 65536、BS=16 降到 32768，注释里记录了首请求 OOM 的显存数值；
-  `benchmark/configs/runs/mega_quality_gsm8k_mtp5.yml` 的 bs16 也把 `mem` 降到 0.65。
-- `c14cbad` 增加了“NPU 显存释放后重试启动”，缓解的是启动重试，不是 capture abort 本身。
-- capture abort（`buffer_manager.h:44`）仍未定位。
-
-**后续**：裁剪 `CUDA_GRAPH_BS` 子集、复用 capture buffer、或在捕获前做显存预算检查；
-在此之前容量表不能把 BS≥4 的 MK 算作可交付配置。
+状态：本文剩余条目均为 `OPEN`（未修复）。
 
 ---
 
@@ -114,88 +28,107 @@
 判读：BS=4 的 12 组调优全部发生在启动后首两个测量点内；BS=8 的 13 组调优同样集中在
 第一个点。紧随其后的 ISL=1024 就恢复到 +1.6%~+2.4%，与“调优完成后干净”一致。
 
-**当前状态（2026-12-08）**
+**2026-12-09 预热 A/B（bs4 / MTP=5 / ctx 16384）**
 
-- `static_tune` 仍在 blade 侧（`blade/graph/compile/static_tuning.py`；
-  `blade/graph/compile/runtime.py` 打印 `[static_tune]`），污染机制没有消失。
-- 现行 benchmark 已支持预热：`benchmark/benchlib` 的 `warmup_requests`
-  （`benchmark/configs/runs/mega_perf_mtp5.yml` 等已设 2，loadgen 传 `--num-warmups`），
-  但还没有“同 shape 预热 + 16384 对照”的复测结论。
-- 原始矩阵产物与报告随 `benchmark/agentx/` 移除，上表数字只能作为历史记录。
+同一矩阵只改 `warmup_requests`：`requests: 8`、`concurrency: 4`（两整波），点序
+512-64 → 4096-64 → 512-80 → 4096-80。产物在
+`benchmark/results/20261209_215906_mk_ki009_warmup_ab/`（仅存在于实验机）；两组 raw 都保留，但同一个 run 内
+point id 相同，后跑的 warmup=2 组覆盖了 `summary.csv` 与 `metrics.json`（表中 warmup=8 的
+数字取自其 raw `synthetic.csv`）。
 
-**处理**：复测时先跑一次同 shape 预热（或让 `static_tune` 结果落盘复用），再开始正式
-测量，并至少带上 16384 作为对照；满足该条件后本条可关闭。
+| warmup | 点 | TTFT avg / p99 (ms) | TPOT avg (ms) | 测量波内 static_tune |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | 512/64 | 10714 / 27579 | 253.5 | **2 组（graph 2,10；4,12）** |
+| 2 | 4096/64 | 10069 / 27280 | 245.3 | **2 组（graph 1,9；3,11）** |
+| 2 | 512/80 | 627 / 647 | 8.6 | 0 |
+| 2 | 4096/80 | 902 / 1483 | 18.0 | 0 |
+| 8 | 512/64 | 525 / 606 | 12.3 | 0（3 组落在 warmup 内） |
+| 8 | 4096/64 | 1004 / 1492 | 18.5 | 0（3 组落在 warmup 内） |
+| 8 | 512/80 | 658 / 691 | 8.7 | 0 |
+| 8 | 4096/80 | 905 / 1486 | 18.2 | 0（1 组落在 warmup 内） |
 
----
+**根因**：`static_tune` 不是进程启动开销，而是**每个 graph session 第一次
+`run_with_static_tuning()` 时执行一次**（`megakernel/blade/graph/compile/runtime.py:475-485`；
+`static_tuning.py:11` 写明 once-per-graph）。本次服务共 16 个 graph session（4 个 capture
+shape × target/draft/verify/decode 角色），每个 graph 每张卡 1 行，所以每份 `server.log`
+正好 128 行 `[static_tune]`。
 
-## MK-KI-012（OPEN）短 ISL 下 MK TTFT 高于同口径基线
+**结论**：`warmup_requests: 2` 不足——前两个新 shape 的测量波内各命中 2 组调优，TTFT p99
+达 27.3–27.6 s；`warmup_requests: 8` 在本矩阵足够，测量波内命中 0 组。但 8 不是通用常量：
+**每个新 shape 必须在进入测量波前单独完整预热一轮**，否则该 shape 首次出现在测量波时仍会调优。
 
-**现象**：2026-12-04 一波请求复测（BS=2 / MTP=3，`requests=concurrency=2`）中，
-MK 的 ITL 全面不慢于基线，但短 ISL 的 TTFT p50 明显更高：
+**协议（待落实到 benchmark）**：按 bucket 预热（每个新 shape 先跑一轮丢弃请求）后再计时；
+落实到 `benchlib` 后本条可关闭。
 
-| ISL | MK TTFT p50 | 基线 TTFT p50 | 变化 |
-| --- | --- | --- | --- |
-| 512 | 652 ms | 468 ms | **+39.3%** |
-| 1024 | 637 ms | 440 ms | **+44.8%** |
-| 4096 | 1422 ms | 1148 ms | **+23.9%** |
-| 16384 | 3220 ms | 3049 ms | +5.6% |
-| 32768 | 5320 ms | 5153 ms | +3.2% |
-| 65536 | 9633 ms | 9441 ms | +2.0% |
-| 130048 | 17845 ms | 17748 ms | +0.5% |
+**当前状态（2026-12-09 复测后）**
 
-**影响**：短 prompt 的端到端首 token 延迟落后基线约 24–45%；长上下文收敛到 2% 以内。
-ITL/accept 正常，因此不是 decode 路径回退。
+- `static_tune` 仍在 blade 侧，污染机制没有消失；`warmup_requests` 只覆盖当前 bucket，
+  2026-12-09 的 A/B 见上表。
+- 原始矩阵产物与报告随 `benchmark/agentx/` 移除，§上文的历史表只能作为参考。
 
-**已排除**：输入数据与基线同 hash；服务端 `requests=concurrency=2`，没有下一波
-prefill 插入 decode；`static_tune` 已预热完成。
-
-**当前状态（2026-12-08）**：`benchmark/reports/2026-12-07-perf-compare-sglang-vs-mega.md`
-仍记录 BS=8 档 TTFT 明显变差（4K/2K 3564 vs 2423 ms、8K/1K 7297 vs 4336 ms、
-16K/1K 13250 vs 7430 ms），与本条同向；该档 mega 的 ctx=65536 而 sglang 为 262144，
-需结合配置差异解读。
-
-**待查**：首波调度/MK 初始化或 capture 路径、prefill 侧 host 开销、以及 TTFT 统计是否
-只被第一条请求拉高。需要带 host 时间线的 profile 或逐请求 TTFT 分布，而不是只看 p50。
+**处理**：复测时先按 shape 预热（或让 `static_tune` 结果落盘复用），再开始正式测量；
+满足该条件后本条可关闭。
 
 ---
 
-## MK-KI-013（RESOLVED）`_Glm52ModelCore.forward` 类型注解与实际返回不一致
+## MK-KI-011（OPEN）宿主未释放 EAGLE draft runner 的 graph backend
 
-**已修（2026-12-08，`42a1276`）**：`glm5_2_model.py:134` 的注解改为 `-> Tensor`，`typing` 的 `Tuple` import 同步去掉（该文件仅此一处使用）。纯编码问题：实现与唯一调用方都按单值，设计上也没有返回 `(hidden, residual)` 的依据（准入要求 `pp_size == 1`，`intermediate_tensors` 只是形参兼容）。
+`MegaGraphBackend.cleanup()` 会关掉三张 Session 表（`graph_backend.py:451-463`，含分步
+draft 的 `_step_sessions`），但宿主只在 decode runner 的释放路径调用它：
 
-**现象**：`sgl_npu_mega/models/glm52/glm5_2_model.py` 的 `_Glm52ModelCore.forward`
-标注返回 `Tuple[Tensor, Tensor]`，实际只返回 final norm 后的 `hidden_states`
-（单个 `Tensor`）。唯一调用方 `Glm52MegaModel.forward` 也按单值接收。
+- `sglang/.../model_runner_components/cuda_graph_setup.py:390-398` 的
+  `release_decode_cuda_graph()` 只对 `decode_runner.backend` 调 `cleanup()`；
+- nextn 的 backend 由 `Binding.graph_backend()` 单独新建
+  （`sgl_npu_mega/integration/binding.py:205-216`，每次返回一个独立的
+  `MegaGraphBackend`），decode 的 `cleanup()` 碰不到它；
+- EAGLE draft runner 及其 backend 互相引用，宿主不显式清理时由循环 GC 兜底，
+  而 GC 不保证释放其中的设备内存。
 
-**证据**（2026-12-08 复核，行号未变）：
+**影响**：正常服务期间 Session 数量受 `capture_bs` × variant 限制，不会持续增长；
+但**模型重载 / elastic reshard / runner 替换**时，旧 draft runner 的 `_step_sessions`
+不会关闭，HBM 要等进程退出才归还。
 
-- `glm5_2_model.py:134`：`-> Tuple[Tensor, Tensor]`
-- `glm5_2_model.py:158`：`return hidden_states`
-- `glm5_2_model.py:228`：`hidden_states = self.model(...)`
+**处理**：宿主在释放路径里对 draft runner 的 backend 也调 `cleanup()`（与 decode 同一处，
+sglang fork 的 2 行改动）；或让 runner/backend 不再互相持有。修好前部署侧应避免在同一进程
+里反复替换 draft runner。
 
-**影响**：无运行时影响；但类型检查器和读者会误以为需要解包两个值。这类注解偏差
-不在 pylint 现有规则覆盖范围内，是 2026-12-06 补 docstring 时人工核对的副产物。
+---
 
-**扫描范围**：同日对 `sgl_npu_mega` 做 AST 扫描，检查两类偏差：
+## MK-KI-012（OPEN）sglang bs2 长上下文的 accept length 确定性待验证
 
-1. 标注 `Tuple[...]` / `tuple[...]`，但所有 `return` 都不是元组；
-2. 标注非 `Optional`，却存在裸 `return` / `return None`。
+**现象**：2026-12-07 的 accept 稳定性对比里，sglang bs2 64K/4K 的 id0 相对 bs1 出现 −1.90 的 accept
+偏差，且两次运行生成相同 token 数但 verify 次数与 correct drafts 不同（真实 token 序列不同）。
+mega 侧没有这种按 id 的分层，任何 ISL、任何请求都可能偏 0.3–1.3，说明 fused draft 对 batch 形状更敏感。
 
-仅确认本条目为真实偏差；`policy._server_geometry` 返回的是元组变量，
-`Glm52MTPModel.forward` 转发的是元组返回值，均属扫描误报。
+**待验证**（需要 8 张空卡）：
 
-**后续**：将注解改为 `-> Tensor`（行为与调用方都按单值）；若设计上本应返回
-`(hidden_states, residual)`，则需先改实现和调用方。修改时同步检查 `Tuple`
-import 是否变为未使用。
+1. sglang bs2 64K/4K 重复跑两次，确认 id0 的 −1.90 是否逐位复现：复现 → 批次形状的确定性差异；
+   不复现 → sglang 侧存在非确定性。
+2. 同 bs2 配置只发 2 个请求（单批），验证“第一请求对受影响、第二请求对与 bs1 相同”的假设。
+
+**影响**：只影响长上下文、小样本下 accept 的逐请求比较；点均值结论仍按 2 倍标准误判断。
+复现性验证与数据见 `benchmark/docs/accept-length.md` §3–§4。
 
 ---
 
 ## 附：基准测试必须用 greedy
 
-`integration/binding.py` 的 `target_route` 用 `greedy(batch)` 做门控（`binding.py:64`、`:233`）。
+`integration/binding.py` 的 `target_route` 用 `greedy(batch)` 做门控（`binding.py:230`；`replicated_target_decline` 另有 `:64`）。
 temperature > 0 时 target 直接走 HOST，**测到的不是 MK**。
 
 现行入口是 `benchmark/bench`（`benchlib.cli`），greedy 由
-`benchmark/configs/defaults.yml` 的 `extra_inputs: {temperature: 0, top_k: 1}` 固定；
-旧的 `bench_perf.sh` 与 `PERF_EXTRA_INPUTS` 已不存在（只有旧文档
-`benchmark/PERF_SCENARIOS_ALL_BS_MTP3.md` 还在引用）。
+`benchmark/configs/defaults.yml` 的 `workload.extra_inputs` 固定 `temperature: 0` + `seed: 42`（`top_k: 1` 在 quality 配置的 `generation_kwargs`）；
+旧的 `bench_perf.sh`、`PERF_EXTRA_INPUTS` 与 `PERF_SCENARIOS_ALL_BS_MTP3.md` 均已删除。
+
+---
+
+## 附：上机验证记录（2026-12-08 / 2026-12-09）
+
+| 项 | 结果 |
+| --- | --- |
+| CI forward（2026-12-08，4.9 容器，TP=2，真实权重 `GLM-5.3-W4A8C8-from-MXFP8`） | `ci.sh forward` exit 0；`test_glm52_forward.py` PASS（15 层 / 100 iters，`min=3.92 ms`、`steady_avg=3.95 ms`）；`test_glm52_mtp.py` PASS（两 rank 各 100 次 replay）。修复了离线 MTP 测试向 `unit.update` 多传 `num_spec_steps` 的问题（`363aebe`） |
+| CI 复验（2026-12-09，重建后的 blade 0.3.2 + 插件 0.3.2，synthetic 权重） | `ci.sh ops forward weights=synthetic` exit 0：`tests/unit` 236 passed（1 skipped）、`tests/operators` 8 tests OK（857 s）、forward PASS（TP=2 / 15 层，279.6 s） |
+| 分步 MK draft 服务路径（本机 8 卡，`mega_spec_no_fuse_draft`，MTP=5，ctx 16384） | `role=nextn mode=native` 8/8；`capture_draft_decode_step` 8/8；`replay_draft_decode_step` 8/8；`MK capture shape=… host=True generic=True short=True` 16 行；四类回退标记 0 命中 |
+| 精度与 perf（2026-12-09，bs2 / MTP=5 / GSM8K 100 题，ctx 16384，4-shot，greedy） | `sglang_spec` 99/100、`mega_spec_fused_draft` 98/100、`mega_spec_no_fuse_draft` 99/100；fused 唯一差异是第 87 题算术分歧（10080 vs 9360，McNemar p=1.0），no_fuse 与基线逐题一致。TPOT p50 依次 9.02 / 7.59 / 8.84 ms，accept length 4.39 / 4.38 / 4.39；`unparsed=0`，mega 服务日志有 `Ascend MK dispatch` 标记 |
+| 已知限制 | ① GLM-5.3 的 `SUPPORTED_MODELS` 条目要求 `tp_size=8`（约 391 GB 权重，TP<8 单卡放不下）；这是模型约束，不是插件对所有模型的硬门禁，新模型可在表里声明别的 `tp_size` ② 只有 batch size 本身等于某个 graph bucket（`_pad_to_bucket(size) == size`）时才走分步 Session，需要 padding 的 batch 回宿主 eager（`draft_step.recorded_step` 返回 `None`） ③ 宿主只在 decode runner 的释放路径调 `backend.cleanup()`，EAGLE draft runner 的 backend 未释放，step Session 生命周期等于进程（见 `known_issues.md` MK-KI-011） |
+| 未完成 | 全量 1319 题只有 `mega_spec_fused_draft` 的历史记录（已从仓库移除，见 git）；分步模式与 bs≥4 的 1319 题数字未跑。KI-009 A 与 KV-B 重复占用（原 KI-010）已实测并写入文档 |
