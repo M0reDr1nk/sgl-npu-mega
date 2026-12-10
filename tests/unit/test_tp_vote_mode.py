@@ -12,6 +12,7 @@ from sgl_npu_mega.integration.binding import (
     replicated_target_decline,
 )
 from sgl_npu_mega.integration.draft import replicated_draft_decline
+from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge, NextNBridge
 
 
 def make_batch(*, mode="decode", bs=1, greedy=True, seq_len=100, rows=1):
@@ -50,12 +51,15 @@ def clean_env(extra=None):
 
 
 def make_binding(*, pd_decode=False, env=None):
+    bridge = Glm52PackedDecodeBridge(
+        SimpleNamespace(config=SimpleNamespace(num_attention_heads=64))
+    )
     with patch.dict(os.environ, clean_env(env), clear=True):
         return Binding(
             "target",
             "native",
             7,
-            SimpleNamespace(short_verify=True),
+            bridge,
             pd_decode=pd_decode,
             shape_ok=lambda batch, steps: True,
         )
@@ -226,9 +230,7 @@ class DraftFastPath(unittest.TestCase):
         )
         binding_obj.pd_decode = False
         binding_obj.vote_mode = vote_mode
-        binding_obj.bridge = SimpleNamespace(
-            model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
-        )
+        binding_obj.bridge = NextNBridge(SimpleNamespace(config=SimpleNamespace(hidden_size=1)))
         worker = SimpleNamespace(hot_token_id=None)
         runtime = draft.NpuEagleDraftRuntime(worker, binding_obj)
         runner = SimpleNamespace(

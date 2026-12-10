@@ -2,12 +2,11 @@
 
 from functools import partial, wraps
 
-import torch
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from . import draft_step
 from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
-from .routing import all_admit
+from .routing import TargetRoute, all_admit
 
 
 def replicated_draft_decline(npu_binding, batch, forward_batch):
@@ -100,11 +99,12 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             )
         ):
             shape_key = _draft_shape_key(runner, forward_batch)
-            bridge = binding.bridge
-            short = (
-                getattr(bridge, "short_verify", False)
-                and max(int(length) for length in batch.seq_lens_cpu)
-                + binding.steps - 1 <= bridge.index_topk
+            short = binding.bridge.supports_variant(
+                forward_batch,
+                "draft_decode",
+                TargetRoute.SHORT,
+                steps=binding.steps,
+                seq_lens=batch.seq_lens_cpu,
             )
             graph = backend.get_draft_graph(shape_key, short=short)
 
@@ -121,7 +121,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         unit = None
         if (
             forward_batch.batch_size in runner.capture_bs
-            and draft_step.eligible(binding, model_runner, forward_batch)
+            and draft_step.eligible(binding, forward_batch)
         ):
             unit = backend.get_draft_step_graph(_draft_shape_key(runner, forward_batch))
 
@@ -144,43 +144,21 @@ def _draft_shape_key(runner, forward_batch):
     )
 
 
-def forward_ready(forward_batch):
-    """Shape of the draft forward batch. Capture and ``can_decode`` both use this."""
-    size = getattr(forward_batch, "batch_size", 0)
-    if size < 1:
-        return False
-    positions = getattr(forward_batch, "positions", None)
-    if positions is None or positions.numel() != size:
-        return False
-    seed = getattr(forward_batch, "spec_info", None)
-    hidden = getattr(seed, "hidden_states", None) if seed is not None else None
-    return hidden is not None and hidden.shape[0] == size
-
-
 def can_decode(npu_binding, batch, forward_batch, hot_token_id):
     """Check that the draft seed and window can use the fused decode graph."""
-    if not forward_ready(forward_batch):
-        return False
-    seed = forward_batch.spec_info
-    count = npu_binding.steps - 1
-    size = forward_batch.batch_size
-    hidden = seed.hidden_states
     return (
-        len(batch.reqs) == size
+        npu_binding.bridge.supports_variant(
+            forward_batch, "draft_decode", TargetRoute.GENERIC, steps=npu_binding.steps
+        )
+        and len(batch.reqs) == forward_batch.batch_size
         and greedy(batch)
         and hot_token_id is None
-        and seed.topk_index is not None
-        and seed.topk_index.shape == (size, 1)
-        and hidden.dtype == torch.bfloat16
-        and hidden.shape == (size, npu_binding.bridge.model.config.hidden_size)
         and window_fits(
             batch,
-            count,
+            npu_binding.steps - 1,
             positive=True,
             max_window=getattr(
                 npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
             ).max_window,
         )
-        and forward_batch.out_cache_loc is not None
-        and forward_batch.out_cache_loc.numel() == size * npu_binding.steps
     )

@@ -57,7 +57,7 @@ def vote(rank, path):
             )
             candidate = Mock() if rank == 0 else None
             backend._capture_unit = lambda build, role: candidate
-            backend._build_target_step = lambda *args, **kwargs: SimpleNamespace(
+            bridge.build_target_verify = lambda *args, **kwargs: SimpleNamespace(
                 info=SimpleNamespace(block_tables=torch.zeros(1, 4)),
                 ids=torch.zeros(8, dtype=torch.int64),
                 positions=torch.arange(8),

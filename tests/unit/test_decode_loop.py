@@ -12,6 +12,7 @@ from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import EAGLEDraftCudaGraphRunner
 from sgl_npu_mega.integration.binding import Binding
 from sgl_npu_mega.integration import draft, graph_backend
+from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
 
 ModelStub = torch.nn.Module
 
@@ -108,12 +109,9 @@ class TestDecode(unittest.TestCase):
         entries = []
         captured_key = ShapeKey(size=size, attention_variant="dense")
 
-        def execute(unit, forward_batch, key):
-            self.assertIs(unit, session)
-            self.assertIs(forward_batch, forward)
-            self.assertEqual(key, captured_key)
-            entries.append(key)
-            return proposer(
+        def execute():
+            entries.append(captured_key)
+            session.outputs.token_ids = proposer(
                 infos[0],
                 seed.topk_index.reshape(-1).int(),
                 forward.positions,
@@ -125,11 +123,12 @@ class TestDecode(unittest.TestCase):
                 later_sample_indices=torch.arange(size),
             ).token_ids
 
-        bridge = SimpleNamespace(
-            model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
-        )
+        bridge = NextNBridge(SimpleNamespace(config=SimpleNamespace(hidden_size=1)))
+        bridge.short_verify = short
+        bridge.draft_round_inputs = Mock(return_value={})
         npu_binding = Binding("nextn", "decode_loop", 7, bridge)
-        session = object()
+        npu_binding.hit = Mock()
+        session = SimpleNamespace(update=Mock(), replay=execute, outputs=SimpleNamespace())
         larger_key = ShapeKey(size=4, attention_variant="dense")
         sessions = {larger_key: object()} if size == 3 else {}
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
@@ -143,7 +142,7 @@ class TestDecode(unittest.TestCase):
         backend._decode_runner = runner
         backend.npu_binding = npu_binding
         backend._output_copies = {}
-        backend.execute_draft_graph = execute
+        backend._short_verify_sessions = {captured_key: session} if short else {}
         backend.get_draft_graph = Mock(
             side_effect=lambda key, **kwargs: sessions.get(key)
         )
@@ -169,7 +168,7 @@ class TestDecode(unittest.TestCase):
             if size == 3:
                 backend.get_draft_graph.assert_not_called()
             else:
-                backend.get_draft_graph.assert_called_once_with(captured_key, short=False)
+                backend.get_draft_graph.assert_called_once_with(captured_key, short=short)
             vote.assert_not_called()
             if size == 3:
                 with patch.object(npu_binding, "vote_mode", "always"):
@@ -195,6 +194,7 @@ class TestDecode(unittest.TestCase):
             self.assertEqual(scores.tolist(), worker._topk1_score_indices_prealloc.tolist())
             self.assertIsNone(probs)
             self.assertEqual(entries, [captured_key])
+            self.assertEqual(bridge.draft_round_inputs.call_args.kwargs["short"], short)
             self.assertEqual(calls, [[start + step for start in starts] for step in range(6)])
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(start, start + 7)) for start in starts])

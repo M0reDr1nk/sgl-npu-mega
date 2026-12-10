@@ -20,6 +20,8 @@ from sgl_npu_mega.integration.policy import (
     stepwise_mk_draft,
 )
 
+from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
+
 
 def _clear_caches():
     for fn in (draft_mode, mk_draft_enabled, stepwise_mk_draft):
@@ -175,6 +177,10 @@ class DraftSwitchTests(unittest.TestCase):
 
 
 class StepwiseDispatchTests(unittest.TestCase):
+    def _binding(self, steps=7, **kwargs):
+        bridge = NextNBridge(NS(config=NS(hidden_size=8)))
+        return Binding("nextn", "native", steps, bridge, **kwargs)
+
     def _batch(self, batch_size=1, **overrides):
         batch = NS(
             forward_mode=NS(is_decode=lambda: True, is_idle=lambda: False),
@@ -228,26 +234,24 @@ class StepwiseDispatchTests(unittest.TestCase):
         return batch
 
     def test_round_admission_uses_the_round_seed(self):
-        binding = Binding("nextn", "native", 7, Mock())
-        runner = self._runner()
+        binding = self._binding()
         for size in (1, 2, 3, 4):
             with self.subTest(batch_size=size):
                 batch = self._round_batch(binding, size)
-                self.assertTrue(draft_step.eligible(binding, runner, batch))
+                self.assertTrue(draft_step.eligible(binding, batch))
 
         # A round with only one write slot per request stays on the native path.
         batch.out_cache_loc = torch.arange(batch.batch_size)
-        self.assertFalse(draft_step.eligible(binding, runner, batch))
+        self.assertFalse(draft_step.eligible(binding, batch))
 
     def test_eligible_round_does_not_require_greedy(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = self._binding()
         batch = self._round_batch(binding)
         # No sampling_info at all: the unfused mode keeps SGLang's full sampler.
-        self.assertTrue(draft_step.eligible(binding, self._runner(), batch))
+        self.assertTrue(draft_step.eligible(binding, batch))
 
     def test_ineligible_shapes_fall_back(self):
-        binding = Binding("nextn", "native", 7, Mock())
-        runner = self._runner()
+        binding = self._binding()
         for overrides in (
             {"batch_size": 0},
             {"out_cache_loc": None},
@@ -256,37 +260,34 @@ class StepwiseDispatchTests(unittest.TestCase):
             with self.subTest(overrides=list(overrides)):
                 batch = self._round_batch(binding)
                 vars(batch).update(overrides)
-                self.assertFalse(draft_step.eligible(binding, runner, batch))
+                self.assertFalse(draft_step.eligible(binding, batch))
         batch = self._round_batch(binding)
         batch.spec_info.topk_index = torch.zeros(1, 2, dtype=torch.int32)
-        self.assertFalse(draft_step.eligible(binding, runner, batch))
+        self.assertFalse(draft_step.eligible(binding, batch))
         batch = self._round_batch(binding)
         for hidden in (None, torch.zeros(1, 8, dtype=torch.float16)):
             batch.spec_info.hidden_states = hidden
-            self.assertFalse(draft_step.eligible(binding, runner, batch))
+            self.assertFalse(draft_step.eligible(binding, batch))
 
     def test_round_uses_the_fused_decode_window_limit(self):
-        binding = Binding(
-            "nextn", "native", 7, Mock(), constraints=ModelConstraints(max_window=128)
-        )
-        runner = self._runner()
+        binding = self._binding(constraints=ModelConstraints(max_window=128))
         batch = self._round_batch(binding, size=2)
         batch.seq_lens_cpu = [8, 122]
-        self.assertTrue(draft_step.eligible(binding, runner, batch))
+        self.assertTrue(draft_step.eligible(binding, batch))
         batch.seq_lens_cpu[1] = 123
-        self.assertFalse(draft_step.eligible(binding, runner, batch))
+        self.assertFalse(draft_step.eligible(binding, batch))
 
     def test_never_taken_over_inside_a_device_graph_capture(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = self._binding()
         batch = self._round_batch(binding)
         npu = NS(is_current_stream_capturing=Mock(return_value=True))
         with patch.object(torch, "npu", npu, create=True):
-            self.assertFalse(draft_step.eligible(binding, self._runner(), batch))
+            self.assertFalse(draft_step.eligible(binding, batch))
             npu.is_current_stream_capturing.return_value = False
-            self.assertTrue(draft_step.eligible(binding, self._runner(), batch))
+            self.assertTrue(draft_step.eligible(binding, batch))
 
     def test_recorded_step_needs_an_exact_captured_shape(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = self._binding()
         backend = NS(get_draft_step_graph=Mock(return_value=object()))
         _, _, runner = self._runtime(binding, backend=backend)
         for size, native_graph in ((1, False), (2, False), (3, True), (4, False), (5, True)):
@@ -304,7 +305,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         self.assertEqual(backend.get_draft_step_graph.call_count, 3)
 
     def test_round_checks_and_selects_a_session_once_for_all_steps(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = self._binding()
         binding.vote_mode = "always"
         unit = object()
         backend = NS(npu_binding=binding, get_draft_step_graph=Mock(return_value=unit))
@@ -325,12 +326,12 @@ class StepwiseDispatchTests(unittest.TestCase):
             self.assertEqual(
                 worker.draft_forward(batch, greedy=True), ["stock"] * (binding.steps - 1)
             )
-            eligible.assert_called_once_with(binding, model_runner, batch)
+            eligible.assert_called_once_with(binding, batch)
             vote.assert_called_once_with(True)
             backend.get_draft_step_graph.assert_called_once()
 
     def test_round_votes_on_session_readiness_and_honors_peer_decline(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = self._binding()
         binding.vote_mode = "always"
         batch = self._round_batch(binding)
         for unit in (None, object()):
@@ -352,7 +353,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
         from sglang.srt.speculative import eagle_worker_v2 as host
 
-        binding = Binding("nextn", "native", 3, Mock())
+        binding = self._binding(steps=3)
         backend = NS(get_draft_step_graph=Mock(return_value=object()))
         runner = self._graph_runner(backend)
         batch = self._round_batch(binding, size=2)
@@ -414,7 +415,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         stock_forward.assert_not_called()
 
     def test_step_failure_propagates_and_clears_the_forward_dispatch(self):
-        binding = Binding("nextn", "native", 7, Mock())
+        binding = self._binding()
         backend = NS(get_draft_step_graph=Mock(return_value=object()))
         worker, model_runner, runner = self._runtime(binding, backend=backend)
         batch = self._round_batch(binding)

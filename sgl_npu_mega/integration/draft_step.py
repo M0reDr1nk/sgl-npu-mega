@@ -5,7 +5,7 @@ This is the unfused half of the dual-mode draft contract in
 is swapped to MK, while the recurrent loop and the sampler stay in SGLang. It is
 selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 ``SGLANG_NPU_FUSE_DRAFT_DECODE=0``; the fused half lives in
-``graph_backend.MegaGraphBackend.execute_draft_graph``.
+``graph_backend.MegaGraphBackend.replay``.
 
 ``NpuEagleDraftRuntime`` selects a single-step Session once per round.
 ``MegaGraphBackend`` records and closes those Sessions.
@@ -17,10 +17,11 @@ from contextvars import ContextVar
 from functools import wraps
 
 from .policy import window_fits
+from .routing import TargetRoute
 
 
-def eligible(binding, model_runner, forward_batch) -> bool:
-    """Check the top-1 seed and KV layout for the whole round."""
+def eligible(binding, forward_batch) -> bool:
+    """Check whether the whole round can use a single-step graph."""
     size = forward_batch.batch_size
     if not forward_batch.forward_mode.is_decode() or size < 1:
         return False
@@ -33,18 +34,10 @@ def eligible(binding, model_runner, forward_batch) -> bool:
     if get_is_capture_mode() or (probe is not None and probe()):
         return False
 
-    # draft_forward selects one write slot per request for each step.
-    seed = getattr(forward_batch, "spec_info", None)
-    ids = getattr(seed, "topk_index", None)
-    hidden = getattr(seed, "hidden_states", None)
-    num_slots = size * binding.steps
     return (
-        getattr(ids, "shape", None) == (size, 1)
-        and getattr(forward_batch.out_cache_loc, "shape", None) == (num_slots,)
-        and getattr(forward_batch.positions, "shape", None) == (size,)
-        and hidden is not None
-        and hidden.dtype == torch.bfloat16
-        and hidden.shape == (size, model_runner.model.config.hidden_size)
+        binding.bridge.supports_variant(
+            forward_batch, "draft_decode_step", TargetRoute.GENERIC, steps=binding.steps
+        )
         and window_fits(
             forward_batch,
             binding.steps - 1,

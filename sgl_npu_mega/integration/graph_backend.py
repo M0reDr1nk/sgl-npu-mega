@@ -12,22 +12,21 @@ from sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend import (
 from sglang.srt.model_executor.forward_context import (
     ForwardContext,
     forward_context,
+    get_forward_context,
 )
-from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
-from .forward import (
-    forward_draft_round,
-    forward_draft_step,
-    forward_target,
-    run_model_forward,
-)
+from .forward import run_model_forward
 from .routing import TargetRoute, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
-    """NPU graph backend that keeps the host graph plus MegaKernel sessions per bucket."""
+    """Own native fallback and MK Sessions; the model bridge owns their graph ABI.
+
+    The bridge prepares capture inputs before recording and stages live inputs
+    only when replaying a Session selected by the dispatcher.
+    """
 
     uses_capture_batch = True
 
@@ -37,7 +36,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self._sessions = {}
         self._short_verify_sessions = {}
         self._step_sessions = {}
-        self._selected_rows = {}
         self._output_copies = {}
 
     def capture_one(
@@ -83,10 +81,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     capture=True,
                 )
             else:
-                from sgl_npu_mega.integration.draft import forward_ready
-
-                if forward_ready(batch):
+                mode = self._execution_mode(batch)
+                supports_variant = self.npu_binding.bridge.supports_variant
+                steps = self.npu_binding.steps
+                if supports_variant(
+                    batch, mode, TargetRoute.GENERIC, steps=steps, capture=True
+                ):
                     route = TargetRoute.GENERIC
+                    if mode != "draft_decode_step" and supports_variant(
+                        batch, mode, TargetRoute.SHORT, steps=steps, capture=True
+                    ):
+                        route = TargetRoute.SHORT
         # Capture entry and Session publication are collective decisions;
         # subsequent replay uses the scheduler's replicated batch metadata.
         route = agree_target_route(route)
@@ -95,12 +100,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             capture_native()
         if route:
             self._capture_session(shape_key, batch)
-        if route == TargetRoute.SHORT or (
-            route
-            and self.npu_binding.role == "nextn"
-            and self.npu_binding.mode == "decode_loop"
-            and self.npu_binding.bridge.short_verify
-        ):
+        if route == TargetRoute.SHORT:
             self._capture_session(shape_key, batch, short=True)
         memory_after = self._device_module.memory_allocated()
         allocated_delta = (
@@ -114,14 +114,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             shape_key in self._graphs, shape_key in self._sessions,
             shape_key in self._short_verify_sessions,
         )
-
-    def _build_target_step(self, batch, ids, positions, *, short):
-        bridge = self.npu_binding.bridge
-        if short:
-            return bridge.build_target_verify(batch, ids, positions, short=True)
-        if batch.forward_mode.is_target_verify():
-            return bridge.build_target_verify(batch, ids, positions)
-        return bridge.build(batch, ids, positions)
 
     @contextmanager
     def _borrow_capture_kv(self, batch_size, tokens_per_request):
@@ -144,22 +136,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def _capture_session(self, shape_key, batch, *, short=False):
         """Record and calibrate a Session before publishing it for replay."""
-        draft = self.npu_binding.role == "nextn"
-        stepwise = draft and self.npu_binding.mode != "decode_loop"
-        if stepwise and short:
-            # The stepwise mode replays one step at a time; it has no short variant.
-            return
-        role = self._capture_role(batch) + ("_short" if short else "")
-        if stepwise:
-            role = "draft_decode_step"
+        mode = self._execution_mode(batch)
+        role = mode + ("_short" if short else "")
+        variant = TargetRoute.SHORT if short else TargetRoute.GENERIC
         unit = None
         with self.npu_binding.bridge.prepare_capture_batch(
             batch, steps=self.npu_binding.steps, borrow_kv=self._borrow_capture_kv
         ) as prepared:
             if prepared is not None:
-                build = self._session_builder(
-                    prepared, draft=draft, stepwise=stepwise, short=short
-                )
+                build = self._session_builder(prepared, mode=mode, variant=variant)
                 if build is not None:
                     unit = self._capture_unit(build, role)
                 # Every rank must reach calibration for the same Session.
@@ -179,7 +164,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 logger.warning(
                     "Ascend MK %s has no scratch KV for shape=%s", role, shape_key
                 )
-        if stepwise:
+        if mode == "draft_decode_step":
             sessions = self._step_sessions
         else:
             sessions = self._short_verify_sessions if short else self._sessions
@@ -193,20 +178,18 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         sessions[shape_key] = unit
         self.npu_binding.hit("capture_" + role)
 
-    def _session_builder(self, batch, *, draft, stepwise, short):
-        if not draft:
-            runtime = self.npu_binding.runtime
-            reset = getattr(runtime, "reset_capture_inputs", None)
-            if reset is not None:
-                reset()
-            elif hasattr(runtime, "_capture_inputs"):
-                runtime._capture_inputs = None
-            step = self._build_target_step(
-                batch, torch.zeros_like(batch.input_ids), batch.positions, short=short
-            )
-            return lambda: runtime.capture_target_graph(
-                step.info, step.ids, step.positions, None
-            )[0]
+    def _session_builder(self, batch, *, mode, variant):
+        binding = self.npu_binding
+        prepare = partial(
+            binding.bridge.prepare_capture,
+            binding.runtime,
+            batch,
+            mode=mode,
+            variant=variant,
+            steps=binding.steps,
+        )
+        if binding.role == "target":
+            return prepare()
 
         attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
         attention_backends = getattr(attention_backend, "attn_backends", None)
@@ -215,56 +198,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         with forward_context(
             ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
         ):
-            if stepwise:
-                return self._step_build(batch, batch.spec_info)
-            return self._suffix_build(batch, batch.spec_info, short)
-
-    def _suffix_build(self, batch, seed, short):
-        """Stage the fused suffix and return the builder of its Session."""
-        steps = self.npu_binding.steps - 1
-        inputs = self._draft_inputs(
-            batch,
-            torch.zeros_like(seed.topk_index.reshape(-1)),
-            torch.zeros_like(seed.hidden_states),
-            bind_output=True, short=short,
-        )
-        def build_draft():
-            return self.npu_binding.runtime.capture_suffix_graph(
-                num_spec_steps=steps, **inputs
-            )
-
-        return build_draft
-
-    def _step_build(self, batch, seed):
-        """Stage one draft step and return the builder of its single-step Session.
-
-        The stepwise mode replays one MK step per host draft step, so the
-        Session covers one write slot per request and leaves logits and sampling
-        to SGLang.
-        """
-        size = int(batch.batch_size)
-        slots = batch.out_cache_loc.view(size, self.npu_binding.steps)[:, 0]
-        step, _ = self.npu_binding.bridge.suffix(
-            batch,
-            torch.zeros_like(seed.topk_index.reshape(-1)),
-            batch.positions,
-            torch.zeros_like(seed.hidden_states),
-            slots.contiguous().unsqueeze(0),
-        )
-        token_indices_to_sample = self._sample_rows(size, step.ids.device)
-
-        def build_step():
-            return self.npu_binding.runtime.capture_step_graph(
-                first_batch_info=step.info,
-                input_ids=step.ids,
-                positions=step.positions,
-                target_hidden_states=step.hidden,
-                token_indices_to_sample=token_indices_to_sample,
-                num_spec_steps=1,
-                next_batch_infos=None,
-            )
-
-        return build_step
+            return prepare()
 
     @staticmethod
     def _close_unit(unit):
@@ -309,12 +243,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             logger.warning("Ascend MK %s uses the original graph: %s", role, exc)
             return None
 
-    def _capture_role(self, batch):
+    def _execution_mode(self, batch):
         if self.npu_binding.role == "target":
             if batch.forward_mode.is_target_verify():
                 return "target_verify"
             return "target_decode"
-        return "draft_decode"
+        return "draft_decode" if self.npu_binding.mode == "decode_loop" else "draft_decode_step"
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
         if self.npu_binding.role == "target" and static_forward_batch is not None:
@@ -329,9 +263,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 short_ready=short is not None,
             )
             if route:
-                use_short = route == TargetRoute.SHORT
-                unit = short if use_short else generic
-                return self._replay_target(shape_key, batch, unit, short=use_short)
+                unit = short if route == TargetRoute.SHORT else generic
+                return self._replay_target(shape_key, batch, unit, variant=route)
         elif self.npu_binding.role == "nextn" and static_forward_batch is not None:
             batch = static_forward_batch
             runner = self._decode_runner
@@ -348,30 +281,52 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def _replay_fused_draft(self, shape_key, batch, unit):
         runner = self._decode_runner
         attention = runner.draft_attn_backend.attn_backends[0]
+        variant = (
+            TargetRoute.SHORT
+            if unit is self._short_verify_sessions.get(shape_key)
+            else TargetRoute.GENERIC
+        )
         with forward_context(
             ForwardContext(attn_backend=attention), forward_batch=batch
         ):
-            tokens = self.execute_draft_graph(unit, batch, shape_key)
-        if tokens.shape != (runner.raw_bs, self.npu_binding.steps):
-            raise RuntimeError("Invalid NextN suffix width")
-        tokens = self._copy_output(
-            (shape_key, "tokens"), tokens, dtype=batch.spec_info.topk_index.dtype
-        )
-        worker = runner.eagle_worker
-        return (
-            worker._topk1_parents_prealloc[: runner.raw_bs],
-            worker._topk1_score_indices_prealloc[: runner.raw_bs],
-            tokens,
-            None,
-        )
+            return self._replay_session(
+                unit, batch, mode="draft_decode", variant=variant, shape_key=shape_key
+            )
 
-    def _replay_target(self, shape_key, batch, unit, *, short):
+    def _replay_target(self, shape_key, batch, unit, *, variant):
         model = self._decode_runner.model_runner.model
-        return run_model_forward(
-            model,
+
+        def execute():
+            with forward_context(get_forward_context(), forward_batch=batch):
+                return self._replay_session(
+                    unit,
+                    batch,
+                    mode=self._execution_mode(batch),
+                    variant=variant,
+                    shape_key=shape_key,
+                )
+
+        return run_model_forward(model, batch, execute)
+
+    def _replay_session(
+        self, unit, batch, *, mode, variant=TargetRoute.GENERIC, shape_key=None
+    ):
+        binding = self.npu_binding
+        result = binding.bridge.replay(
+            unit,
             batch,
-            partial(forward_target, self, shape_key, batch, unit, short=short),
+            mode=mode,
+            variant=variant,
+            steps=binding.steps,
+            shape_key=shape_key,
+            copy_output=self._copy_output,
+            worker=getattr(self._decode_runner, "eagle_worker", None),
         )
+        role = mode
+        if mode == "target_verify" and variant == TargetRoute.SHORT:
+            role += "_short"
+        binding.hit("replay_" + role)
+        return result
 
     def _copy_output(self, key, tensor, *, dtype=None):
         """Two output generations cover the admitted non-overlap runner lifetime.
@@ -393,40 +348,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         copies[key] = (buffers, 1 - index)
         return result
 
-    def _sample_rows(self, size, device):
-        """The stable ``[0..size)`` row selection every recorded graph binds."""
-        rows = self._selected_rows.get(size)
-        if rows is None:
-            rows = torch.arange(size, dtype=torch.int64, device=device)
-            self._selected_rows[size] = rows
-        return rows
-
-    def _draft_inputs(self, batch, ids, hidden, *, bind_output=False, short=False):
-        # Only the first N-1 locations are written by the recurrent graph.
-        steps = self.npu_binding.steps
-        size = batch.batch_size
-        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[:steps * size], size, 1, steps)
-        first, later = self.npu_binding.bridge.suffix(
-            batch, ids, batch.positions, hidden, slots[:-1], **({"short": True} if short else {})
-        )
-        info, ids, positions, hidden = (
-            first.info,
-            first.ids,
-            first.positions,
-            first.hidden,
-        )
-        inputs = {
-            "first_batch_info": info,
-            "input_ids": ids,
-            "positions": positions,
-            "target_hidden_states": hidden,
-            "token_indices_to_sample": self._sample_rows(size, ids.device),
-            "next_batch_infos": later,
-        }
-        if bind_output:
-            inputs["draft_output_buffer"] = first.draft_tokens
-        return inputs
-
     def get_draft_graph(self, shape_key, *, short=False):
         """Return the recorded draft session for ``shape_key``, preferring the short variant."""
         if short:
@@ -439,22 +360,13 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         """Return the recorded single-step draft session for ``shape_key``."""
         return self._step_sessions.get(shape_key)
 
-    def execute_draft_graph(self, unit, batch, shape_key):
-        """Replay one draft session with the current seed and return its token ids."""
-        return forward_draft_round(
-            self,
-            unit,
-            batch,
-            short=unit is self._short_verify_sessions.get(shape_key),
-        )
-
     def execute_draft_step(self, unit, batch):
         """Replay one recorded draft step and return its recurrent hidden states.
 
         Runs inside the host's per-step forward context, which already carries
         the draft attention backend and this step's ``ForwardBatch``.
         """
-        return forward_draft_step(self, unit, batch)
+        return self._replay_session(unit, batch, mode="draft_decode_step")
 
     def cleanup(self):
         if self._sessions or self._short_verify_sessions or self._step_sessions:

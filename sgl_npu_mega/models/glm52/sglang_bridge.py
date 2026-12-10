@@ -6,14 +6,17 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
+from functools import partial
 
 import torch
 from sglang.srt.model_executor.forward_context import (
     get_req_to_token_pool,
     get_token_to_kv_pool,
 )
+from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
 from sgl_npu_mega.integration.policy import page_slots
+from sgl_npu_mega.integration.routing import TargetRoute
 
 
 _request_table_override = ContextVar("sgl_npu_mega_request_table", default=None)
@@ -571,6 +574,63 @@ class Glm52PackedDecodeBridge:
         width = batch.input_ids.numel() // batch.batch_size
         return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
 
+    def supports_variant(
+        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
+    ):
+        """Check the model-specific variant after the shared Target gates."""
+        if variant == TargetRoute.GENERIC:
+            return True
+        return (
+            variant == TargetRoute.SHORT
+            and mode == "target_verify"
+            and self.short_verify
+            and batch.input_ids.numel() == batch.batch_size * (steps + 1)
+            and (
+                capture
+                or max(int(length) for length in batch.seq_lens_cpu) + steps + 1
+                <= self.index_topk
+            )
+        )
+
+    def _target_inputs(self, batch, input_ids, mode, variant):
+        if mode == "target_verify":
+            return self.build_target_verify(
+                batch, input_ids, batch.positions, short=variant == TargetRoute.SHORT
+            )
+        return self.build(batch, input_ids, batch.positions)
+
+    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+        """Stage Target inputs before returning its BlockRT recorder."""
+        reset = getattr(runtime, "reset_capture_inputs", None)
+        if reset is not None:
+            reset()
+        elif hasattr(runtime, "_capture_inputs"):
+            runtime._capture_inputs = None
+        step = self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
+
+        def build():
+            return runtime.capture_target_graph(step.info, step.ids, step.positions, None)[0]
+
+        return build
+
+    def replay(
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+    ):
+        from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+        step = self._target_inputs(batch, batch.input_ids, mode, variant)
+        unit.update(step.info, step.ids, step.positions)
+        unit.replay()
+        logits, hidden = unit.outputs
+        return LogitsProcessorOutput(
+            next_token_logits=copy_output((shape_key, "logits"), logits),
+            hidden_states=(
+                copy_output((shape_key, "hidden"), hidden)
+                if mode == "target_verify"
+                else None
+            ),
+        )
+
     def build(self, forward_batch, input_ids, positions):
         """Build step inputs for one decode iteration."""
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
@@ -587,6 +647,130 @@ class Glm52PackedDecodeBridge:
 
 class NextNBridge(Glm52PackedDecodeBridge):
     """Bridge that stages NextN/MTP suffix steps on top of the packed decode bridge."""
+
+    def __init__(self, model, *, packed_rope_split_half=True):
+        super().__init__(model, packed_rope_split_half=packed_rope_split_half)
+        self._sample_rows = {}
+
+    def supports_variant(
+        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
+    ):
+        """Check the Draft input layout, or short-context eligibility after admission."""
+        if variant == TargetRoute.SHORT:
+            return (
+                mode == "draft_decode"
+                and self.short_verify
+                and (
+                    capture
+                    or max(int(length) for length in seq_lens) + steps - 1
+                    <= self.index_topk
+                )
+            )
+
+        size = getattr(batch, "batch_size", 0)
+        positions = getattr(batch, "positions", None)
+        seed = getattr(batch, "spec_info", None)
+        hidden = getattr(seed, "hidden_states", None)
+        if size < 1 or positions is None or hidden is None:
+            return False
+        if capture:
+            return positions.numel() == size and hidden.shape[0] == size
+        ids = getattr(seed, "topk_index", None)
+        slots = batch.out_cache_loc
+        if mode == "draft_decode_step":
+            layout_ok = positions.shape == (size,) and getattr(slots, "shape", None) == (
+                size * steps,
+            )
+        else:
+            layout_ok = (
+                positions.numel() == size
+                and slots is not None
+                and slots.numel() == size * steps
+            )
+        return (
+            layout_ok
+            and getattr(ids, "shape", None) == (size, 1)
+            and hidden.dtype == torch.bfloat16
+            and hidden.shape == (size, self.model.config.hidden_size)
+        )
+
+    def _mtp_inputs(self, batch, ids, hidden, slots, *, short=False):
+        first, later = self.suffix(batch, ids, batch.positions, hidden, slots, short=short)
+        size = batch.batch_size
+        device = first.ids.device
+        key = (size, device)
+        # Row indices are a stable capture input across replays of this shape.
+        if key not in self._sample_rows:
+            self._sample_rows[key] = torch.arange(size, dtype=torch.int64, device=device)
+        return {
+            "first_batch_info": first.info,
+            "input_ids": first.ids,
+            "positions": first.positions,
+            "target_hidden_states": first.hidden,
+            "token_indices_to_sample": self._sample_rows[key],
+            "next_batch_infos": later,
+        }, first
+
+    def draft_round_inputs(self, batch, ids, hidden, *, steps, short, bind_output=False):
+        size = batch.batch_size
+        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[: steps * size], size, 1, steps)
+        # The returned chain includes the seed; only N-1 steps write KV.
+        inputs, first = self._mtp_inputs(batch, ids, hidden, slots[:-1], short=short)
+        if bind_output:
+            inputs["draft_output_buffer"] = first.draft_tokens
+        return inputs
+
+    def _draft_step_inputs(self, batch, ids, hidden, slots):
+        inputs, _ = self._mtp_inputs(batch, ids, hidden, slots.unsqueeze(0))
+        inputs["next_batch_infos"] = None
+        return inputs
+
+    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+        """Build a recorder for the selected Draft mode using staged inputs."""
+        seed = batch.spec_info
+        ids = torch.zeros_like(seed.topk_index.reshape(-1))
+        hidden = torch.zeros_like(seed.hidden_states)
+        if mode == "draft_decode_step":
+            slots = batch.out_cache_loc.view(batch.batch_size, steps)[:, 0].contiguous()
+            inputs = self._draft_step_inputs(batch, ids, hidden, slots)
+            return partial(runtime.capture_step_graph, num_spec_steps=1, **inputs)
+        inputs = self.draft_round_inputs(
+            batch, ids, hidden, steps=steps, short=variant == TargetRoute.SHORT, bind_output=True
+        )
+        return partial(runtime.capture_suffix_graph, num_spec_steps=steps - 1, **inputs)
+
+    def replay(
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+    ):
+        seed = batch.spec_info
+        if mode == "draft_decode_step":
+            inputs = self._draft_step_inputs(
+                batch, batch.input_ids, seed.hidden_states, batch.out_cache_loc
+            )
+        else:
+            inputs = self.draft_round_inputs(
+                batch,
+                seed.topk_index.reshape(-1),
+                seed.hidden_states,
+                steps=steps,
+                short=variant == TargetRoute.SHORT,
+            )
+        unit.update(**inputs)
+        unit.replay()
+        if mode == "draft_decode_step":
+            return unit.outputs.final_hidden_states[: batch.input_ids.numel()]
+
+        tokens = unit.outputs.token_ids
+        size = batch.batch_size
+        if tokens.shape != (size, steps):
+            raise RuntimeError("Invalid NextN suffix width")
+        tokens = copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
+        return (
+            worker._topk1_parents_prealloc[:size],
+            worker._topk1_score_indices_prealloc[:size],
+            tokens,
+            None,
+        )
 
     def prepare_capture_batch(self, batch, *, steps, borrow_kv):
         """Use the same slots after a one-token prefix in both draft modes."""

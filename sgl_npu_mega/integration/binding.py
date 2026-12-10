@@ -248,11 +248,13 @@ class Binding:
             local = TargetRoute.GENERIC
             if (
                 short_ready
-                and mode.is_target_verify()
-                and rows == batch.batch_size * (self.steps + 1)
-                and getattr(self.bridge, "short_verify", False)
-                and (capture or max(int(length) for length in batch.seq_lens_cpu) + self.steps + 1
-                     <= self.bridge.index_topk)
+                and self.bridge.supports_variant(
+                    batch,
+                    "target_verify" if mode.is_target_verify() else "target_decode",
+                    TargetRoute.SHORT,
+                    steps=self.steps,
+                    capture=capture,
+                )
             ):
                 local = TargetRoute.SHORT
         if (
