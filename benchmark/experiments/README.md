@@ -1,7 +1,7 @@
 # Experiments
 
-一次性验证脚本，不承诺稳定接口，也不被 `benchlib/` 依赖。新的验证脚本直接放在本目录。
+One-off validation scripts; they make no promise of a stable interface and are not depended on by `benchlib/`. New validation scripts go directly into this directory.
 
-- `validate_aisbench_seed.sh`：等卡空闲后起一个服务，用固定 seed 跑同一个 AISBench
-  perf 点两次，比较 prompt hash、input_tokens 和 accept length。
-- `compare_aisbench_seed.py`：上面脚本的两份 run 对比器，也可单独使用。
+- `validate_aisbench_seed.sh`: after waiting for free cards, starts a server, runs the same AISBench
+  perf point twice with a fixed seed, and compares the prompt hash, input_tokens, and accept length.
+- `compare_aisbench_seed.py`: the comparator for the two runs of the script above; it can also be used on its own.

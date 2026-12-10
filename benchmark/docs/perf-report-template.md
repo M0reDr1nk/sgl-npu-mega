@@ -1,66 +1,66 @@
-# 性能报告模板
+# Performance report template
 
-以后性能数据统一按本模板输出。表格可以直接用命令生成，不手抄：
+From now on, performance data is to be output according to this template. The tables can be generated directly by command; do not copy them by hand:
 
 ```bash
-# 单 run
+# single run
 ./bench table results/<run-dir>
 
-# 两栈/两版本对比（baseline 在左，candidate 在右）
+# two stacks / two versions compared (baseline on the left, candidate on the right)
 ./bench table results/<candidate-run> --baseline results/<baseline-run>
 
-# 只要其中一张表
+# only one of the tables
 ./bench table results/<candidate-run> --baseline results/<baseline-run> --perf-only
 ./bench table results/<candidate-run> --baseline results/<baseline-run> --itl-only
 ```
 
-## 1. 报告头（必需）
+## 1. Report header (required)
 
-写清口径，缺一项结论就不能复现：
+State the measurement definition clearly; if any item is missing, the conclusions cannot be reproduced:
 
 ```markdown
-- 日期：
-- run：`<baseline-run-dir>` / `<candidate-run-dir>`
-- 工具：AISBench `<version>`（`npu_external`）或 aiperf `<version>`（internal）
-- 模型 / 形态：GLM-5.3，MTP=<n>，ctx=<n>，mem=<n>
-- 采样：greedy（temperature=0，top_k=1），prompt seed=42
-- 每点请求数：4（如需更稳的 accept/尾延迟，说明调到了多少）
-- 质量口径（如适用）：GSM8K 4-shot，limit=<n>，客户端并发=BS（bs>1 时 TTFT/TPOT 为并发场景）
+- Date:
+- run: `<baseline-run-dir>` / `<candidate-run-dir>`
+- Tool: AISBench `<version>` (`npu_external`) or aiperf `<version>` (internal)
+- Model / shape: GLM-5.3, MTP=<n>, ctx=<n>, mem=<n>
+- Sampling: greedy (temperature=0, top_k=1), prompt seed=42
+- Requests per point: 4 (if a more stable accept/tail latency is needed, state what it was raised to)
+- Quality measurement definition (if applicable): GSM8K 4-shot, limit=<n>, client concurrency=BS (when bs>1, TTFT/TPOT are concurrency-scenario values)
 ```
 
-## 2. 性能表
+## 2. Performance table
 
-由 `./bench table` 的「### 性能」段生成，列固定为：
+Generated from the `### 性能` (performance) section of `./bench table`; the columns are fixed as:
 
 ```markdown
 | BS | ISL/OSL | TTFT <base> | TPOT <base> | ITL p50 <base> | ITL p99 <base> | out tok/s <base> | accept <base> | TTFT <cand> | TPOT <cand> | ITL p50 <cand> | ITL p99 <cand> | out tok/s <cand> | accept <cand> |
 ```
 
-单位：TTFT/TPOT/ITL 为 ms，吞吐为 tok/s。`ITL` 是 **chunk 级**间隔（一个 verify step 一次），不是每 token；每 token 成本见下一张表的 `ITL/token`。
+Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token; for the per-token cost, see `ITL/token` in the next table.
 
-表格按 run 目录里的 `plan.json` 展开：计划里有、本次没跑的点，所有指标列写 **`待测试`**；有结果但 `status` 不是 `ok`（如 `server_down`、`missing_metrics`）写 **`失败`**。这样部分完成的 run 也能直接贴进报告，不用手工补行。
+The table is expanded according to `plan.json` in the run directory: for points that are in the plan but were not run this time, write **`待测试`** (pending) in all metric columns; for points that have results but whose `status` is not `ok` (such as `server_down`, `missing_metrics`), write **`失败`** (failed). That way a partially completed run can be pasted directly into the report without manually adding rows.
 
-## 3. ITL 分布表
+## 3. ITL distribution table
 
-由「### ITL 分布（chunk 级）」段生成：
+Generated from the `### ITL 分布（chunk 级）` (ITL distribution, chunk level) section:
 
 ```markdown
 | BS | ISL/OSL | p50 <base> | p90 <base> | p99 <base> | max <base> | ITL/token <base> | p50 <cand> | p90 <cand> | p99 <cand> | max <cand> | ITL/token <cand> | Δp50 | Δp99 |
 ```
 
-## 4. 结论写法（固定几条）
+## 4. How to write conclusions (fixed set)
 
-1. 只比**同 BS、同 OSL** 的点；跨 OSL 的 accept length 不可比（1K 与 4K 差约 0.8）。
-2. 时延用 **p50/p99** 下结论，不要用 avg：bs2 长 ISL 的 ITL avg 会被 5–11 s 的抢占停顿拉高。
-3. 每点默认 4 个请求，点均值标准误约 0.1–0.3；TTFT/TPOT/吞吐差 <2% 视为持平，accept 差 <0.3 不下栈间结论。
-4. accept length 与 ITL 一起解读：`ITL / accept ≈ TPOT`，三者对不上说明口径混用。
-5. 质量数据单独成节，写明 shot 数、limit、评测器版本，不与历史 aiperf 0-shot 混比。
+1. Compare only points with the **same BS and same OSL**; accept length is not comparable across OSL (1K and 4K differ by about 0.8).
+2. Draw latency conclusions from **p50/p99**, not avg: the ITL avg for bs2 with long ISL is pulled up by 5–11 s preemption stalls.
+3. 4 requests per point by default, with a standard error of the point mean of about 0.1–0.3; a TTFT/TPOT/throughput difference of <2% counts as on par, and an accept difference of <0.3 warrants no cross-stack conclusion.
+4. Read accept length together with ITL: `ITL / accept ≈ TPOT`; if the three do not line up, the measurement definitions are being mixed.
+5. Put quality data in its own section, stating the number of shots, limit, and evaluator version, and do not mix it with the historical aiperf 0-shot results.
 
-## 5. 数据落盘约定
+## 5. Data persistence conventions
 
-逐点原始数据（`points/`、`servers/`、`raw/`）只留在本地 `benchmark/results/`，不要提交到仓；`benchmark/reports/` 只放 Markdown 报告和必要的汇总表。
+Per-point raw data (`points/`, `servers/`, `raw/`) stays only in the local `benchmark/results/` and must not be committed to the repo; `benchmark/reports/` holds only Markdown reports and the necessary summary tables.
 
-## 6. 可选：容量/稳定性附表
+## 6. Optional: capacity/stability appendix tables
 
-- capacity 点：只列 `ctx`、`bs`、是否成功、失败时的 `server.log` 关键行；
-- 稳定性复现：`./bench table` 对比同一配置的两次 run，逐请求 accept 与 `input_tokens` 应完全一致。
+- capacity points: list only `ctx`, `bs`, whether it succeeded, and the key lines of `server.log` on failure;
+- Stability reproduction: use `./bench table` to compare two runs of the same configuration; the per-request accept and `input_tokens` should be exactly identical.

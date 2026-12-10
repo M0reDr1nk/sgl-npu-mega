@@ -1,69 +1,69 @@
-# Profile 采集
+# Profile collection
 
-## SGLang 跟随窗口（推荐）
+## SGLang follow window (recommended)
 
-插件的 profile-follow 在 `SchedulerProfilerManager._start_profile` / `_stop_profile` 上挂 `HookRegistry` AFTER 钩子，跟随 SGLang v1 profiler 的同一个窗口：
+The plugin's profile-follow attaches `HookRegistry` AFTER hooks to `SchedulerProfilerManager._start_profile` / `_stop_profile`, following the same window as the SGLang v1 profiler:
 
 ```bash
-# 起服务前保持关闭，让 HTTP 请求定义干净的窗口
+# Keep them off before starting the server, so the HTTP request defines a clean window
 export ENABLE_PROFILE=OFF ENABLE_PROFILE_AICORE=OFF
 unset SGLANG_PROFILE_V2
 
-# 开窗（端口以实际启动参数为准，launch.sh 默认 18333）
+# Open the window (the port depends on the actual launch arguments; launch.sh defaults to 18333)
 curl -X POST http://127.0.0.1:18333/start_profile \
   -H 'Content-Type: application/json' \
   -d '{"activities": ["CPU", "GPU"]}'
 
-# 发若干推理请求后关窗
+# Close the window after sending a number of inference requests
 curl -X POST http://127.0.0.1:18333/stop_profile
 ```
 
-开窗时（`integration/profile_follow.py:open_window`）自动写入：`ENABLE_PROFILE=ON`、`ENABLE_PROFILE_AICORE=ON`、`MEGA_PROFILE_OUTPUT_DIR=<capture>/bladert`、`MEGA_PROFILE_HOST_OUTPUT_DIR=<capture>/bladert/host`、`MK_PROFILE_MAX_STEPS`（未设置时默认 `2`）、`PROFILE_FILTER_LEVEL`（`setdefault` 为 `0`）、`MK_PROFILE_WINDOW_ID=<pid>:<profile_id>`；关窗后恢复启动前的环境快照。
+When opening the window (`integration/profile_follow.py:open_window`) it automatically writes: `ENABLE_PROFILE=ON`, `ENABLE_PROFILE_AICORE=ON`, `MEGA_PROFILE_OUTPUT_DIR=<capture>/bladert`, `MEGA_PROFILE_HOST_OUTPUT_DIR=<capture>/bladert/host`, `MK_PROFILE_MAX_STEPS` (defaults to `2` when unset), `PROFILE_FILTER_LEVEL` (`setdefault` to `0`), `MK_PROFILE_WINDOW_ID=<pid>:<profile_id>`; after the window is closed it restores the pre-start environment snapshot.
 
-关窗时（`close_window`）依次：flush host buffer、拷入兼容旧工具的 `dag_nodes_target.txt` / `dag_nodes_draft.txt`、写出本进程 graph registry、调用 `blade.graph.profiling.convert_profile_dir` 转成 `bladert/bladert_trace_view[_<stage>].json.gz`，再写状态文件。
+When closing the window (`close_window`), in order: flush the host buffer, copy in the `dag_nodes_target.txt` / `dag_nodes_draft.txt` compatible with old tools, write out this process's graph registry, call `blade.graph.profiling.convert_profile_dir` to convert into `bladert/bladert_trace_view[_<stage>].json.gz`, and then write the status file.
 
 ```text
 A5-10_<pid>_<ts>_ascend_pt/
-├── ASCEND_PROFILER_OUTPUT/ ...      # SGLang / torch_npu 原生输出
+├── ASCEND_PROFILER_OUTPUT/ ...      # SGLang / torch_npu native output
 └── bladert/
     ├── device_*/.../raw/{aicore,aicpu}/
-    ├── host/                        # runtime host 原始事件与 metadata
+    ├── host/                        # runtime host raw events and metadata
     ├── bladert_status.json          # running / succeeded / partial / failed
-    ├── bladert_export_errors.jsonl  # 非 strict 模式下的 device 导出错误
+    ├── bladert_export_errors.jsonl  # device export errors in non-strict mode
     ├── dag_nodes_target.txt / dag_nodes_draft.txt
     ├── graph_registry_<pid>.jsonl   # + graph_ops_*.txt
     └── bladert_trace_view[_<stage>].json.gz
 ```
 
-`bladert_status.json` 记录 `state`、`stage`、`pid`、`capture_dir`、`started_at` / `finished_at`、`trace_path`、`trace_size_bytes`、`error`、`counts{captures, aicore_raw_files, host_raw_files}` 与 `graph_ids`：trace 写出且无错误为 `succeeded`，trace 写出但 profile 来源有错误为 `partial`，没写出 trace 为 `failed`。默认导出/校验错误只记录、不影响已完成的推理；`MK_PROFILE_STRICT=1` 恢复 fail-fast（供 CI 使用）。host buffer 默认上限 1 GiB，`MK_HOST_PROFILE_MAX_MB` 可调（硬上限 16 GiB）。
+`bladert_status.json` records `state`, `stage`, `pid`, `capture_dir`, `started_at` / `finished_at`, `trace_path`, `trace_size_bytes`, `error`, `counts{captures, aicore_raw_files, host_raw_files}` and `graph_ids`: `succeeded` when the trace is written and there are no errors, `partial` when the trace is written but the profile source had errors, `failed` when no trace was written. By default export/validation errors are only recorded and do not affect completed inference; `MK_PROFILE_STRICT=1` restores fail-fast (for CI). The host buffer defaults to a 1 GiB limit, adjustable via `MK_HOST_PROFILE_MAX_MB` (hard limit 16 GiB).
 
-开关：
+Switches:
 
-| 变量 | 默认 | 作用 |
+| Variable | Default | Effect |
 | --- | --- | --- |
-| `MK_PROFILE_FOLLOW_SGLANG` | 开 | `1/on/true/yes/y` 开启，`0/off/false/no/n` 关闭；其他值报错且**不安装**钩子 |
-| `SGLANG_PROFILE_V2` | 未设置 | 设置后 profile-follow 不安装（不支持 v2），只打印错误 |
-| `MK_PROFILE_MAX_STEPS` | `2` | 单窗口内每个图 AICore 静态 launch 采集步数；显式 `0` 表示不限；非法值则本次不开 MK 窗口，SGLang 原生 profile 与推理继续 |
-| `MK_PROFILE_DIR` | 未设置 | 旧 DAG dump 的来源目录；未设置时依次用 `blade.graph.constants.operator_home()/tools/profile`、`<cwd>/tools/profile` |
-| `MK_PROFILE_STRICT` | 关 | device profile 导出/校验失败向上返回 |
-| `MK_HOST_PROFILE_MAX_MB` | `1024` | host buffer 上限（MiB），硬上限 `16384` |
+| `MK_PROFILE_FOLLOW_SGLANG` | on | `1/on/true/yes/y` enables, `0/off/false/no/n` disables; other values raise an error and the hooks are **not installed** |
+| `SGLANG_PROFILE_V2` | unset | When set, profile-follow is not installed (v2 is not supported) and only an error is printed |
+| `MK_PROFILE_MAX_STEPS` | `2` | Number of AICore static launch capture steps per graph within a single window; an explicit `0` means unlimited; an invalid value means no MK window is opened this time, while the SGLang native profile and inference continue |
+| `MK_PROFILE_DIR` | unset | Source directory of the old DAG dump; when unset, it uses `blade.graph.constants.operator_home()/tools/profile` first, then `<cwd>/tools/profile` |
+| `MK_PROFILE_STRICT` | off | device profile export/validation failures are returned upward |
+| `MK_HOST_PROFILE_MAX_MB` | `1024` | host buffer limit (MiB), hard limit `16384` |
 
-trace 用 gzip level 3 无损压缩（最新一轮 TP0 原始 JSON 约 287 MiB → 约 22 MiB）；工具只接受普通 JSON 时 `gzip -dk bladert_trace_view.json.gz`，再用 Perfetto / Chrome / MindStudio 打开。可视化里 `7777/8888/9999` 显示为 `dispatch/wait/notify`，事件名 `<阶段> | <算子名>_<opId>`，kernel 阶段带 `tile=<编号>`。
+The trace is losslessly compressed with gzip level 3 (the latest TP0 raw JSON is about 287 MiB → about 22 MiB); when a tool only accepts plain JSON, run `gzip -dk bladert_trace_view.json.gz`, then open it with Perfetto / Chrome / MindStudio. In the visualization, `7777/8888/9999` are shown as `dispatch/wait/notify`, event names are `<stage> | <operator name>_<opId>`, and kernel stages carry `tile=<number>`.
 
-## 离线重跑与独立 workload
+## Offline rerun and standalone workload
 
-转换器不在 wheel 旁边时 stop 只留原始文件，可在 megakernel 源码树里离线重跑：
+When the converter is not next to the wheel, stop only keeps the raw files, and you can rerun offline in the megakernel source tree:
 
 ```bash
 bash /path/to/megakernel/tools/profile/mega_profile.sh \
   --platform A5 --dump-dir /path/to/bladert --run-id host_profile_001
 ```
 
-独立 SDK workload 直接用运行期开关（打点始终编入产物，不需要单独构建）：
+A standalone SDK workload uses the runtime switches directly (instrumentation is always compiled into the artifacts; no separate build is needed):
 
 ```bash
 ENABLE_PROFILE=ON ENABLE_PROFILE_AICORE=ON PROFILE_FILTER_LEVEL=0 \
 MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile <workload command>
 ```
 
-完整变量表、目录结构、合并 trace 的时钟对齐与校验清单见 [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) 与 [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md)；本仓的 profile/DFX 设计见 [dfx_profile_log_design.md](dfx_profile_log_design.md)。
+For the full variable table, directory structure, clock alignment of merged traces and the validation checklist, see [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) and [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md); for this repo's profile/DFX design, see [dfx_profile_log_design.md](dfx_profile_log_design.md).

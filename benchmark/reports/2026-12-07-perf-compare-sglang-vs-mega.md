@@ -1,29 +1,29 @@
-# sglang_spec vs mega_spec_fused_draft 性能对比（2026-12-07/08，MTP=5）
+# sglang_spec vs mega_spec_fused_draft performance comparison (2026-12-07/08, MTP=5)
 
-- baseline：`results/20261207_165904_sglang_perf_mtp5`（sglang_spec，BS 1/2/4/8/16，32/32 ok）
-- candidate：`results/20261207_191353_mega_perf_mtp5`（mega_spec_fused_draft，BS 1/2/4/8，27/32 ok）；BS16 五点由 `results/20261210_004134_bs16_mtp5_fused_w32` 补齐（warmup=32）
-- 工具：AISBench `3.1.20261125`，`npu_external`
-- 模型 / 形态：GLM-5.3，MTP=5，mem=0.75
-- 采样：greedy（temperature=0，top_k=1），prompt seed=42
-- 每点请求数：4（accept/尾延迟的统计噪声约 ±0.3）；BS16 五点用 16 请求、warmup 32
-- 原始产物在 `benchmark/results/`（gitignore），本报告只保留汇总表
-- 本报告是仓库内保留的唯一 benchmark 结论；单栈逐点明细已移除（历史见 git），质量汇总见 §4
+- baseline: `results/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
+- candidate: `results/20261207_191353_mega_perf_mtp5` (mega_spec_fused_draft, BS 1/2/4/8, 27/32 ok); the five BS16 points are filled in from `results/20261210_004134_bs16_mtp5_fused_w32` (warmup=32)
+- Tool: AISBench `3.1.20261125`, `npu_external`
+- Model / shape: GLM-5.3, MTP=5, mem=0.75
+- Sampling: greedy (temperature=0, top_k=1), prompt seed=42
+- Requests per point: 4 (the statistical noise of accept/tail latency is about ±0.3); the five BS16 points use 16 requests and warmup 32
+- Raw artifacts are in `benchmark/results/` (gitignored); this report keeps only the summary tables
+- This report is the only benchmark conclusion kept in the repository; the single-stack per-point details have been removed (see git for history), and the quality summary is in §4
 
-> **服务端配置差异**：mega 的 BS1/2/4 用 ctx=262144；BS8 用 **65536**；
-> BS16 用 32768（2026-12-09 单点已产出）。BS8/BS16 与其它档不是纯实现比较。
+> **Server-side configuration differences**: mega's BS1/2/4 use ctx=262144; BS8 uses **65536**;
+> BS16 uses 32768 (a single point was produced on 2026-12-09). BS8/BS16 are not a pure implementation comparison against the other tiers.
 >
-> **BS16 状态（2026-12-10 更新）**：五个标准点全部跑通（`results/20261210_004134_bs16_mtp5_fused_w32`，
-> MTP=5、ctx=32768、16 请求、warmup 32），16/16 完成、无 abort/OOM；248 行 `static_tune`
-> 全部落在 warmup 内，五点 ITL p99 均在 58.6–60.2 ms。注意 BS16 的请求数（16）与 warmup（32）
-> 和其它点不同，且 sglang 基线来自 2026-12-07 的旧矩阵，这 5 行不是严格同口径对比。
+> **BS16 status (updated 2026-12-10)**: all five standard points ran through (`results/20261210_004134_bs16_mtp5_fused_w32`,
+> MTP=5, ctx=32768, 16 requests, warmup 32), 16/16 completed with no abort/OOM; all 248 `static_tune`
+> lines fell within warmup, and the ITL p99 of the five points are all within 58.6–60.2 ms. Note that BS16's request count (16) and warmup (32)
+> differ from the other points, and the sglang baseline comes from the old matrix of 2026-12-07, so these 5 rows are not a strict same-measurement comparison.
 >
-> **首点冷启动异常**：mega 的 bs4/bs8 首点（1K/1K）是该组第一个请求，数据明显偏高
-> （bs4：E2E 53–98 s、TTFT 22.9 s、TPOT 68 ms；bs8：TTFT 3.5 s、TPOT 65 ms），疑似首个请求触发
-> megakernel 按 shape 的 JIT/autotune；同组后续点正常，这两点待重测、结论不采用。
+> **First-point cold-start anomaly**: mega's bs4/bs8 first point (1K/1K) is the first request of that group, and the data is clearly elevated
+> (bs4: E2E 53–98 s, TTFT 22.9 s, TPOT 68 ms; bs8: TTFT 3.5 s, TPOT 65 ms), probably because the first request triggered
+> the megakernel's per-shape JIT/autotune; the subsequent points in the same group are normal, so these two points are pending re-measurement and their conclusions are not used.
 
-## 1. 性能与时延分布
+## 1. Performance and latency distribution
 
-### 性能
+### Performance
 
 | BS | ISL/OSL | TTFT sglang | TPOT sglang | ITL p50 sglang | ITL p99 sglang | out tok/s sglang | accept sglang | TTFT mega | TPOT mega | ITL p50 mega | ITL p99 mega | out tok/s mega | accept mega |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -60,7 +60,7 @@
 | 16 | 8K/1K | 7220 | 21.7 | 58.2 | 61.2 | 517.3 | 3.39 | 7191 | 21.1 | 56.8 | 60.2 | 524.0 | 3.33 |
 | 16 | 16K/1K | 13223 | 26.3 | 57.3 | 61.4 | 378.9 | 3.37 | 13369 | 26.5 | 57.1 | 60.1 | 369.6 | 3.34 |
 
-### ITL 分布（chunk 级）
+### ITL distribution (chunk level)
 
 | BS | ISL/OSL | p50 sglang | p90 sglang | p99 sglang | max sglang | ITL/token sglang | p50 mega | p90 mega | p99 mega | max mega | ITL/token mega | Δp50 | Δp99 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -98,31 +98,31 @@
 | 16 | 16K/1K | 57.3 | 59.7 | 61.4 | 20346 | 17.01 | 57.1 | 59.3 | 60.1 | 20689 | 17.10 | -0.3% | -2.1% |
 
 
-## 2. 结论
+## 2. Conclusions
 
-- **TTFT**：bs1/bs2 长 ISL 基本持平（128K 级别差 <1%），短 ISL mega 慢 5–8%；bs4 除冷启动首点外持平。
-- **BS8**：TTFT 明显变差（4K/2K 3564 vs 2423 ms、8K/1K 7297 vs 4336 ms、16K/1K 13250 vs 7430 ms），TPOT 相当或略高（11.7–20.5 vs 11.4–17.3 ms），out tok/s 低 5%–25%，accept 基本持平；该档 mega 的 ctx=65536（sglang 262144），需结合配置差异解读。
-- **TPOT**：bs1/2 mega 低 12%–34%，bs4 低 9%–27%；对应 out tok/s 高 7%–47%。
-- **ITL（chunk 级）**：bs1/2 mega 的 p50 低 19%–24%，bs4 低 14%–23%；`ITL/token`（p50 ÷ accept）差距更大（约 −20% ~ −30%），因为每 chunk 带的 token 数不同。
-- **accept length**：多数点差值在 ±0.3 内（约等于 4 请求噪声）；bs2 64K/4K（+0.8）与 bs4 64K/4K（+0.73）较突出，均由单个请求贡献。
-- **BS16**：五点补测后与基线基本持平——TTFT −12%~+1.4%、TPOT −11%~+0.8%、out tok/s −9.5%~+5.8%；但 BS16 的请求数（16）与 warmup（32）与基线旧矩阵不同，只作参考。
-- **异常点**：mega bs4/bs8 的 1K/1K 首点分别为 TTFT 17.4 s/3.5 s、TPOT 68/65 ms，与同组其它点不符，按冷启动处理、待重测。
-- **长 ISL 的 ITL max**：bs2 64K/128K 出现 5–11 s 的停顿，两栈几乎相同（5219 vs 5264 ms、11203 vs 11208 ms），是并发下另一个请求做长 prefill 造成的抢占/排队，不是 MK 实现问题。
+- **TTFT**: bs1/bs2 with long ISL are basically on par (difference <1% at the 128K level), while for short ISL mega is 5–8% slower; bs4 is on par except for the cold-start first point.
+- **BS8**: TTFT is clearly worse (4K/2K 3564 vs 2423 ms, 8K/1K 7297 vs 4336 ms, 16K/1K 13250 vs 7430 ms), TPOT is comparable or slightly higher (11.7–20.5 vs 11.4–17.3 ms), out tok/s is 5%–25% lower, and accept is basically on par; mega's ctx for this tier is 65536 (sglang 262144), so it must be read together with the configuration difference.
+- **TPOT**: mega is 12%–34% lower at bs1/2 and 9%–27% lower at bs4; correspondingly, out tok/s is 7%–47% higher.
+- **ITL (chunk level)**: mega's p50 is 19%–24% lower at bs1/2 and 14%–23% lower at bs4; the gap in `ITL/token` (p50 ÷ accept) is larger (about −20% ~ −30%), because the number of tokens carried per chunk differs.
+- **accept length**: most points differ by within ±0.3 (roughly the noise of 4 requests); bs2 64K/4K (+0.8) and bs4 64K/4K (+0.73) stand out, each contributed by a single request.
+- **BS16**: after the five points were filled in, they are basically on par with the baseline — TTFT −12%~+1.4%, TPOT −11%~+0.8%, out tok/s −9.5%~+5.8%; however, BS16's request count (16) and warmup (32) differ from the baseline's old matrix, so this is for reference only.
+- **Anomalous points**: mega's bs4/bs8 1K/1K first points show TTFT 17.4 s/3.5 s and TPOT 68/65 ms respectively, inconsistent with the other points in the same group; they are treated as cold start and pending re-measurement.
+- **ITL max at long ISL**: bs2 64K/128K show stalls of 5–11 s, nearly identical across the two stacks (5219 vs 5264 ms, 11203 vs 11208 ms); this is preemption/queueing caused by another concurrent request doing a long prefill, not an MK implementation problem.
 
-## 3. 口径说明
+## 3. Measurement definition notes
 
-- `ITL` 是 chunk 间隔（`np.diff` 流式 chunk 时间戳），MTP 下一个 chunk 带 `accept_length` 个 token；因此 `ITL / accept ≈ TPOT`，本表可用于自校验（例如 30.2/3.23=9.35 vs TPOT 9.4）。
-- 时延结论取 p50/p99，不取 avg：bs2 长 ISL 的 avg 会被上述抢占停顿拉高（例如 128K/1K 的 ITL avg 64.1 ms，p50 只有 37.3 ms）。
-- accept length 只在同 BS、同 OSL 下比较；OSL=1K 与 OSL≥2K 的点整体相差约 0.8（decode 前段接受率偏低）。
-- 表格生成命令：`./bench table results/<candidate> --baseline results/<baseline>`。
+- `ITL` is the chunk interval (`np.diff` of the streaming chunk timestamps); under MTP one chunk carries `accept_length` tokens, so `ITL / accept ≈ TPOT`, and this table can be used for self-checking (for example 30.2/3.23=9.35 vs TPOT 9.4).
+- Latency conclusions use p50/p99, not avg: the avg at bs2 with long ISL is pulled up by the preemption stalls described above (for example, the ITL avg at 128K/1K is 64.1 ms while the p50 is only 37.3 ms).
+- accept length is compared only at the same BS and same OSL; points with OSL=1K and OSL≥2K differ by about 0.8 overall (the acceptance rate is lower in the early part of decode).
+- Table generation command: `./bench table results/<candidate> --baseline results/<baseline>`.
 
-## 4. 质量对比（GSM8K，2026-12-08/09）
+## 4. Quality comparison (GSM8K, 2026-12-08/09)
 
-### 4.1 全量 1319 题（MTP=5，ctx=16384，4-shot CoT，greedy）
+### 4.1 Full 1319 questions (MTP=5, ctx=16384, 4-shot CoT, greedy)
 
-- baseline：`results/20261208_005038_sglang_quality_gsm8k_mtp5`（sglang_spec）
-- candidate：`results/20261208_030627_mega_quality_gsm8k_mtp5`（mega_spec_fused_draft；bs16 用 `mem=0.65`，其余 0.75）
-- 客户端并发 = 该 group 的 BS；原始逐点产物在 `benchmark/results/`（gitignore）
+- baseline: `results/20261208_005038_sglang_quality_gsm8k_mtp5` (sglang_spec)
+- candidate: `results/20261208_030627_mega_quality_gsm8k_mtp5` (mega_spec_fused_draft; bs16 uses `mem=0.65`, the others 0.75)
+- Client concurrency = that group's BS; raw per-point artifacts are in `benchmark/results/` (gitignored)
 
 | BS | acc sglang | acc mega | Δ | accept sglang | accept mega | TTFT sglang | TTFT mega | TPOT sglang | TPOT mega | ITL sglang | ITL mega |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -132,9 +132,9 @@
 | 8 | 96.66 | 96.66 | +0.00 | 4.43 | 4.44 | 575 | 688 | 21.33 | 23.17 | 86.2 | 93.6 |
 | 16 | 96.66 | 96.89 | +0.23 | 4.44 | 4.43 | 703 | 731 | 36.48 | 39.15 | 147.4 | 158.2 |
 
-判读：五档准确率都在 96.66–97.04，最大差 0.37 个点（约 5 题），1319 题的二项标准误约 0.5 个点，不构成系统性差异；accept length 两栈都在 4.42–4.44。时延上 mega 在 bs1/bs2 的 TPOT 更低，bs4 之后接近或略高，TTFT 从 bs4 起略高；bs16 的 `mem=0.65` 与其它档不同，比较时需注意。
+Reading: the accuracy of all five tiers is within 96.66–97.04, with a maximum difference of 0.37 points (about 5 questions); the binomial standard error for 1319 questions is about 0.5 points, so this does not constitute a systematic difference; accept length is within 4.42–4.44 on both stacks. On latency, mega has lower TPOT at bs1/bs2 and is close or slightly higher from bs4 onward, while TTFT is slightly higher from bs4 onward; bs16's `mem=0.65` differs from the other tiers, which must be kept in mind when comparing.
 
-### 4.2 bs2 / 100 题快速复核（2026-12-09，重建后的 wheel）
+### 4.2 bs2 / 100-question quick recheck (2026-12-09, rebuilt wheel)
 
 | mode | accuracy | unparsed | TTFT p50 (ms) | TPOT p50 (ms) | accept len |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -142,4 +142,4 @@
 | mega_spec_fused_draft | 98.0（98/100） | 0 | 354.0 | 7.59 | 4.380 |
 | mega_spec_no_fuse_draft | 99.0（99/100） | 0 | 360.4 | 8.84 | 4.385 |
 
-fused 与基线只差第 87 题（10080 vs 9360，算术分歧；McNemar p=1.0），no_fuse 与基线逐题一致。100 题与 1319 题不是同一口径，只作快速回归，不能替代全量结论；两组 mega 服务日志都有 `Ascend MK dispatch`，无 traceback / abort。
+fused differs from the baseline only on question 87 (10080 vs 9360, an arithmetic disagreement; McNemar p=1.0), while no_fuse matches the baseline question by question. 100 questions and 1319 questions are not the same measurement definition, so this serves only as a quick regression and cannot replace the full-set conclusion; both mega server logs contain `Ascend MK dispatch`, with no traceback / abort.
