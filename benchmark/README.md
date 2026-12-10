@@ -66,10 +66,7 @@ defaults.yml < models/<model>.yml < stacks/<stack>.yml
 
 ## 文档
 
-- 设计（实施版）与指标映射：`docs/design.md`
 - 命令手册：`docs/runbook.md`
 - 产物契约：`docs/artifacts.md`
-- accept length 口径与差异分析：`docs/accept-length.md`
-- 服务启动/编译耗时与缓存现状：`docs/compile-startup.md`
 - 性能报告模板：`docs/perf-report-template.md`（`./bench table` 可直接生成表格）
 - 一次性验证脚本：`experiments/`

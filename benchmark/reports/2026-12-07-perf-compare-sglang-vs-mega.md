@@ -114,7 +114,7 @@
 - `ITL` 是 chunk 间隔（`np.diff` 流式 chunk 时间戳），MTP 下一个 chunk 带 `accept_length` 个 token；因此 `ITL / accept ≈ TPOT`，本表可用于自校验（例如 30.2/3.23=9.35 vs TPOT 9.4）。
 - 时延结论取 p50/p99，不取 avg：bs2 长 ISL 的 avg 会被上述抢占停顿拉高（例如 128K/1K 的 ITL avg 64.1 ms，p50 只有 37.3 ms）。
 - accept length 只在同 BS、同 OSL 下比较；OSL=1K 与 OSL≥2K 的点整体相差约 0.8（decode 前段接受率偏低）。
-- 表格生成命令：`./bench table results/<candidate> --baseline results/<baseline>`；详细分析与复现性验证见 `docs/accept-length.md`。
+- 表格生成命令：`./bench table results/<candidate> --baseline results/<baseline>`。
 
 ## 4. 质量对比（GSM8K，2026-12-08/09）
 

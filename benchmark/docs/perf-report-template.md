@@ -63,4 +63,4 @@
 ## 6. 可选：容量/稳定性附表
 
 - capacity 点：只列 `ctx`、`bs`、是否成功、失败时的 `server.log` 关键行；
-- 稳定性复现：`./bench table` 对比同一配置的两次 run，逐请求 accept 与 `input_tokens` 应完全一致（见 `docs/accept-length.md`）。
+- 稳定性复现：`./bench table` 对比同一配置的两次 run，逐请求 accept 与 `input_tokens` 应完全一致。
