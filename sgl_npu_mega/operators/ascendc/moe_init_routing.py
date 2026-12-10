@@ -121,7 +121,7 @@ def _within_direct_window(
 def _vector_blocks(device) -> int:
     """Number of AIV lanes used as repeated tiles."""
     try:
-        from blade.graph.compile.native_collectives import (  # pylint: disable=import-outside-toplevel
+        from sgl_npu_mega.operators.collectives.provider import (  # pylint: disable=import-outside-toplevel
             _vector_core_count,
         )
 
