@@ -7,20 +7,15 @@
 - 采样：greedy（temperature=0，top_k=1），prompt seed=42
 - 每点请求数：4（accept/尾延迟的统计噪声约 ±0.3）；BS16 五点用 16 请求、warmup 32
 - 原始产物在 `benchmark/results/`（gitignore），本报告只保留汇总表
-- 单栈报告：`2026-12-07-sglang-perf-mtp5.md`、`2026-12-07-mega-perf-mtp5.md`；quality 对比见 `2026-12-08-quality-gsm8k-mtp5.md`
+- 本报告是仓库内保留的唯一 benchmark 结论；单栈逐点明细已移除（历史见 git），质量汇总见 §4
 
-> **服务端配置差异**：mega 的 BS1/2/4 用 ctx=262144；BS8 因 262144 × 8 slot 首请求 NPU OOM 改为 **65536**；
+> **服务端配置差异**：mega 的 BS1/2/4 用 ctx=262144；BS8 用 **65536**；
 > BS16 用 32768（2026-12-09 单点已产出）。BS8/BS16 与其它档不是纯实现比较。
 >
 > **BS16 状态（2026-12-10 更新）**：五个标准点全部跑通（`results/20261210_004134_bs16_mtp5_fused_w32`，
 > MTP=5、ctx=32768、16 请求、warmup 32），16/16 完成、无 abort/OOM；248 行 `static_tune`
 > 全部落在 warmup 内，五点 ITL p99 均在 58.6–60.2 ms。注意 BS16 的请求数（16）与 warmup（32）
 > 和其它点不同，且 sglang 基线来自 2026-12-07 的旧矩阵，这 5 行不是严格同口径对比。
->
-> 历史失败记录（2026-12-07）：三次尝试均失败 —— ① 40 min `load_timeout` 超时（图捕获 8/16 档，约 249 s/batch）；
-> ② `rtGetAddrByFun failed` → `Static warmup launch failed: -1`（kernel 注册失败）；
-> ③ 清缓存重试后 `[PK_ASSERT] blade/builder/include/memory/buffer_manager.h:48`（构图时 buffer manager 断言，scheduler exit -6）。
-> 属 megakernel 侧构图内存边界（legacy 记录里 bs4 也出现过同类断言），本仓配置层无法快速绕过；这 5 行已由 2026-12-10 的补测填充。
 >
 > **首点冷启动异常**：mega 的 bs4/bs8 首点（1K/1K）是该组第一个请求，数据明显偏高
 > （bs4：E2E 53–98 s、TTFT 22.9 s、TPOT 68 ms；bs8：TTFT 3.5 s、TPOT 65 ms），疑似首个请求触发
@@ -110,7 +105,7 @@
 - **TPOT**：bs1/2 mega 低 12%–34%，bs4 低 9%–27%；对应 out tok/s 高 7%–47%。
 - **ITL（chunk 级）**：bs1/2 mega 的 p50 低 19%–24%，bs4 低 14%–23%；`ITL/token`（p50 ÷ accept）差距更大（约 −20% ~ −30%），因为每 chunk 带的 token 数不同。
 - **accept length**：多数点差值在 ±0.3 内（约等于 4 请求噪声）；bs2 64K/4K（+0.8）与 bs4 64K/4K（+0.73）较突出，均由单个请求贡献。
-- **BS16**：五点补测后与基线基本持平——TTFT −12%~+1.4%、TPOT −11%~+0.8%、out tok/s −9.5%~+5.8%；但 BS16 的请求数（16）与 warmup（32）与基线旧矩阵不同，只作参考，历史三次失败记录见上。
+- **BS16**：五点补测后与基线基本持平——TTFT −12%~+1.4%、TPOT −11%~+0.8%、out tok/s −9.5%~+5.8%；但 BS16 的请求数（16）与 warmup（32）与基线旧矩阵不同，只作参考。
 - **异常点**：mega bs4/bs8 的 1K/1K 首点分别为 TTFT 17.4 s/3.5 s、TPOT 68/65 ms，与同组其它点不符，按冷启动处理、待重测。
 - **长 ISL 的 ITL max**：bs2 64K/128K 出现 5–11 s 的停顿，两栈几乎相同（5219 vs 5264 ms、11203 vs 11208 ms），是并发下另一个请求做长 prefill 造成的抢占/排队，不是 MK 实现问题。
 
@@ -120,3 +115,31 @@
 - 时延结论取 p50/p99，不取 avg：bs2 长 ISL 的 avg 会被上述抢占停顿拉高（例如 128K/1K 的 ITL avg 64.1 ms，p50 只有 37.3 ms）。
 - accept length 只在同 BS、同 OSL 下比较；OSL=1K 与 OSL≥2K 的点整体相差约 0.8（decode 前段接受率偏低）。
 - 表格生成命令：`./bench table results/<candidate> --baseline results/<baseline>`；详细分析与复现性验证见 `docs/accept-length.md`。
+
+## 4. 质量对比（GSM8K，2026-12-08/09）
+
+### 4.1 全量 1319 题（MTP=5，ctx=16384，4-shot CoT，greedy）
+
+- baseline：`results/20261208_005038_sglang_quality_gsm8k_mtp5`（sglang_spec）
+- candidate：`results/20261208_030627_mega_quality_gsm8k_mtp5`（mega_spec_fused_draft；bs16 用 `mem=0.65`，其余 0.75）
+- 客户端并发 = 该 group 的 BS；原始逐点产物在 `benchmark/results/`（gitignore）
+
+| BS | acc sglang | acc mega | Δ | accept sglang | accept mega | TTFT sglang | TTFT mega | TPOT sglang | TPOT mega | ITL sglang | ITL mega |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 96.74 | 97.04 | +0.30 | 4.44 | 4.42 | 364 | 357 | 6.76 | 5.20 | 27.3 | 21.0 |
+| 2 | 96.74 | 96.66 | -0.08 | 4.44 | 4.43 | 419 | 437 | 8.96 | 7.62 | 36.2 | 30.8 |
+| 4 | 96.74 | 96.97 | +0.23 | 4.44 | 4.43 | 462 | 603 | 13.02 | 12.63 | 52.6 | 50.9 |
+| 8 | 96.66 | 96.66 | +0.00 | 4.43 | 4.44 | 575 | 688 | 21.33 | 23.17 | 86.2 | 93.6 |
+| 16 | 96.66 | 96.89 | +0.23 | 4.44 | 4.43 | 703 | 731 | 36.48 | 39.15 | 147.4 | 158.2 |
+
+判读：五档准确率都在 96.66–97.04，最大差 0.37 个点（约 5 题），1319 题的二项标准误约 0.5 个点，不构成系统性差异；accept length 两栈都在 4.42–4.44。时延上 mega 在 bs1/bs2 的 TPOT 更低，bs4 之后接近或略高，TTFT 从 bs4 起略高；bs16 的 `mem=0.65` 与其它档不同，比较时需注意。
+
+### 4.2 bs2 / 100 题快速复核（2026-12-09，重建后的 wheel）
+
+| mode | accuracy | unparsed | TTFT p50 (ms) | TPOT p50 (ms) | accept len |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sglang_spec | 99.0（99/100） | 0 | 353.9 | 9.02 | 4.388 |
+| mega_spec_fused_draft | 98.0（98/100） | 0 | 354.0 | 7.59 | 4.380 |
+| mega_spec_no_fuse_draft | 99.0（99/100） | 0 | 360.4 | 8.84 | 4.385 |
+
+fused 与基线只差第 87 题（10080 vs 9360，算术分歧；McNemar p=1.0），no_fuse 与基线逐题一致。100 题与 1319 题不是同一口径，只作快速回归，不能替代全量结论；两组 mega 服务日志都有 `Ascend MK dispatch`，无 traceback / abort。

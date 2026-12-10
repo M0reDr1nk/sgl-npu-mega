@@ -759,7 +759,7 @@ decode / verify 走 `MegaGraphBackend`；分步 draft 由宿主的 `owns_draft_r
 
 ### 11.2 已知问题
 
-设备侧未验证的条目（MK-KI-007 / MK-KI-009 A）只在 [known_issues.md](known_issues.md) 跟踪，本文不重复登记；KV-B 重复占用的实测数据见 §11.1 的 B19。
+设备侧未验证的条目（MK-KI-009 A）只在 [known_issues.md](known_issues.md) 跟踪，本文不重复登记；KV-B 重复占用的实测数据见 §11.1 的 B19。
 
 ### 11.3 保留的扩展点与隐患
 
@@ -935,7 +935,7 @@ python -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
 
 **这些参数与 §8.1 的门禁逐条对应**：`--page-size 128`、`--kv-cache-dtype fp8_e4m3`、`--tp-size 8`、`decode.backend=full`、投机 `topk=1` 且 `draft_tokens == steps+1`。`--enable-npu-megakernel` 只在 `use_plugin=1` 时加。
 
-**并发与捕获必须一起调**：`launch.sh` 的注释写明「a batch size that is served but never captured runs eager, which is an order of magnitude slower and not comparable to the captured lane」。所以 `MAX_RUNNING_REQUESTS` 与 `CUDA_GRAPH_BS` 要一起改。这与 `known_issues.md` 的 MK-KI-007（BS≥4 capture abort / 运行期 OOM）直接相关。
+**并发与捕获必须一起调**：`launch.sh` 的注释写明「a batch size that is served but never captured runs eager, which is an order of magnitude slower and not comparable to the captured lane」。所以 `MAX_RUNNING_REQUESTS` 与 `CUDA_GRAPH_BS` 要一起改。
 
 ### 12.6 CI 与验证
 

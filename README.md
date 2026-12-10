@@ -128,7 +128,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
    - `SCHEDULING_MODE=static`（blade 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
    - `SGLANG_ENABLE_EMBED_REPLICATION=1`、`SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`：MK binding 的准入条件。
    - `SGLANG_PLUGINS`：只有用白名单时才需要设置，且必须包含 `npu_megakernel`。
-   - 可选 `SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`）。
+   - 仅排障用：`SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`），见 [docs/debug.md](docs/debug.md)。
 2. **必选启动参数**：`--device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 --enable-npu-megakernel`（TP 约束由模型的 `ModelConstraints` 决定）。
 3. **图捕获与 draft**：`--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`，`--max-running-requests` 不要超过已捕获的最大 bs（未捕获的 batch 会走 eager）；启用 draft 时加 `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`。
 
@@ -233,8 +233,9 @@ cd benchmark
 | --- | --- | --- |
 | `SGLANG_NPU_MK_DRAFT_DECODE` | 跟随 `FUSE` | `1` 表示 MK 执行 draft 模型；只能 `0`/`1`，其他值报错；`FUSE=1` 且本变量 `0` 会报错 |
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 把递推 N−1 步融合成一次 MK 图；只能 `0`/`1`，其他值报错 |
-| `SGLANG_NPU_MK_TP_VOTE` | `replicated` | `auto` / `always` / `replicated`；PD decode 强制 `always` 并忽略本变量；其他值报错 |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade 的编译/算子缓存根；指向已有缓存目录可复用编译产物，建议使用绝对路径并在进程启动前设置（import 时读取） |
+
+投票策略 `SGLANG_NPU_MK_TP_VOTE` 属于排障开关（默认 `replicated`，PD decode 自动强制 `always`），不改变正常部署的推荐配置；语义与使用场景见 [docs/debug.md](docs/debug.md)。
 
 ## 文档索引
 

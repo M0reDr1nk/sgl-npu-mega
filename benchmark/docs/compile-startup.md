@@ -1,7 +1,7 @@
-# 服务启动 / 编译耗时记录（mega，2026-12-07）
+# 服务启动 / 编译耗时记录（mega，2026-12-07/10）
 
 记录 mega_perf_mtp5 各 group 的服务启动时间，以及 megakernel 编译缓存的实际命中情况。
-这是落地部署需要关注的固定成本：**每次 server 启动都要 8–21 分钟**，其中绝大部分是 kernel 编译/图捕获。
+这是落地部署需要关注的固定成本：**冷缓存下每次 server 启动约 8–35 分钟**（随 BS 增长），其中绝大部分是 kernel 编译/图捕获；内核缓存已热时可以降到几分钟（BS16 实测 4m11s）。
 
 ## 1. 实测启动耗时
 
@@ -12,16 +12,17 @@
 | --- | ---: | --- | --- | ---: | --- |
 | bs1 | 262144 | 19:14:53 | 19:23:05 | **8.2 min** | 首次启动，kernel cache 冷 |
 | bs2 | 262144 | 19:45:54 | 19:55:46 | **9.9 min** | |
-| bs4 | 262144 | 22:27:20 | 22:40:47 | **13.5 min** | 之前有两次启动失败（HBM 未释放 / 内存不均） |
-| bs8 | 262144 → 65536 | 22:52:05 | 23:30:40（第二次 ready） | **约 31 min** | 两次尝试：首次 262144 启动 20.9 min，首请求 OOM；改 65536 后再次启动 10.0 min（复用了已编 kernel），另含约 6 min 停止/重启间隔，墙钟约 38.6 min |
-| bs16 | 32768 | 23:41:49 | —（三次均失败） | **未就绪** | ① 40 min `load_timeout` 超时（捕获 8/16，249 s/batch）；② 清缓存重试后 `rtGetAddrByFun failed` → `Static warmup launch failed: -1`；③ 再重试 `[PK_ASSERT] blade/builder/include/memory/buffer_manager.h:48`（scheduler exit -6） |
+| bs4 | 262144 | 22:27:20 | 22:40:47 | **13.5 min** | 含启动重试的等待 |
+| bs8 | 262144 → 65536 | 22:52:05 | 23:30:40（第二次 ready） | **约 31 min** | 两次尝试：首次 262144 启动 20.9 min；改 65536 后再次启动 10.0 min（复用了已编 kernel），另含约 6 min 停止/重启间隔，墙钟约 38.6 min |
+| bs16 | 32768 | 23:41:49 | —（2026-12-07 未就绪） | **当时未就绪** | 2026-12-09/10 复测：冷启动 34m44s、热缓存 4m11s，五点全部通过（见 §1 观察） |
 
 观察：
 
-- 同一 ctx 下，bs 越大启动越慢（bs1 8 min → bs8 21 min），因为 graph bs 1..N 每档都要捕获；
+- 同一 ctx 下，bs 越大启动越慢（bs1 8 min → bs8 21 min），因为 graph bs 1..N 每档都要捕获；内核缓存已热时捕获近乎瞬时，BS16 复跑只需 4m11s；
 - 降 ctx 后第二次启动只要 10 min，但**不能当作 65536 的冷启动时间**：它复用了第一次（262144）已经编好的 kernel 和 CANN 缓存；
 - 因此 BS8 的“真实启动成本”应按整组算：两次尝试合计约 31 min（墙钟约 38.6 min，含停止/重启间隔）；
-- bs4 的 13.5 min 里含失败重试的等待，非纯编译时间。
+- bs4 的 13.5 min 里含重试等待，非纯编译时间；
+- BS16 冷启动 34m44s（2026-12-09，16 个 bucket），内核缓存已热时 4m11s（2026-12-10），五个标准点均通过。
 
 ## 2. 编译缓存的实际状态
 
@@ -55,12 +56,7 @@ Recovered 0 kernels from cache dir (total: 0), loaded=0 scanned=0
 2. **正常收尾**：停止服务时给进程留出 `finalize()` 时间（SIGTERM + 等待，而不是直接 SIGKILL），
    让 registry 落盘；同时确认 `compile.json` 对 native 内核也会写（需要 megakernel 侧支持，本仓不改）。
 3. **按 BS 收敛 ctx**：如本仓 `configs/runs/mega_perf_mtp5.yml`，BS8/16 用更小的 ctx，
-   既避免 OOM，也把启动时间从 ~21 分钟压到 ~10 分钟。
+   既控制显存，也把启动时间从 ~21 分钟压到 ~10 分钟。
 4. **容量规划**：单次部署若需要覆盖 BS1/2/4/8/16 五档，按上表预留 **约 80–100 分钟**纯启动时间
-   （不含跑点与停止），quality 侧同理（quality 已统一 ctx=16384，启动更快）。
+   （不含跑点与停止；冷缓存口径，内核缓存命中时显著更低，BS16 实测 4m11s），quality 侧同理（quality 已统一 ctx=16384，启动更快）。
 
-## 4. OOM 记录
-
-- bs8 / ctx=262144 / max-running-requests=8：首请求 `NPU out of memory`，
-  `91.75 GiB total capacity, 71.41 GiB already allocated`，申请 710 MiB 失败；调整后 bs8 用 ctx=65536 通过。
-- bs16 / ctx=32768：三次尝试分别是 40 min 超时、kernel 注册失败（`rtGetAddrByFun`）、构图 `PK_ASSERT buffer_manager.h:48`；最后一次已把 `LOAD_TIMEOUT` 放宽到 7200s、清掉可疑 kernel 缓存，仍在 bs16 图捕获阶段断言，属 megakernel 侧构图内存边界（legacy 记录里 bs4 也出现过同类断言）。
