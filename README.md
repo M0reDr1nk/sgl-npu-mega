@@ -237,6 +237,7 @@ Run results go to `results/`; see [benchmark/docs/runbook.md](benchmark/docs/run
 | `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0` | Shared workspace arena capacity for MTP draft MK static graphs, in MiB |
 | `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | When `1`, main model and MTP share a single arena sized to `max(main, draft)` |
 | `MK_SHARE_HOST_W_VC` | `0` | When `1`, borrow native BF16 V-projection weights after layout and value verification; falls back to plugin copy if verification fails |
+| `MK_CCU_ALLGATHER_BUFFER_MIB` | `200` | HCCL group buffer size (1–256 MiB) for A5 SDK AllGather; must match across TP ranks. When non-default and a collective payload exceeds it, capture declines and falls back to native |
 
 The voting policy `SGLANG_NPU_MK_TP_VOTE` is a troubleshooting switch (default `replicated`; PD decode automatically forces `always`) and does not change the recommended configuration for normal deployments; see [docs/debug.md](docs/debug.md) for its semantics and use cases.
 
