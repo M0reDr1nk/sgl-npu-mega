@@ -251,7 +251,6 @@ cd benchmark
 | CI 编排 | [docs/ci.md](docs/ci.md) |
 | 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
-| 运行时、builder、算子开发指南 | [../megakernel/README.md](../megakernel/README.md)、[../megakernel/docs/blade算子开发指南.md](../megakernel/docs/blade算子开发指南.md) |
 
 ## License
 
