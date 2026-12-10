@@ -14,7 +14,6 @@ import torch
 from sglang.srt.model_executor.runner.shape_key import ShapeKey
 
 from sgl_npu_mega.integration import graph_backend as graph
-from sgl_npu_mega.integration import forward as mk_forward
 from sgl_npu_mega.integration.binding import Binding, TargetRoute
 from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
 from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge, NextNBridge
@@ -107,10 +106,9 @@ class CaptureBackendTests(unittest.TestCase):
             vote.start()
             self.addCleanup(vote.stop)
 
-    def _install_target_forward(self, backend):
+    def _set_target_runner(self, backend):
         stock = Mock(return_value="native forward")
         model = NS(forward=stock)
-        mk_forward.install_model_forward(model)
         backend._decode_runner = NS(model_runner=NS(model=model), bs=1)
         return stock
 
@@ -587,7 +585,7 @@ class CaptureBackendTests(unittest.TestCase):
 
     def test_backend_uses_only_the_model_graph_interface(self):
         backend = _new_backend()
-        self._install_target_forward(backend)
+        self._set_target_runner(backend)
         backend._device_module = Mock()
         backend._sessions = {}
         backend._short_verify_sessions = {}
@@ -653,7 +651,7 @@ class CaptureBackendTests(unittest.TestCase):
 
     def _check_target_capture_and_replay(self, verify):
         backend = _new_backend()
-        stock = self._install_target_forward(backend)
+        stock = self._set_target_runner(backend)
         backend._device_module = Mock()
         backend._tp_group = Mock()
         backend._sessions = {}
@@ -739,7 +737,7 @@ class CaptureBackendTests(unittest.TestCase):
 
     def test_verify_switches_between_megakernel_variants_before_replay(self):
         backend = _new_backend()
-        self._install_target_forward(backend)
+        self._set_target_runner(backend)
         backend._device_module = Mock()
         backend._sessions = {}
         backend._short_verify_sessions = {}

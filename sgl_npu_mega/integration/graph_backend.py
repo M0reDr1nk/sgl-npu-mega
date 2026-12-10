@@ -15,7 +15,6 @@ from sglang.srt.model_executor.forward_context import (
     get_forward_context,
 )
 
-from .forward import run_model_forward
 from .routing import TargetRoute, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
@@ -294,19 +293,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             )
 
     def _replay_target(self, shape_key, batch, unit, *, variant):
-        model = self._decode_runner.model_runner.model
-
-        def execute():
-            with forward_context(get_forward_context(), forward_batch=batch):
-                return self._replay_session(
-                    unit,
-                    batch,
-                    mode=self._execution_mode(batch),
-                    variant=variant,
-                    shape_key=shape_key,
-                )
-
-        return run_model_forward(model, batch, execute)
+        with forward_context(get_forward_context(), forward_batch=batch):
+            return self._replay_session(
+                unit,
+                batch,
+                mode=self._execution_mode(batch),
+                variant=variant,
+                shape_key=shape_key,
+            )
 
     def _replay_session(
         self, unit, batch, *, mode, variant=TargetRoute.GENERIC, shape_key=None

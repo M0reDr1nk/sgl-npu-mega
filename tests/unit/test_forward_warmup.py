@@ -4,25 +4,8 @@ from unittest.mock import Mock, patch
 import pytest
 import torch
 
-from sgl_npu_mega.integration import forward, graph_backend
+from sgl_npu_mega.integration import graph_backend
 from sgl_npu_mega.models.glm52 import sglang_bridge
-
-
-def test_model_forward_uses_only_the_selected_batch_and_restores_fallback():
-    batch = NS(input_ids=object(), positions=object())
-    other = NS(input_ids=object(), positions=object())
-    stock = Mock(return_value="native")
-    model = NS(forward=stock)
-    forward.install_model_forward(model)
-
-    def execute():
-        assert model.forward(other.input_ids, other.positions, other) == "native"
-        raise RuntimeError("BlockRT failed")
-
-    with pytest.raises(RuntimeError, match="BlockRT failed"):
-        forward.run_model_forward(model, batch, execute)
-    assert model.forward(batch.input_ids, batch.positions, batch) == "native"
-    assert stock.call_count == 2
 
 
 def _backend(slots):

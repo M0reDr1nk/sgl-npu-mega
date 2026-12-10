@@ -84,17 +84,11 @@ def run_step(model_runner, forward_batch, backend, unit):
     """Replay one MK draft step and hand logits back to SGLang's sampler."""
     from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
-    from .forward import run_model_forward
-
     model = model_runner.model
-
-    def execute():
-        hidden = backend.execute_draft_step(unit, forward_batch)
-        logits = model.logits_processor(
-            forward_batch.input_ids, hidden, model.lm_head, forward_batch, None
-        )
-        if not isinstance(logits, LogitsProcessorOutput):
-            logits = LogitsProcessorOutput(next_token_logits=logits)
-        return logits
-
-    return run_model_forward(model, forward_batch, execute)
+    hidden = backend.execute_draft_step(unit, forward_batch)
+    logits = model.logits_processor(
+        forward_batch.input_ids, hidden, model.lm_head, forward_batch, None
+    )
+    if not isinstance(logits, LogitsProcessorOutput):
+        logits = LogitsProcessorOutput(next_token_logits=logits)
+    return logits
