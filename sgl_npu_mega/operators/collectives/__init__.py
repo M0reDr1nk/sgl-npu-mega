@@ -5,7 +5,6 @@ import torch
 from blade.graph.capture.node import OpNode
 from blade.graph.capture.registry import UnsupportedNativeCapture
 from blade.graph.compile.native_child import native_kernel_bundle
-from blade.graph.compile.scheduling import SCHEDULING_MODE
 
 from ..native._helpers import register
 from .provider import CollectiveKernel, NativeCollectives
@@ -24,7 +23,7 @@ def _bind_args(function, args, kwargs):
 def _resolve_provider(tensor, group_name):
     import torch.distributed as dist
 
-    if tensor.device.type != "npu" or SCHEDULING_MODE != "static":
+    if tensor.device.type != "npu":
         return None, None
     if not dist.is_initialized():
         raise UnsupportedNativeCapture("A5 collective capture requires distributed initialization")

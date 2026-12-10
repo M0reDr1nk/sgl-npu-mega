@@ -25,8 +25,7 @@ class CollectiveCaptureTests(unittest.TestCase):
         provider.prepare_all_gather.side_effect = NotImplementedError("unsupported tensor")
         provider.prepare_all_reduce.side_effect = NotImplementedError("unsupported policy")
         for op in (collectives.HcclAllGather, collectives.HcclAllReduce):
-            with (patch.object(collectives, "SCHEDULING_MODE", "static"),
-                  patch("torch.distributed.is_initialized", return_value=True),
+            with (patch("torch.distributed.is_initialized", return_value=True),
                   patch("torch.distributed.get_world_size", return_value=2),
                   patch("torch.distributed.distributed_c10d._resolve_process_group", return_value=group),
                   patch.object(NativeCollectives, "create", return_value=provider)):
@@ -53,8 +52,7 @@ class CollectiveCaptureTests(unittest.TestCase):
             )
             provider = NS(prepare_all_gather=Mock(return_value=kernel))
             capture = Mock()
-            with (patch.object(collectives, "SCHEDULING_MODE", "static"),
-                  patch("torch.distributed.is_initialized", return_value=True),
+            with (patch("torch.distributed.is_initialized", return_value=True),
                   patch("torch.distributed.get_world_size", return_value=2),
                   patch("torch.distributed.distributed_c10d._resolve_process_group", return_value=group) as resolve,
                   patch.object(NativeCollectives, "create", return_value=provider),
