@@ -72,11 +72,12 @@ def test_render_pair_has_both_tables(tmp_path):
     base = _make_run(tmp_path / "base", "sglang_spec", 0.0)
     cand = _make_run(tmp_path / "cand", "mega_spec_fused_draft", 1.0)
     text = render_tables(base, cand)
-    assert "### 性能" in text
-    assert "### ITL 分布（chunk 级）" in text
+    assert "### Performance" in text
+    assert "### ITL distribution (chunk level)" in text
     assert "TTFT sglang" in text and "TTFT mega" in text
     assert "ITL p50 sglang" in text
     assert "Δp50" in text
+    assert "`pending` = planned but not produced this time" in text
     assert "| 1 | 1K/1K |" in text
     assert "| 2 | 64K/4K |" in text
 
@@ -94,7 +95,7 @@ def test_planned_but_missing_point_is_marked(tmp_path):
     cand = _make_run(tmp_path / "cand", "mega_spec_fused_draft", 1.0)
     text = render_tables(base, cand)
     row = next(line for line in text.splitlines() if line.startswith("| 4 | 1K/1K"))
-    assert "待测试" in row
+    assert "pending" in row
     assert "| 4 | 1K/1K |" in text
 
 
@@ -106,4 +107,4 @@ def test_failed_point_is_marked(tmp_path):
     metrics_path.write_text(json.dumps(payload))
     text = render_tables(run)
     row = next(line for line in text.splitlines() if line.startswith("| 1 | 1K/1K"))
-    assert "失败" in row
+    assert "failed" in row
