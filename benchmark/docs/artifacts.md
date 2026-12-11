@@ -1,24 +1,24 @@
-# 产物契约
+# Artifact contract
 
-## 1. 目录
+## 1. Directory
 
 ```text
 results/<timestamp>_<run-id>/
-├── run.yml                 # 解析后的完整配置
-├── run.json                # 运行状态、分组、每点状态
-├── plan.json               # 展开后的计划
+├── run.yml                 # fully resolved configuration
+├── run.json                # run status, groups, per-point status
+├── plan.json               # expanded plan
 ├── servers/<server-key>/
 │   ├── server.json
 │   ├── server.log
 │   ├── server.pid
-│   └── dispatch.json       # MK 路由计数
+│   └── dispatch.json       # MK routing counts
 ├── points/<point-id>/
 │   ├── point.json
 │   ├── cmd.txt
 │   ├── run.log
 │   ├── status.txt
-│   ├── metrics.json        # 标准性能指标
-│   └── raw/                # 工具原始产物
+│   ├── metrics.json        # standard performance metrics
+│   └── raw/                # raw tool artifacts
 ├── quality/<quality-point-id>/
 │   ├── quality.json
 │   ├── cmd.txt
@@ -31,7 +31,7 @@ results/<timestamp>_<run-id>/
 └── report.md
 ```
 
-`results/` 默认 gitignore；`reports/` 放人写结论。
+`results/` is gitignored by default; `reports/` holds human-written conclusions.
 
 ## 2. `bench.metrics.v1`
 
@@ -59,14 +59,14 @@ results/<timestamp>_<run-id>/
 }
 ```
 
-约定：
+Conventions:
 
-- 缺失写 `null`；
-- 时延 ms，吞吐 tok/s，accept rate 0–1；
-- 时延块除 `avg` 外带逐请求分布：AISBench 路径填 `p50/p75/p90/p99/min/max/n`（来自 `performances/<model>/<dataset>.csv` 的 Median/P75/P90/P99/Min/Max/N 列）；
-- `accept_length.avg` 是加权值（`Σ completion_tokens / Σ verify_ct`，与服务端口径一致）；`n/req_avg/min/max/std` 来自逐请求明细，用来判断该点均值是否稳定：`n` 小、`std` 大时不要直接比较两栈均值；
-- `decode_tpot_ms` 与 `chunk_itl_ms` 不混用；
-- 报告只读 `metrics.json`，不解析工具原始格式。
+- Missing values are written as `null`;
+- Latency in ms, throughput in tok/s, accept rate in 0–1;
+- Besides `avg`, latency blocks carry the per-request distribution: the AISBench path fills `p50/p75/p90/p99/min/max/n` (from the Median/P75/P90/P99/Min/Max/N columns of `performances/<model>/<dataset>.csv`);
+- `accept_length.avg` is a weighted value (`Σ completion_tokens / Σ verify_ct`, consistent with the server-side measurement definition); `n/req_avg/min/max/std` come from per-request details and are used to judge whether the point's mean is stable: when `n` is small and `std` is large, do not directly compare the means of two stacks;
+- `decode_tpot_ms` and `chunk_itl_ms` are not mixed;
+- Reports read only `metrics.json` and do not parse the tools' raw formats.
 
 ## 3. `bench.quality.v1`
 
@@ -96,18 +96,18 @@ results/<timestamp>_<run-id>/
 }
 ```
 
-`samples` 按题目 ID 配对；`bench compare quality` 使用 `passed` 做 exact McNemar。
+`samples` are paired by question ID; `bench compare quality` uses `passed` for an exact McNemar test.
 
-quality 跑批的客户端并发等于该 group 的 BS（evaluator 传 `--batch-size`），所以 bs>1 会真正缩短跑批时间，准确率不受影响；此时 `performance` 里的 TTFT/TPOT/ITL 是并发场景下的数值，不同 BS 之间不要直接混比。
+The client concurrency of a quality batch run equals that group's BS (the evaluator passes `--batch-size`), so bs>1 genuinely shortens the batch time while accuracy is unaffected; in that case the TTFT/TPOT/ITL in `performance` are values measured under concurrency, so do not directly compare across different BS values.
 
-`performance` 是 quality 跑批期间顺带采集的指标：AISBench 只在 perf 模式记录时间戳，所以 quality 配置改为流式，由我们的
-`SGLangAPIChat` 子类给每个请求打 chunk 时间戳并写 sidecar（`raw/bench_quality_metrics.jsonl`），evaluator 按
-`predictions.jsonl` 里的 uuid 过滤掉 warmup 后聚合。字段与 `bench.metrics.v1` 对齐：`chunk_itl_ms` 是 chunk 级间隔，
-`accept_length.avg = Σ output_tokens / Σ verify_ct`，`n/req_avg/min/max/std` 来自逐请求。未跑出 sidecar 时该字段为 `null`。
+`performance` holds metrics collected incidentally during the quality batch run: AISBench records timestamps only in perf mode, so the quality configuration is switched to streaming, and our
+`SGLangAPIChat` subclass stamps chunk timestamps for each request and writes a sidecar (`raw/bench_quality_metrics.jsonl`); the evaluator
+filters out warmup by the uuid in `predictions.jsonl` and then aggregates. The fields align with `bench.metrics.v1`: `chunk_itl_ms` is the chunk-level interval,
+`accept_length.avg = Σ output_tokens / Σ verify_ct`, and `n/req_avg/min/max/std` come from per-request data. When no sidecar was produced, this field is `null`.
 
-## 4. 诊断
+## 4. Diagnostics
 
-- 点失败：`points/<id>/status.json` 有 `error` 和 `traceback`，`metrics.json.status` 非 `ok`。
-- 服务失败：`run.json.groups[].status == "server_down"`，`servers/<key>/server.log` 末尾是启动错误。等空卡不是失败：卡被占用时会先置 `waiting_cards` 并持续等待（默认不计重试次数、无上限，可用 `server.card_wait_limit` 设上限）。
-- 指标缺失：`metrics.json.status == "missing_metrics"` 时，`raw.missing_metrics` 会列出 TTFT/TPOT/out_tok_s/accept_length 中缺失的项；先看 `raw/` 下工具是否真正产出。
-- MK 是否生效：`servers/<key>/dispatch.json` 为空说明 MK 没接到流量。
+- Point failure: `points/<id>/status.json` has `error` and `traceback`, and `metrics.json.status` is not `ok`.
+- Server failure: `run.json.groups[].status == "server_down"`, and the end of `servers/<key>/server.log` shows the startup error. Waiting for free cards is not a failure: when cards are occupied, the group is first set to `waiting_cards` and keeps waiting (by default this does not count toward retries and has no upper bound; `server.card_wait_limit` can set one).
+- Missing metrics: when `metrics.json.status == "missing_metrics"`, `raw.missing_metrics` lists the missing items among TTFT/TPOT/out_tok_s/accept_length; first check whether the tool actually produced output under `raw/`.
+- Whether MK took effect: an empty `servers/<key>/dispatch.json` means MK received no traffic.

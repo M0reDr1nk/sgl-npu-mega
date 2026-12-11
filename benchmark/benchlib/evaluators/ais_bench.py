@@ -135,7 +135,7 @@ class AISBenchEvaluator:
 
     def command(self, cfg: Config, spec: dict[str, Any]) -> list[str]:
         config_path = resolve_model_path(
-            cfg, spec.get("model_config") or "configs/aisbench/quality_gsm8k.py"
+            cfg, spec.get("model_config") or "configs/aisbench/quality_gsm8k_4shot.py"
         )
         generation = dict(spec.get("generation_kwargs") or {})
         # Needed for accept length/rate; harmless for accuracy scoring.

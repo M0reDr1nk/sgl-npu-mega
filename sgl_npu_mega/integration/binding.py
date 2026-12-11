@@ -15,8 +15,8 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 
 from .audit import write_binding, write_metadata
 from .pd_decode import install_handoff_hook
+from .env import env_int
 from .policy import (
-    DEFAULT_MODEL_CONSTRAINTS,
     ModelConstraints,
     draft_mode,
     greedy,
@@ -43,7 +43,7 @@ def replicated_target_decline(
     rows,
     capture,
     *,
-    max_window: int | None = DEFAULT_MODEL_CONSTRAINTS.max_window,
+    max_window: int | None = None,
 ):
     """A HOST decision every TP rank reaches from the same replicated inputs.
 
@@ -115,7 +115,7 @@ class Binding:
         *,
         shape_ok=None,
         build_runtime=None,
-        constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+        constraints: ModelConstraints,
     ):
         self.role, self.mode, self.steps = role, mode, steps
         self.bridge = bridge
@@ -125,11 +125,11 @@ class Binding:
         # scheduler batches and captured graph availability are replicated across
         # TP ranks. auto: skip only replicated HOST declines. always: vote every
         # step (forced when PD decode is enabled).
-        requested_vote = os.getenv("SGLANG_ASCEND_TP_VOTE")
+        requested_vote = os.getenv("SGLANG_NPU_MK_TP_VOTE")
         if pd_decode:
             if requested_vote is not None:
                 logger.warning(
-                    "SGLANG_ASCEND_TP_VOTE=%r is ignored: PD decode forces 'always'",
+                    "SGLANG_NPU_MK_TP_VOTE=%r is ignored: PD decode forces 'always'",
                     requested_vote,
                 )
             self.vote_mode = "always"
@@ -137,25 +137,26 @@ class Binding:
             self.vote_mode = requested_vote if requested_vote is not None else "replicated"
         if self.vote_mode not in ("auto", "always", "replicated"):
             raise ValueError(
-                "SGLANG_ASCEND_TP_VOTE must be auto, always or replicated"
+                "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
             )
         self.shape_ok = shape_ok
         self._build_runtime = build_runtime
         self.hits = set()
-        self.audit = os.getenv("SGLANG_ASCEND_AUDIT_DIR")
+        # Debug-only route audit; never enable during timing runs.
+        self.audit = os.getenv("MK_AUDIT_DIR")
         self.counters = {}
-        # Env-gated route counters; 0 keeps per-dispatch work at one dict update.
+        # Debug-only per-dispatch counter; 0 keeps hot-path work at one dict update.
         self.dispatch_counts = {}
-        raw_log_every = os.getenv("SGLANG_ASCEND_DISPATCH_LOG_EVERY") or "0"
+        raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
         try:
-            self.dispatch_log_every = int(raw_log_every)
-        except ValueError:
-            self.dispatch_log_every = -1
-        if self.dispatch_log_every < 0:
-            raise ValueError(
-                "SGLANG_ASCEND_DISPATCH_LOG_EVERY must be a non-negative "
-                f"integer, got {raw_log_every!r}"
+            self.dispatch_log_every = env_int(
+                "MK_DISPATCH_LOG_EVERY", default=0, minimum=0, strict=True
             )
+        except ValueError:
+            raise ValueError(
+                "MK_DISPATCH_LOG_EVERY must be a non-negative "
+                f"integer, got {raw_log_every!r}"
+            ) from None
 
     def record(self, route, infos, select=None):
         """Record routed step metadata when audit output is enabled."""
@@ -212,6 +213,10 @@ class Binding:
         # .graph_backend imports this module at top level, so this cannot move up.
         from .graph_backend import MegaGraphBackend
 
+        if self.role == "nextn":
+            worker = runner.eagle_worker
+            if getattr(worker.draft_runtime, "npu_binding", None) is not self:
+                worker.draft_runtime = self.draft_runtime(worker)
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):
@@ -240,11 +245,13 @@ class Binding:
             local = TargetRoute.GENERIC
             if (
                 short_ready
-                and mode.is_target_verify()
-                and rows == batch.batch_size * (self.steps + 1)
-                and getattr(self.bridge, "short_verify", False)
-                and (capture or max(int(length) for length in batch.seq_lens_cpu) + self.steps + 1
-                     <= self.bridge.index_topk)
+                and self.bridge.supports_variant(
+                    batch,
+                    "target_verify" if mode.is_target_verify() else "target_decode",
+                    TargetRoute.SHORT,
+                    steps=self.steps,
+                    capture=capture,
+                )
             ):
                 local = TargetRoute.SHORT
         if (
@@ -273,7 +280,7 @@ def open_role(
     accept,
     shape_ok,
     build_runtime,
-    constraints: ModelConstraints = DEFAULT_MODEL_CONSTRAINTS,
+    constraints: ModelConstraints,
 ):
     """Run the shared install gates, then let this model accept the weights."""
     def decline(reason, *, expected=False):

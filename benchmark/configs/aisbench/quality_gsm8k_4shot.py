@@ -2,8 +2,7 @@
 
 ``gsm8k_gen`` resolves to the 4-shot CoT config, so this file is the default
 quality backend for AISBench runs.  AISBench does not ship a 5-shot GSM8K
-config; use ``quality_gsm8k.py`` only when aligning with the historical
-aiperf 0-shot baseline.
+config.
 """
 
 from mmengine.config import read_base

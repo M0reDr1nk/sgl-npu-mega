@@ -21,7 +21,7 @@ INSTALL_REQUIRES = [s.strip().strip('"') for s in _REQUIRES.split(",") if s.stri
 
 
 def _artifact_home() -> Path:
-    override = os.environ.get("MK_OPERATOR_HOME") or os.environ.get("MEGA_KERNEL_HOME")
+    override = os.environ.get("MEGA_KERNEL_HOME")
     if override:
         return Path(override).expanduser().resolve()
     ascendc = ROOT / "output" / "ascendc"
@@ -55,8 +55,7 @@ def _ascendc_payload() -> tuple[Path, Path, Path | None] | None:
         return _locate_ascendc_sources(home)
     except FileNotFoundError:
         incomplete = (
-            os.environ.get("MK_OPERATOR_HOME")
-            or os.environ.get("MEGA_KERNEL_HOME")
+            os.environ.get("MEGA_KERNEL_HOME")
             or (ROOT / "output" / "ascendc").is_dir()
             or any((home / name).is_file() for name in _PAYLOAD_SO_NAMES)
             or (home / "kernels").is_dir()

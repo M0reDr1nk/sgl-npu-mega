@@ -5,27 +5,23 @@ This is the unfused half of the dual-mode draft contract in
 is swapped to MK, while the recurrent loop and the sampler stay in SGLang. It is
 selected by ``SGLANG_NPU_MK_DRAFT_DECODE=1`` with
 ``SGLANG_NPU_FUSE_DRAFT_DECODE=0``; the fused half lives in
-``graph_backend.MegaGraphBackend.execute_draft_graph``.
+``graph_backend.MegaGraphBackend.replay``.
 
-``NpuEagleDraftRuntime`` implements the host's two declarative draft slots
-(``owns_draft_round`` / ``run_draft_step``) on top of this module; the single-step
-Sessions themselves are recorded and closed by ``MegaGraphBackend``.
+``NpuEagleDraftRuntime`` selects a single-step Session once per round.
+``MegaGraphBackend`` records and closes those Sessions.
 """
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+from functools import wraps
+
 from .policy import window_fits
+from .routing import TargetRoute
 
 
-def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool:
-    """Check the top-1 round before graph dispatch, or its current single step."""
-    if getattr(binding, "role", None) != "nextn":
-        return False
-
-    from .binding import Binding, all_admit
-
-    if not isinstance(binding, Binding) or binding.mode != "native":
-        return False
+def eligible(binding, forward_batch) -> bool:
+    """Check whether the whole round can use a single-step graph."""
     size = forward_batch.batch_size
     if not forward_batch.forward_mode.is_decode() or size < 1:
         return False
@@ -38,20 +34,10 @@ def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool
     if get_is_capture_mode() or (probe is not None and probe()):
         return False
 
-    # The round carries all write slots. draft_forward selects one per request
-    # for each call to the step slot.
-    seed = getattr(forward_batch, "spec_info", None)
-    ids = getattr(seed, "topk_index", None) if whole_round else forward_batch.input_ids
-    ids_shape = (size, 1) if whole_round else (size,)
-    num_slots = size * (binding.steps if whole_round else 1)
-    hidden = getattr(seed, "hidden_states", None)
-    admitted = (
-        getattr(ids, "shape", None) == ids_shape
-        and getattr(forward_batch.out_cache_loc, "shape", None) == (num_slots,)
-        and getattr(forward_batch.positions, "shape", None) == (size,)
-        and hidden is not None
-        and hidden.dtype == torch.bfloat16
-        and hidden.shape == (size, model_runner.model.config.hidden_size)
+    return (
+        binding.bridge.supports_variant(
+            forward_batch, "draft_decode_step", TargetRoute.GENERIC, steps=binding.steps
+        )
         and window_fits(
             forward_batch,
             binding.steps - 1,
@@ -59,40 +45,66 @@ def eligible(binding, model_runner, forward_batch, *, whole_round=False) -> bool
             max_window=binding.constraints.max_window,
         )
     )
-    if binding.vote_mode == "replicated":
-        return admitted
-    return all_admit(admitted)
 
 
-def recorded_step(runner, backend, forward_batch):
-    """The step Session recorded for this batch's shape, or ``None``.
+def install_forward_dispatch(worker):
+    """Run the stock draft loop with a selected MK forward for this batch."""
+    from sglang.srt.model_executor.model_runner import ModelRunnerOutput
 
-    ``runner`` is the host's draft graph runner and ``backend`` its graph
-    backend. Sessions are recorded per captured shape, so a batch that would
-    need padding to reach a bucket has none and stays on the host.
-    """
-    if runner is None or getattr(backend, "get_draft_step_graph", None) is None:
-        return None
-    size = int(forward_batch.batch_size)
-    if size < 1 or not runner.capture_bs or size > runner.capture_bs[-1]:
-        return None
-    bs = runner._pad_to_bucket(size, runner.capture_bs)
-    if bs != size:
-        return None
-    shape_key = runner._make_graph_key(
-        bs,
-        variant_label=runner._sampling_variant(forward_batch),
-        attention_variant=runner._resolve_attention_variant(forward_batch, bs),
-    )
-    return backend.get_draft_step_graph(shape_key)
+    draft_runner = worker.draft_runner
+    stock_loop = worker.draft_forward
+    stock_forward = draft_runner.forward
+    selected_forward = ContextVar("npu_mk_draft_step_forward", default=None)
+
+    @wraps(stock_loop)
+    def draft_forward(forward_batch, *args, **kwargs):
+        step = vars(forward_batch).pop("_npu_mk_draft_step", None)
+        if step is None:
+            return stock_loop(forward_batch, *args, **kwargs)
+        token = selected_forward.set((forward_batch, step))
+        try:
+            return stock_loop(forward_batch, *args, **kwargs)
+        finally:
+            selected_forward.reset(token)
+
+    @wraps(stock_forward)
+    def forward(forward_batch, *args, **kwargs):
+        selection = selected_forward.get()
+        if selection is not None and selection[0] is forward_batch:
+            return ModelRunnerOutput(
+                logits_output=selection[1](forward_batch), can_run_graph=False
+            )
+        return stock_forward(forward_batch, *args, **kwargs)
+
+    worker.draft_forward = draft_forward
+    draft_runner.forward = forward
+
+
+def skip_native_metadata_for_mk(attention_backend, draft_runner):
+    """The recorded MK steps stage their own attention inputs."""
+    stock_init = attention_backend.init_forward_metadata
+    if getattr(stock_init, "_npu_mk_stepwise", False) is True:
+        return
+
+    @wraps(stock_init)
+    def init_forward_metadata(forward_batch):
+        if (
+            getattr(forward_batch, "_npu_mk_draft_step", None) is not None
+            and draft_runner.canary_manager is None
+        ):
+            return
+        return stock_init(forward_batch)
+
+    init_forward_metadata._npu_mk_stepwise = True
+    attention_backend.init_forward_metadata = init_forward_metadata
 
 
 def run_step(model_runner, forward_batch, backend, unit):
     """Replay one MK draft step and hand logits back to SGLang's sampler."""
     from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
-    hidden = backend.execute_draft_step(unit, forward_batch)
     model = model_runner.model
+    hidden = backend.execute_draft_step(unit, forward_batch)
     logits = model.logits_processor(
         forward_batch.input_ids, hidden, model.lm_head, forward_batch, None
     )

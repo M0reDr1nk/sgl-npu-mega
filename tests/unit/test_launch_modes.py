@@ -78,32 +78,9 @@ class LaunchModeTests(unittest.TestCase):
 
     def test_default_is_the_fused_draft_mode(self):
         default = config()
-        legacy = config("decode_loop")
         self.assertEqual(default["mode"], "mega_spec_fused_draft")
-        for field in (
-            "plugin", "spec", "mk_draft", "fuse_draft",
-            "target_impl", "draft_impl", "draft_fused",
-        ):
-            self.assertEqual(default[field], legacy[field])
         self.assertEqual(default["mk_draft"], "1")
         self.assertEqual(default["fuse_draft"], "1")
-
-    def test_aliases_map_to_canonical_modes(self):
-        aliases = {
-            "mega_spec": "mega_spec_fused_draft",
-            "mega_spec_fuse_draft": "mega_spec_fused_draft",
-            "decode_loop": "mega_spec_fused_draft",
-            "off": "sglang_spec",
-            "off_target": "sglang_nospec",
-            "target": "mega_nospec",
-            "native": "mega_spec_sglang_draft",
-        }
-        for alias, canonical in aliases.items():
-            with self.subTest(alias=alias):
-                result = run("--print-config", alias)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"mode={canonical} ", result.stdout)
-                self.assertIn("is an alias", result.stderr)
 
     def test_unknown_mode_fails_with_usage(self):
         result = run("not_a_mode")

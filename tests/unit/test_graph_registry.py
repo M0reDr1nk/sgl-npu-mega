@@ -6,6 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
 from sgl_npu_mega.integration import graph_registry
 from sgl_npu_mega.integration.graph_registry import (
     GRAPH_HISTORY_LIMIT,
@@ -20,6 +26,33 @@ class GraphRegistryTests(unittest.TestCase):
 
     def tearDown(self):
         graph_registry.reset_for_tests()
+
+    def test_profile_dir_prefers_the_environment(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"MK_PROFILE_DIR": tmp}
+        ):
+            self.assertEqual(graph_registry.profile_dir(), Path(tmp))
+
+    def test_profile_dir_falls_back_to_operator_home(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"MK_PROFILE_DIR": ""}
+        ), mock.patch(
+            "blade.graph.constants.operator_home", return_value=Path(tmp)
+        ):
+            self.assertEqual(
+                graph_registry.profile_dir(), Path(tmp) / "tools" / "profile"
+            )
+
+    def test_profile_dir_falls_back_to_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"MK_PROFILE_DIR": ""}
+        ), mock.patch(
+            "blade.graph.constants.operator_home",
+            side_effect=RuntimeError("no payload"),
+        ), mock.patch.object(graph_registry.Path, "cwd", return_value=Path(tmp)):
+            self.assertEqual(
+                graph_registry.profile_dir(), Path(tmp) / "tools" / "profile"
+            )
 
     def test_record_graph_does_not_touch_the_filesystem(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(

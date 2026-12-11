@@ -1,9 +1,16 @@
+import os
 import unittest
 import weakref
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
@@ -181,15 +188,13 @@ class TestWeights(unittest.TestCase):
         ):
             try:
                 os.chdir(tmp)
-                # Check the default, legacy, and explicit destinations without NPU launches.
-                for profile, legacy, expected in (
-                    ("", "", Path("tools/profile")),
-                    ("", "legacy", Path("legacy/tools/profile")),
-                    ("explicit", "legacy", Path("explicit")),
+                # Check the default and explicit destinations without NPU launches.
+                for profile, expected in (
+                    ("", Path("tools/profile")),
+                    ("explicit", Path("explicit")),
                 ):
-                    with self.subTest(profile=profile, legacy=legacy), patch.dict(
-                        os.environ, {"MK_PROFILE_DIR": profile, "MEGA_KERNEL_DIR": legacy,
-                                     "MK_OPERATOR_HOME": "", "MEGA_KERNEL_HOME": ""}
+                    with self.subTest(profile=profile), patch.dict(
+                        os.environ, {"MK_PROFILE_DIR": profile}
                     ):
                         for role, dump in (("target", Glm52MegaKernel._dump_dag_nodes_to_file),
                                            ("draft", dump_dag_nodes_to_file)):
@@ -202,3 +207,31 @@ class TestWeights(unittest.TestCase):
                             self.assertIn("opId=1\top=MatMulV3\t", text)
             finally:
                 os.chdir(previous)
+
+
+class WeightDebugTests(unittest.TestCase):
+    def _emit(self, value):
+        from sgl_npu_mega.models.glm52.weight_loader import _weight_debug
+
+        with patch.dict(os.environ, {"MK_GLM52_WEIGHT_DEBUG": value}, clear=True):
+            with patch("builtins.print") as output:
+                _weight_debug("weight")
+        return output
+
+    def test_truthy_spellings_emit(self):
+        for value in ("1", "true", "TRUE", "yes", "on", " on "):
+            with self.subTest(value=value):
+                self._emit(value).assert_called_once_with("weight", flush=True)
+
+    def test_other_spellings_do_not_emit(self):
+        for value in ("", "0", "false", "no", "off", "2"):
+            with self.subTest(value=value):
+                self._emit(value).assert_not_called()
+
+    def test_old_name_is_ignored(self):
+        from sgl_npu_mega.models.glm52.weight_loader import _weight_debug
+
+        with patch.dict(os.environ, {"GLM52_WEIGHT_DEBUG": "1"}, clear=True):
+            with patch("builtins.print") as output:
+                _weight_debug("weight")
+        output.assert_not_called()

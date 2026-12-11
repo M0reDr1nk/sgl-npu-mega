@@ -1,130 +1,152 @@
 # CI
 
-> **📌 现行（2026-12-07 按 `scripts/ci/` 与 `tests/` 的实际内容重写）。** 统一入口是 `scripts/ci/ci.sh`，编排细节见下；`scripts/build.sh`、`scripts/launch.sh`、`scripts/set_env.sh` 仍是构建与启动入口，CI 只调用它们。
+> The unified entry point is `scripts/ci/ci.sh`; see below for the orchestration details; `scripts/build.sh`, `scripts/launch.sh` and `scripts/set_env.sh` remain the build and launch entry points.
 
-编排在 `scripts/ci/`，用例在 `tests/`。这个分法和 SGLang 一样：`scripts/` 负责构建和安装，`scripts/ci/` 负责怎么跑，`tests/` 放用例。这里不引入 SGLang 的 workflow 矩阵和夜间评测。
+Orchestration lives in `scripts/ci/`, test cases in `tests/`. This split matches SGLang: `scripts/` handles building and installing, `scripts/ci/` handles how to run, and `tests/` holds the cases. SGLang's workflow matrix and nightly evaluation are not introduced here; `.github/workflows/` only holds this repository's own CPU gate and lint.
 
-## 目录
+## Directory
 
 ```text
 scripts/
-  build.sh                 # CMake 构建 + 打 wheel + 安装 + 干净环境校验
-  launch.sh                # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
+  build.sh                 # CMake build + wheel packaging + install + clean-environment validation
+  launch.sh                # start the SGLang server (mode name = target/draft implementation × whether draft is fused)
   set_env.sh               # CANN / PYTHONPATH
   ci/
-    ci.sh                  # 统一入口：build / ops / forward / all
-    env.sh                 # CANN、设备空闲检查、超时与杀进程
-    run_glm52.sh           # 整网 forward（每 rank 一个进程），随后跑 MTP
-    run_glm52_mtp.sh       # MTP 单独入口
+    ci.sh                  # unified entry point: build / unit / operators / forward / all
+    env.sh                 # CANN, device idle check, timeouts and process killing
+    unit_tests.py          # CPU unit gate (pytest over tests/unit and benchmark/benchlib/tests)
+    scope.py               # which stages a change needs, from its file list
+    run_glm52.sh           # whole-network forward (one process per rank), then runs MTP
+    run_glm52_mtp.sh       # standalone MTP entry point
 tests/
-  unit/                    # 不占 NPU 的单元测试（AST 边界、路径、门禁、张量绑定等）
-  operators/               # test_native_*.py：原生算子的设备用例
+  unit/                    # unit tests that do not occupy an NPU (AST boundaries, paths, gates, tensor binding, etc.)
+  operators/               # test_native_*.py: device cases for native operators
   models/
-    test_glm52_forward.py  # 整网 forward 与 --benchmark
-    test_glm52_mtp.py      # MTP 递推
+    test_glm52_forward.py  # whole-network forward and --benchmark
+    test_glm52_mtp.py      # MTP recursion
+  e2e/
+    test_glm53_server.py   # server smoke: launch, one completion, MegaKernel dispatch in the log
+.github/workflows/
+  unit-test.yml            # CPU unit gate on every PR and push
+  lint.yml                 # pylint, errors only
 ```
 
-`tools/` 目录已删除（旧的 `check_operator_parity.py`、`migrate_operators.py` 不再存在）。
+The `tools/` directory has been deleted (the old `check_operator_parity.py` and `migrate_operators.py` no longer exist).
 
-## 统一入口
+## Unified entry point
 
-在仓库根目录执行。不写阶段名时，三段都跑：编译出包、单元与原生算子、整网。前一步失败则停止后续阶段。
+Run from the repository root. When no stage name is given, all four stages run: compile and package, CPU unit tests, native operators, whole-network. If a stage fails, the following stages are stopped.
 
 ```bash
-bash scripts/ci/ci.sh                                   # build + ops + forward
-bash scripts/ci/ci.sh -c                                # 清 build/output/dist 后重建
-bash scripts/ci/ci.sh build                             # 只跑 scripts/build.sh
-bash scripts/ci/ci.sh ops                               # 只跑 tests/unit + tests/operators
-bash scripts/ci/ci.sh forward weights=synthetic         # 整网，进程内构造权重
-bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # 真实权重，卡 0 和 1
-bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空卡等待
-bash scripts/ci/ci.sh all -c                            # 显式写全三段
+bash scripts/ci/ci.sh                                   # build + unit + operators + forward
+bash scripts/ci/ci.sh -c                                # clean build/output/dist and then rebuild
+bash scripts/ci/ci.sh build                             # only run scripts/build.sh
+bash scripts/ci/ci.sh unit                              # CPU unit gate only, no NPU needed
+bash scripts/ci/ci.sh operators                         # native operator tests only, needs cards
+bash scripts/ci/ci.sh ops                               # unit + operators
+bash scripts/ci/ci.sh forward weights=synthetic         # whole-network, weights constructed in-process
+bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # real weights, cards 0 and 1
+bash scripts/ci/ci.sh --devices 3,4 operators forward   # pin cards, skip the free-card wait
+bash scripts/ci/ci.sh all -c                            # explicitly write all four stages
+bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1  # explicit stages + forward arguments
 ```
 
-参数分类（`ci.sh` 的解析顺序）：
+Argument classification (in `ci.sh`'s parsing order):
 
-| 形式 | 去向 |
+| Form | Where it goes |
 | --- | --- |
-| `-c` / `--clean` | 传给 `scripts/build.sh` |
-| `--devices <a,b>` 或 `<a-b>` | 钉住设备号，跳过空闲等待；forward 阶段自动补 `--no-preflight` 与 `deviceid=` |
-| `model=` / `--model-path` / `tp=` / `deviceid=` / `weights=` / `--weights` / 纯数字 | 传给 `scripts/ci/run_glm52.sh` |
-| 其它位置参数 | 作为测试模块名传给 `python3 -m unittest <args> -v`（替换默认的 `tests/operators` 发现） |
+| `-c` / `--clean` | passed to `scripts/build.sh` |
+| `--devices <a,b>` or `<a-b>` | pins the device ids and skips the idle wait; the forward stage automatically adds `--no-preflight` and `deviceid=` |
+| `model=` / `--model-path` / `tp=` / `deviceid=` / `weights=` / `--weights` / bare number | passed to `scripts/ci/run_glm52.sh` |
+| Other positional arguments | passed to `python3 -m unittest <args> -v` as test module names (replacing the default `tests/operators` discovery) |
 
-`weights=real` 必须有 `model=`，或事先 `export MODEL=`；`MODEL_PATH` 只在 `MODEL` 未设置时作为别名。没有 `MODEL`、也没写 `weights=` 时，forward 与 MTP 用 `weights=synthetic`（不读 checkpoint，参数在进程里构造）；给了 `MODEL` 且没写 `weights=` 时仍是 `weights=real`。
+`weights=real` requires `model=`, or `export MODEL=` beforehand; `MODEL_PATH` only acts as an alias when `MODEL` is unset. When there is no `MODEL` and no `weights=` was written, forward and MTP use `weights=synthetic` (no checkpoint is read, parameters are constructed in-process); when `MODEL` is given and no `weights=` was written, it is still `weights=real`.
 
-## 三段各自做什么
+## What each stage does
 
-**build**：`ci_resolve_python` 找一个装了 `blade` 的解释器，再 `PYTHON=<该解释器> bash scripts/build.sh`。`scripts/build.sh` 做 CMake 安装、在临时目录打 wheel、`pip install --force-reinstall`，并从 wheel 目录做干净环境校验（见 `README.md` 的「本仓构建」）。出包固定 `BUILD_OPERATOR_EXAMPLES=OFF`。
+**build**: `ci_resolve_python` finds an interpreter with `blade` installed, then runs `PYTHON=<that interpreter> bash scripts/build.sh`. `scripts/build.sh` does the CMake install, builds the wheel in a temporary directory, runs `pip install --force-reinstall`, and validates in a clean environment from the wheel directory (see "Building this repo" in `README.md`). Wheel packaging pins `BUILD_OPERATOR_EXAMPLES=OFF`.
 
-**ops**：先 `ci_bootstrap_operator_test_env`（导入 CANN/NPU 环境），再用 `ci_wait_devices_idle` 检查空卡（`--devices` 时改为 `ci_pin_devices`）。然后：
+**unit**: runs [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py), which is pytest over two suites, each from its own working directory: `tests/unit` from the repository root and `benchlib/tests` from `benchmark/` (the harness imports `benchlib` as a top-level package and resolves `configs/...` relative to that directory). No CANN/NPU environment is imported and no card is waited for. With `--base <ref>` the same suites run in a worktree of `<ref>` and only failures that are new against it fail.
+
+**operators**: first `ci_bootstrap_operator_test_env` (imports the CANN/NPU environment), then `ci_wait_devices_idle` checks for free cards (with `--devices` this becomes `ci_pin_devices`). Then:
 
 ```bash
-python3 -m unittest discover -s tests/unit -p "test_*.py" -v
-python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # 有 ops 参数时改为 unittest <args>
+python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # changed to unittest <args> when ops arguments are given
 ```
 
-**forward**：`ci_bootstrap_wheel_test_env` 后调用 `scripts/ci/run_glm52.sh`。它每 rank 一个进程跑 `tests/models/test_glm52_forward.py`，然后用 `run_glm52_mtp.sh` 跑 `tests/models/test_glm52_mtp.py`。
+**forward**: after `ci_bootstrap_wheel_test_env`, calls [scripts/ci/run_glm52.sh](../scripts/ci/run_glm52.sh). It runs `tests/models/test_glm52_forward.py` with one process per rank, and then runs `tests/models/test_glm52_mtp.py` with [run_glm52_mtp.sh](../scripts/ci/run_glm52_mtp.sh).
 
-## 设备检查与超时
+## The CPU gate, the contract test and the e2e smoke
 
-`ci_wait_devices_idle` 每 `CI_DEVICE_POLL_SEC`（默认 8，限制 5–10 秒）检查一次：
+- Modules under `tests/unit` that need `blade`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style) and `benchmark/benchlib/tests`, which `unittest discover` never collected.
+- `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side runs only with `SGLANG_NPU_MEGA_HOST_CONTRACT=1`, because the NPU hooks live in the SGLang build this plugin is served with.
+- `tests/e2e/test_glm53_server.py` launches the server through `scripts/launch.sh` (after `eval "$(python -m blade.env)"`), sends one chat completion and asserts that `Ascend MK dispatch=` appears in the server log. It needs a checkpoint (`MODEL`) and cards, so `ci.sh` does not run it.
+- `.github/workflows/unit-test.yml` runs the CPU gate on every PR and push; `lint.yml` runs pylint with errors only.
+- `scripts/ci/scope.py` maps a change's file list to the stages it needs: documentation-only changes need none, an unrecognised path asks for every stage.
 
-- `npu-smi info` 里每张卡都没有进程；
-- `top` 与 `npu-smi` 的进程名里没有 sglang。
+## Device checks and timeouts
 
-不满足就继续等，不会杀占卡进程。用 `--devices` 钉卡时跳过这段等待。
+`ci_wait_devices_idle` checks once every `CI_DEVICE_POLL_SEC` (default 8, clamped to 5–10 seconds):
 
-进程级保护：
+- No card has any process in `npu-smi info`;
+- No sglang among the process names in `top` and `npu-smi`.
 
-| 变量 | 默认 | 作用 |
+If the conditions are not met it keeps waiting and does not kill the processes occupying the cards. When cards are pinned with `--devices`, this wait is skipped.
+
+Process-level protection:
+
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `FORWARD_STALL_SEC` | `180` | 某个 rank 的日志超过该秒数没有增长，杀掉该进程组 |
-| `FORWARD_TIMEOUT` | `300` | 每个 rank / MTP 启动的墙钟上限 |
-| `OP_TEST_STALL_SEC` | `120` | 原生算子用例的无输出上限 |
-| `OP_TEST_WALL_SEC` | `600` | 原生算子用例的总墙钟上限 |
-| `CI_DEVICE_POLL_SEC` | `8` | 空卡轮询间隔（5–10） |
+| `FORWARD_STALL_SEC` | `180` | If a rank's log does not grow for this many seconds, kill that process group |
+| `FORWARD_TIMEOUT` | `300` | Wall-clock limit for each rank / MTP start |
+| `OP_TEST_STALL_SEC` | `120` | No-output limit for native operator cases |
+| `OP_TEST_WALL_SEC` | `600` | Total wall-clock limit for native operator cases |
+| `CI_DEVICE_POLL_SEC` | `8` | Free-card polling interval (5–10) |
 
-## 单独运行
+## Running individually
 
 ```bash
-bash scripts/ci/run_glm52.sh                         # 至多 2 张可见卡，从 0 开始
-bash scripts/ci/run_glm52.sh 0 1                     # TP2，卡 0 和 1
-bash scripts/ci/run_glm52.sh tp=2 deviceid=0,1       # 与 megakernel CI 同形
-bash scripts/ci/run_glm52.sh model=/path/to/GLM 0 1  # 真实 checkpoint
-bash scripts/ci/run_glm52.sh weights=synthetic       # 不读 checkpoint
-bash scripts/ci/run_glm52.sh --no-preflight 3 4      # 跳过空卡等待（调用方已钉卡）
+bash scripts/ci/run_glm52.sh                         # at most 2 visible cards, starting from 0
+bash scripts/ci/run_glm52.sh 0 1                     # TP2, cards 0 and 1
+bash scripts/ci/run_glm52.sh tp=2 deviceid=0,1       # same shape as megakernel CI
+bash scripts/ci/run_glm52.sh model=/path/to/GLM 0 1  # real checkpoint
+bash scripts/ci/run_glm52.sh weights=synthetic       # do not read the checkpoint
+bash scripts/ci/run_glm52.sh --no-preflight 3 4      # skip the free-card wait (the caller already pinned cards)
 
 bash scripts/ci/run_glm52_mtp.sh 0 1
 python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --weights synthetic
-python -m unittest discover -s tests/unit -p 'test_*.py'
+python3 scripts/ci/unit_tests.py                        # CPU unit gate
+python3 scripts/ci/unit_tests.py --base origin/develop  # only failures new against the base
+SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v
+MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 ```
 
-`run_glm52.sh` 读取的环境变量：`MODEL` / `MODEL_PATH`、`GLM_WEIGHTS`（`real` | `synthetic`）、`NUM_LAYERS`（15）、`ITERATIONS`（100）、`BATCH_SIZE`（8）、`MTP_TEST_ARGS`（`--iterations 100`）、`OUTPUT_DIR`（默认 `<repo>/report`），以及上表的超时变量。
+Environment variables read by `run_glm52.sh`: `MODEL` / `MODEL_PATH`, `GLM_WEIGHTS` (`real` | `synthetic`, follows `MODEL` when unset), `NUM_LAYERS` (15), `ITERATIONS` (100), `BATCH_SIZE` (8), `MTP_TEST_ARGS` (`--iterations 100`), `OUTPUT_DIR` (default `<repo>/report`), plus the timeout variables in the table above.
 
-整网日志与 `forward_results.json` 写到 `report/`。
+Whole-network logs and `forward_results.json` are written to `report/`.
 
-## Native A5 回归
+## Native A5 regression
 
-Native 用例直接调用 Torch/TorchNPU，经 Blade 录入 SDK 子函数；不编译也不加载
-`ascendc_ops.so`（旧名 `blockrt_ops.so`），不要求 Catlass 或 SHMEM。先安装 Blade 与
-纯 Python 插件 wheel，在有 CANN、TorchNPU 的 A5 环境指定卡号后执行：
+Native cases call Torch/TorchNPU directly, and Blade records them as SDK sub-functions; they neither compile nor load
+`ascendc_ops.so` (old name `blockrt_ops.so`), and do not require Catlass or SHMEM. First install Blade and the
+pure-Python plugin wheel, then run them on an A5 environment with CANN and TorchNPU after pinning the card ids:
 
 ```bash
 python -m unittest discover -s tests/unit -p 'test_*.py'
 DEVICE_ID=0 python -m unittest discover -s tests/operators -p 'test_native_*.py'
 ```
 
-| 用例 | 保留原因与检查范围 |
+| Case | Why it is kept and what it checks |
 | --- | --- |
-| `test_native_rms_norm_dynamic_mx_quant.py` | 检查三种模型宽度、E8M0 scale 视图及后续投影依赖，防止退回旧手写归一化 |
-| `test_native_swiglu_mx_quant.py` | 检查量化融合的尾块与后续投影；BF16/MXFP8 Dense FFN 分别录成三/五节点，在 M=1、8 下验证构造、跨算子依赖与连续回放 |
-| `test_native_grouped_matmul_swiglu_quant.py` | 检查 W4/W8 专家路由变化、计数与前缀和语义，覆盖 W8 全核同步 MIX 到原生 Cube Down 投影 |
-| `test_native_gather.py` | 检查真实词表宽度下 SIMD/SIMT 的不同核数与非矩形分块；改变索引后验证 Embedding→RmsNorm 依赖和三个输出的连续回放 |
-| `test_native_attention.py` | 检查 BSND/TND、变请求边界/页表/KV 长度，验证 Indexer→SparseAttention 连续 MIX 资源复用 |
-| `test_glm52_bridge.py` / `test_decode_loop.py` | 检查 BS1–4 的请求/递推步布局、物理 KV 槽位、动态页表与逐请求准入；防止多请求错误复用首个请求的元数据 |
-| `tests/unit/test_weights.py` | 检查宿主权重借用与 KV-B 重建，保留 BF16 FFN 的独立数学金标准，防止 gate/up 通道划分错误 |
-| 其余 `tests/unit/` | 覆盖插件安装门禁、TP 录图一致提交与统一回退、输入更新、KV/输出所有权、路径解析与载荷探测，以及 `integration/` 不得 import `models/` 的 AST 边界 |
+| `test_native_rms_norm_dynamic_mx_quant.py` | Checks three model widths, the E8M0 scale view and the downstream projection dependency, to prevent falling back to the old hand-written normalization |
+| `test_native_swiglu_mx_quant.py` | Checks the tail block of the quantized fusion and the downstream projection; the BF16/MXFP8 Dense FFN is captured as three/five nodes respectively, validating construction, cross-operator dependencies and consecutive replay at M=1 and 8 |
+| `test_native_grouped_matmul_swiglu_quant.py` | Checks W4/W8 expert routing changes, counting and prefix-sum semantics, covering W8 full-core synchronous MIX into the native Cube Down projection |
+| `test_native_gather.py` | Checks the different core counts of SIMD/SIMT and non-rectangular tiling at the real vocabulary width; after changing the indices, validates the Embedding→RmsNorm dependency and the consecutive replay of the three outputs |
+| `test_native_attention.py` | Checks BSND/TND, variable request boundaries / page tables / KV lengths, and validates Indexer→SparseAttention consecutive MIX resource reuse |
+| `test_glm52_bridge.py` / `test_decode_loop.py` | Checks the request / recursion-step layout for BS1–4, physical KV slots, dynamic page tables and per-request admission; prevents multiple requests from wrongly reusing the first request's metadata |
+| `tests/unit/test_weights.py` | Checks host weight borrowing and KV-B reconstruction, keeps an independent mathematical golden reference for the BF16 FFN, and prevents gate/up channel split errors |
+| The remaining `tests/unit/` | Covers the plugin install gate, consistent TP capture commit and unified fallback, input updates, KV/output ownership, path resolution and payload probing, and the AST boundary that `integration/` must not import `models/` |
 
-算子用例用 SDK eager 输出校验 MK 回放，改变输入后再做连续无同步提交。
-这些测试不替代真实权重的 TP8 Verify/Draft 生成与 GSM8K 对照；性能测试单独运行，
-不与编译、算子回归或 profiling 并发。
+Operator cases validate MK replay against SDK eager outputs, and after changing the inputs they do consecutive commits without synchronization.
+These tests do not replace TP8 Verify/Draft generation with real weights and the GSM8K comparison; performance tests run separately
+and not concurrently with compilation, operator regression or profiling.

@@ -1,12 +1,12 @@
 """Local model and layout checks, evaluated before a TP admission vote."""
 
-import torch
-from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+from functools import partial, wraps
+
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from . import draft_step
-from .policy import DEFAULT_MODEL_CONSTRAINTS, greedy, window_fits
-from .routing import all_admit
+from .policy import greedy, window_fits
+from .routing import TargetRoute, all_admit
 
 
 def replicated_draft_decline(npu_binding, batch, forward_batch):
@@ -22,152 +22,143 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
         return True
     if not greedy(batch):
         return True
-    max_window = getattr(
-        npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
-    ).max_window
+    max_window = npu_binding.constraints.max_window
     return not window_fits(
         batch, npu_binding.steps - 1, positive=True, max_window=max_window
     )
 
 
 class NpuEagleDraftRuntime(EagleDraftRuntime):
-    """Draft runtime that replays the fused MegaKernel suffix graph when enabled."""
+    """Prepare an optional MK session before the stock worker executes the round."""
 
     def __init__(self, worker, npu_binding):
         self.worker = worker
         self.npu_binding = npu_binding
+        self._prepared_batch = None
+        if npu_binding.mode == "native":
+            draft_step.install_forward_dispatch(worker)
 
-    def replay_draft_graph(
-        self, *, runner, batch, forward_batch, can_run_graph=False, shape_key=None
-    ):
-        if self.npu_binding.mode != "decode_loop":
-            # Stepwise mode: the fused suffix graph does not exist. SGLang drives
-            # the loop and owns_draft_round / run_draft_step run each MK step.
-            return None
+    def bind_draft_graphs(self, runner):
+        """Use the host's live batch before it is padded for graph replay."""
+        stock_can_run = runner.can_run_graph
+        binding = self.npu_binding
+        backend = runner.backend
+        if binding.mode == "native":
+            draft_step.skip_native_metadata_for_mk(
+                runner.draft_attn_backend, self.worker.draft_runner
+            )
+
+        @wraps(stock_can_run)
+        def can_run_graph(forward_batch):
+            if binding.mode == "native" and self._prepare_stepwise(
+                runner, backend, forward_batch
+            ):
+                # The stock worker runs its Python loop for this round.
+                return False
+            can_run = stock_can_run(forward_batch)
+            if binding.mode == "decode_loop":
+                vars(forward_batch).pop("_npu_mk_draft_graph", None)
+                self._prepared_batch = forward_batch
+            return can_run
+
+        runner.can_run_graph = can_run_graph
+        return super().bind_draft_graphs(runner)
+
+    def begin_draft_round(self, *, runner, batch, draft_input, active=True):
+        """Select the fused session before any rank enters the replay branch."""
+        forward_batch = self._prepared_batch
+        self._prepared_batch = None
+        binding = self.npu_binding
         backend = getattr(runner, "backend", None)
-        if getattr(backend, "npu_binding", None) is not self.npu_binding:
-            return None
-
-        vote_mode = "always" if self.npu_binding.pd_decode else self.npu_binding.vote_mode
-        if vote_mode != "always" and replicated_draft_decline(
-            self.npu_binding, batch, forward_batch
+        if (
+            binding.mode != "decode_loop"
+            or getattr(backend, "npu_binding", None) is not binding
         ):
-            return None
+            return
+
+        vote_mode = "always" if binding.pd_decode else binding.vote_mode
+        if (
+            vote_mode != "always"
+            and forward_batch is not None
+            and replicated_draft_decline(binding, batch, forward_batch)
+        ):
+            return
 
         graph = None
         if (
-            (can_run_graph or shape_key is not None)
+            active
+            and forward_batch is not None
+            and forward_batch.spec_info is draft_input
             and not forward_batch.forward_mode.is_idle()
-            and can_decode(
-                self.npu_binding, batch, forward_batch, self.worker.hot_token_id
+            and forward_batch.batch_size in runner.capture_bs
+            and can_decode(binding, batch, forward_batch, self.worker.hot_token_id)
+            and (
+                not binding.pd_decode
+                or all(
+                    getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
+                    for req in batch.reqs
+                )
             )
         ):
-            if not self.npu_binding.pd_decode or all(
-                getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
-                for req in batch.reqs
-            ):
-                if shape_key is None:
-                    # The binding admits pure TP, so the local batch selects the bucket.
-                    bs = runner._pad_to_bucket(
-                        forward_batch.batch_size, runner.capture_bs
-                    )
-                    shape_key = runner._make_graph_key(
-                        bs,
-                        variant_label=runner._sampling_variant(forward_batch),
-                        attention_variant=runner._resolve_attention_variant(
-                            forward_batch, bs
-                        ),
-                    )
-                bridge = self.npu_binding.bridge
-                short = (getattr(bridge, "short_verify", False)
-                         and max(int(length) for length in batch.seq_lens_cpu)
-                         + self.npu_binding.steps - 1 <= bridge.index_topk)
-                graph = backend.get_draft_graph(shape_key, **({"short": True} if short else {}))
+            shape_key = _draft_shape_key(runner, forward_batch)
+            short = binding.bridge.supports_variant(
+                forward_batch,
+                "draft_decode",
+                TargetRoute.SHORT,
+                steps=binding.steps,
+                seq_lens=batch.seq_lens_cpu,
+            )
+            graph = backend.get_draft_graph(shape_key, short=short)
 
-        # Every rank agrees before the selected graph stages inputs or writes KV.
-        if vote_mode == "replicated":
-            if graph is None:
-                return None
-        elif not all_admit(graph is not None):
-            return None
+        if vote_mode != "replicated" and not all_admit(graph is not None):
+            return
+        if graph is not None:
+            forward_batch._npu_mk_draft_graph = (backend, shape_key, graph)
 
-        attention = runner.draft_attn_backend.attn_backends[0]
-        with forward_context(
-            ForwardContext(attn_backend=attention), forward_batch=forward_batch
+    def _prepare_stepwise(self, runner, backend, forward_batch):
+        """Select one step session for the stock loop, including eager rounds."""
+        vars(forward_batch).pop("_npu_mk_draft_step", None)
+        binding = self.npu_binding
+        model_runner = self.worker.draft_runner
+        unit = None
+        if (
+            forward_batch.batch_size in runner.capture_bs
+            and draft_step.eligible(binding, forward_batch)
         ):
-            tokens = backend.execute_draft_graph(graph, forward_batch, shape_key)
-        if tokens.shape != (forward_batch.batch_size, self.npu_binding.steps):
-            raise RuntimeError("Invalid NextN suffix width")
-        return backend._copy_output((shape_key, "tokens"), tokens,
-                                    dtype=forward_batch.spec_info.topk_index.dtype)
+            unit = backend.get_draft_step_graph(_draft_shape_key(runner, forward_batch))
 
-    def owns_draft_round(self, *, runner, forward_batch):
-        """Whether MK runs this round's steps, so the host must not replay its graph.
-
-        The verdict is reached before any rank looks a Session up, so the TP vote
-        inside ``eligible`` runs on every rank whether or not this one has a
-        Session for the batch's shape.
-        """
-        if self.npu_binding.mode != "native":
+        if binding.vote_mode != "replicated" and not all_admit(unit is not None):
             return False
-        backend = getattr(runner, "backend", None)
-        if not draft_step.eligible(
-            self.npu_binding, self.worker.draft_runner, forward_batch, whole_round=True
-        ):
-            return False
-        return draft_step.recorded_step(runner, backend, forward_batch) is not None
-
-    def run_draft_step(self, *, runner, forward_batch, stock):
-        """One MK draft step's logits output, or the host's own forward."""
-        if self.npu_binding.mode != "native":
-            return stock()
-        graph_runner = getattr(self.worker, "cuda_graph_runner", None)
-        backend = getattr(graph_runner, "backend", None)
-        if not draft_step.eligible(self.npu_binding, runner, forward_batch):
-            return stock()
-        unit = draft_step.recorded_step(graph_runner, backend, forward_batch)
         if unit is None:
-            return stock()
-        return draft_step.run_step(runner, forward_batch, backend, unit)
+            return False
+        forward_batch._npu_mk_draft_step = partial(
+            draft_step.run_step, model_runner, backend=backend, unit=unit
+        )
+        return True
 
 
-def forward_ready(forward_batch):
-    """Shape of the draft forward batch. Capture and ``can_decode`` both use this."""
-    size = getattr(forward_batch, "batch_size", 0)
-    if size < 1:
-        return False
-    positions = getattr(forward_batch, "positions", None)
-    if positions is None or positions.numel() != size:
-        return False
-    seed = getattr(forward_batch, "spec_info", None)
-    hidden = getattr(seed, "hidden_states", None) if seed is not None else None
-    return hidden is not None and hidden.shape[0] == size
+def _draft_shape_key(runner, forward_batch):
+    size = forward_batch.batch_size
+    return runner._make_graph_key(
+        size,
+        variant_label=runner._sampling_variant(forward_batch),
+        attention_variant=runner._resolve_attention_variant(forward_batch, size),
+    )
 
 
 def can_decode(npu_binding, batch, forward_batch, hot_token_id):
     """Check that the draft seed and window can use the fused decode graph."""
-    if not forward_ready(forward_batch):
-        return False
-    seed = forward_batch.spec_info
-    count = npu_binding.steps - 1
-    size = forward_batch.batch_size
-    hidden = seed.hidden_states
     return (
-        len(batch.reqs) == size
+        npu_binding.bridge.supports_variant(
+            forward_batch, "draft_decode", TargetRoute.GENERIC, steps=npu_binding.steps
+        )
+        and len(batch.reqs) == forward_batch.batch_size
         and greedy(batch)
         and hot_token_id is None
-        and seed.topk_index is not None
-        and seed.topk_index.shape == (size, 1)
-        and hidden.dtype == torch.bfloat16
-        and hidden.shape == (size, npu_binding.bridge.model.config.hidden_size)
         and window_fits(
             batch,
-            count,
+            npu_binding.steps - 1,
             positive=True,
-            max_window=getattr(
-                npu_binding, "constraints", DEFAULT_MODEL_CONSTRAINTS
-            ).max_window,
+            max_window=npu_binding.constraints.max_window,
         )
-        and forward_batch.out_cache_loc is not None
-        and forward_batch.out_cache_loc.numel() == size * npu_binding.steps
     )

@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
-# Unified CI entry: package build, single-operator tests, then GLM forward + MTP.
+# Unified CI entry: package build, CPU unit tests, native operator tests, then
+# GLM forward + MTP.
 #
 # Usage (from the repository root):
-#   bash scripts/ci/ci.sh                                      # build, operators, forward
-#   bash scripts/ci/ci.sh -c                                   # clean package build, then both tests
+#   bash scripts/ci/ci.sh                                      # build, unit, operators, forward
+#   bash scripts/ci/ci.sh -c                                   # clean package build, then the tests
 #   bash scripts/ci/ci.sh build                                # scripts/build.sh only
-#   bash scripts/ci/ci.sh ops                                  # single-operator tests only
+#   bash scripts/ci/ci.sh unit                                 # CPU unit gate only (no NPU needed)
+#   bash scripts/ci/ci.sh operators                            # native operator tests only (needs cards)
+#   bash scripts/ci/ci.sh ops                                  # unit + operators
 #   bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1       # whole-model forward + MTP only
 #   bash scripts/ci/ci.sh forward weights=synthetic            # constructed weights, no checkpoint
 #   bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1
-#   bash scripts/ci/ci.sh --devices 3,4 ops forward   # pin cards, skip the idle wait
+#   bash scripts/ci/ci.sh --devices 3,4 operators forward       # pin cards, skip the idle wait
 #
-# With no stage name, build, ops, and forward all run.
+# With no stage name, build, unit, operators, and forward all run.
+# unit runs scripts/ci/unit_tests.py (pytest) and never touches an NPU.
 # weights=real (the default when MODEL is set) requires model= or exported MODEL.
 # With no MODEL and no weights=, forward uses weights=synthetic.
 # -c / --clean is passed to scripts/build.sh.
 # scripts/build.sh installs the wheel before returning.
-# Other extra arguments are passed to scripts/ci/run_operator_tests.sh.
+# Other extra arguments are passed to `python3 -m unittest <args> -v` for the
+# operator stage.
 # Device and model arguments are passed to scripts/ci/run_glm52.sh.
 set -euo pipefail
 export PIP_DISABLE_PIP_VERSION_CHECK=${PIP_DISABLE_PIP_VERSION_CHECK:-1}
@@ -27,11 +32,12 @@ root=$(cd "$ci_dir/../.." && pwd)
 source "$ci_dir/env.sh"
 
 usage() {
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 run_build=0
-run_ops=0
+run_unit=0
+run_operators=0
 run_forward=0
 saw_stage=0
 pinned_devices=""
@@ -50,8 +56,19 @@ while [[ $# -gt 0 ]]; do
             saw_stage=1
             shift
             ;;
+        unit)
+            run_unit=1
+            saw_stage=1
+            shift
+            ;;
+        operators)
+            run_operators=1
+            saw_stage=1
+            shift
+            ;;
         ops)
-            run_ops=1
+            run_unit=1
+            run_operators=1
             saw_stage=1
             shift
             ;;
@@ -62,7 +79,8 @@ while [[ $# -gt 0 ]]; do
             ;;
         all)
             run_build=1
-            run_ops=1
+            run_unit=1
+            run_operators=1
             run_forward=1
             saw_stage=1
             shift
@@ -112,11 +130,12 @@ done
 
 if [[ "$saw_stage" -eq 0 ]]; then
     run_build=1
-    run_ops=1
+    run_unit=1
+    run_operators=1
     run_forward=1
 fi
 
-echo "CI stages: build=${run_build} ops=${run_ops} forward=${run_forward}"
+echo "CI stages: build=${run_build} unit=${run_unit} operators=${run_operators} forward=${run_forward}"
 
 rc=0
 if [[ "$run_build" -eq 1 ]]; then
@@ -134,7 +153,14 @@ if [[ "$run_build" -eq 1 ]]; then
     fi
 fi
 
-if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
+if [[ "$rc" -eq 0 && "$run_unit" -eq 1 ]]; then
+    echo "=== unit tests (CPU) ==="
+    python3 "$ci_dir/unit_tests.py" || rc=1
+elif [[ "$rc" -ne 0 && "$run_unit" -eq 1 ]]; then
+    echo "package build failed; skipping unit tests" >&2
+fi
+
+if [[ "$rc" -eq 0 && "$run_operators" -eq 1 ]]; then
     ci_bootstrap_operator_test_env
     if [[ -n "$pinned_devices" ]]; then
         # --devices pins the cards; the idle wait (which needs every NPU free)
@@ -145,18 +171,15 @@ if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
     fi
 fi
 
-if [[ "$rc" -eq 0 && "$run_ops" -eq 1 ]]; then
-    echo "=== unit & native operator tests ==="
-    python3 -m unittest discover -s "$root/tests/unit" -p "test_*.py" -v || rc=1
-    if [[ "$rc" -eq 0 ]]; then
-        if [[ ${#ops_args[@]} -eq 0 ]]; then
-            python3 -m unittest discover -s "$root/tests/operators" -p "test_native_*.py" -v || rc=1
-        else
-            python3 -m unittest "${ops_args[@]}" -v || rc=1
-        fi
+if [[ "$rc" -eq 0 && "$run_operators" -eq 1 ]]; then
+    echo "=== native operator tests ==="
+    if [[ ${#ops_args[@]} -eq 0 ]]; then
+        python3 -m unittest discover -s "$root/tests/operators" -p "test_native_*.py" -v || rc=1
+    else
+        python3 -m unittest "${ops_args[@]}" -v || rc=1
     fi
-elif [[ "$rc" -ne 0 && "$run_ops" -eq 1 ]]; then
-    echo "package build failed; skipping operator tests" >&2
+elif [[ "$rc" -ne 0 && "$run_operators" -eq 1 ]]; then
+    echo "earlier CI stage failed; skipping operator tests" >&2
 fi
 
 if [[ "$rc" -eq 0 && "$run_forward" -eq 1 ]]; then

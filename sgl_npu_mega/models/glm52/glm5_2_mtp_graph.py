@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import os
 from collections.abc import Sequence
 from typing import Any
 
@@ -28,6 +27,7 @@ from sgl_npu_mega.integration.tensor_bind import (
     tensor_meta as _tensor_meta,
     verify_bound_tensor as _verify_bound_tensor,
 )
+from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
     record_graph,
@@ -404,9 +404,7 @@ class Glm52MTPGraphRunner(nn.Module):
             next_batch_infos=next_batch_infos,
             bind_direct=bind_direct,
         )
-        if os.environ.get("MK_MTP_DEBUG", "").strip().lower() in (
-            "1", "true", "yes", "on",
-        ):
+        if env_flag("MK_GLM52_MTP_DEBUG"):
             print(
                 "[MTP-DEBUG] build synthesized first: "
                 + _debug_fbi_shape_fingerprint(
@@ -422,40 +420,9 @@ class Glm52MTPGraphRunner(nn.Module):
                 + "] key=" + str(debug_key),
                 flush=True,
             )
-        # Guard the capture against values that would fault inside the
-        # kernels at replay: token ids outside the embedding table, block
-        # ids outside the KV pool, or a KV length beyond the pool capacity.
-        _cap_fbi = staging.first_info()
-        _cap_ids = staging.input_ids
-        if not getattr(_cap_ids, "is_meta", False):
-            _vocab = int(
-                getattr(self.proposer.token_embedder, "global_vocab_size", 0) or 0
-            )
-            if _vocab > 0:
-                for _name, _t in (("input_ids", _cap_ids),
-                                  ("draft_token_ids", draft_token_ids_tensor)):
-                    if _t is None or _t.numel() == 0:
-                        continue
-                    _lo, _hi = int(_t.min()), int(_t.max())
-                    if _lo < 0 or _hi >= _vocab:
-                        raise RuntimeError(
-                            f"MTP capture: {_name} range [{_lo}, {_hi}] is "
-                            f"outside [0, {_vocab}); replay would index the "
-                            f"embedding gather out of bounds"
-                        )
-            if _cap_fbi.block_tables is not None and _cap_fbi.block_tables.numel():
-                _blk = int(_cap_fbi.block_tables.max())
-                if _blk >= int(_cap_fbi.num_blocks):
-                    raise RuntimeError(
-                        f"MTP capture: block id {_blk} >= num_blocks "
-                        f"{int(_cap_fbi.num_blocks)}"
-                    )
-            _kv = int(_cap_fbi.kv_seq_len.max())
-            if _kv > int(_cap_fbi.num_blocks) * 128:
-                raise RuntimeError(
-                    f"MTP capture: kv_seq_len {_kv} exceeds capacity "
-                    f"{int(_cap_fbi.num_blocks) * 128}"
-                )
+        self._validate_capture_inputs(
+            staging.first_info(), staging.input_ids, draft_token_ids_tensor
+        )
         graph, output = self._capture(
             staging.first_info(),
             staging.input_ids,
@@ -486,6 +453,83 @@ class Glm52MTPGraphRunner(nn.Module):
         # Keep the capture-time buffers alive for as long as the unit lives.
         unit.bound_inputs = (draft_token_ids_tensor, later_sample_indices)
         return unit, output, staging
+
+    def _validate_capture_inputs(self, batch_info, input_ids, draft_tokens=None):
+        # Guard the capture against values that would fault inside the
+        # kernels at replay: token ids outside the embedding table, block
+        # ids outside the KV pool, or a KV length beyond the pool capacity.
+        if not getattr(input_ids, "is_meta", False):
+            _vocab = int(
+                getattr(self.proposer.token_embedder, "global_vocab_size", 0) or 0
+            )
+            if _vocab > 0:
+                for _name, _t in (("input_ids", input_ids),
+                                  ("draft_token_ids", draft_tokens)):
+                    if _t is None or _t.numel() == 0:
+                        continue
+                    _lo, _hi = int(_t.min()), int(_t.max())
+                    if _lo < 0 or _hi >= _vocab:
+                        raise RuntimeError(
+                            f"MTP capture: {_name} range [{_lo}, {_hi}] is "
+                            f"outside [0, {_vocab}); replay would index the "
+                            f"embedding gather out of bounds"
+                        )
+            if batch_info.block_tables is not None and batch_info.block_tables.numel():
+                _blk = int(batch_info.block_tables.max())
+                if _blk >= int(batch_info.num_blocks):
+                    raise RuntimeError(
+                        f"MTP capture: block id {_blk} >= num_blocks "
+                        f"{int(batch_info.num_blocks)}"
+                    )
+            _kv = int(batch_info.kv_seq_len.max())
+            if _kv > int(batch_info.num_blocks) * 128:
+                raise RuntimeError(
+                    f"MTP capture: kv_seq_len {_kv} exceeds capacity "
+                    f"{int(batch_info.num_blocks) * 128}"
+                )
+
+    def record_step(
+        self,
+        batch_info: ForwardBatchInfo,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        previous_hidden_states: torch.Tensor,
+    ) -> GraphUnit:
+        """Record one hidden-only step using the bridge's fixed staging buffers."""
+        from blade.graph.capture import current_capture
+
+        self._validate_capture_inputs(batch_info, input_ids)
+        staged = _MTPStagedFBI(batch_info, bind_direct=True)
+        bound_inputs = (input_ids, positions, previous_hidden_states)
+        bound_meta = tuple(map(_tensor_meta, bound_inputs))
+
+        def update(batch_info, input_ids, positions, previous_hidden_states):
+            for meta, incoming, name in zip(
+                bound_meta,
+                (input_ids, positions, previous_hidden_states),
+                ("input_ids", "positions", "previous_hidden_states"),
+            ):
+                _verify_bound_tensor(meta, incoming, name)
+            staged.sync_inputs(batch_info)
+
+        # This serving entry runs inside MegaGraphBackend's capture scope.
+        capture = current_capture()
+        hidden = self.proposer.forward_step_hidden(
+            staged.info, input_ids, positions, previous_hidden_states,
+            mask_position_zero=False,
+        )
+        capture.retain_output(hidden)
+        graph = self._build_recorded(
+            capture,
+            shape={
+                "batch_size": int(input_ids.numel()),
+                "input_ids": list(input_ids.shape),
+                "num_spec_steps": 1,
+            },
+        )
+        unit = GraphUnit(replay=graph.run, outputs=hidden, update=update, runtime=graph)
+        unit.bound_inputs = bound_inputs
+        return unit
 
     def record_suffix(
         self,

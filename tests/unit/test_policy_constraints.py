@@ -1,14 +1,18 @@
 """Unit tests for parameterized ModelConstraints in integration.policy."""
 
-import os
 import unittest
 import warnings
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
 from sgl_npu_mega.integration import policy
 from sgl_npu_mega.integration.policy import (
-    DEFAULT_MODEL_CONSTRAINTS,
     ModelConstraints,
     linear_config,
     linear_config_failures,
@@ -16,6 +20,7 @@ from sgl_npu_mega.integration.policy import (
     open_native_capture,
     window_fits,
 )
+from sgl_npu_mega.integration.supported_models import GLM52
 
 
 def _cfg(**overrides):
@@ -56,13 +61,13 @@ def _cfg(**overrides):
 
 
 class PolicyConstraintTests(unittest.TestCase):
-    def test_default_constraints_match_glm52_defaults(self):
-        self.assertEqual(DEFAULT_MODEL_CONSTRAINTS.page_size, 128)
-        self.assertEqual(DEFAULT_MODEL_CONSTRAINTS.kv_cache_dtype, "fp8_e4m3")
-        self.assertEqual(DEFAULT_MODEL_CONSTRAINTS.tp_size, 8)
-        self.assertIsNone(DEFAULT_MODEL_CONSTRAINTS.max_window)
-        self.assertEqual(linear_config_failures(_cfg()), [])
-        self.assertTrue(linear_config(_cfg()))
+    def test_supported_constraints_match_glm52_defaults(self):
+        self.assertEqual(GLM52.page_size, 128)
+        self.assertEqual(GLM52.kv_cache_dtype, "fp8_e4m3")
+        self.assertEqual(GLM52.tp_size, 8)
+        self.assertIsNone(GLM52.max_window)
+        self.assertEqual(linear_config_failures(_cfg(), constraints=GLM52), [])
+        self.assertTrue(linear_config(_cfg(), constraints=GLM52))
 
     def test_custom_model_constraints_admit_non_glm_configs(self):
         custom = ModelConstraints(
@@ -75,7 +80,7 @@ class PolicyConstraintTests(unittest.TestCase):
         self.assertEqual(linear_config_failures(cfg, constraints=custom), [])
         self.assertTrue(linear_config(cfg, constraints=custom))
 
-        default_failures = "; ".join(linear_config_failures(cfg))
+        default_failures = "; ".join(linear_config_failures(cfg, constraints=GLM52))
         self.assertIn("page_size=64, expected 128", default_failures)
         self.assertIn("kv_cache_dtype='bf16', expected 'fp8_e4m3'", default_failures)
         self.assertIn("tp_size=4, expected 8", default_failures)
@@ -103,7 +108,7 @@ class PageSlotsFallbackTests(unittest.TestCase):
         def unavailable():
             raise ValueError("Global server args is not set yet!")
 
-        with patch.dict(os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": ""}), patch(
+        with patch(
             "sgl_npu_mega.integration.policy._read_server_args", side_effect=unavailable
         ):
             with warnings.catch_warnings(record=True) as caught:
@@ -115,24 +120,12 @@ class PageSlotsFallbackTests(unittest.TestCase):
             "a RuntimeWarning is expected when server args are unavailable",
         )
 
-    def test_explicit_page_slots_override_wins(self):
-        with patch.dict(os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": "256"}):
-            self.assertEqual(policy.page_slots(), 256)
-
-    def test_invalid_page_slots_override_raises(self):
-        for bad in ("0", "300"):
-            with self.subTest(value=bad), patch.dict(
-                os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": bad}
-            ):
-                with self.assertRaises(ValueError):
-                    policy.page_slots()
-
     def test_unavailable_server_args_do_not_pin_later_geometry(self):
         def unavailable():
             raise ValueError("Global server args is not set yet!")
 
         live = NS(page_size=128, context_length=131072)
-        with patch.dict(os.environ, {"SGLANG_NPU_MK_PAGE_SLOTS": ""}), warnings.catch_warnings():
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             with patch(
                 "sgl_npu_mega.integration.policy._read_server_args",

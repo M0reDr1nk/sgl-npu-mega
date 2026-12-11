@@ -1,15 +1,15 @@
-# mega_perf_mtp5 性能数据（2026-12-11，MTP=5）
+# mega_perf_mtp5 performance data (2026-12-11, MTP=5)
 
-- run：`results/20261211_055813_mega_perf_mtp5`（BS1/2/4/16）+ `results/20261211_142633_mega_perf_mtp5`（BS8 放开 native 算子契约 `token <= 64/96` 后走 MegaKernel Target Verify）
-- 代码版本：`sgl-npu-mega@7cc522e`（含单机 P2P 对称内存 `BF16_seq` AllReduce）+ `megakernel@09a91b27`
-- 状态：**32/32 perf 点全部 ok**（BS1/2/4/8/16 全通过；BS16 此前 2026-12-07 失败，本次 5/5 全部产出）
-- 工具：AISBench `3.1.20261125`，`npu_external`
-- 模型 / 形态：GLM-5.3，MTP=5，mem=0.75
-- 采样：greedy（temperature=0，top_k=1），prompt seed=42
-- 每点请求数：BS1/2/4 为 4，BS8 为 8，BS16 为 16（accept/尾延迟统计噪声约 ±0.3）
-- 原始逐点产物在 `benchmark/results/`（gitignore），本报告只保留汇总表
+- run: `results/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract to `token <= 64/96`)
+- Code version: `sgl-npu-mega@7cc522e` (includes the single-node P2P symmetric-memory `BF16_seq` AllReduce) + `megakernel@09a91b27`
+- Status: **all 32/32 perf points ok** (BS1/2/4/8/16 all pass; BS16 failed on 2026-12-07 and produced 5/5 this time)
+- Tool: AISBench `3.1.20261125`, `npu_external`
+- Model / shape: GLM-5.3, MTP=5, mem=0.75
+- Sampling: greedy (temperature=0, top_k=1), prompt seed=42
+- Requests per point: 4 for BS1/2/4, 8 for BS8, 16 for BS16 (accept/tail-latency statistical noise is about ±0.3)
+- The raw per-point artifacts are in `benchmark/results/` (gitignored); this report keeps only the summary tables
 
-## 1. 性能
+## 1. Performance
 
 | BS | ISL/OSL | TTFT mega | TPOT mega | ITL p50 mega | ITL p99 mega | out tok/s mega | accept mega |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -46,45 +46,45 @@
 | 16 | 8K/1K | 7241 | 20.6 | 56.6 | 59.7 | 530.8 | 3.41 |
 | 16 | 16K/1K | 13354 | 28.7 | 56.8 | 60.7 | 329.3 | 3.35 |
 
-## 2. ITL 分布（chunk 级）
+## 2. ITL distribution (chunk level)
 
-| BS | ISL/OSL | p50 mega | p90 mega | p99 mega | max mega | ITL/token mega |
-|---|---|---:|---:|---:|---:|---:|
-| 1 | 1K/1K | 22.1 | 23.8 | 24.8 | 30 | 6.50 |
-| 1 | 4K/2K | 22.6 | 23.1 | 24.1 | 46 | 5.84 |
-| 1 | 8K/1K | 22.4 | 22.8 | 23.4 | 30 | 7.86 |
-| 1 | 16K/1K | 22.7 | 23.3 | 24.3 | 29 | 6.59 |
-| 1 | 64K/1K | 24.3 | 24.8 | 25.6 | 30 | 7.21 |
-| 1 | 64K/4K | 24.7 | 25.2 | 25.7 | 29 | 5.94 |
-| 1 | 128K/1K | 26.6 | 27.1 | 28.2 | 34 | 7.72 |
-| 1 | 128K/4K | 26.8 | 27.2 | 28.1 | 53 | 7.48 |
-| 2 | 1K/1K | 25.0 | 26.8 | 28.3 | 308 | 7.35 |
-| 2 | 4K/2K | 25.5 | 26.1 | 28.3 | 406 | 6.59 |
-| 2 | 8K/1K | 25.2 | 25.9 | 28.1 | 700 | 8.05 |
-| 2 | 16K/1K | 25.2 | 26.1 | 30.1 | 1027 | 7.39 |
-| 2 | 64K/1K | 27.1 | 27.7 | 31.1 | 5230 | 8.29 |
-| 2 | 64K/4K | 27.5 | 28.0 | 30.2 | 5200 | 6.65 |
-| 2 | 128K/1K | 29.2 | 29.7 | 31.6 | 11008 | 8.43 |
-| 2 | 128K/4K | 29.5 | 30.2 | 31.0 | 11254 | 7.34 |
-| 4 | 1K/1K | 30.5 | 32.6 | 102.6 | 24166 | 9.36 |
-| 4 | 4K/2K | 31.4 | 32.2 | 33.0 | 349 | 8.22 |
-| 4 | 8K/1K | 30.9 | 32.0 | 32.9 | 1027 | 9.08 |
-| 4 | 16K/1K | 31.0 | 32.3 | 33.1 | 3078 | 9.42 |
-| 4 | 64K/1K | 33.1 | 34.3 | 35.0 | 16350 | 9.98 |
-| 4 | 64K/4K | 34.1 | 34.8 | 35.4 | 16559 | 8.57 |
-| 8 | 1K/1K | 39.5 | 41.9 | 22744.7 | 27238 | 11.17 |
-| 8 | 4K/2K | 41.5 | 42.6 | 43.5 | 1926 | 10.82 |
-| 8 | 8K/1K | 40.2 | 42.2 | 46.1 | 4043 | 12.40 |
-| 8 | 16K/1K | 41.3 | 42.8 | 46.2 | 8841 | 12.30 |
-| 8 | 16K/4K | 42.4 | 43.3 | 69.0 | 8818 | 10.48 |
-| 16 | 1K/1K | 53.1 | 58.1 | 3364.1 | 23564 | 15.96 |
-| 16 | 1K/4K | 58.4 | 59.5 | 60.2 | 1151 | 14.49 |
-| 16 | 4K/2K | 57.7 | 58.7 | 62.7 | 4892 | 15.56 |
-| 16 | 8K/1K | 56.6 | 58.9 | 59.7 | 9692 | 16.59 |
-| 16 | 16K/1K | 56.8 | 58.9 | 60.7 | 20555 | 16.98 |
+| BS | ISL/OSL | p50 mega | p90 mega | p99 mega | max mega |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 1K/1K | 22.1 | 23.8 | 24.8 | 30 |
+| 1 | 4K/2K | 22.6 | 23.1 | 24.1 | 46 |
+| 1 | 8K/1K | 22.4 | 22.8 | 23.4 | 30 |
+| 1 | 16K/1K | 22.7 | 23.3 | 24.3 | 29 |
+| 1 | 64K/1K | 24.3 | 24.8 | 25.6 | 30 |
+| 1 | 64K/4K | 24.7 | 25.2 | 25.7 | 29 |
+| 1 | 128K/1K | 26.6 | 27.1 | 28.2 | 34 |
+| 1 | 128K/4K | 26.8 | 27.2 | 28.1 | 53 |
+| 2 | 1K/1K | 25.0 | 26.8 | 28.3 | 308 |
+| 2 | 4K/2K | 25.5 | 26.1 | 28.3 | 406 |
+| 2 | 8K/1K | 25.2 | 25.9 | 28.1 | 700 |
+| 2 | 16K/1K | 25.2 | 26.1 | 30.1 | 1027 |
+| 2 | 64K/1K | 27.1 | 27.7 | 31.1 | 5230 |
+| 2 | 64K/4K | 27.5 | 28.0 | 30.2 | 5200 |
+| 2 | 128K/1K | 29.2 | 29.7 | 31.6 | 11008 |
+| 2 | 128K/4K | 29.5 | 30.2 | 31.0 | 11254 |
+| 4 | 1K/1K | 30.5 | 32.6 | 102.6 | 24166 |
+| 4 | 4K/2K | 31.4 | 32.2 | 33.0 | 349 |
+| 4 | 8K/1K | 30.9 | 32.0 | 32.9 | 1027 |
+| 4 | 16K/1K | 31.0 | 32.3 | 33.1 | 3078 |
+| 4 | 64K/1K | 33.1 | 34.3 | 35.0 | 16350 |
+| 4 | 64K/4K | 34.1 | 34.8 | 35.4 | 16559 |
+| 8 | 1K/1K | 39.5 | 41.9 | 22744.7 | 27238 |
+| 8 | 4K/2K | 41.5 | 42.6 | 43.5 | 1926 |
+| 8 | 8K/1K | 40.2 | 42.2 | 46.1 | 4043 |
+| 8 | 16K/1K | 41.3 | 42.8 | 46.2 | 8841 |
+| 8 | 16K/4K | 42.4 | 43.3 | 69.0 | 8818 |
+| 16 | 1K/1K | 53.1 | 58.1 | 3364.1 | 23564 |
+| 16 | 1K/4K | 58.4 | 59.5 | 60.2 | 1151 |
+| 16 | 4K/2K | 57.7 | 58.7 | 62.7 | 4892 |
+| 16 | 8K/1K | 56.6 | 58.9 | 59.7 | 9692 |
+| 16 | 16K/1K | 56.8 | 58.9 | 60.7 | 20555 |
 
-## 3. 备注
+## 3. Notes
 
-- **ctx 按 BS 递减**：BS1/2/4 用 262144；BS8 用 65536；BS16 用 32768。
-- **BS4/BS8/BS16 首点（1K/1K）冷启动异常**：首个请求包含图捕获/JIT 编译开销（ITL max 23–25 s），同组后续点正常；p50 不受影响，TPOT/out tok/s 均值不用于结论。
-- 与 sglang 的逐点对比见 `2026-12-11-perf-compare-sglang-vs-mega.md`。
+- **ctx decreases with BS**: 262144 for BS1/2/4, 65536 for BS8, 32768 for BS16.
+- **Cold start on the first point (1K/1K) of BS4/BS8/BS16**: the first request carries the graph capture/JIT compile cost (ITL max 23–25 s); the later points of the same group are normal. p50 is unaffected, and the TPOT/out tok/s averages are not used for conclusions.
+- For the point-by-point comparison against sglang, see `2026-12-11-perf-compare-sglang-vs-mega.md`.

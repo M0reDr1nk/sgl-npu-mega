@@ -4,6 +4,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
+from sgl_npu_mega.integration.supported_models import GLM52
+
 import torch
 from sgl_npu_mega.integration import policy as plugin
 from sgl_npu_mega.models.glm52 import sglang_bridge as packed
@@ -357,10 +365,6 @@ class TestGlm52Bridge(unittest.TestCase):
         pool.get_index_k_buffer = lambda _: index
         pool.get_index_k_scale_buffer = lambda _: scale
         bridge = packed.NextNBridge(model)
-        from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
-        backend = object.__new__(MegaGraphBackend)
-        backend.npu_binding = SimpleNamespace(steps=7, bridge=bridge)
-        backend._selected_rows = {}
         saved = {}
         with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
             packed, "get_req_to_token_pool", return_value=req_pool
@@ -394,8 +398,10 @@ class TestGlm52Bridge(unittest.TestCase):
                     all_slots = req_pool.req_to_token[requests[None, :], starts + torch.arange(7)[:, None]]
                     batch.out_cache_loc = all_slots.T.contiguous().flatten()
                     batch.positions = starts
-                    inputs = backend._draft_inputs(batch, starts.int(),
-                        torch.zeros(size, 4, dtype=torch.bfloat16), bind_output=True)
+                    inputs = bridge.draft_round_inputs(
+                        batch, starts.int(), torch.zeros(size, 4, dtype=torch.bfloat16),
+                        steps=7, short=False, bind_output=True,
+                    )
                     self.assertEqual(inputs["draft_output_buffer"].shape, (7, size))
                     self.assertEqual(inputs["input_ids"].data_ptr(), inputs["draft_output_buffer"].data_ptr())
                     self.assertEqual(inputs["token_indices_to_sample"].tolist(), list(range(size)))
@@ -426,8 +432,13 @@ class TestGlm52Bridge(unittest.TestCase):
                                         seq_lens_cpu=[127] * size,
                                         sampling_info=SimpleNamespace(is_all_greedy=True),
                                         return_logprob=False)
-                binding = Binding("target", "decode_loop", steps,
-                                  SimpleNamespace(short_verify=True, index_topk=2048), shape_ok=packed.target_shape_ok)
+                bridge = packed.Glm52PackedDecodeBridge(
+                    SimpleNamespace(config=SimpleNamespace(num_attention_heads=64))
+                )
+                binding = Binding(
+                    "target", "decode_loop", steps, bridge,
+                    shape_ok=packed.target_shape_ok, constraints=GLM52,
+                )
                 with patch.object(binding, "hit"):
                     expected = TargetRoute.SHORT
                     self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), expected)

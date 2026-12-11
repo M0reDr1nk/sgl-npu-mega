@@ -1,748 +1,745 @@
-# Ascend MegaKernel 插件化接入 SGLang：统一设计
+# Ascend MegaKernel Plugin Integration with SGLang: Unified Design
 
-> 本文是 megakernel / sglang / sgl-npu-mega 三仓接入设计的**整合版**，整合对象见 §0.1。
+> This document is the **consolidated edition** of the megakernel / sglang / sgl-npu-mega three-repo integration design; §0.1 lists what was consolidated.
 >
-> **设计点是否已被代码采用，见 §0.2 的采用状态总表**（✅ 已采用 / ⚠️ 部分采用 / ❌ 未采用 / 🗑 已否决）。读到任何旧文档的方案时，先查那张表。
+> **For whether a design point has been adopted by the code, see the adoption status master table in §0.2** (✅ adopted / ⚠️ partially adopted / ❌ not adopted / 🗑 rejected). Whenever you read a proposal in an older document, check that table first.
 >
-> 事实基线：2026-12-07 的三个本地检出（§1.1）。本文的每条结论标注证据级别：
-> **【码】** 已在代码里核对到文件与行；**【文】** 只有文档声明，未在代码里核对；**【推】** 由【码】/【文】推出，未经设备验证。
+> Fact baseline: the three local checkouts as of 2026-12-07 (§1.1). Every conclusion in this document carries an evidence level:
+> **【code】** verified in code down to file and line; **【doc】** a documentation claim only, not verified in code; **【derived】** inferred from 【code】/【doc】, not validated on device.
 >
-> **2026-12-07 修订**：已合入 sgl-npu-mega `develop` 的 `ba459b0`（README 重写 + 移除 Catlass 子模块）。受影响的结论已在 §1.1、§8.2、§9.2、§12 标注。
+> **2026-12-07 revision**: `ba459b0` (README rewrite + removal of the Catlass submodule) has been merged into sgl-npu-mega `develop`. The affected conclusions are marked in §1.1, §8.2, §9.2 and §12.
 >
-> **2026-12-08 修订（本次复核）**：基线推进到 `sgl-npu-mega` `develop@dcac073`，其中包含 `a1a9f62`（target 录图改走 capture-head hook、NextN 走 EAGLE tail hook、分步 draft 支持批量与 TP 投票）、`d420a6a`（dump 命名统一，`glm5_2_debug.py` → `glm5_2_dump.py`）、`50c8bc8`（注释英文化）与 benchmark 侧改动（`benchmark/agentx` 已移除）；本分支再叠加 ModelCache 下线、payload 改名与 0.3.2 版本对齐。宿主侧同步到 `sglang` `sgl_mega_npu_dev@0d4e51bd46`（声明式 draft 入口改为 `can_run_graph`、安装入口收口到 `install_npu_megakernel`、`npu/README.md` 写明两个 capture hook）。受影响的结论已在 §1.1、§1.2、§3.3、§3.4、§3.5、§4、§5.1、§5.4、§5.5、§5.6、§6.3、§8.1、§9.2、§0.2.1（I10 行）、§10.5、§10.6、§11.4 与附录更新。**本次复核发现的「设计与实现差异」逐条清单、分析与处理建议见 §13。**
+> **2026-12-08 revision (this review)**: the baseline moves to `sgl-npu-mega` `develop@dcac073`, which contains `a1a9f62` (target graph capture moved to the capture-head hook, NextN moved to the EAGLE tail hook, stepwise draft gains batch support and TP voting), `d420a6a` (dump naming unified, `glm5_2_debug.py` → `glm5_2_dump.py`), `50c8bc8` (comments translated to English) and benchmark-side changes (`benchmark/agentx` removed); this branch additionally stacks ModelCache retirement, the payload rename and 0.3.2 version alignment. The host side is synced to `sglang` `sgl_mega_npu_dev@0d4e51bd46` (the declarative draft entry point changed to `can_run_graph`, the install entry point consolidated into `install_npu_megakernel`, `npu/README.md` documents the two capture hooks). The affected conclusions are updated in §1.1, §1.2, §3.3, §3.4, §3.5, §4, §5.1, §5.4, §5.5, §5.6, §6.3, §8.1, §9.2, §0.2.1 (I10 row), §10.5, §10.6 and the appendices. **For the item-by-item list of "design vs. implementation differences" found in this review, and for the analysis and the historical differences in handling recommendations, see git.**
 >
-> 出包与部署见 §12。
+> For wheel packaging and deployment, see §12.
 >
-> 本文不替代上游 SGLang 的 `kernels/plugin_kernels/README.md` 与 `plugin_kernels/npu/README.md`——那两份是 L1 契约的权威说明，本文只做对照与补充。
+> This document does not replace upstream SGLang's `kernels/plugin_kernels/README.md` and `plugin_kernels/npu/README.md` — those two are the authoritative description of the L1 contract; this document only compares and supplements.
 
 ---
 
-## 0. 定位与文档地图
+## 0. Positioning and Document Map
 
-### 0.1 整合了哪些文档
+### 0.1 Which documents were consolidated
 
-原先关于「插件化接入」的设计散在 9 份文档里，且互相引用、互相覆盖。本文给出唯一现行口径，并给每份旧文档一个明确状态。**本文不删除任何旧文档**，只标注。
+The original design material on "plugin integration" was scattered across 9 documents that cross-referenced and overrode each other. This document gives the single current reporting scope and assigns each older document an explicit status; cleaned-up history is authoritative in git history.
 
-**`README.md`（`ba459b0` 重写）是当前最准确的单文件入口**：仓库边界、目录结构、环境要求、三仓安装顺序、`scripts/build.sh` 的六个步骤、部署自检、载荷解析顺序、launch 模式表、准入约束、CI、profile、运行期环境变量、已知遗留都在里面，；本文与 README 的分工：README 讲「怎么装、怎么跑、有哪些开关」，本文讲「为什么这么设计、哪层拥有什么、文档与代码哪里不一致」。
+**`README.md` (rewritten in `ba459b0`) is currently the most accurate single-file entry point**: repository boundary, directory structure, environment requirements, the three-repo install order, the six steps of `scripts/build.sh`, deployment self-check, payload resolution order, the launch mode table, admission constraints, CI, profile, runtime environment variables and known leftovers are all in it. The division of labor between this document and the README: the README covers "how to install, how to run, which switches exist"; this document covers "why it is designed this way, which layer owns what, and where documentation and code disagree".
 
-| 旧文档 | 状态 | 仍可引用的部分 | 处理建议 |
+| Older document | Status | Still citable parts | Handling recommendation |
 | --- | --- | --- | --- |
-| `megakernel-plugin-layered-design.md`（3611 行） | **部分过时** | §0.4 现行方案 3；§2.2 的接口清单思路；§6 层间责任边界 | 保留 §0.4 与 §6，第 0–4 章、§3.8、§5.1 起、附录 B 标为历史（§10 逐条裁决）。长期应拆成「现行契约」+「历史方案存档」两份 |
-| `SGLang接入.md`（2960 行） | **部分过时** | §1 对 sgl-nvidia-mega 的分析；§3.1 图 backend 方案对比；§3.2 投机方案对比 | §1 可作为 NV 对照资料保留；§2、§3.3、§4 的实施章节按 §10 裁决更新或标历史 |
-| `接入实施计划.md` | **已过时** | §1 的三仓分工（需按 §10 修正挂载方式） | 标为历史。阶段 A–D 已被实际实现取代，§1 与 `layer_boundaries.md` §5 冲突 |
-| `architecture.md` | **部分过时** | 仓库边界、双/三份图、编译与缓存、性能验证边界 | 算子层一节已按 §7 修正（2026-12-07）；Catlass/SHMEM 已整体移除的描述也已更新。README 已在「已知遗留」里点名它 |
-| `layer_boundaries.md` | **现行** | 全文，尤其 §2.2 运行时对象、§2.4 三条执行缝、§5 明确不跨的东西 | 算子层（§3）与 `handoff` → `sglang_bridge` 命名均已修正（2026-12-07） |
-| `megakernel_oss接入适配.md` | **已作废** | 无 | 文首已自标被取代（2026-11-26）。整篇标历史 |
-| `megakernel_oss_python_refactor_sync.md`、`develop_merge_sync_plan.md` | **已完成记录** | 迁移过程与验证记录 | 标为迁移记录。`blockrt` → `blade` 已完成，操作步骤不再适用 |
-| `models_glm52_design_drift.md`、`models_glm52_layout_remediation.md` | **整改已完成，文档未更新** | §1 所有权表；§2 过时文档清单；§6/§7 不改项 | 整改 P0–P4 已落地（§9.1），但文档仍写 `handoff.py`、`prewarm.py` 留在 glm52 等已变化的事实，需刷新 |
-| `审核遗留.md` | **基线过时，未修项仍有效** | 「未修项」里仍成立的技术债（B8、B15、B19、N5、N7、N9、B21、B22、B23/B24、B27、B29、F10） | 基线表（sglang `codex/ascend-glm52-megakernel`、megakernel `codex/npu-graph-runtime`、子模块 pin）全部过时；F3 的结论已被代码推翻（§10） |
-| `blockrt_backend_改造与混图.md`（1012 行） | **分析文档** | §0.1 方案 3 细化；§4 混图策略；§7 多引擎扩展 | 标为设计分析。`blockrt` 路径、`python/blockrt` 目录已不存在 |
-| `packaging_and_wheel_build.md` | **现行（2026-12-07 重写，2026-12-08 更新）** | 全文 | 载荷名、目录树、变量表都已按实际代码更新；SHMEM 与 Catlass 已整体移除；运行期变量的权威清单移到 README，本文不再重复 |
-| `ci.md` | **现行（2026-12-07 重写）** | 全文 | 按 `scripts/ci/` 与 `tests/` 的实际内容重写，参数分类、设备检查、超时变量都已对齐 |
-| `known_issues.md` | **现行（2026-12-08 重写）** | 未解决条目全文 | 只保留 OPEN 项（KI-004 / 007 / 009 A / 012 / 013），已解决条目已删除；见 §11.2 |
+| `architecture.md` | **Current (layer-boundary document merged in)** | The whole text, especially §2.2 runtime objects, §2.4 the three execution seams, §5 compilation and caching, §6 performance validation boundary, §7 what explicitly does not cross | `layer_boundaries.md` has been merged in and the graph count, stepwise draft and ModelCache measurement definitions refreshed; the old status markers have been deleted |
+| Early integration adaptation record | **Deleted (cleaned up in this round)** | None | The original text marked itself superseded (2026-11-26); history is in git; the content does not match the current `blade` state |
+| Two migration / sync records | **Deleted (cleaned up in this round)** | Migration process and validation records are in git history | `blockrt` → `blade` is complete and the operating steps no longer apply |
+| `backend_plugin.md` (960 lines) | **Current design** | §1 decisions and current state; §3 mixed graph strategy; §6 backend integration; §7.1 multi-engine extension | The main text is the current reporting scope; historical design changes are in Appendix B |
+| `packaging_and_wheel_build.md` | **Current (rewritten 2026-12-07, updated 2026-12-08)** | The whole text | Payload names, directory tree and variable table have all been updated against the actual code; SHMEM and Catlass have been removed entirely; the authoritative list of runtime variables is in `envs_list.md` and is not repeated here |
+| `ci.md` | **Current (rewritten 2026-12-07)** | The whole text | Rewritten against the actual contents of `scripts/ci/` and `tests/`; parameter classification, device checks and timeout variables are all aligned |
+| `known_issues.md` | **Current (rewritten 2026-12-08)** | The full text of unresolved entries | Only OPEN items are kept; see §11.2 |
 
-megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步的权威文档，本文 §1.2 引用它，不重复其内容。
+The megakernel repo's `docs/megakernel_oss_sync_adaptation.md` is the authoritative document for L4 base sync; §1.2 of this document references it and does not repeat its content.
 
-### 0.2 设计点采用状态总表（重点）
+### 0.2 Master Table of Design Point Adoption Status (key)
 
-**读法**：本表把旧设计文档里的每个实质性设计点，与代码现状逐条对齐。**✅ 已采用** 表示代码按该设计实现，可直接作为现行口径；**⚠️ 部分采用** 表示只落地了一部分，括号里写清缺什么；**❌ 未采用** 表示代码走了另一条路，裁决见 §10；**🗑 已否决** 表示文档自身已否决或已被明确排除。
+**How to read it**: this table aligns every substantive design point from the older design documents with the current state of the code, item by item. **✅ adopted** means the code implements that design and it can be used directly as the current reporting scope; **⚠️ partially adopted** means only part of it landed, with the missing part spelled out in parentheses; **❌ not adopted** means the code took a different route, with the ruling in §10; **🗑 rejected** means the document itself rejected it or it has been explicitly ruled out.
 
-> 「出处」列写的是**旧文档**里的章节号（`megakernel-plugin-layered-design.md`、`SGLang接入.md` 等），不是本文的章节号；本文自己的章节引用一律写成「见 §x.y」。
+> The "Source" column holds section numbers from the **older documents** (historical design drafts, deleted, records in git), not section numbers of this document; this document's own cross-references are always written as "see §x.y".
 
-#### 0.2.1 总体架构（`megakernel-plugin-layered-design.md`）
+#### 0.2.1 Overall architecture (historical layered design)
 
-| 设计点 | 出处 | 状态 | 实际落点 / 说明 |
+| Design point | Source | Status | Actual landing point / notes |
 | --- | --- | --- | --- |
-| 按「谁拥有什么」切四层（L1 宿主 / L2 对接 / L3 模型 / L4 runtime） | §0.0.2、§0.2 | ✅ 已采用 | 见 §2。`integration/` = L2，`models/glm52/` = L3，`blade` wheel = L4 |
-| L2 + L3 合为一个 pip 包，L4 独立单包 | §0.2、§3.1 | ✅ 已采用 | `sgl-npu-mega` 单包 + `blade==0.3.2` wheel |
-| L4 不认识 SGLang，可整体搬走 | §0.0.2 | ✅ 已采用 | 【码】`blade/` 无 sglang import |
-| 三个设计原则：契约在前 / 能力下沉 / 能力逐项接入 | §0.0.3 | ✅ 已采用 | 契约见 §3；bucket 与 warmup 留在宿主 runner；target → draft 分阶段开放 |
-| **方案 3：`MegaGraphBackend` 同一 shape 多份图** | §0.4、§5.0 | ✅ 已采用 | 【码】`integration/graph_backend.py`。**实际是三份**（`_graphs` + `_sessions` + `_short_verify_sessions`），文档写的「双份」少一份（§0.2.1（多份图行）） |
-| 方案 1：关掉 SGLang 图 + MK 自持 `ModelCache` + `_Dispatch` 替换 `model.forward` | §0.4.1 | 🗑 已否决 | 代码未实施。target 与 MTP 两侧 `ModelCache` 均已删除（§10.5.1 与 §0.2.1（ModelCache 行）） |
-| `sgl_npu_mega/plugins/` 十一文件包 | §0.1、§3.1.0 | ❌ 未采用 | 实际是 `integration/`（13 个文件），职责划分不同（§1.3） |
-| `capture_backend.py` | §0.4.1、§5.0 | ❌ 未采用 | 实际是 `integration/graph_backend.py` |
-| `region_primitives` / `_graphs` 改成 `list[GraphUnit]` | §0.4.1 | ❌ 未采用 | `_graphs` 仍是宿主的 NPU graph；Session 在插件私有表里 |
-| L4 `GraphCache` / `PrewarmDriver` / `GraphKey` / W-TinyLFU | §5.0.3、§5.6 | 🗑 已否决 | 均未实现；`prewarm.py` 已从模型包删除 |
-| `ModelCache` 留在模型源码、服务 replay 不查 | §5.0.4 | ✅ 已采用 | target 侧 2026-12-07 删除，MTP 侧 2026-12-08 随 §10.5.1 删除；服务 replay 现在确实不查缓存（§10.5.1 与 §0.2.1（ModelCache 行）） |
-| 同一组 KV 不变量只在一处校验 | §0.4.4 | ✅ 已采用 | 【码】`sglang_bridge.accept` + `_validate_pool` |
-| `§3.8` 的 `KvLayoutRegistry` / pool 薄子类 / resolver+adapter / RSA | §3.8 全节 | ❌ 未采用 | 实际是零拷贝视图 + 一次性校验，不换池、不子类化（§0.2.1（KV 行）） |
-| 准入：捕获查结构、replay 再查 `greedy` | §0.4.5 | ✅ 已采用 | 【码】`Binding.target_route(capture=)` 分支 |
-| TP 投票三模式 `replicated` / `auto` / `always`，PD 强制 `always` | §0.4.5 | ✅ 已采用 | 【码】`binding.py:128-141`、`routing.py` |
-| 序列长度用 `window_fits`，上界 `page_slots() * page_size` | §0.4.5 | ✅ 已采用 | 【码】`policy.page_slots` / `window_fits` |
-| 同一个 shape 再次捕获时先关旧 Session 再写 | §0.4.5 | ✅ 已采用 | 【码】`graph_backend._capture_session` 的 `previous` 处理 + `_close_unit` |
-| 记录结束后 `rejected` 或多段则丢弃该 Session | §0.4.5 | ✅ 已采用 | 【码】`_session_or_none`（要求 `len(capture.segments()) <= 1`） |
-| `unit.update` 地址对不上时 warning 并退回 NPU graph；`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE=1` 时改为抛 | §0.4.5 | ❌ 未采用 | 【码】`_replay_target`（`graph_backend.py:277-278`）与 `execute_draft_graph`（`:353-354`）的 `unit.update` / `unit.replay` **都没有 try/except**，异常直接上抛；宿主 `plugin_kernels/npu/README.md` 也写明「Execution failures propagate to the caller」。文档设想的「逐 rank 静默退回 NPU graph」在 TP 下会造成路由分叉，反而更危险（§0.2.1（执行期失败行））。严格开关本身也是死变量 |
-| 未匹配 8 字节槽保留捕获时的值（`note_opaque_launch`） | §0.4.7 | 🗑 路径休眠 | 2026-12-08 核实：captured-launch 生产者（`record_captured_launch` / `ObserveLaunches` / `libmk_capture.so`）已随 native 执行层删除，三仓 + site-packages 零调用点；`note_opaque_launch` 同样零调用 → `bindCapturedIo` 与「跳过的 launch 不进图」都没有生效路径（§11.1 B8） |
-| PD 分页 draft KV（`draft_kv_ring`）只留扩展点 | §0.4.7、§7.6 | ✅ 已采用（按预留处理） | 【码】`pd_decode.py` 就绪条件要求 `draft_kv_ring is None` |
-| `§0.0.4` 的三值 `--npu-mtp-mode`（`native`/`decode_loop`/`fused_extend`） | §0.0.4 | ❌ 未采用（§0.0.4 已按两个 env 改写） | 两个正交 env：`SGLANG_NPU_MK_DRAFT_DECODE` × `SGLANG_NPU_FUSE_DRAFT_DECODE`（§0.2.1（模式开关行））；`fused_extend` 有实现无调用点（§9.2 M7） |
-| 兼容旧部署：旧 `MK_FUSED_DRAFT` 映射为整段 | §0.0.4 | ❌ 未采用（改为报错） | 【码】`policy.draft_mode()` 见到 `MK_FUSED_DRAFT` / `SGLANG_ASCEND_DRAFT_MODE` 即 `ValueError` |
-| 附录 B 的「新增一个模型六步」 | 附录 B | ⚠️ 部分采用 | 实际是 `spec.py` + `sglang_bridge.py` + `build.py` + `adapter.py` + `register_spec`。附录 B 的 `kv_pool.py` / `metadata.py` / `test_contract.py` 步骤未采用 |
+| Split into four layers by "who owns what" (L1 host / L2 integration / L3 model / L4 runtime) | §0.0.2, §0.2 | ✅ adopted | See §2. `integration/` = L2, `models/glm52/` = L3, `blade` wheel = L4 |
+| L2 + L3 merged into one pip package, L4 a separate single package | §0.2, §3.1 | ✅ adopted | `sgl-npu-mega` single package + `blade==0.3.2` wheel |
+| L4 does not know SGLang and can be moved away wholesale | §0.0.2 | ✅ adopted | 【code】`blade/` has no sglang import |
+| Three design principles: contract first / push capability down / adopt capability item by item | §0.0.3 | ✅ adopted | Contract in §3; bucket and warmup stay in the host runner; target → draft opened in stages |
+| **Option 3: `MegaGraphBackend` keeps multiple graphs per shape** | §0.4, §5.0 | ✅ adopted | 【code】`integration/graph_backend.py`. **There are actually three** (`_graphs` + `_sessions` + `_short_verify_sessions`); the document's "two copies" is one short (§0.2.1 (multiple-graphs row)) |
+| Option 1: disable SGLang graphs + MK owns its own `ModelCache` + `_Dispatch` replaces `model.forward` | §0.4.1 | 🗑 rejected | Not implemented in code. `ModelCache` has been deleted on both the target and MTP sides (§10.5.1 and §0.2.1 (ModelCache row)) |
+| `sgl_npu_mega/plugins/` eleven-file package | §0.1, §3.1.0 | ❌ not adopted | It is actually `integration/` (15 files), with a different division of responsibilities (§1.3) |
+| `capture_backend.py` | §0.4.1, §5.0 | ❌ not adopted | It is actually `integration/graph_backend.py` |
+| `region_primitives` / `_graphs` changed to `list[GraphUnit]` | §0.4.1 | ❌ not adopted | `_graphs` is still the host's NPU graph; Sessions live in the plugin's private tables |
+| L4 `GraphCache` / `PrewarmDriver` / `GraphKey` / W-TinyLFU | §5.0.3, §5.6 | 🗑 rejected | None implemented; `prewarm.py` has been deleted from the model package |
+| `ModelCache` stays in the model source, serving replay does not consult it | §5.0.4 | ✅ adopted | Deleted on the target side on 2026-12-07, and on the MTP side on 2026-12-08 along with §10.5.1; serving replay indeed no longer consults the cache (§10.5.1 and §0.2.1 (ModelCache row)) |
+| The same set of KV invariants is validated in exactly one place | §0.4.4 | ✅ adopted | 【code】`sglang_bridge.accept` + `_validate_pool` |
+| `KvLayoutRegistry` / thin pool subclass / resolver+adapter / RSA from `§3.8` | §3.8 whole section | ❌ not adopted | It is actually a zero-copy view + one-time validation, with no pool swap and no subclassing (§0.2.1 (KV row)) |
+| Admission: capture checks structure, replay re-checks `greedy` | §0.4.5 | ✅ adopted | 【code】`Binding.target_route(capture=)` branch |
+| Three TP vote modes `replicated` / `auto` / `always`, PD forces `always` | §0.4.5 | ✅ adopted | 【code】`binding.py:128-141`, `routing.py` |
+| Sequence length uses `window_fits`, upper bound `page_slots() * page_size` | §0.4.5 | ✅ adopted | 【code】`policy.page_slots` / `window_fits` |
+| When the same shape is captured again, close the old Session before writing | §0.4.5 | ✅ adopted | 【code】the `previous` handling in `graph_backend._capture_session` + `_close_unit` |
+| After recording, discard the Session if `rejected` or multi-segment | §0.4.5 | ✅ adopted | 【code】`_session_or_none` (requires `len(capture.segments()) <= 1`) |
+| Failure handling for `unit.update()` and `unit.replay()` | §0.4.5 | Implemented | Update and replay exceptions from the model bridge propagate to the caller. |
+| Unmatched 8-byte slots keep the value from capture time (`note_opaque_launch`) | §0.4.7 | 🔒 reserved extension point (2026-12-09) | Verified 2026-12-08: the captured-launch producers (`record_captured_launch` / `ObserveLaunches` / `libmk_capture.so`) were deleted along with the native execution layer, leaving zero call sites across the three repos + site-packages; `note_opaque_launch` likewise has zero calls → neither `bindCapturedIo` nor "skipped launches do not enter the graph" currently has an effective path. Decided 2026-12-09: keep the code, reuse it when the producer returns, do not delete |
+| PD paged draft KV (`draft_kv_ring`) kept only as an extension point | §0.4.7, §7.6 | ✅ adopted (handled as reserved) | 【code】`pd_decode.py` readiness condition requires `draft_kv_ring is None` |
+| The three-valued `--npu-mtp-mode` (`native`/`decode_loop`/`fused_extend`) from `§0.0.4` | §0.0.4 | ❌ not adopted (§0.0.4 has been rewritten to two envs) | Two orthogonal envs: `SGLANG_NPU_MK_DRAFT_DECODE` × `SGLANG_NPU_FUSE_DRAFT_DECODE` (§0.2.1 (mode switch row)); `fused_extend` is a future extension and is not open today (§9.2 M7) |
+| Backward compatibility with old deployments: map the old `MK_FUSED_DRAFT` to the fused mode | §0.0.4 | ❌ not adopted (changed to an error) | 【code】`policy.draft_mode()` raises `ValueError` as soon as it sees `MK_FUSED_DRAFT` / `SGLANG_ASCEND_DRAFT_MODE` |
+| "Six steps to add a model" from Appendix B | Appendix B | ⚠️ partially adopted | It is actually `spec.py` + `sglang_bridge.py` + `build.py` + `adapter.py` + `register_spec`. The `kv_pool.py` / `metadata.py` / `test_contract.py` steps from Appendix B were not adopted |
 
-#### 0.2.2 宿主插桩点（`megakernel-plugin-layered-design.md` §1.3、`SGLang接入.md` §3.3）
+#### 0.2.2 Host instrumentation points (historical layered design §1.3, historical integration document §3.3)
 
-| 插入点 | 设计 | 状态 | 实际落点 |
+| Insertion point | Design | Status | Actual landing point |
 | --- | --- | --- | --- |
-| **I1 / I2** | 参数解析期设默认值 + `config_disable_reasons` 一次列全后 fail-fast | ⚠️ 部分采用（2026-12-08） | 校验半边已实现：`arg_gate.py` 用 `register_resolution_hook("handle_other_validations")` 在参数解析期跑 `linear_config_failures`，**只 warning + 回退原生 NPU，不 fail-fast**；默认值半边（I1 的 `decode.backend=disabled`、`decode.bs` 快照）属已否决的方案 1，不采用（§0.2.2 的 I1/I2 行） |
-| **I3** | `init_backend` 门控 | 🗑 判定不可达 | 未动 |
-| **I4** | REPLACE `post_load_model` 构造 MK + 权重 handoff | ❌ 未采用 | 改为宿主 `install_npu_megakernel` → `install_megakernels`（`model_runner.py:1261`），插件不 patch 平台方法 |
-| **I5** | `_Dispatch` 替换模型实例的 `forward` 属性 | ❌ 未采用 | decode/verify 走 graph backend；分步 draft 走宿主的 `owns_draft_round` / `run_draft_step` 两个声明式槽，不再 patch `ModelRunner.forward`（§10.5.1） |
-| **I6** | REPLACE `KVCacheConfigurator._build_ascend_mla_kv_pool` 返回 packed FP8 子类 | ❌ 未采用 | 零拷贝视图，不换池（§0.2.1（KV 行）） |
-| **I7 / I8 / I9 / I13 / I14 / I15 / I18** | 分页分配器 / KV dtype 登记 / 图 runner 类 / MoE executor / compile backend / attention backend / profile 默认值 | 🗑 判定不可达或不用 | 未动，与文档判定一致 |
-| **I10** | 图 backend 工厂先问插件 | ✅ 已采用 | 【码】`runner_backend/utils.py:111` 宿主直接调 `npu_binding.graph_backend()`。**实现方式与文档不同**：文档写 AROUND 包 `resolve_decode_backend`，代码是宿主显式调用（§0.2.1（I10 行）） |
-| **I11 / I12** | 投机 worker / 投机图 runner | ⚠️ 部分采用 | draft 走 `NpuEagleDraftRuntime`（宿主 `init_eagle_draft_runtime` 显式分支）；未替换 worker / runner 类。分步模式不再用 hook：宿主新增 `owns_draft_round` / `run_draft_step` 两个声明式槽，单步 Session 由 `MegaGraphBackend` 托管（§10.5.1） |
-| **I16** | 自建 NPU spec registry（`register` / `spec_registered` / `find_spec`，三层键） | ⚠️ 部分采用 | registry **在宿主侧**（`plugin_kernels/npu/spec.py`），只有 `architecture` 一层键，没有 `model_type` 键，也没有 `spec_registered` 快速分流 |
-| **I17** | 通用 `HookRegistry` | ✅ 已采用 | 【码】两处：profile 跟随（AFTER×2）、PD handoff（AFTER）；分步 draft 已改为宿主显式调用的声明式槽，不再用 AROUND（§10.5.1） |
-| **I19** | worker warmup 通知 | 🗑 方案 3 不需要 | `capture_one` 已完成 warmup，未实现 |
+| **I1 / I2** | Set defaults during argument parsing + list all `config_disable_reasons` at once, then fail fast | ✅ rewritten to the NPU contract (2026-12-09) | The validation half is implemented as "**warn during argument parsing + `prepare` returns `Decline` to fall back to native NPU**": `arg_gate.py` uses `register_resolution_hook("handle_other_validations")` to run `linear_config_failures`, only warning and never blocking startup; expected unsupported cases are handled by `prepare` returning `Decline`, after which the host logs info/warning and keeps `NPUCudaGraphBackend`. Fail-fast is kept only for unexpected states (`prepare` raising, signatures inconsistent across ranks). The defaults half of I1 (`decode.backend=disabled`, `decode.bs` snapshot) belongs to the rejected Option 1 and is not adopted |
+| **I3** | `init_backend` gating | 🗑 judged unreachable | Untouched |
+| **I4** | REPLACE `post_load_model` to construct MK + weight handoff | ❌ not adopted | Changed to the host's `install_npu_megakernel` → `install_megakernels` (`model_runner.py:1261`); the plugin does not patch platform methods |
+| **I5** | Execution entry point | Implemented | Target and fused Draft use the graph backend. Stepwise Draft reaches single-step replay through wrappers on the worker instance (§10.5.1). |
+| **I6** | REPLACE `KVCacheConfigurator._build_ascend_mla_kv_pool` to return a packed FP8 subclass | ❌ not adopted | Zero-copy view, no pool swap (§0.2.1 (KV row)) |
+| **I7 / I8 / I9 / I13 / I14 / I15 / I18** | Paged allocator / KV dtype registration / graph runner class / MoE executor / compile backend / attention backend / profile defaults | 🗑 judged unreachable or unused | Untouched, consistent with the document's own judgment |
+| **I10** | The graph backend factory asks the plugin first | ✅ adopted | 【code】`runner_backend/utils.py:111`, the host directly calls `npu_binding.graph_backend()`. **The implementation differs from the document**: the document says AROUND-wrap `resolve_decode_backend`, the code has the host call it explicitly (§0.2.1 (I10 row)) |
+| **I11 / I12** | Speculative worker / speculative graph runner | ⚠️ partially adopted | `Binding.graph_backend()` installs `NpuEagleDraftRuntime` when it initializes the NextN graph backend. The backend manages Draft Sessions. |
+| **I16** | Self-built NPU spec registry (`register` / `spec_registered` / `find_spec`, three-level key) | ⚠️ partially adopted | The registry **lives on the host side** (`plugin_kernels/npu/spec.py`), with only the `architecture` key level, no `model_type` key and no `spec_registered` fast path |
+| **I17** | Common `HookRegistry` | ✅ adopted | Two uses are profile-follow (two AFTER hooks) and PD handoff (AFTER). Stepwise Draft uses wrappers on the worker instance (§10.5.1). |
+| **I19** | worker warmup notification | 🗑 not needed by Option 3 | `capture_one` already completes the warmup; not implemented |
 
-#### 0.2.3 投机推理（`SGLang接入.md` §3.2）
+#### 0.2.3 Speculative inference (historical integration document §3.2)
 
-| 设计点 | 状态 | 说明 |
+| Design point | Status | Notes |
 | --- | --- | --- |
-| 方案 5：decode loop 融合与不融合双模式，共用同一份单步 model | ✅ 已采用 | 融合 = `MegaGraphBackend.execute_draft_graph`；不融合 = `draft_step.py` 的单步 hook。开关是两个 env |
-| 融合模式 sampler 在 loop 内，仅 top-1 | ✅ 已采用 | 【码】`SuffixProposer.identity_recurrent_sampling = True`；`can_decode` 要求 `greedy(batch)` |
-| 不融合模式走 SGLang 全功能 sampler | ✅ 已采用 | 【码】`draft_step._eligible` 注释明确「不要求 greedy batch」 |
-| extend 只换单步 model（路线 C） | ❌ 未采用 | draft extend 仍走宿主；`forward_mtp_sequence` / `sglang_fused_extend_abi` 有实现但无服务调用点（§9.2 M7） |
-| 方案 4（extend loop 也融合） | 🗑 留作目标形态 | 未实施 |
-| 多 rank 一致性由插件保证 | ✅ 已采用 | `all_admit` / `replicated_draft_decline` |
+| Fused and stepwise decode modes | ✅ adopted | Fused Draft uses `MegaGraphBackend.replay()`. In stepwise Draft, `draft_step.run_step()` calls the backend's single-step replay. |
+| In fused mode the sampler lives inside the loop, top-1 only | ✅ adopted | 【code】`SuffixProposer.identity_recurrent_sampling = True`; `can_decode` requires `greedy(batch)` |
+| Non-fused mode goes through SGLang's full-featured sampler | ✅ adopted | 【code】`draft_step.eligible()` does not check greedy; the single-step path keeps the host's full-featured sampler |
+| extend only swaps the single-step model (route C) | ❌ not adopted | draft extend still goes through the host; `forward_mtp_sequence` / `sglang_fused_extend_abi` are future extensions and are not open today (§9.2 M7) |
+| Option 4 (fuse the extend loop as well) | 🗑 kept as the target shape | Not implemented |
+| Multi-rank consistency guaranteed by the plugin | ✅ adopted | `all_admit` / `replicated_draft_decline` |
 
-#### 0.2.4 图与缓存（`blockrt_backend_改造与混图.md`、`接入实施计划.md`）
+#### 0.2.4 Graphs and caching (`backend_plugin.md`, `接入实施计划.md`)
 
-| 设计点 | 状态 | 说明 |
+| Design point | Status | Notes |
 | --- | --- | --- |
-| blockrt 整图 backend 化（对齐 `BaseGraphBackend`） | ✅ 已采用 | `MegaGraphBackend(NPUCudaGraphBackend)` |
-| 单张 `GraphUnit` + `capture_units`，插件捕获不自带缓存 | ✅ 已采用 | 接入实施计划阶段 A 已落地 |
-| 混图：MK 算子与原生算子进同一张 Session | ✅ 已采用 | native `TiledOperator` 契约 + 单个按需手写的 AscendC 算子同图（§7） |
-| 一个 shape 只留 `_graphs` 一份图（阶段 C 验收） | ❌ 未采用 | 实际三份；`capture_backend.py` 未建；两侧 `ModelCache` 已删（§10.5.1 与 §0.2.1（ModelCache 行）） |
-| 方案 1 作为过渡阶段（阶段 B） | 🗑 未实施 | 直接走方案 3 |
-| 多引擎扩展（vLLM 复用） | ❌ 未实施 | `blockrt_backend_改造与混图.md` §7 仍是设计 |
+| Whole-graph backend-ization of blockrt (aligned with `BaseGraphBackend`) | ✅ adopted | `MegaGraphBackend(NPUCudaGraphBackend)` |
+| A single `GraphUnit` + `capture_units`; plugin capture carries no cache of its own | ✅ adopted | Landed in stage A of the integration implementation plan |
+| Mixed graph: MK operators and native operators in the same Session | ✅ adopted | The native `TiledOperator` contract + one on-demand hand-written AscendC operator in the same graph (§7) |
+| Keep only one graph per shape in `_graphs` (stage C acceptance) | ❌ not adopted | It is actually the host `_graphs` + three kinds of MK Session; `capture_backend.py` was never created; `ModelCache` has been deleted on both sides (§10.5.1 and §0.2.1 (ModelCache row)) |
+| Option 1 as a transitional stage (stage B) | 🗑 not implemented | Went straight to Option 3 |
+| Multi-engine extension (vLLM reuse) | ❌ not implemented | `backend_plugin.md` §7.1 is still design only |
 
-#### 0.2.5 执行与数据（`architecture.md`、`layer_boundaries.md`）
+#### 0.2.5 Execution and data (`architecture.md`)
 
-| 设计点 | 状态 | 说明 |
+| Design point | Status | Notes |
 | --- | --- | --- |
-| 权重零拷贝交给 runtime，宿主地址不变 | ✅ 已采用 | 【码】`build.py` 的 `host_owned` + `mark_host_owned_storages` + `Binding.build` 前后指针断言 |
-| KV / request 表归宿主，插件只加视图 | ✅ 已采用 | 【码】`sglang_bridge._get_shared_cache` |
-| 换池必须报错而不是静默回放 | ✅ 已采用 | 【码】`_shared_pool_id` 检查 + `tensor_bind` 持久地址校验 |
-| Session 输出用预分配双缓冲交给宿主 | ✅ 已采用 | 【码】`graph_backend._copy_output` |
-| 准入拒绝 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | ✅ 已采用 | 【码】`binding.open_role`；`launch.sh` 显式设 `=0` |
-| 短上下文用逐 token `position + 1` 顺序前缀，范围受 `index_topk` 与 MTP 步数约束 | ✅ 已采用 | 【码】`sglang_bridge` 的 `short_verify` / `short_context_indices` |
-| 长上下文 Draft 复用首步 QLI 时保持首步 KV 可见长度 | ✅ 已采用 | 【码】`NextNBridge.suffix` 的 `fixed_prefix` |
-| 越过阈值切回通用图，不把短图用于长请求 | ✅ 已采用 | 【码】`target_route` 的 SHORT 条件含 `max(seq_lens) + steps + 1 <= index_topk` |
-| `MK_CACHE_DIR` 指定进程统一缓存根 | ✅ 已采用 | 【码】`blade/graph/compile/cache_paths.py:8` |
-| 每桶 capture 日志记录耗时与已分配显存增量 | ✅ 已采用 | 【码】`graph_backend.capture_one` 末尾 |
-| 三仓分工：SGLang 持 bucket/warmup/`_graphs`，插件持 Session | ✅ 已采用 | `layer_boundaries.md` §1 |
-| 插件不改 SGLang 源码、不 AROUND 包 `resolve_decode_backend` | ✅ 已遵守（2026-12-08） | decode/verify 遵守；分步 draft 的两个 AROUND hook 已删除，改为宿主显式调用的声明式槽（§10.5.1） |
-| 服务回放不查 `Glm52MegaKernel.model_cache` | ✅ 已采用 | 见 §0.2.1 |
-| 第二个模型新增 `models/<arch>/{spec,handoff,build}.py` + `register_spec` | ⚠️ 部分采用 | 目录与文件名不同（`sglang_bridge.py` 而非 `handoff.py`），`ModelConstraints` 参数化已就位 |
+| Weights handed to the runtime zero-copy, host addresses unchanged | ✅ adopted | 【code】`host_owned` + `mark_host_owned_storages` in `build.py` + pointer assertions before and after `Binding.build` |
+| KV / request tables belong to the host, the plugin only adds views | ✅ adopted | 【code】`sglang_bridge._get_shared_cache` |
+| Swapping the pool must raise rather than silently replay | ✅ adopted | 【code】`_shared_pool_id` check + `tensor_bind` persistent address validation |
+| Session output handed to the host via pre-allocated double buffers | ✅ adopted | 【code】`graph_backend._copy_output` |
+| Admission rejects `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | ✅ adopted | 【code】`binding.open_role`; `launch.sh` explicitly sets `=0` |
+| Short context uses a per-token `position + 1` sequential prefix, with the range bounded by `index_topk` and the MTP step count | ✅ adopted | 【code】`short_verify` / `short_context_indices` in `sglang_bridge` |
+| Long-context Draft keeps the first-step KV visible length when reusing the first-step QLI | ✅ adopted | 【code】`fixed_prefix` in `NextNBridge.suffix` |
+| Beyond the threshold, switch back to the generic graph rather than using the short graph for long requests | ✅ adopted | 【code】the SHORT condition in `target_route` includes `max(seq_lens) + steps + 1 <= index_topk` |
+| `MK_CACHE_DIR` specifies a process-wide cache root | ✅ adopted | 【code】`blade/graph/compile/cache_paths.py:8` |
+| Each bucket's capture log records elapsed time and the device memory increment allocated | ✅ adopted | 【code】the end of `graph_backend.capture_one` |
+| Three-repo division of labor: SGLang holds bucket/warmup/`_graphs`, the plugin holds Sessions | ✅ adopted | `architecture.md` §1 |
+| The plugin leaves SGLang source unchanged and calls the backend factory through the binding | ✅ followed for these entry points | Decode and Verify use the graph backend. Stepwise Draft binds single-step execution on the current worker instance (§10.5.1). |
+| Serving replay does not consult `Glm52MegaKernel.model_cache` | ✅ adopted | See §0.2.1 |
+| A second model adds `models/<arch>/{spec,handoff,build}.py` + `register_spec` | ⚠️ partially adopted | Directory and file names differ (`sglang_bridge.py` instead of `handoff.py`); `ModelConstraints` parameterization is in place |
 
-#### 0.2.6 尚未落地的设计点汇总（按优先级）
+#### 0.2.6 Summary of design points not yet landed (by priority)
 
-| 优先级 | 设计点 | 缺口 |
+| Priority | Design point | Gap |
 | --- | --- | --- |
-| P2 | draft extend 单步接入（路线 C） | 未实现 |
-| — | `fused_extend` | 有实现无调用点，应明确标为未开放（§9.2 M7） |
+| P2 | Single-step integration for draft extend (route C) | Not implemented |
+| P3 | MK graph capture under `SCHEDULING_MODE=dynamic` | A mode to be supported later, not yet implemented; startup is not blocked today, MK does not capture, warns and falls back to the host NPU graph (§12.7 D1) |
+| — | `fused_extend` (future extension) | Code retained, not open today; no call site on the serving path (§9.2 M7) |
 
-### 0.3 三条贯穿全文的判据
+### 0.3 Three criteria that run through the whole document
 
-判断一段逻辑该放哪一层，用这三条（沿用分层设计 §6）：
+To decide which layer a piece of logic belongs to, use these three (the four-layer boundary):
 
-1. **它是否依赖 SGLang 的类型或时点？** 是 → L1/L2；否 → L3/L4。
-2. **它是否含某个模型的语义（层数、head 数、packed 布局、融合顺序）？** 是 → L3；否 → L2 或 `layers/`/`operators/`。
-3. **它是否含设备执行原语（录图、Session、collective、编译缓存）？** 是 → L4；否 → 不进 L4。
+1. **Does it depend on SGLang types or timing points?** Yes → L1/L2; no → L3/L4.
+2. **Does it contain model-specific semantics (layer count, head count, packed layout, fusion order)?** Yes → L3; no → L2 or `layers/`/`operators/`.
+3. **Does it contain device execution primitives (graph capture, Session, collective, compile cache)?** Yes → L4; no → it does not belong in L4.
 
 ---
 
-## 1. 现状事实基线
+## 1. Current-State Fact Baseline
 
-### 1.1 三仓与依赖形态
+### 1.1 The three repos and the dependency shape
 
-| 仓 | 本地分支 | 关键事实 | 证据 |
+| Repo | Local branch | Key facts | Evidence |
 | --- | --- | --- | --- |
-| `sglang` | `sgl_mega_npu_dev`（`0d4e51bd46`，已推送 `origin`） | fork（`origin` = `M0reDr1nk/sglang`），领先 fork `main` **777 笔**，含 101 笔 NPU/Ascend/megakernel 相关提交；已 merge 过 upstream main。声明式 draft 入口、capture hook 契约与安装入口收口（§3.3、§3.5）都在这个分支上。旧的本地分支 `code/npu-contract-followups`（`025f3957d1`，`shape_key` 版签名）**已被 `348a20381e` 取代，不要再用** | `git rev-list --left-right --count origin/main...HEAD` |
-| `megakernel` | `oss-sgl-npu-mega` | 顶层 Python 包是 `blade/`（不是 `python/blockrt`），`setup.py` version `0.3.2` | 【码】`megakernel/setup.py:239`、`megakernel/blade/graph/native.py` |
-| `sgl-npu-mega` | `develop` | `version = "0.3.2"`，`dependencies = ["blade==0.3.2"]`，entry point `npu_megakernel = "sgl_npu_mega:register"` | 【码】`pyproject.toml:7-13` |
+| `sglang` | NPU binding and graph backend interfaces | NextN integrates with Draft through the existing EAGLE lifecycle | See §3.4 and §3.5 |
+| `megakernel` | `oss-sgl-npu-mega` | The top-level Python package is `blade/` (not `python/blockrt`), `setup.py` version `0.3.2` | 【code】`megakernel/setup.py:249`, `megakernel/blade/graph/native.py` |
+| `sgl-npu-mega` | `develop` | `version = "0.3.2"`, `dependencies = ["blade==0.3.2"]`, entry point `npu_megakernel = "sgl_npu_mega:register"` | 【code】`pyproject.toml:7-13` |
 
-**L4 的消费方式已经换过两次**：`for-sgl-npu-mega` 子模块 → `megakernel_oss` → 现在的 **`blade` wheel**。`CMakeLists.txt:8-13` 写明算子编在 blade wheel 上。旧文档里所有「子模块 `3rdparty/megakernel`」「`blockrt==0.1.x`」「`python/blockrt/...`」的描述都已失效。
+**The way L4 is consumed has changed twice**: `for-sgl-npu-mega` submodule → `megakernel_oss` → the current **`blade` wheel**. `CMakeLists.txt:8-13` states that operators are compiled into the blade wheel. Every description in older documents of "submodule `3rdparty/megakernel`", "`blockrt==0.1.x`" or "`python/blockrt/...`" is no longer valid.
 
-**本仓已无任何子模块**（2026-12-07 `ba459b0`）：`3rdparty/catlass` 与 `3rdparty/catlass_a5` 已删除，`3rdparty/` 目录整体不存在，`.gitmodules` 只剩一个 0 字节文件。**2026-12-08 起 Catlass 与 SHMEM 输入整体移除**：唯一的手写算子 `moe_init_routing` 既不 include `shmem.h` 也不 include 任何 Catlass 头，插件与 blade 都不再解析 `MK_CATLASS_ROOT` / `SHMEM_HOME_PATH`，`3rdparty/` 下也不再保留任何 vendored 树。将来新增 CUBE/MIX 手写算子若依赖 Catlass，需要重新引入头文件来源（子模块或 CANN 自带版本）并恢复 include 解析。
+**This repo has no submodules at all** (2026-12-07 `ba459b0`): `3rdparty/catlass` and `3rdparty/catlass_a5` have been deleted, the `3rdparty/` directory does not exist at all, and `.gitmodules` is only a 0-byte file. **As of 2026-12-08 the Catlass and SHMEM inputs are removed entirely**: the only hand-written operator, `moe_init_routing`, includes neither `shmem.h` nor any Catlass header, neither the plugin nor blade resolves `MK_CATLASS_ROOT` / `SHMEM_HOME_PATH` any more, and no vendored tree is kept under `3rdparty/`. If future hand-written CUBE/MIX operators depend on Catlass, the header source has to be reintroduced (a submodule or the version bundled with CANN) and include resolution restored.
 
-### 1.2 L1 契约在 fork 分支（部署基线）
+### 1.2 The L1 contract lives on the fork branch (deployment baseline)
 
-【码】`sglang` 的 fork `main` 里：
+【code】In the fork's `main` of `sglang`:
 
-- `python/sglang/kernels/plugin_kernels/` 有 `nvidia/`、`amd/`，**没有 `npu/`**；
-- `python/sglang/srt/kernel_plugins/` 有 `amd/`、`nvidia/`，**没有 `npu/`**。
+- `python/sglang/kernels/plugin_kernels/` has `nvidia/` and `amd/`, **but no `npu/`**;
+- `python/sglang/srt/kernel_plugins/` has `amd/` and `nvidia/`, **but no `npu/`**.
 
-NPU 的两个契约文件（`plugin_kernels/npu/spec.py` 64 行、`srt/kernel_plugins/npu/binding.py` 76 行）、安装入口（`srt/kernel_plugins/npu/__init__.py:install_npu_megakernel`）与三个调用点（`model_runner.py:1261`、`runner_backend/utils.py:111`、`speculative/eagle_megakernel.py:165-170`）都只在 `sgl_mega_npu_dev` 上。
+The two NPU contract files (`plugin_kernels/npu/spec.py`, 64 lines, and `srt/kernel_plugins/npu/binding.py`, 76 lines), the install entry point (`srt/kernel_plugins/npu/__init__.py:install_npu_megakernel`) and the three call sites (`model_runner.py:1261`, `runner_backend/utils.py:111`, `speculative/eagle_megakernel.py:194-199`) exist only on `sgl_mega_npu_dev`.
 
-这是部署基线：NPU 契约只存在于 fork 分支，**不计划直接合入 SGLang 主线**；部署使用 `sgl_mega_npu_dev`，并定期 merge upstream main。
+This is the deployment baseline: the NPU contract exists only on the fork branch and **there is no plan to merge it into SGLang mainline directly**; deployments use `sgl_mega_npu_dev` and periodically merge upstream main.
 
-### 1.3 插件包实际结构
+### 1.3 Actual plugin package structure
 
 ```text
 sgl_npu_mega/
-├── __init__.py            # register()：登记两条 spec 路径 + 装 profile / draft 钩子
+├── __init__.py            # register(): register two spec paths + install profile_follow / arg_gate
 ├── _runtime_env.py
-├── paths.py               # AscendC payload / MK_OPERATOR_HOME 解析
-├── parallel.py            # ParallelTopology / ExpertPartition（零上层依赖）
-├── integration/           # L2：跨模型公共接缝（严禁 import models/）
-│   ├── binding.py         # Binding、open_role、replicated_target_decline
-│   ├── policy.py          # ModelConstraints、部署门禁、greedy、page_slots、window_fits
-│   ├── routing.py         # TargetRoute、agree_target_route、all_admit（无包内 import）
-│   ├── graph_backend.py   # MegaGraphBackend（NPUCudaGraphBackend 子类）
+├── paths.py               # AscendC payload resolution and blade config injection
+├── parallel.py            # ParallelTopology / ExpertPartition (no upper-layer dependencies)
+├── integration/           # L2: cross-model shared seams (importing models/ is forbidden)
+│   ├── binding.py         # Binding, open_role, replicated_target_decline
+│   ├── policy.py          # ModelConstraints, deployment gates, greedy, page_slots, window_fits
+│   ├── routing.py         # TargetRoute, agree_target_route, all_admit (no intra-package imports)
+│   ├── graph_backend.py   # MegaGraphBackend (subclass of NPUCudaGraphBackend)
 │   ├── graph_registry.py  # record_graph / flush_graph_registry / dump_dag_nodes_to_file
-│   ├── tensor_bind.py     # 地址快照、copy_into、三态 FieldBinder
-│   ├── draft.py           # NpuEagleDraftRuntime（融合 draft 回放）
-│   ├── draft_step.py      # 分步 draft 的两个宿主钩子
-│   ├── pd_decode.py       # PD draft KV 就绪钩子
-│   ├── profile_follow.py  # 跟随 SGLang profiler 开关 MK profiling
-│   ├── audit.py           # 可选数值审计落盘
+│   ├── tensor_bind.py     # address snapshot, copy_into, three-state FieldBinder
+│   ├── draft.py           # NpuEagleDraftRuntime (fused draft replay + EAGLE lifecycle)
+│   ├── draft_step.py      # Stepwise Draft admission, instance wrappers, and step replay
+│   ├── arg_gate.py        # argument-parsing-time warning gate (warn only, does not block startup)
+│   ├── supported_models.py # supported model table: arch → ModelConstraints (the arg-time gate consults it; specs reference the same entry)
+│   ├── env.py             # plugin-layer environment variable parsing (env_flag / env_int)
+│   ├── pd_decode.py       # PD draft KV readiness hook
+│   ├── profile_follow.py  # follow the SGLang profiler switch for MK profiling
+│   ├── audit.py           # optional numeric audit persisted to disk
 │   └── preflight_log.py
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
-│   ├── native/            # 33 个 TiledOperator 契约（TORCH_CAPTURE）
-│   ├── ascendc/           # moe_init_routing（BaseOp/@register）+ src/ + _payload.py
-│   └── triton/            # 预留，随后加入 Triton 算子
-└── models/glm52/          # L3：GLM-5.2 私有
+│   ├── native/            # TiledOperator contract with 32 modules and 46 register() sites (TORCH_CAPTURE)
+│   └── ascendc/           # moe_init_routing (BaseOp/@register) + src/ + _payload.py
+└── models/glm52/          # L3: GLM-5.3/5.2 private
     ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
     ├── sglang_bridge.py   # accept / target_shape_ok / Glm52PackedDecodeBridge / NextNBridge
-    ├── build.py           # build_runtime（权重零拷贝 + host_owned 标记）
-    ├── adapter.py         # Target = Glm52MegaKernel；NextN + SuffixProposer
+    ├── build.py           # build_runtime (zero-copy weights + host_owned marking)
+    ├── adapter.py         # Target = Glm52MegaKernel; NextN + SuffixProposer
     ├── model_args.py      # ModelArgsGLM5 / ForwardBatchInfo
-    ├── target_metadata.py # NPU 侧 stage_target
-    ├── glm5_2*.py         # 模型本体（kernel / layer / attention / mtp / mtp_graph / mtp_runtime / model / weights / state_dict / dump）
+    ├── target_metadata.py # NPU-side stage_target
+    ├── glm5_2*.py         # the model itself (kernel / layer / attention / mtp / mtp_graph / mtp_runtime / model / weights / state_dict / dump)
     └── weight_loader.py
 ```
 
-**已不存在但旧文档仍在引用的**：`plugin.py`、`plugins/`、`handoff.py`、`dispatch.py`、`metadata.py`、`kv_pool.py`、`registry.py`、`capture_backend.py`、`prewarm.py`、`execute_only.py`、`profile_metadata.py`、`models/glm52/parallel.py`、`layers/activation.py`、`layers/elementwise.py`、`operators/python/`。
+**No longer present but still referenced by older documents**: `plugin.py`, `plugins/`, `handoff.py`, `dispatch.py`, `metadata.py`, `kv_pool.py`, `registry.py`, `capture_backend.py`, `prewarm.py`, `execute_only.py`, `profile_metadata.py`, `models/glm52/parallel.py`, `layers/activation.py`, `layers/elementwise.py`, `operators/python/`.
 
-`glm5_2_debug.py` 已在 `d420a6a` 改名为 `glm5_2_dump.py`（dump 命名统一 + 删死代码），旧文档与旧脚本里的 `glm5_2_debug` 引用都已失效。`__pycache__` 与空壳 `tools/` 已在 2026-12-07 清理，`__pycache__/` 在 `.gitignore` 里，本地编译产生的字节码不属于仓库状态。
+`glm5_2_debug.py` was renamed to `glm5_2_dump.py` in `d420a6a` (unified dump naming + dead code removal), so `glm5_2_debug` references in older documents and older scripts are all invalid. `__pycache__` and the empty `tools/` shell were cleaned up on 2026-12-07, `__pycache__/` is in `.gitignore`, and locally compiled bytecode is not part of repository state.
 
-### 1.4 依赖方向与守卫
+### 1.4 Dependency direction and guards
 
-【码】`tests/unit/test_layer_boundaries.py` 用 AST 静态锁死三条：`integration/` 不得有 `models/` 子目录、不得 import `sgl_npu_mega.models`；`layers/` 不得 import `models`/`integration`；`operators/` 不得 import `models`/`integration`/`layers`。
+【code】`tests/unit/test_layer_boundaries.py` statically locks three rules with AST: `integration/` must not have a `models/` subdirectory and must not import `sgl_npu_mega.models`; `layers/` must not import `models`/`integration`; `operators/` must not import `models`/`integration`/`layers`.
 
-【码】`integration/` 内部还有一条自持约束：`routing.py` 刻意不做任何包内 import，以免 `binding` / `draft` / `graph_backend` 之间成环（`routing.py:1-4`）。`binding.py` 对 `draft`、`graph_backend` 的 import 也都下沉到函数体内（`binding.py:196-197`、`216-217`）。
+【code】There is one more self-imposed constraint inside `integration/`: `routing.py` deliberately does no intra-package import, so that `binding` / `draft` / `graph_backend` do not form a cycle (`routing.py:1-4`). The imports of `draft` and `graph_backend` in `binding.py` are likewise pushed down into function bodies (`binding.py:196-197`, `216-217`).
 
 ---
 
-## 2. 四层架构与所有权（现行）
+## 2. Four-Layer Architecture and Ownership (current)
 
-| 层 | 交付物 | 拥有 | 不拥有 | 实际代码位置 |
+### 2.1 Ownership of the four layers
+
+| Layer | Deliverable | Owns | Does not own | Actual code location |
 | --- | --- | --- | --- | --- |
-| **L1** 宿主 | `sglang`（fork 分支） | bucket、warmup、`_graphs` 里的 NPU graph、`install_npu_megakernel` → `install_megakernels` 与 TP 预检、`NpuBinding` 契约、三个消费点、两个 capture hook 列表 | 任何 MK 逻辑、模型融合、Session 内部 | `kernels/plugin_kernels/npu/spec.py`、`srt/kernel_plugins/npu/{__init__,binding}.py`、`model_runner.py`、`runner_backend/utils.py`、`speculative/eagle_megakernel.py` |
-| **L2** 对接 | `sgl_npu_mega/integration/` | 安装门控、热路径准入、`MegaGraphBackend`、跨 rank 投票、张量绑定原语、profile / draft 钩子 | `ForwardBatchInfo` 怎么填、kernel 实现、C++ Session、某个模型的布局 | `integration/*.py` |
-| **L3** 模型 | `sgl_npu_mega/models/<arch>/` | 这个模型的融合、层、`accept`、从宿主 batch 与 KV pool 填 `ForwardBatchInfo`、单张图怎么录 | 跨模型的图登记、预热骨架、并行坐标、通用张量绑定 | `models/glm52/*.py` |
-| **L3** 通用 | `layers/`、`operators/` | 跨模型的层；按实现分开的算子契约 | 某一个 decoder / attention、SGLang 类型 | `layers/*.py`、`operators/{native,ascendc}/*` |
-| **L4** runtime | `blade` wheel（`megakernel` 仓） | `MegaCapture`、`GraphUnit`、Session、依赖图、原生子函数编译、设备静态调度、SDK 通信、`ModelCache` | 任何模型语义、任何宿主语义 | `blade/graph/{capture,compile,ops,cache,native}` |
+| **L1** host | `sglang` (fork branch) | bucket, warmup, the NPU graph in `_graphs`, `install_npu_megakernel` → `install_megakernels` and the TP pre-check, the `NpuBinding` contract, the three consumption points, the two capture hook lists | Any MK logic, model fusion, Session internals | `kernels/plugin_kernels/npu/spec.py`, `srt/kernel_plugins/npu/{__init__,binding}.py`, `model_runner.py`, `runner_backend/utils.py`, `speculative/eagle_megakernel.py` |
+| **L2** integration | `sgl_npu_mega/integration/` | Install gating, hot-path admission, `MegaGraphBackend`, cross-rank voting, tensor binding primitives, profile / draft hooks | How `ForwardBatchInfo` is filled, kernel implementations, C++ Sessions, a specific model's layout | `integration/*.py` |
+| **L3** model | `sgl_npu_mega/models/<arch>/` | This model's fusion, layers, `accept`, filling `ForwardBatchInfo` from the host batch and KV pool, how a single graph is captured | Cross-model graph registration, warmup skeleton, parallel coordinates, generic tensor binding | `models/glm52/*.py` |
+| **L3** generic | `layers/`, `operators/` | Cross-model layers; operator contracts split by implementation | Any one decoder / attention, SGLang types | `layers/*.py`, `operators/{native,ascendc}/*` |
+| **L4** runtime | `blade` wheel (`megakernel` repo) | `MegaCapture`, `GraphUnit`, Session, dependency graph, native sub-function compilation, device static scheduling, SDK communication, `ModelCache` | Any model semantics, any host semantics | `blade/graph/{capture,compile,ops,cache,native}` |
 
-**换框架时能搬走的是 L4。** L3 的 `models/` 与模型绑定，`layers/`/`operators/` 可外挂；L1/L2 与 SGLang 绑定，不追求复用。
+**What can be carried away when changing frameworks is L4.** L3's `models/` is bound to the model, and `layers/`/`operators/` can be plugged in externally; L1/L2 are bound to SGLang and reuse is not a goal.
 
-**L4 已不再依赖 `ModelCache`。** 【码】target 侧 `model_cache` 已删除（2026-12-07）；MTP 侧 `self.graph_cache` 与 `forward_mtp_phase` 也已删除（2026-12-08，§10.5.1 / §10.5.1 与 §0.2.1（ModelCache 行））。target 录图走 `runtime.capture_target_graph`（`capture_units`）、融合 draft 走 `adapter.capture_suffix_graph` → `record_suffix`、分步 draft 走 `adapter.capture_step_graph` → `record_suffix`（Session 由 `MegaGraphBackend` 托管）。
+**L4 has no dependency on `ModelCache`.** Target capture uses `runtime.capture_target_graph` (`capture_units`). Fused Draft uses `adapter.capture_suffix_graph` → `record_suffix`, and stepwise Draft uses `adapter.capture_step_graph` → `record_step`. `MegaGraphBackend` manages the Sessions.
 
 ---
 
-## 3. L1 ↔ L2 契约（精确到代码）
+### 2.2 Key design decisions
 
-### 3.1 注册与发现
+**The plugin route.**
 
-【码】`sgl-npu-mega/pyproject.toml` 在 **`sglang.srt.plugins`** 组登记 `npu_megakernel = "sgl_npu_mega:register"`。这是 SGLang 的**通用插件组**（`srt/plugins/__init__.py:29` `GENERAL_PLUGINS_GROUP`），用 `SGLANG_PLUGINS` 环境变量做白名单。
+Adopt "explicit host call + `MegaGraphBackend` holding both the NPU graph and the Session". The host calls `npu_binding.graph_backend()` directly on the NPU branch, and the plugin does not patch `resolve_decode_backend`. Option 1 was not adopted (disable SGLang graphs, `_Dispatch` replaces `model.forward`, MK owns its own `ModelCache`, REPLACE platform methods): it would change host behavior, affect other NPU models, and `ModelCache` / `PrewarmDriver` have already been deleted from the code.
 
-【码】`register()` 只做三件事，不加载模型、不碰 NPU（`sgl_npu_mega/__init__.py:12-25`）：
+**Graph ownership.**
+
+The same `shape_key` keeps three artifacts: the parent class's NPU graph in `_graphs` (for fallback), the target Session in `_sessions`, and the short-context verify Session in `_short_verify_sessions`; stepwise draft additionally uses `_step_sessions`. Only one of them is replayed per forward, and when the route is HOST the parent class is used.
+
+**KV and weights.**
+
+The KV pool is allocated by SGLang; the plugin only builds zero-copy per-layer views, with no subclassing and no pool swap; dimensions, dtype, page size and layer count are validated once in `accept`, and swapping the pool raises. Weights go through a zero-copy handoff, with a storage snapshot assertion both before and after the build; only MLA absorption splitting needs an explicit copy (`w_kc` / `w_vc` rebuilt).
+
+**draft.**
+
+Two switches control Draft execution. `SGLANG_NPU_MK_DRAFT_DECODE` enables MK Draft, and `SGLANG_NPU_FUSE_DRAFT_DECODE` fuses the recursive steps. The backend replays the whole round in fused mode. In stepwise mode, the native loop replays one step at a time and handles sampling.
+
+**Failure semantics.**
+
+Expected unsupported cases: warn during argument parsing, `prepare` returns `Decline`, the host keeps the native NPU path. Only abnormal arguments (retired variables, illegal switch combinations) and unexpected states (`prepare` raising, signatures inconsistent across ranks, `unit.update` / `replay` exceptions) fail fast; there is no silent per-rank downgrade.
+
+**Scheduling mode.**
+
+Currently `SCHEDULING_MODE=static` is required; `dynamic` is a mode to be supported later, and neither the design nor the code blocks it. When it is not `static`, `open_native_capture()` raises `UnsupportedNativeCapture`, `_capture_unit` logs a warning and discards that Session, and serving falls back to the host NPU graph.
+
+**Package boundary.**
+
+Two wheels: `blade` (L4: graph building, Session, compile cache, AICPU tar) and `sgl-npu-mega` (plugin entry point, models, operator contracts; the package with payload additionally contains `ascendc_ops.so` and `kernels/*.o`). There are only three crossing points: CMake reading the blade config, `set_operator_home()` injecting the operator directory, and the `DT_NEEDED` dependency of `ascendc_ops.so` on `blade/lib`.
+
+**Parallelism and communication.**
+
+The first version supports TP only; cross-rank routing and voting use MIN `all_reduce` / `all_gather_object` on `tp_group.cpu_group`. PD disaggregation reuses the host's existing transport and suffix protocol; the plugin does not build its own communication layer.
+
+**Contract guards.**
+
+`tests/unit/test_layer_boundaries.py` locks the dependency direction with AST; `tests/unit/test_arg_gate.py` locks the fact that "the supported model table = the spec's constraints + the registered architectures"; `scripts/build.sh` imports the plugin entry point and the model adapter layer in a clean environment, to prevent missing pieces in the wheel.
+
+## 3. The L1 ↔ L2 Contract (down to the code)
+
+### 3.1 Registration and discovery
+
+【code】`sgl-npu-mega/pyproject.toml` registers `npu_megakernel = "sgl_npu_mega:register"` in the **`sglang.srt.plugins`** group. This is SGLang's **generic plugin group** (`srt/plugins/__init__.py:29` `GENERAL_PLUGINS_GROUP`), whitelisted with the `SGLANG_PLUGINS` environment variable.
+
+【code】`register()` does only three things; it does not load models and does not touch NPU (`sgl_npu_mega/__init__.py:5-26`):
 
 1. `register_spec(architecture="GlmMoeDsaForCausalLM", path="sgl_npu_mega.models.glm52.spec:TARGET")`
 2. `register_spec(architecture="GlmMoeDsaForCausalLMNextN", path="sgl_npu_mega.models.glm52.spec:NEXTN")`
-3. `install_profile_follow()` + `install_arg_gate()`（分步 draft 的两个声明式槽不需要安装，宿主直接在 `EagleDraftRuntime` 上调用，见 §10.5.1）
+3. `install_profile_follow()` and `install_arg_gate()`. `Binding.graph_backend()` installs the NextN runtime when it creates the Draft graph backend (§10.5.1).
 
-【码】`find_spec(architecture)`（`plugin_kernels/npu/spec.py:46-64`）：注册表为空 → `RuntimeError`（提示装 provider 并检查 `SGLANG_PLUGINS`）；同一 architecture 多条路径 → `RuntimeError`（冲突由 TP 预检报出）；路径指向的对象不是 `MegakernelSpec` → `TypeError`。
+【code】`find_spec(architecture)` (`plugin_kernels/npu/spec.py:46-64`): empty registry → `RuntimeError` (telling you to install a provider and check `SGLANG_PLUGINS`); multiple paths for the same architecture → `RuntimeError` (the conflict is reported by the TP pre-check); the object the path points to is not a `MegakernelSpec` → `TypeError`.
 
-> **旧文档与 README 的偏差**：`sgl-npu-mega/README.md` 写的是「entry points in `sglang.srt.npu_megakernels`」——这个专用组已经不存在了，sglang 侧全仓 grep 不到。sglang 侧的 `plugin_kernels/README.md` 硬件表已补上 NPU 一行（§13 D-10 / B4）。
+> **Deviation between older documents and the README**: `sgl-npu-mega/README.md` says "entry points in `sglang.srt.npu_megakernels`" — that dedicated group no longer exists and cannot be grepped anywhere in the sglang repo. The hardware table in sglang's `plugin_kernels/README.md` has had the NPU row added (historical difference B4).
 
-### 3.2 契约类型（实际成员）
+### 3.2 Contract types (actual members)
 
-【码】`sglang/python/sglang/kernels/plugin_kernels/npu/spec.py`：
+【code】`sglang/python/sglang/kernels/plugin_kernels/npu/spec.py`:
 
-| 类型 | 成员 | 语义 |
+| Type | Members | Semantics |
 | --- | --- | --- |
-| `PreparationView`（frozen dataclass） | `model`、`token_to_kv_pool`、`physical_slots: bool` | `prepare` 的第一个参数。`physical_slots = not runner.runner_ids.is_translating and not allocator.hands_out_virtual_ids` |
-| `Decline`（frozen dataclass） | `reason: str`、`expected: bool = False` | `prepare` 的拒绝。`expected=True` 表示主动关闭，宿主记 info；其余记 warning |
-| `NpuBinding`（Protocol） | `role: str`、`mode: str`、`build(model) -> None`、`graph_backend(runner, enable_memory_saver) -> Any`、`draft_runtime(worker) -> Any` | `prepare` 成功时返回的对象 |
-| `MegakernelSpec`（frozen dataclass） | `role: Literal["target","nextn"]`、`prepare: Callable[[PreparationView, Any], Union[NpuBinding, Decline, None]]` | 注册表里只存 `module:attr` 字符串，查找时才 import |
+| `PreparationView` (frozen dataclass) | `model`, `token_to_kv_pool`, `physical_slots: bool` | The first argument of `prepare`. `physical_slots = not runner.runner_ids.is_translating and not allocator.hands_out_virtual_ids` |
+| `Decline` (frozen dataclass) | `reason: str`, `expected: bool = False` | A refusal from `prepare`. `expected=True` means a deliberate close, which the host logs at info level; everything else is logged as a warning |
+| `NpuBinding` (Protocol) | `role: str`, `mode: str`, `build(model) -> None`, `graph_backend(runner, enable_memory_saver) -> Any`, `draft_runtime(worker) -> Any` | The object returned when `prepare` succeeds |
+| `MegakernelSpec` (frozen dataclass) | `role: Literal["target","nextn"]`, `prepare: Callable[[PreparationView, Any], Union[NpuBinding, Decline, None]]` | The registry stores only the `module:attr` string and imports at lookup time |
 
-**`prepare` 的第二个参数是 `resolved_view(runner.server_args)`**，即已解析的配置视图，不是 `ServerArgs` 本体（`srt/kernel_plugins/npu/binding.py:29`）。
+**The second argument of `prepare` is `resolved_view(runner.server_args)`**, i.e. the resolved configuration view, not `ServerArgs` itself (`srt/kernel_plugins/npu/binding.py:29`).
 
-**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`shape_ok`、`runtime`、`hits`、`audit`、`counters`、`dispatch_counts`、`target_route()`、`record()`、`hit()`。
+**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `shape_ok`, `runtime`, `hits`, `audit`, `counters`, `dispatch_counts`, `target_route()`, `record()`, `hit()`.
 
-> 分层设计 §0.4.3 把 `NpuBinding` 写成 `role / mode / pd_decode / hit / build / graph_backend / supports_decode`。实际 Protocol **没有** `pd_decode`、`hit`、`supports_decode`（`supports_decode` 全仓不存在），**多了** `draft_runtime`。`审核遗留.md` F3「Protocol 有 `mode`/`hit`/`graph_backend`」也已被代码推翻。
+> The early layered design draft wrote `NpuBinding` as `role / mode / pd_decode / hit / build / graph_backend / supports_decode` (that draft has been deleted; history is in git). The actual Protocol has **no** `pd_decode`, `hit` or `supports_decode` (`supports_decode` does not exist anywhere in the repo), and **adds** `draft_runtime`.
 
-### 3.3 安装与 TP 预检
+### 3.3 Install and TP pre-check
 
-【码】入口是 `srt/kernel_plugins/npu/__init__.py:install_npu_megakernel`（gate：`runner.device == "npu"` 且 `get_exec().kernel.enable_npu_megakernel`），它再调 `binding.install_megakernels`（`srt/kernel_plugins/npu/binding.py:14-76`）；调用点 `model_runner.py:1261`（在 `init_attention_backends` 里，**attention backend 建好之后、图捕获之前**）：
+【code】The entry point is `srt/kernel_plugins/npu/__init__.py:install_npu_megakernel` (gate: `runner.device == "npu"` and `get_exec().kernel.enable_npu_megakernel`), which in turn calls `binding.install_megakernels` (`srt/kernel_plugins/npu/binding.py:14-76`); the call site is `model_runner.py:1261` (inside `init_attention_backends`, **after the attention backend is built and before graph capture**):
 
 ```
 architecture = type(runner.model).__name__
-group = get_parallel().tp_group.cpu_group          # 在 try 之外（审核遗留 N9）
+group = get_parallel().tp_group.cpu_group          # outside the try (N9)
 try:
-    spec = find_spec(architecture)                 # 无 spec → decline
+    spec = find_spec(architecture)                 # no spec → decline
     (spec.role == "nextn") != runner.is_draft_worker → decline
     cfg = resolved_view(runner.server_args)
     outcome = spec.prepare(PreparationView(...), cfg)
-    Decline → decline；否则 npu_binding = outcome
+    Decline → decline; otherwise npu_binding = outcome
     signature = (architecture, role, mode, speculative_num_steps, speculative_num_draft_tokens)
 except Exception as exc:
     error = f"{type(exc).__name__}: {exc}"
 
 ranks = all_gather_object((signature, error, decline))
-任一 rank 有 error          → RuntimeError（启动失败）
-有 rank 的 signature 为 None → 全部返回 None（记 info/warning）
-signature 不一致            → RuntimeError
-否则                        → npu_binding.build(runner.model)
+any rank has an error            → RuntimeError (startup fails)
+some rank's signature is None    → all return None (log info/warning)
+signatures are inconsistent      → RuntimeError
+otherwise                        → npu_binding.build(runner.model)
 ```
 
-**四个不变量**：
+**Four invariants**:
 
-1. `prepare` 阶段**不能有 TP collective**——投票由宿主的 `all_gather_object` 统一做。
-2. 拒绝必须走 `Decline` 返回值，不能靠抛异常或文案子串（宿主靠 `isinstance` 判定 `expected`）。
-3. 裸 `None` 被当作「意外拒绝」，记 warning。
-4. 签名不一致（各 rank 选了不同 role/mode/步数）直接启动失败，不静默。
+1. **There must be no TP collective during `prepare`** — voting is done uniformly by the host's `all_gather_object`.
+2. A refusal must go through the `Decline` return value, not through raising or a message substring (the host decides `expected` with `isinstance`).
+3. A bare `None` is treated as an "unexpected refusal" and logged as a warning.
+4. Inconsistent signatures (ranks choosing different role/mode/step counts) fail startup outright, with no silence.
 
-### 3.4 三个消费点
+### 3.4 The three consumption points
 
-| 消费点 | 宿主代码 | 插件实现 | 语义 |
+| Consumption point | Host code | Plugin implementation | Semantics |
 | --- | --- | --- | --- |
-| decode 图 backend | `runner_backend/utils.py:111` | `Binding.graph_backend(runner, enable_memory_saver)` | 返回 `None` 则宿主用 `NPUCudaGraphBackend` |
-| draft runtime | `speculative/eagle_megakernel.py:165-170`（`init_eagle_draft_runtime`） | `Binding.draft_runtime(worker)` | 仅当 `npu_binding.role == "nextn"` |
-| 构建 | `srt/kernel_plugins/npu/binding.py:74` | `Binding.build(model)` | 权重零拷贝交接 + 前后指针断言 |
+| decode graph backend | `runner_backend/utils.py:111` | `Binding.graph_backend(runner, enable_memory_saver)` | Returning `None` makes the host use `NPUCudaGraphBackend` |
+| Draft runtime | NextN graph backend initialization | `Binding.draft_runtime(worker)` | Installs `NpuEagleDraftRuntime` during initialization |
+| build | `srt/kernel_plugins/npu/binding.py:74` | `Binding.build(model)` | Zero-copy weight handoff + pointer assertions before and after |
 
-**宿主不调用 `hit` / `record` / `target_route`**，这些是插件自己的打点与路由。
+**The host does not call `hit` / `record` / `target_route`**; those are the plugin's own instrumentation and routing.
 
-### 3.5 draft 回放入口：声明式（2026-12-08 与插件对齐）
+### 3.5 Draft replay entry point
 
-`replay_draft_graph` 声明在 `EagleDraftRuntime` 基类上（`eagle_megakernel.py:70-79`），默认返回 `None`（与 stock 行为一致）；`EagleDraftWorker` 直接调用，不再 `getattr`：
+`NpuEagleDraftRuntime.begin_draft_round()` selects the Session for fused Draft. `MegaGraphBackend.replay()` checks the selected backend, shape key, and actual batch size before replay.
 
-```python
-# sglang/python/sglang/srt/speculative/eagle_megakernel.py:70
-class EagleDraftRuntime:
-    def replay_draft_graph(
-        self, *, runner: EAGLEDraftCudaGraphRunner, batch: ScheduleBatch,
-        forward_batch: ForwardBatch, can_run_graph: bool,
-    ) -> Optional[torch.Tensor]:
-        """Return the fused draft token chain, or None to use native draft."""
-        return None
-
-# eagle_worker_v2.py:805（_is_npu and isinstance(runner, EAGLEDraftCudaGraphRunner)）
-chain = self.draft_runtime.replay_draft_graph(
-    runner=runner, batch=batch, forward_batch=forward_batch,
-    can_run_graph=can_run_decode_cuda_graph,
-)
-```
-
-要点（【码】`sgl_mega_npu_dev@0d4e51bd46`，并见 `plugin_kernels/npu/README.md`）：
-
-- **宿主不再传 `shape_key`**，只给 `can_run_graph`（该 rank 能否跑 decode 图）；`can_run_graph=False` 时也会调用，让 provider 参与 TP 准入投票。
-- **shape key 由插件自己算**：`NpuEagleDraftRuntime.replay_draft_graph`（`integration/draft.py:39-101`）用 `runner._pad_to_bucket(bs, runner.capture_bs)` → `runner._make_graph_key(bs, variant_label=runner._sampling_variant(forward_batch), attention_variant=runner._resolve_attention_variant(forward_batch, bs))` 重建，与宿主 `EAGLEDraftCudaGraphRunner.execute()` 自己的选 key 路径一致（`eagle_draft_cuda_graph_runner.py:831-834`）。这四个成员都在 `EAGLEDraftCudaGraphRunner(DecodeCudaGraphRunner)` 上：`_make_graph_key:357`、`_sampling_variant:363`、`capture_bs:171`、`_resolve_attention_variant` 继承自 `decode_cuda_graph_runner.py:848`、`_pad_to_bucket` 继承自 `base_cuda_graph_runner.py:189`。
-- **插件多留一个可选参数**：签名是 `(*, runner, batch, forward_batch, can_run_graph=False, shape_key=None)`，`shape_key` 宿主已不再传，属兼容残留（§13 D-3）。
-
-收益不变：方法名或签名漂移会在声明处暴露；未 override 的 provider 自动退化为原生 draft。裁决见 §10.6。
+`_draft_shape_key()` constructs the shape key from the actual batch size, sampling variant, and attention variant. A batch without a matching Session uses the native graph or native eager execution.
 
 ---
 
-## 4. 生命周期时序
+## 4. Lifecycle and Host Integration Timing
 
-| 时点 | 触发者 | 插件做什么 | 失败语义 |
+| Timing point | Trigger | What the plugin does | Failure semantics |
 | --- | --- | --- | --- |
-| **T0 进程启动** | SGLang `load_plugins()` → entry point | `register()`：登记两条字符串路径；装 profile 跟随钩子；按开关装分步 draft 钩子 | 钩子安装失败只记日志，不影响启动 |
-| **T1 attention 就绪后** | `ModelRunner.init_attention_backends` → `install_npu_megakernel` → `install_megakernels` | `spec.prepare`：`open_role` 跑公共门控 + 模型 `accept`（校验权重与 KV pool 布局） | `Decline` → 全体回原生；异常 → 启动失败 |
-| **T2 构建** | `install_megakernels` 末尾 | `Binding.build(model)`：快照权重 storage → `build_runtime` → 断言宿主权重未被移动/释放 | 断言失败 → `RuntimeError` |
-| **T3 录图** | decode / draft graph runner 的 bucket 循环 → `MegaGraphBackend.capture_one` | 先拿到 capture batch：`capture_inputs` 非空则直接用；否则临时挂宿主 `ModelRunner.capture_head_hooks`（target）或 `capture_tail_hooks`（nextn）记住真实 batch（2026-12-08）。全 rank 对 route 做一次 MIN 投票；**始终**录宿主 NPU graph；route 非 HOST 时再录 MK Session；短上下文 verify 再录第三份 | `UnsupportedNativeCapture` / `rejected` / 多段 → 丢掉这张 Session，NPU graph 仍可用 |
-| **T4 回放** | graph runner → `MegaGraphBackend.replay` | `target_route()` 选 Session；`unit.update(info, ids, positions)` → `unit.replay()`；输出拷进插件双缓冲 | 路由为 HOST → `super().replay()` |
-| **T5 draft 回放** | `eagle_worker_v2:805` → `replay_draft_graph(..., can_run_graph=)` | 插件按 `can_run_graph` 与 batch 自行选 shape key → 全 rank 准入 → `execute_draft_graph` → 返回 token ids | 返回 `None` → 宿主走原生 draft（`can_run_graph` 为真时重放宿主 draft 图） |
+| **T0 process start** | SGLang `load_plugins()` → entry point | `register()`: register two string paths; install the profile follow hook; install the argument-parsing-time warning gate (`arg_gate`). The stepwise draft slots are called by the host on the runtime and need no installation | Hook installation failure is only logged and does not affect startup |
+| **T1 after attention is ready** | `ModelRunner.init_attention_backends` → `install_npu_megakernel` → `install_megakernels` | `spec.prepare`: `open_role` runs the common gating + the model `accept` (validating weight and KV pool layout) | `Decline` → everyone falls back to native; exception → startup fails |
+| **T2 build** | End of `install_megakernels` | `Binding.build(model)`: snapshot weight storage → `build_runtime` → assert that host weights were not moved/released | Assertion failure → `RuntimeError` |
+| **T3 graph capture** | The bucket loop of the decode / draft graph runner → `MegaGraphBackend.capture_one` | First obtain the capture batch: use `capture_inputs` directly if non-empty; otherwise temporarily attach a hook to the host's `ModelRunner.capture_head_hooks` (target) or `capture_tail_hooks` (nextn) to remember the real batch (2026-12-08). All ranks do one MIN vote on the route; the host NPU graph is **always** captured; when the route is not HOST an MK Session is captured as well; short-context verify captures a third one | `UnsupportedNativeCapture` / `rejected` / multi-segment → drop that Session, the NPU graph is still usable |
+| **T4 replay** | graph runner → `MegaGraphBackend.replay` | `target_route()` selects the Session; `unit.update(info, ids, positions)` → `unit.replay()`; the output is copied into the plugin's double buffer | Route is HOST → `super().replay()` |
+| **T5 Draft replay** | `NpuEagleDraftRuntime` selects a Session once per round | The backend replays the whole round in fused mode, or one step at a time from the native loop in stepwise mode | Use native Draft if no Session is selected |
 
-**没有 arg-time 校验。** 分层设计 §1.4、§2.2(a) 与 NV 的做法都设想在参数解析期（权重加载前）把纯配置项的拒绝原因一次列全；NPU 侧现在只在 T1 做，`linear_config_failures` 的 20 余项检查全部要等权重加载完才生效。§0.2.2 的 I1/I2 行 给出裁决。
 
 ---
 
-## 5. 执行路径与路由
+### 4.1 Registration and discovery
 
-### 5.1 Target：一张 shape 上最多三份图
+The host's `load_plugins()` scans the entry point group `sglang.srt.plugins`, filters by the `SGLANG_PLUGINS` whitelist and then loads `npu_megakernel = "sgl_npu_mega:register"`. `register()` does only three things: register two `module:attr` paths (`TARGET` / `NEXTN` in `models/glm52/spec.py`), install `profile_follow` (AFTER hooks on `_start_profile` / `_stop_profile`), and install `arg_gate` (an argument-parsing hook). It does not import models and does not initialize NPU; model import is deferred until the host looks up the spec by architecture.
 
-【码】`MegaGraphBackend`（`integration/graph_backend.py`）：
+The host-side contract is only two files: `python/sglang/kernels/plugin_kernels/npu/spec.py` (`PreparationView` / `Decline` / `NpuBinding` / `MegakernelSpec` / `register` / `find_spec`) and `python/sglang/srt/kernel_plugins/npu/{__init__,binding}.py` (install and TP pre-check).
 
-| 产物 | 存哪 | 覆盖 |
+### 4.2 Argument-parsing time
+
+`arg_gate` runs while the host parses `ServerArgs`:
+
+1. `resolved_view(server_args)` yields the same resolved view as `prepare`;
+2. the architecture name is taken from the host memo's `hf_config.architectures`;
+3. look up that architecture's `ModelConstraints` in `SUPPORTED_MODELS` in `integration/supported_models.py`; if not found, return silently (not this plugin's model);
+4. run pure configuration checks with `linear_config_failures`; a hit only logs a warning (once per process per set of reasons) and **does not block startup**.
+
+Only "abnormal arguments" fail immediately: retired variables (`MK_FUSED_DRAFT` / `SGLANG_ASCEND_DRAFT_MODE`) raise `ValueError` directly in `policy.draft_mode()`; `FUSE=1` with `DRAFT=0` likewise raises.
+
+Expected "unsupported" cases do not block startup: the real admission is in `prepare` in §4.3, and when it returns `Decline` the host logs info/warning and keeps the native NPU graph; only unexpected states (`prepare` raising, signatures inconsistent across ranks) raise `RuntimeError`. The NV-style semantics of "list all disable reasons at once and block at startup" are not adopted — this is a deliberate contract.
+
+### 4.3 Install, build and admission
+
+After building the attention backend, `ModelRunner.init_attention_backends` calls `install_npu_megakernel` (`model_runner.py:1261`), which in turn enters `install_megakernels`. The flow is fixed as:
+
+| Step | Content | Failure semantics |
 | --- | --- | --- |
-| 宿主 NPU graph | 父类 `_graphs[shape_key]` | 采样非 greedy、超窗、布局不符、未准入的 batch；**始终录制** |
-| 通用 MK Session | `self._sessions[shape_key]` | 准入的 decode / verify |
-| 短上下文 Session | `self._short_verify_sessions[shape_key]` | verify 且 `rows == bs * (steps+1)` 且 `max(seq_lens) + steps + 1 <= bridge.index_topk` |
+| Gate | `runner.device == "npu"` and `enable_npu_megakernel` | If not satisfied, return directly and the host keeps the native path |
+| Lookup | `find_spec(architecture)`; raises if the registry is empty or paths conflict | `RuntimeError` / silent decline |
+| Role | Decline when `(spec.role == "nextn") != runner.is_draft_worker` | Log info/warning |
+| Admission | `spec.prepare(PreparationView(...), resolved_view(...))`: common gating + model `accept` (weight and KV pool layout) | Returns `Decline` → fall back to native; exception → startup fails |
+| Aggregate | Each rank `all_gather_object`s the signature and error | Any rank raising or inconsistent signatures → `RuntimeError` |
+| Build | `Binding.build(model)`: snapshot host storage → `build_runtime` → assert addresses/byte counts unchanged | Assertion failure → `RuntimeError` |
 
-`uses_capture_batch = True` 仍保留（宿主据此决定是否把 capture batch 传给 backend）。2026-12-08 起 `capture_one` 在 `capture_inputs is None` 时不再依赖它，而是临时向 `runner.model_runner.capture_head_hooks`（target）或 `capture_tail_hooks`（nextn）挂一个「记住 batch」的钩子，跑完宿主捕获后摘掉，用这份真实 batch 做准入判断。
+The build stage also completes three things: zero-copy weights (`state_dict(keep_vars=True).detach()`), `host_owned` marking (preprocessing must not release these storages), and the identity assertion for the shared embedding. If the loader has split the KV-B absorbed weights into `w_kc` / `w_vc`, `build.py` rebuilds a storage owned by the runtime from them, for `preprocess_weights` to release.
 
-宿主调用签名（插件钩子必须匹配）：head 是 `hook(runner, forward_batch)`（`decode_cuda_graph_runner.py:1523`），tail 是 `hook(runner, out, forward_batch, num_tokens)`（`decode_cuda_graph_runner.py:1582`、`eagle_draft_cuda_graph_runner.py:422-427`）。`plugin_kernels/npu/README.md` 已把这两个 hook 列表写成契约（§13 D-2）。
+### 4.4 The host data plane for capture
 
-**同一次 forward 只重放一种。** 旧文档统一说「双份图」，漏了 short 一份；`architecture.md` 的「三类图」是对的。
+`MegaGraphBackend.capture_one(shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None)` has two sources for the batch:
 
-### 5.2 Target 路由
+- When `capture_inputs` is non-empty, use it directly (a host contract extension point; both runners currently pass `None`);
+- otherwise temporarily attach a "remember the batch" hook to the host: target uses `ModelRunner.capture_head_hooks` (`hook(runner, forward_batch)`), nextn uses `capture_tail_hooks` (`hook(runner, out, forward_batch, num_tokens)`), and it is removed after the host capture finishes.
 
-【码】`Binding.target_route(batch, *, generic_ready, short_ready, capture=False)`（`binding.py:221-269`）：
+Routing and capture: `target_route` first gives a local conclusion from replicated inputs (`forward_mode`, batch size, `greedy`, `window_fits`, shape), and `agree_target_route` closes it with a TP MIN `all_reduce`; the host NPU graph is **always** captured (`capture_native()`), an MK Session is captured when the route is not HOST, and short-context verify captures a third one. `UnsupportedNativeCapture`, `rejected` or a multi-segment graph all discard that Session and keep the NPU graph.
 
-```
-forward_mode 不是 decode / target_verify           → HOST
-generic_ready 且 input_embeds is None
-  且 (capture 或 greedy(batch))
-  且 batch_size > 0
-  且 out_cache_loc.numel() == rows
-  且 shape_ok(batch, steps)
-  且 window_fits(batch, rows // bs)                → GENERIC
-      再满足 short 条件                            → SHORT
-否则                                                → HOST
-```
+### 4.5 Replay and the draft entry points
 
-`shape_ok` 由模型交进来（GLM-5.2 是 `target_shape_ok`：decode 一行、verify 为 `steps+1` 行）。**捕获期不查 `greedy`**（capture batch 没有 `sampling_info`），回放期才查。
+- target: `MegaGraphBackend.replay(shape_key, batch)` calls `target_route` to pick a Session or fall back to the parent class; exceptions from `unit.update(...)` / `unit.replay()` propagate directly (no silent per-rank fallback), and the output is copied to the host via the double buffer.
+- Fused Draft (`decode_loop`). `begin_draft_round()` selects a Session by actual batch size, and `MegaGraphBackend.replay()` checks the shape before replay.
+- Stepwise Draft (`native`). `_prepare_stepwise()` selects one single-step Session per round. `run_step()` replays each step from the native loop and returns logits. A round without a matching Session uses the native path.
 
-### 5.3 跨 rank 投票
+### 4.6 List of host insertion points
 
-【码】`routing.py` 用 `tp_group.cpu_group` 上的 **MIN `all_reduce`**：`agree_target_route(local)` 取全体最小路由，`all_admit(local)` 取全体是否都非零。
-
-`vote_mode` 由 `SGLANG_ASCEND_TP_VOTE` 决定（`binding.py:128-141`）：
-
-| 模式 | 行为 | 默认 |
-| --- | --- | --- |
-| `replicated` | **不逐步投票**。前提：scheduler 的 batch 与已捕获图的可用性在 TP rank 间是复制的，各 rank 本地即可得出同一结论 | 非 PD 部署的默认值 |
-| `auto` | 只在「HOST 结论仅由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出」时跳过集合通信；可能由 rank 本地条件（shape、handoff、PD readiness）产生分歧时才投票 | 需显式设置 |
-| `always` | 每步投票 | **PD decode 强制**，并忽略环境变量（记 warning） |
-
-**跳过投票的安全条件**由 `replicated_target_decline`（`binding.py:41-66`）与 `replicated_draft_decline`（`draft.py:11-29`）保证：每个返回 `True` 的分支都同时让 GENERIC 路由的某个条件失败，因此「True 蕴含所有 rank 的 route 都是 HOST」，全体可以一起跳过 collective 而不死锁。这条不变量是 replicated 模式能成立的全部依据，**必须写进契约**：任何新增的准入条件如果可能只在部分 rank 成立，就必须归入 `auto`/`always` 的投票路径。
-
-### 5.4 融合 draft（`decode_loop`）
-
-【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=1`（后者默认 `0`）。
-
-- 录图：`MegaGraphBackend._capture_session` 用 `bridge.suffix(...)` 一次性准备 `steps-1` 步的输入，`runtime.capture_suffix_graph(...)` 录成一张 Session。
-- 回放：`NpuEagleDraftRuntime.replay_draft_graph`（`draft.py:39-101`）做 replicated 拒绝判断 → `can_decode`（greedy、`hot_token_id is None`、`topk_index.shape == (bs,1)`、hidden bf16 且形状匹配、`window_fits`、`out_cache_loc.numel() == bs*steps`）→ 全 rank 准入 → `backend.execute_draft_graph` → 返回 `(bs, steps)` 的 token ids。
-- 选图前有一道 `(can_run_graph or shape_key is not None)` 门：宿主只传 `can_run_graph`（不再传 `shape_key`），所以插件用 `runner._pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant` 自行重建 shape key，与宿主 `execute()` 的选 key 路径一致（§3.5）；`can_run_graph=False` 的 rank 仍参与 TP 投票后返回 `None`。插件签名里保留的 `shape_key=None` 是兼容残留（§13 D-3）。
-- **采样在 MK 内**（`SuffixProposer.identity_recurrent_sampling = True`），因此要求 greedy batch；宿主拿到 `chain` 后走标准 EAGLE proposal 与 verify。
-
-### 5.5 分步 draft（`native`）——历史：hook 式过渡实现（已由 §10.5.1 取代）
-
-【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=0`（`policy.stepwise_mk_draft()`）。此时 `Binding.graph_backend()` 对 nextn 返回 `None`（`binding.py:212-215`），改由 `integration/draft_step.py` 装两个宿主钩子：
-
-| 钩子 | 目标 | 类型 | 作用 |
+| Number | Timing point | Current mechanism | Status |
 | --- | --- | --- | --- |
-| `_around_can_run_graph` | `EAGLEDraftCudaGraphRunner.can_run_graph` | `HookType.AROUND` | 这一轮 MK 能自己跑（`_eligible(..., whole_round=True)`）时返回 `False`，让 SGLang 逐步驱动 `draft_forward`；否则**交给宿主原函数**，保留宿主原生 draft 图回放 |
-| `_around_model_forward` | `ModelRunner.forward` | `HookType.AROUND` | 单步满足 `_eligible` 时跑一个 MK draft step 并返回 logits，否则调原函数 |
+| I1 / I2 | Argument parsing | `arg_gate` warning; admission is the `Decline` from `prepare` | Adopted (semantics changed, no fail-fast) |
+| I3 | `init_backend` gating | None | Unreachable |
+| I4 | `post_load_model` | Changed to explicit install in `init_attention_backends` | Not adopted |
+| I5 | `_Dispatch` replaces forward | Graph backend and instance-level single-step dispatch | Not adopted |
+| I6 / I7 / I8 | KV pool construction, pool class, dtype hook | Zero-copy view + one-time validation, no pool swap | Not adopted |
+| I9 | Graph capture hook | None | Not adopted |
+| I10 | Graph backend factory | The host explicitly calls `npu_binding.graph_backend()` | Adopted |
+| I11 / I12 | Speculative worker / runner classes | `draft_runtime` and the EAGLE lifecycle | Partially adopted |
+| I13–I15 / I18 | — | None | Unreachable / unused |
+| I16 | spec registry | Host-side single-level `architecture` key | Adopted |
+| I17 | `HookRegistry` | profile AFTER ×2, PD handoff AFTER | Adopted |
+| I19 | worker warmup notification | `capture_one` already warms up | Not needed |
 
-**2026-12-08 的三处变化（`a1a9f62`）**：
+### 4.7 No patching of platform methods on the host side
 
-1. `can_run_graph` 从 `HookType.REPLACE`（恒 `False`）改成 `AROUND`——宿主不再被无条件剥夺原生 draft 图；MK 不能跑这一轮时才回落到宿主。
-2. **不再限制 `batch_size == 1`**：`_eligible` 现在接受任意 `size >= 1`，按 `size` 校验 `input_ids` / `topk_index` / `out_cache_loc` / `positions` / `hidden` 的形状，并用 `window_fits(forward_batch, binding.steps - 1, positive=True, max_window=binding.constraints.max_window)` 卡窗口。
-3. **接入 TP 投票**：`vote_mode == "replicated"` 时用本地结论，其余模式走 `all_admit`；旧的「所有 eligible 输入都是 replicated，直接跳过 collective」被替换成显式投票。
+`NPUSRTPlatform` exposes device attributes and has no factory hooks such as `post_load_model`, `get_kv_pool_cls`, or `get_graph_runner_cls`. The integration uses the plugin entry point, a direct host call, AFTER hooks, and the EAGLE lifecycle.
 
-`_eligible` 的条件（`draft_step.py:44-88`）：
+- the entry point only has `register()` registering strings and does no patching;
+- the install point is consolidated in `init_attention_backends`, completing admission and build in one go;
+- observability capabilities (profile, PD handoff) use AFTER hooks from `HookRegistry`;
+- Draft uses the EAGLE lifecycle. In stepwise mode the plugin binds single-step execution on the current worker instance.
 
-- `binding.role == "nextn"`，且是 `Binding` 实例且 `binding.mode == "native"`；
-- `forward_mode.is_decode()` 且 `batch_size >= 1`；
-- 不在捕获期：`get_is_capture_mode()` 为假且 `torch.npu.is_current_stream_capturing()` 为假（宿主 warmup 也在保护范围内）；
-- 单步：`(size,)` 的 `input_ids`、`(size,)` 的写槽、positions `(size,)`；整轮（`whole_round=True`）：`spec_info.topk_index` 形状 `(size, 1)`、写槽 `(size * steps,)`；
-- `spec_info.hidden_states` 为 bf16 且形状 `(size, model.config.hidden_size)`；
-- `window_fits(..., steps - 1, positive=True, max_window=constraints.max_window)`；
-- 投票：`replicated` 直接返回本地结论，否则 `all_admit(admitted)`。
+This does not affect other NPU models and does not rely on `_propagate_patch` to fix stale bindings; the cost is that the plugin must follow the host's explicit call sites, and on upgrade the boundary tests in §1.4 and the three consumption points in `§3.4` are the reference.
 
-`_run_step`（`draft_step.py:91-118`）：`binding.bridge.suffix(forward_batch, input_ids, positions, hidden, out_cache_loc.unsqueeze(0))` → `binding.runtime.forward_mtp_phase("mtp_decode", ...)` → 宿主 `model.logits_processor(...)` 算 logits → `binding.hit("replay_draft_decode_step")` → 返回 `ModelRunnerOutput(logits_output=logits, can_run_graph=False)`。
+## 5. Execution Paths and Routing
 
-**本节的 hook 描述已过期（历史记录，勿据此施工）**：两个 AROUND hook 已删除，`Binding.graph_backend()` 对 nextn + `native` 也返回 `MegaGraphBackend`，单步 Session 由 backend 托管，宿主通过 `owns_draft_round` / `run_draft_step` 两个声明式槽调用插件。现行契约与四元组硬约束的解法见 §10.5.1。
+### 5.1 Target: at most three graphs per shape
 
-**这条路径保留 SGLang 的全功能 sampler**（不要求 greedy），已支持 batch>1 与 TP 投票，但仍直接 patch 宿主内部函数。§10.5 给出裁决。
+【code】`MegaGraphBackend` (`integration/graph_backend.py`):
 
-### 5.6 回退矩阵
-
-| 情形 | 回退到 | 可见性 |
+| Artifact | Where it lives | Coverage |
 | --- | --- | --- |
-| `find_spec` 无匹配 architecture | 原生全路径 | 宿主记 decline |
-| 门控不通过（配置 / pool 布局 / 开关） | 原生全路径 | `Decline`，`expected` 决定 info 或 warning |
-| 任一 rank prepare 抛异常 | 启动失败 | `RuntimeError`（列出全部 rank） |
-| 各 rank 签名不一致 | 启动失败 | `RuntimeError` |
-| 某 rank 拒绝录图 | 全体丢弃该 shape 的 Session | NPU graph 仍可用 |
-| Session `rejected` 或多段 | 丢弃该 Session | warning |
-| replay 时非 greedy / 超窗 / shape 不符 | 该 shape 的 NPU graph | `hit("host_*")` 计数 |
-| `execute_draft_graph` 无 Session | 宿主逐步 NPU graph | 返回 `None` |
-| `unit.update` / `unit.replay` 抛异常（地址漂移等） | **无回退，异常上抛给宿主** | 不做逐 rank 静默回退（§0.2.1（执行期失败行）） |
-| 分步 draft 单步不满足 `_eligible` | 原 `ModelRunner.forward` | 无日志 |
-| 分步 draft 整轮不满足 `_eligible` | 宿主 `can_run_graph` 原实现（原生 EAGLE draft 图回放） | 无日志 |
+| Host NPU graph | Parent class `_graphs[shape_key]` | Batches with non-greedy sampling, out-of-window, layout mismatch or no admission; **always captured** |
+| Generic MK Session | `self._sessions[shape_key]` | Admitted decode / verify |
+| Short-context Session | `self._short_verify_sessions[shape_key]` | verify with `rows == bs * (steps+1)` and `max(seq_lens) + steps + 1 <= bridge.index_topk` |
+
+`uses_capture_batch = True` is kept as a host contract extension point (decided 2026-12-09): the host does not currently read this flag, and both runners pass `capture_inputs=None`; when `capture_inputs is None`, `capture_one` temporarily attaches a "remember the batch" hook to `runner.model_runner.capture_head_hooks` (target) or `capture_tail_hooks` (nextn), removes it after the host capture finishes, and uses that real batch for the admission decision.
+
+Host call signatures (the plugin hooks must match): head is `hook(runner, forward_batch)` (`decode_cuda_graph_runner.py:1523`), tail is `hook(runner, out, forward_batch, num_tokens)` (`decode_cuda_graph_runner.py:1582`, `eagle_draft_cuda_graph_runner.py:422-427`). `plugin_kernels/npu/README.md` has written these two hook lists into the contract (historical difference).
+
+**Only one is replayed per forward.** Older documents uniformly said "two graphs", missing the short and stepwise single-step Sessions; the host graph + three kinds of MK Session in `architecture.md` §2.3 is the current reporting scope.
+
+### 5.2 Target routing
+
+【code】`Binding.target_route(batch, *, generic_ready, short_ready, capture=False)` (`binding.py:218-266`):
+
+```
+forward_mode is not decode / target_verify           → HOST
+generic_ready and input_embeds is None
+  and (capture or greedy(batch))
+  and batch_size > 0
+  and out_cache_loc.numel() == rows
+  and shape_ok(batch, steps)
+  and window_fits(batch, rows // bs)                → GENERIC
+      and additionally meeting the short conditions  → SHORT
+otherwise                                            → HOST
+```
+
+`shape_ok` is handed in by the model (for GLM-5.3/5.2 it is `target_shape_ok`: one row for decode, `steps+1` rows for verify). **`greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
+
+### 5.3 Cross-rank voting
+
+【code】`routing.py` uses a **MIN `all_reduce`** on `tp_group.cpu_group`: `agree_target_route(local)` takes the minimum route over all ranks, `all_admit(local)` takes whether all ranks are non-zero.
+
+`vote_mode` is decided by `SGLANG_NPU_MK_TP_VOTE` (`binding.py:128-141`):
+
+| Mode | Behavior | Default |
+| --- | --- | --- |
+| `replicated` | **No per-step voting.** Premise: the scheduler's batch and the availability of captured graphs are replicated across TP ranks, so each rank reaches the same conclusion locally | Default for non-PD deployments |
+| `auto` | Skips the collective only when "the HOST conclusion follows solely from replicated inputs (forward mode, batch size, `greedy`, `window_fits`)"; votes only when divergence could arise from rank-local conditions (shape, handoff, PD readiness) | Must be set explicitly |
+| `always` | Votes every step | **Forced for PD decode**, and the environment variable is ignored (with a warning) |
+
+**The safety condition for skipping the vote** is guaranteed by `replicated_target_decline` (`binding.py:41-66`) and `replicated_draft_decline` (`draft.py:11-29`): every branch that returns `True` also makes some condition of the GENERIC route fail, so "True implies every rank's route is HOST" and all ranks can skip the collective together without deadlocking. This invariant is the entire basis on which the replicated mode holds and **must be written into the contract**: any newly added admission condition that might hold on only some ranks must go through the `auto`/`always` voting path.
+
+### 5.4 Fused draft (`decode_loop`)
+
+【code】Switches: `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=1` (the latter defaults to `0`).
+
+- Capture. `NextNBridge.prepare_capture()` prepares the recursive inputs and provides the `adapter.capture_suffix_graph()` callback. The backend stores the fused Session.
+- Replay. `begin_draft_round()` uses `can_decode()` to check greedy sampling, `hot_token_id`, seed, KV write slots, and the window. TP admission follows the configured mode. On a hit, `MegaGraphBackend.replay()` replays the Session and returns a proposal containing token IDs shaped `(bs, steps)`.
+- Selection builds the shape key from the actual batch size (§3.5). Replay also checks `runner.raw_bs == shape_key.size`.
+- **MK handles sampling** (`SuffixProposer.identity_recurrent_sampling = True`), so the batch must be greedy. Fused replay returns the candidate tokens and tree structure. Native Verify still handles acceptance.
+
+### 5.5 Stepwise Draft (`native`)
+
+【code】Stepwise Draft uses `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=0`. `Binding.graph_backend()` creates a `MegaGraphBackend` for NextN.
+
+| Entry point | Purpose |
+| --- | --- |
+| `NpuEagleDraftRuntime._prepare_stepwise()` | Checks admission once per round inside `can_run_graph()`. A selected step Session sends execution through the native Draft loop. Without a matching Session, the original `can_run_graph()` decides. |
+| `draft_step.install_forward_dispatch()` | Wraps `draft_forward` and `draft_runner.forward` on the current worker. The replacement runs only for the batch that selected a Session for the round. |
+
+`draft_step.eligible()` checks Decode mode, capture state, and the window. The model bridge checks the seed tokens `(bs, 1)`, positions `(bs,)`, write slots `(bs * steps,)`, and compatible bf16 hidden-state shape. The actual batch size must match the capture shape. TP admission uses the local result in `replicated` mode and `all_admit()` in the other modes.
+
+`draft_step.run_step()` uses `execute_draft_step()` to replay the single-step Session and passes the hidden states to the logits processor. The native loop handles sampling, including non-greedy batches.
+
+### 5.6 Fallback matrix
+
+| Situation | Falls back to | Visibility |
+| --- | --- | --- |
+| `find_spec` has no matching architecture | Fully native path | The host logs a decline |
+| Gate not passed (config / pool layout / switch) | Fully native path | `Decline`, `expected` decides info or warning |
+| Any rank's prepare raises | Startup fails | `RuntimeError` (listing all ranks) |
+| Signatures inconsistent across ranks | Startup fails | `RuntimeError` |
+| Some rank refuses graph capture | All ranks discard that shape's Session | The NPU graph is still usable |
+| Session `rejected` or multi-segment | Discard that Session | warning |
+| Non-greedy / out-of-window / shape mismatch at replay | That shape's NPU graph | `hit("host_*")` counter |
+| No matching fused Draft Session | Native Draft graph or native eager execution | Use the native path |
+| `unit.update` / `unit.replay` raises (address drift, etc.) | **No fallback, the exception propagates to the host** | No silent per-rank fallback (§0.2.1 (runtime-failure row)) |
+| Stepwise Draft round fails `eligible()` or has no matching Session | Native graph or native eager execution | The original `can_run_graph()` decides |
 
 ---
 
-## 6. 数据所有权：权重与 KV 零拷贝
+## 6. Data Ownership: Zero-Copy Weights and KV
 
-### 6.1 权重
+### 6.1 Weights
 
-【码】`build.py:13-58` `_rank_local_weights(model)` 返回 `(weights, host_owned)`：`weights` 是 `state_dict(keep_vars=True)` 的 `detach()` 视图；`host_owned` 是这些 storage 的 `data_ptr` 集合。runtime 侧 `mark_host_owned_storages(host_owned)` 标记「这些地址仍属宿主，预处理不得释放或 resize」。
+【code】`build.py:4-49` `_rank_local_weights(model)` returns `(weights, host_owned)`: `weights` is the `detach()` view of `state_dict(keep_vars=True)`; `host_owned` is the set of `data_ptr`s of those storages. On the runtime side, `mark_host_owned_storages(host_owned)` marks "these addresses still belong to the host; preprocessing must not release or resize them".
 
-【码】`Binding.build`（`binding.py:184-192`）在 `build_runtime` 前后各做一次 `_weight_storages` 快照，地址或字节数变化即 `RuntimeError`。理由：宿主模型继续用这些地址跑 eager prefill 与自己的 NPU graph，storage 被释放会变成被回收的设备内存，原生路径静默读脏数据。
+【code】`Binding.build` (`binding.py:184-192`) takes a `_weight_storages` snapshot both before and after `build_runtime`, and raises `RuntimeError` if an address or byte count changes. Reason: the host model keeps using these addresses for eager prefill and its own NPU graph; if the storage is released it becomes reclaimed device memory and the native path silently reads dirty data.
 
-【码】`build.py:105-110` 额外断言 BlockRT 没有复制共享 embedding（`runtime` 与宿主 `embed_tokens.weight` 的 `data_ptr` 必须相同）。
+【code】`build.py:92-99` additionally asserts that BlockRT did not copy the shared embedding (the `data_ptr` of `runtime` and of the host's `embed_tokens.weight` must be identical).
 
-【码】KV-B 吸收权重：若 loader 已把 `kv_b_proj.weight` 释放，`build.py:32-57` 从宿主的 `w_kc`/`w_vc` 重建一份属于 BlockRT 的存储（可被 `preprocess_weights` 释放）。
+【code】KV-B absorbed weights: if the loader has already released `kv_b_proj.weight`, `build.py:22-48` rebuilds a storage owned by BlockRT from the host's `w_kc`/`w_vc` (which `preprocess_weights` may release).
 
 ### 6.2 KV
 
-**SGLang 分配并拥有 pool，插件不子类化、不换池、不自管显存。** 【码】`sglang_bridge.accept()` 校验后，`Glm52PackedDecodeBridge._get_shared_cache(pool)`（`sglang_bridge.py:304-367`）对每层取 `pool.get_key_buffer(layer_id)`、`pool.get_index_k_buffer(owner)`、`pool.get_index_k_scale_buffer(owner)`，`detach()` + `view(-1, width)` 建立**零拷贝**逐层视图，并断言 `view.data_ptr() == tensor.data_ptr()`。
+**SGLang allocates and owns the pool; the plugin does not subclass it, does not swap it and does not manage device memory on its own.** 【code】After `sglang_bridge.accept()` validates, `Glm52PackedDecodeBridge._get_shared_cache(pool)` (`sglang_bridge.py:302-364`) takes `pool.get_key_buffer(layer_id)`, `pool.get_index_k_buffer(owner)` and `pool.get_index_k_scale_buffer(owner)` for each layer, builds **zero-copy** per-layer views with `detach()` + `view(-1, width)`, and asserts `view.data_ptr() == tensor.data_ptr()`.
 
-`accept` 校验的内容（`sglang_bridge.py:40-105`、`_validate_pool` 204-257）：
+What `accept` validates (`sglang_bridge.py:76-139`, `_validate_pool` 203-257):
 
-- `model_type == "glm_moe_dsa"`、量化 `modelslim`、pool 是 `NPUMLATokenToKVPool`；
-- `page_size == 128`、`index_page_size == page_size`、`index_size == size`、`index_kpool == 1`、`use_fia_nz` 为假；
-- `dsa_kv_cache_store_fp8` 为真、`dtype == float8_e4m3fn`、`store_dtype` 一致、`kv_cache_dim == 512 + 4*4 + 64*2 == 656`、`kr_cache_dim == 0`；
-- 维度 `(kv_lora_rank, qk_rope_head_dim, index_head_dim) == (512, 64, 128)`；`rope_interleave` 为真；
-- embedding 必须 replicated（否则要求 `SGLANG_ENABLE_EMBED_REPLICATION=1`）；draft 要求 `num_nextn_predict_layers == 1`；
-- pool 必须包含完整 decoder（`layer_num == num_hidden_layers`）。
+- `model_type == "glm_moe_dsa"`, quantization `modelslim`, the pool is `NPUMLATokenToKVPool`;
+- `page_size == 128`, `index_page_size == page_size`, `index_size == size`, `index_kpool == 1`, `use_fia_nz` is false;
+- `dsa_kv_cache_store_fp8` is true, `dtype == float8_e4m3fn`, `store_dtype` consistent, `kv_cache_dim == 512 + 4*4 + 64*2 == 656`, `kr_cache_dim == 0`;
+- dimensions `(kv_lora_rank, qk_rope_head_dim, index_head_dim) == (512, 64, 128)`; `rope_interleave` is true;
+- the embedding must be replicated (otherwise `SGLANG_ENABLE_EMBED_REPLICATION=1` is required); draft requires `num_nextn_predict_layers == 1`;
+- the pool must contain the complete decoder (`layer_num == num_hidden_layers`).
 
-**换池保护**：`_shared_cache` 记住 `id(pool)`，pool 变化即报错（`sglang_bridge.py:308-311`）。捕获期缓冲由插件持有，宿主每步给新张量；地址漂移由 `tensor_bind.verify_persistent_addrs` / `verify_bound_tensor` 报错，而不是静默回放。
+**Pool-swap protection**: `_shared_cache` remembers `id(pool)`, and raises if the pool changes (`sglang_bridge.py:305-310`). Capture-time buffers are held by the plugin and the host hands over new tensors every step; address drift is reported by `tensor_bind.verify_persistent_addrs` / `verify_bound_tensor` rather than silently replayed.
 
-### 6.3 输出
+### 6.3 Output
 
-【码】`MegaGraphBackend._copy_output`（`graph_backend.py:289-307`）用**双缓冲**把 Session 输出拷出来再交给宿主：每个 key 两个 buffer 交替使用，返回的张量能撑过下一次回放、被再下一次回放覆盖；形状/dtype/device 变化即报错要求重建图。安装期已拒绝 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM`，因此不存在「回放输出与 overlap plan 抢同一块缓冲」的组合。原文写的「只能持有到下一次回放消费完成」比代码保守，见 §13 D-5。
+【code】`MegaGraphBackend._copy_output` (`graph_backend.py:344-362`) uses a **double buffer** to copy the Session output out before handing it to the host: two buffers per key are used alternately, so the returned tensor survives the next replay and is overwritten by the replay after that; a change in shape/dtype/device raises and requires rebuilding the graph. `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` is already rejected at install time, so the combination "replay output competing with the overlap plan for the same buffer" does not exist. The original text's "can only be held until the next replay has consumed it" is more conservative than the code; see the historical differences.
 
 ---
 
-## 7. 算子层（当前形态与方向反转）
+## 7. The Operator Layer (current shape and reversal of direction)
 
-### 7.1 三种实现方式并存
+### 7.1 Three implementation styles coexist
 
-| 目录 | 形态 | 服务路径 | 证据 |
+| Directory | Shape | Serving path | Evidence |
 | --- | --- | --- | --- |
-| `operators/native/` | 33 个 `TiledOperator` 契约，键是 `aten::` / `npu::` 重载；由 `TORCH_CAPTURE` 挂进 `MegaCapture(native_ops=...)` | **主路径** | 【码】`operators/native/__init__.py:35+`、`policy.open_native_capture` |
-| `operators/ascendc/` | `moe_init_routing` 一个算子，用 `blade.graph.ops` 的 `AscendCOp` + `@register`；C++ 源在 `ascendc/src/`；`_payload.py` import 时加载 `ascendc_ops.so` | **已回到服务路径** | 【码】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
-| `operators/triton/` | 预留，随后加入 Triton 算子（当前只有 `__pycache__`） | 无 | 【码】目录列表 |
+| `operators/native/` | The `TiledOperator` contract with 32 modules and 46 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE` | **Main path** | 【code】`operators/native/__init__.py:35+`, `policy.open_native_capture` |
+| `operators/ascendc/` | One operator, `moe_init_routing`, using `AscendCOp` + `@register` from `blade.graph.ops`; C++ sources in `ascendc/src/`; `_payload.py` loads `ascendc_ops.so` at import time | **Back on the serving path** | 【code】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
+| `operators/triton/` | The directory and operators do not exist yet; add them in the same shape as `ascendc/` when needed (this is a supported direction, not the current state) | None | 【code】`sgl_npu_mega/operators/` currently has only `native/` and `ascendc/` |
 
-`open_native_capture()`（`policy.py:21-30`）是 native 录图的唯一构造点：要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`，`MegaGraphBackend._capture_unit` 丢掉这张 Session，已录好的 NPU graph 继续可用。`open_glm_capture` 是保留一个发布周期的别名。
+`open_native_capture()` (`policy.py:24-33`) is the only construction point for native graph capture: it requires `SCHEDULING_MODE == "static"` and a device name starting with `Ascend950`, otherwise it raises `UnsupportedNativeCapture`, `MegaGraphBackend._capture_unit` drops that Session, and the already captured NPU graph stays usable. `SCHEDULING_MODE=dynamic` is a mode to be supported later and is not blocked today: MK does not capture, logs a warning and falls back to the host NPU graph (§0.2.6, §12.7 D1). `open_glm_capture` is an alias kept for one release cycle.
 
-### 7.2 与文档的冲突
+### 7.2 Conflicts with the documentation
 
-`architecture.md` 与 `layer_boundaries.md` 曾写「手写 `operators/ascendc/` 与 `operators/triton/` 暂未随本分支加入；服务路径不依赖 `blockrt_ops.so`，也不需要 CMake、Catlass 或 SHMEM」。**这与代码不符**，三份文档都已在 2026-12-07 改正（`architecture.md` 文首「已修正」与「算子和录图」一节、`layer_boundaries.md` 文首「已修正」与 §3、`README.md` 的 `ba459b0`）：
+`architecture.md` and the layer-boundary document merged into it used to say "the hand-written `operators/ascendc/` and `operators/triton/` have not been added in this branch yet; the serving path does not depend on `blockrt_ops.so` and does not need CMake, Catlass or SHMEM". **This does not match the code**, and the relevant documents were corrected on 2026-12-07 (the "Operators and graph capture" section of `architecture.md` and `ba459b0` of `README.md`):
 
-- `glm5_2_layer.py:489-491` 在服务路径上调用手写 AscendC 算子；
-- `operators/ascendc/_payload.py` import 时就 `ensure_operator_home()` + 加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容）；
-- `paths.py`、`setup.py`、`CMakeLists.txt` 仍围绕 payload 构建与打包；
-- `_payload.py` 加载失败只记 warning 并返回 `None`；`try_direct_route` 命中窗口却没有 payload 时打**一次** warning 后回退（`moe_init_routing.py` 的 `_warn_missing_payload`），服务继续运行。
+- `glm5_2_layer.py:489-491` calls the hand-written AscendC operator on the serving path;
+- `operators/ascendc/_payload.py` runs `ensure_operator_home()` and loads `ascendc_ops.so` at import time (the old name `blockrt_ops.so` is still accepted);
+- `paths.py`, `setup.py` and `CMakeLists.txt` still revolve around payload build and packaging;
+- a load failure in `_payload.py` only logs a warning and returns `None`; when `try_direct_route` hits its window but there is no payload, it logs **one** warning and falls back (`_warn_missing_payload` in `moe_init_routing.py`), and serving continues.
 
-`try_direct_route` 的语义是「收窄到 direct ranking 优于通用 SDK routing 的小批量窗口，否则回退」（`moe_init_routing.py` docstring，`DIRECT_ROUTE_MAX_ROUTES = 128`）；缺 payload 的命中只打一次 warning，不阻断服务。所以这是一个**按算子、按窗口的定向优化**，不是算子层整体回退到手写路线。
+The semantics of `try_direct_route` is "narrow down to the small-batch window where direct ranking beats the generic SDK routing, otherwise fall back" (`moe_init_routing.py` docstring, `DIRECT_ROUTE_MAX_ROUTES = 128`); a hit with a missing payload only logs one warning and does not block serving. So this is a **per-operator, per-window targeted optimization**, not a wholesale fallback of the operator layer to the hand-written route.
 
-现行口径（`operators/native` 为默认 + 按需手写 AscendC / Triton）：`operators/native/` 是服务路径的算子契约；`operators/ascendc/` 是手写 AscendC 源码（当前仅 `moe_init_routing`）加打包后的 runtime 载荷；`operators/triton/` 预留，随后加入按需手写的 Triton 算子。
+Current reporting scope (`operators/native` by default + on-demand hand-written AscendC / Triton): `operators/native/` is the operator contract of the serving path; `operators/ascendc/` is hand-written AscendC source (currently only `moe_init_routing`) plus the packaged runtime payload; `operators/triton/` has no directory yet and on-demand hand-written Triton operators can be added in the same shape when needed.
 
-§0.2.1（算子层行） 给出裁决与文档修改建议。
+§0.2.1 (operator-layer row) gives the ruling and the documentation change recommendations.
 
 ---
 
-## 8. 部署门禁与开关清单
+## 8. Deployment Gates and Switch Inventory
 
-### 8.1 服务端参数
+### 8.1 Server arguments
 
-| 参数 | 要求 | 检查位置 |
+| Argument | Requirement | Where it is checked |
 | --- | --- | --- |
-| `--enable-npu-megakernel` | 必须为真（默认 `False`） | `srt/kernel_plugins/npu/__init__.py:5`（读 `get_exec().kernel.enable_npu_megakernel`）；字段定义 `arg_groups/fields/exec_.py:279` |
+| `--enable-npu-megakernel` | Must be true (default `False`) | `srt/kernel_plugins/npu/__init__.py:5` (reads `get_exec().kernel.enable_npu_megakernel`); field definition `arg_groups/fields/exec_.py:279` |
 | `device` | `npu` | `policy.linear_config_failures` |
-| `page_size` | `128`（GLM-5.2 的 `ModelConstraints`） | 同上 |
-| `kv_cache_dtype` | `fp8_e4m3` | 同上 |
-| `tp_size` | `8` | 同上 |
-| `disaggregation_mode` | `null` 或 `decode` | 同上 |
-| `disable_overlap_schedule` | 必须为假 | 同上 |
-| `attn_dp_size` / `dwdp_size` / `pp_size` / `dp_size` / `ep_size` / `attn_cp_size` / `moe_dp_size` / `dcp_size` | 全部为 1 | 同上 |
-| `cuda_graph_config.decode.backend` | `full`（配置缺失时按 `full` 处理） | `binding.open_role` |
-| `enable_return_hidden_states` / `enable_return_routed_experts` / `enable_return_indexer_topk` / `enable_hisparse` / `enable_hierarchical_cache` / `enable_watermark` / `enable_lora` / `enable_two_batch_overlap` / `speculative_adaptive` / `enable_multi_layer_eagle` / `speculative_use_rejection_sampling` | 全部为假 | `policy.linear_config_failures` |
-| `return_hidden_states_mode` | 必须为 `None` | 同上 |
-| `speculative_algorithm` | `None`，或 `NEXTN`/`EAGLE` 且 `topk == 1`、`num_steps > 1`、`num_draft_tokens == num_steps + 1` | 同上 |
-| `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | 必须为假 | `binding.open_role` |
-| request id | 必须是物理槽（`physical_slots`） | `binding.open_role` |
-| embedding | 必须 replicated（否则 `SGLANG_ENABLE_EMBED_REPLICATION=1`） | `sglang_bridge.accept` |
+| `page_size` | `128` (GLM-5.3/5.2's `ModelConstraints`) | Same as above |
+| `kv_cache_dtype` | `fp8_e4m3` | Same as above |
+| `tp_size` | `8` | Same as above |
+| `disaggregation_mode` | `null` or `decode` | Same as above |
+| `disable_overlap_schedule` | Must be false | Same as above |
+| `attn_dp_size` / `dwdp_size` / `pp_size` / `dp_size` / `ep_size` / `attn_cp_size` / `moe_dp_size` / `dcp_size` | All 1 | Same as above |
+| `cuda_graph_config.decode.backend` | `full` (treated as `full` when the config is missing) | `binding.open_role` |
+| `enable_return_hidden_states` / `enable_return_routed_experts` / `enable_return_indexer_topk` / `enable_hisparse` / `enable_hierarchical_cache` / `enable_watermark` / `enable_lora` / `enable_two_batch_overlap` / `speculative_adaptive` / `enable_multi_layer_eagle` / `speculative_use_rejection_sampling` | All false | `policy.linear_config_failures` |
+| `return_hidden_states_mode` | Must be `None` | Same as above |
+| `speculative_algorithm` | `None`, or `NEXTN`/`EAGLE` with `topk == 1`, `num_steps > 1`, `num_draft_tokens == num_steps + 1` | Same as above |
+| `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | Must be false | `binding.open_role` |
+| request id | Must be a physical slot (`physical_slots`) | `binding.open_role` |
+| embedding | Must be replicated (otherwise `SGLANG_ENABLE_EMBED_REPLICATION=1`) | `sglang_bridge.accept` |
 
-**门禁的模型相关常量已参数化**：`ModelConstraints(page_size, kv_cache_dtype, tp_size, max_window)` 由 `models/glm52/spec.py` 的 `GLM52_CONSTRAINTS` 传入 `open_role`，比较逻辑留在 `integration/policy.py`。第二个模型不会再被 GLM 常量拦截。
+**The model-dependent constants of the gates have been parameterized**: `ModelConstraints(page_size, kv_cache_dtype, tp_size, max_window)` is passed into `open_role` by `GLM52_CONSTRAINTS` in `models/glm52/spec.py`, and the comparison logic stays in `integration/policy.py`. A second model will no longer be blocked by GLM constants.
 
-### 8.2 环境变量
+### 8.2 Environment variables
 
-| 变量 | 作用 | 默认 |
+| Variable | Purpose | Default |
 | --- | --- | --- |
-| `SGLANG_NPU_MK_DRAFT_DECODE` | MK 是否执行 draft 模型 | 未设时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE` |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | 递推步是否融合（`1` → `decode_loop`，`0` → `native`） | `0` |
-| `SGLANG_ASCEND_TP_VOTE` | `replicated` / `auto` / `always` | `replicated`；PD decode 强制 `always` |
-| `SGLANG_NPU_MK_PAGE_SLOTS` | 覆盖页表宽度（必须 2 的幂） | 按 `context_length` 向上取 2 的幂，下限 128 |
-| `SGLANG_ASCEND_AUDIT_DIR` / `SGLANG_ASCEND_AUDIT_ROUNDS` | 数值审计落盘 | 关 / 4 |
-| `SGLANG_ASCEND_DISPATCH_LOG_EVERY` | 每 N 次 dispatch 打一次计数 | `0`（关） |
-| `SGLANG_ASCEND_VOTE_TIMING` | 打印投票耗时 | 关 |
-| `MK_PROFILE_FOLLOW_SGLANG` | profile 跟随 SGLang profiler | 开 |
-| `SGLANG_PROFILE_V2` | profile-follow 不支持 v2 | — |
-| `MK_PROFILE_DIR` / `MEGA_KERNEL_DIR` | DAG dump 目录 | **两条不同的回退链**（见下） |
-| `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` | AscendC payload 根 | 依次回退 |
-| `SGLANG_PLUGINS` | SGLang 通用插件白名单（需含 `npu_megakernel`） | 不限制 |
-| `MK_CACHE_DIR` | L4 编译缓存根 | `${XDG_CACHE_HOME:-~/.cache}/megakernel` |
+| `SGLANG_NPU_MK_DRAFT_DECODE` | Whether MK executes the draft model | Follows `SGLANG_NPU_FUSE_DRAFT_DECODE` when unset |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | Whether the recurrence steps are fused (`1` → `decode_loop`, `0` → `native`) | `0` |
+| `SGLANG_NPU_MK_TP_VOTE` | `replicated` / `auto` / `always` | `replicated`; PD decode forces `always` |
+| `MK_PROFILE_FOLLOW_SGLANG` | profile follows the SGLang profiler | On |
+| `SGLANG_PROFILE_V2` | profile-follow does not support v2 | — |
+| `MK_PROFILE_DIR` | DAG dump directory | `operator_home()/tools/profile`, then falling back to `<cwd>/tools/profile` |
+| `MK_PROFILE_MAX_STEPS` | Number of AICore collection steps per graph in the follow window; an illegal value only closes this MK window | `2`; explicit `0` means unlimited |
+| `MK_PROFILE_WINDOW_ID` | Internal ID of the follow window, used by C++ to reset the per-graph step counter | Generated automatically for the window; manual setting is not recommended |
+| `MK_PROFILE_STRICT` | Return upward when the device profile export/validation fails | Off |
+| `MK_HOST_PROFILE_MAX_MB` | Upper bound of the host profile buffer (MiB) | `1024`; hard cap `16384` |
+| `SGLANG_PLUGINS` | SGLang generic plugin whitelist (must include `npu_megakernel`) | Unrestricted |
+| `MK_CACHE_DIR` | L4 compile cache root | `${XDG_CACHE_HOME:-~/.cache}/megakernel` |
 
-**`MK_PROFILE_DIR` 的两条回退链不一样**（【码】实测）：
+The operator payload root is not passed through an environment variable: `paths.ensure_operator_home()` calls `blade.graph.constants.set_operator_home()`, and the C++ side reads it from `SessionDesc.megaKernelHome`. No `MK_OPERATOR_HOME` override is provided.
 
-| 调用点 | 回退链 |
-| --- | --- |
-| `graph_registry.dump_dag_nodes_to_file` | `MK_PROFILE_DIR` → `$MEGA_KERNEL_DIR/tools/profile` → `./tools/profile` |
-| `profile_follow._copy_dag_nodes`（关窗时把旧 DAG dump 拷进 capture 目录） | `MK_PROFILE_DIR` → `$MEGA_KERNEL_DIR/tools/profile` → `blade.graph.constants.operator_home()/tools/profile` → 异常则直接返回 |
+The in-graph page table width is derived automatically by `page_slots()`: `context_length/page_size` rounded up to a power of 2, with a lower bound of 128; no environment variable override is provided. For dump, debugging and audit variables (`MK_DUMP_*`, `MK_GLM52_MTP_DEBUG`, `MK_GLM52_WEIGHT_DEBUG`, `MK_DISPATCH_LOG_EVERY`, `MK_VOTE_TIMING`, `MK_AUDIT_*`) see [debug](debug.md).
 
-README 只写了后者。两边最终落点不同，排查「DAG dump 写到哪里」时要分清是哪一条。
+**`MK_PROFILE_DIR` is resolved uniformly by `graph_registry.profile_dir()`**: `MK_PROFILE_DIR` → `blade.graph.constants.operator_home()/tools/profile` → `<cwd>/tools/profile`. Both the DAG dump at graph build time and copying the old DAG dump into the capture directory when closing the window share this chain.
 
-**已退役的变量**：`MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE`——出现即 `ValueError`（`policy.py:40-44`）。
+`MEGA_KERNEL_DIR` is deprecated and the plugin no longer reads it; when troubleshooting "where did the DAG dump get written", you only need to look at `MK_PROFILE_DIR` and `profile_dir()`.
 
-**已从两个仓的代码里移除、不要设置**（README 有完整清单；`packaging_and_wheel_build.md` §4.4 现已按同一口径改写，只列仍然有效的变量）：`MK_GLM52_FUSED_ROPE_QUANT`、`MK_GLM52_FUSED_GATEUP_SWIGLU`、`MK_GLM52_FUSED_DOWN_FINALIZE`、`MK_GLM52_FUSED_GATEUP_UB`、`MK_GLM52_DOWN_N_SPLIT`、`MK_MATMUL_ROPE_CAST_IN_PREV`、`MK_ALLREDUCE_RSAG`、`MK_ALLREDUCE_ONEHOT`、`MK_ALL_GATHER_ONEHOT`、`MK_PREWARM_BATCH_SIZES`、`MK_PREWARM_MIN_FREE_MB`、`MK_PREWARM_KV_UPPER`、`MK_PREWARM_MTP`、`MK_TRITON_SUPPORT_ENABLE`、`MK_FUSED_DRAFT_STEP_OPT`、`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE`。
+**Retired variables**: `MK_FUSED_DRAFT`, `SGLANG_ASCEND_DRAFT_MODE` — their presence raises `ValueError` (`policy.py:41-47`).
 
-**开关一致性**：`SGLANG_NPU_FUSE_DRAFT_DECODE=1` 而 `SGLANG_NPU_MK_DRAFT_DECODE=0` → `ValueError`（MK 不能融合一个它不执行的模型的 draft 步）。
+**Removed from the code of both repos, do not set** (the README has the full list; `packaging_and_wheel_build.md` §4.4 has now been rewritten to the same measurement definition, listing only the variables that are still valid): `MK_GLM52_FUSED_ROPE_QUANT`, `MK_GLM52_FUSED_GATEUP_SWIGLU`, `MK_GLM52_FUSED_DOWN_FINALIZE`, `MK_GLM52_FUSED_GATEUP_UB`, `MK_GLM52_DOWN_N_SPLIT`, `MK_MATMUL_ROPE_CAST_IN_PREV`, `MK_ALLREDUCE_RSAG`, `MK_ALLREDUCE_ONEHOT`, `MK_ALL_GATHER_ONEHOT`, `MK_PREWARM_BATCH_SIZES`, `MK_PREWARM_MIN_FREE_MB`, `MK_PREWARM_KV_UPPER`, `MK_PREWARM_MTP`, `MK_TRITON_SUPPORT_ENABLE`, `MK_FUSED_DRAFT_STEP_OPT`, `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE`.
+
+**Switch consistency**: `SGLANG_NPU_FUSE_DRAFT_DECODE=1` with `SGLANG_NPU_MK_DRAFT_DECODE=0` → `ValueError` (MK cannot fuse the draft steps of a model it does not execute).
 
 ---
 
-## 9. 中间态清单
+## 9. List of Intermediate States
 
-「中间态」指代码或文档停在迁移途中、两侧不一致、或能力已写但没有服务调用点。
+An "intermediate state" means code or documentation stopped mid-migration, the two sides disagree, or a capability has been written but has no serving call site.
 
-### 9.1 已完成但文档未更新的整改
+### 9.2 Real intermediate states
 
-`models_glm52_layout_remediation.md` 的 P0–P4 实际已落地：
-
-| 项 | 计划落点 | 现状 |
-| --- | --- | --- |
-| P0 图登记 + DAG dump | `integration/graph_registry.py` | 【码】已存在；`profile_follow.py` 已不再 import `models.glm52` |
-| P0 捕获门改名 | `open_native_capture` | 【码】已改名，旧名 `open_glm_capture` 保留为别名 |
-| P0 边界守卫 | `tests/unit/test_layer_boundaries.py` | 【码】已存在 |
-| P1 层原语合入 `layers/` | `MXFP8Linear` / `RMSNormDynamicMxFp8` / `LayerNorm` | 【码】`layers/quant_linear.py:37`、`layers/layernorm.py:56,85`；`glm5_2_attention.py:14-16` 已改为 import |
-| P2 并行坐标 | `sgl_npu_mega/parallel.py` | 【码】已存在 |
-| P3 地址绑定 + `record_suffix` | `integration/tensor_bind.py` + `record_suffix` | 【码】两者都在；`adapter.capture_suffix_graph` 已改调 `record_suffix` |
-| P4 约束参数化 | `ModelConstraints` | 【码】`policy.py:9-19`、`spec.py:11-15` |
-
-**但这两份文档本身已过时**：仍写 `handoff.py`（现为 `sglang_bridge.py`）、仍写「`prewarm.py` 的字段表留在 glm52」（`prewarm.py` 已删）、仍写「`execute_only.py` 留一个周期」（已删）、目标目录树仍含 `prewarm.py` / `execute_only.py`。
-
-### 9.2 真正的中间态
-
-| # | 项 | 证据 | 影响 | 建议 |
+| # | Item | Evidence | Impact | Recommendation |
 | --- | --- | --- | --- | --- |
-| M7 | **`fused_extend` 有实现无调用点** | 【码】`glm5_2_mtp_runtime.py:369-371` 有 `sglang_fused_extend_abi = 2` 与 `forward_mtp_sequence`；全仓无服务调用点 | 死能力；`clear_graph_cache` 还在清理 `_fused_extend_graph_runner` | 明确标注「未开放」，或删掉入口。分层设计 §0.0.4 已不再提 `fused_extend` 开关（§0.2.1（模式开关行）） |
-| M11 | **文档基线全部过期** | 分层设计文首写 `sglang main@b947a615` / `megakernel mega_rebuild@b2f757682` / `sgl-nvidia-mega cff001c`；审核遗留写 `codex/ascend-glm52-megakernel` + `codex/npu-graph-runtime` + 子模块 pin `754171010` | 按基线找不到代码 | 各旧文档文首加一行「基线已过期，现行基线见统一设计 §1.1」 |
-| M16 | **`SCHEDULING_MODE` 配错会静默禁用 MK** | 【码】`open_native_capture` 要求 `static`；不满足时 `_capture_unit` 只记 warning 并返回 `None` | `dynamic` 下所有 MK Session 都不录，服务全量退回宿主 NPU graph，无异常 | 见 §12.7 D1 |
-| M19 | **`SHMEM_HOME_PATH` 是硬门禁但当前算子不需要** | 【已解决 2026-12-08】SHMEM 与 Catlass 输入整体移除：`scripts/build.sh` / `CMakeLists.txt` / `set_env.sh` 不再解析 `SHMEM_HOME_PATH`，`build.py:_init_shmem` 删除（`ep_size > 1` 本就被 arg-time 门禁与 `glm5_2_layer.py` 拒绝），blade 侧 `blade.graph.compile.shmem`、`MK_CATLASS_ROOT` 与 Shmem 内存池一并移除 | 构建只需 CANN 与已安装的 `blade`；运行期不再需要 `shmem` Python 模块 | 门禁已删除，无需再区分「构建期头文件」与「运行期 Python 模块」 |
+| M7 | **`fused_extend` is a future extension and is not open today** | 【code】`glm5_2_mtp_runtime.py:358` has `sglang_fused_extend_abi = 2`, `:360` has `forward_mtp_sequence`; there is no serving call site in sglang, megakernel or the plugin | Code retained, not deleted; `clear_graph_cache` still clears `_fused_extend_graph_runner`, and serving does not go through that branch | Decided 2026-12-09: keep it as a future extension and only write "not open today" into the documentation (§0.2.1 / §0.2.2 / §0.2.6 of this document) |
+> The former M11 (older document baseline) is covered by the "baseline is out of date" statement at the top of each document and is no longer listed as an intermediate state; the former M16 (MK does not capture under `SCHEDULING_MODE=dynamic`) is not an intermediate state: `dynamic` is a mode to be supported later, and neither design nor code blocks it for now; since 2026-12-09 it is recorded in §0.2.6 instead.
 
 ---
 
-## 10. 文档 vs 代码：逐项裁决
+## 10. Documentation vs. Code: Item-by-Item Rulings
 
-**状态汇总（2026-12-08）**。已解决的条目（原 10.2 / 10.3 / 10.4 / 10.7–10.14）已从本文删除，结论归入 §0.2，历史见 git；下表只留仍在跟踪的项。
+Resolved ruling entries have been deleted and their history is in git; the design notes for the current implementation are kept below.
 
-| 小节 | 主题 | 状态 | 剩余动作 |
-| --- | --- | --- | --- |
-| 10.5 | 执行路径 | ✅ 已解决（2026-12-08） | 分步 draft 改为宿主两个声明式槽 + backend 托管单步 Session，不再 patch 宿主（§10.5.1） |
-| 10.6 | draft 契约面 | ⏳ 部分解决 | 已在 fork 分支实现并推送（`348a20381e`）；fork 即部署基线，不单独合入上游。插件残留一个没人传的 `shape_key`（§13 D-3） |
+### 10.5 Execution paths
 
+Target and fused Draft replay through `MegaGraphBackend.replay()`. Stepwise Draft enters `execute_draft_step()` from the native loop. All three paths share `_replay_session()`.
 
-对每处偏差，判断哪一侧更合适。**不默认「代码即正确」**。
+#### 10.5.1 Stepwise Draft: backend-managed single-step Sessions
 
-### 10.5 执行路径：`_Dispatch` 替换 `model.forward` vs graph backend ✅ 已解决（2026-12-08）
+`NpuEagleDraftRuntime` selects a single-step Session for the round inside `can_run_graph()`. When it finds one, the instance wrappers bind the Session to that round. `draft_runner.forward` provides logits at each step, and the native loop samples and assembles the candidates.
 
-- **文档**：分层设计 §1.3 I5、§3.6 设想 `_Dispatch` 装在模型实例的 `forward` 属性上，`plan()` 返回 `Step` 或 `None`；并自己列了三个坑（`_dummy_run` 无标记、捕获期 `patch_model` 读被替换的属性、`functools.wraps` 不能省）。
-- **代码**：decode / verify 走 `MegaGraphBackend`；只有分步 draft 用 AROUND `ModelRunner.forward`。
-- **裁决**：**graph backend 更合适，`_Dispatch` 应作废。** 理由：① MK 的产物是 Session（一次 launch 的整图），不是 eager forward；SGLang 的 graph runner 已经提供 bucket / capture / replay / cleanup 生命周期，插件在 backend 切面插入即可拿到全部生命周期；② `_Dispatch` 要额外处理 dummy run、签名探测、torch.compile 的 `patch_model` 等宿主细节，文档 §1.3 自己列的三个坑都是这个方案的固有成本；③ graph backend 天然保证「宿主 forward 在 `MegaCapture` 之外执行」，而 `_Dispatch` 要靠时序门控。
-- **但分步 draft 是例外，且是过渡实现**：它用两个 AROUND hook 直接改宿主行为（2026-12-08 起已支持 batch>1 与 TP 投票，见 §5.5）。**方向改为由 graph backend 承载**（见下）。
+`MegaGraphBackend.capture_one()` keeps the native Draft graph and records a separate single-step Session in `_step_sessions[shape_key]`. If the actual batch shape differs or the Session is missing, execution follows the native path. `cleanup()` also closes single-step Sessions.
 
-#### 10.5.1 分步 draft：patch 式 hook 换成声明式槽 + backend 托管单步 Session（已实现）
+### 10.6 Draft contract
 
-**为什么不能只靠 `backend.replay`**（四元组硬约束）：`EAGLEDraftCudaGraphRunner._replay_graph` 直接返回 `backend.replay(shape_key, forward_batch)`（`eagle_draft_cuda_graph_runner.py:347-349`），`execute()`（`:837`）原样返回，`eagle_worker_v2.py:816/835` 把它解包成 `parent_list, top_scores_index, draft_tokens, draft_probs`。而这四元组由 `draft_forward`（`eagle_worker_v2.py:867-1063`）在 per-step 循环里与 `select_top_k_tokens` / `draft_step_fold` / `organize_draft_results` 交织产出，**一次 `replay` 对应一整轮、而 MK 只替换轮内的一步**，插件侧拼不出来。因此接缝必须落在循环**内部**：宿主加两个声明式槽（候选 2 的最小形态），backend 只负责 Session 生命周期。
+Fused Draft selects a Session through `begin_draft_round()`, and the graph backend consumes that selection. The shape key reflects the actual batch size and graph variants (§3.5).
 
-**槽 A（判定槽）** `EagleDraftRuntime.owns_draft_round(*, runner, forward_batch) -> bool`，基类默认 `return False`；宿主在 `EAGLEDraftCudaGraphRunner.can_run_graph` 开头调用，为真则 `return False`（把这一轮推回 eager）。每轮只调一次（唯一调用点 `eagle_worker_common.py:567` 的 `prepare_for_draft`），捕获期不调（`capture_one_shape` 不经过它）。
+## 11. Open Questions
 
-**槽 B（执行槽）** `EagleDraftRuntime.run_draft_step(*, runner, forward_batch, stock) -> Any`，基类默认 `return stock()`；宿主在 `draft_forward` 里把 `self.draft_runner.forward(forward_batch).logits_output`（`eagle_worker_v2.py:983-985`）换成 `self.draft_runtime.run_draft_step(runner=self.draft_runner, forward_batch=forward_batch, stock=lambda: ...)`。返回 `LogitsProcessorOutput`，宿主继续 `maybe_detect_nan/inf`、采样、`fold`、`organize_draft_results`。**eager 期与捕获期都会调**（捕获期走 `run_stock` → `draft_forward`），所以插件侧必须继续拒绝在捕获期跑 MK。
+### 11.1 Technical debt
 
-**backend 侧（a-2）**：`Binding.graph_backend()` 在 nextn + `mode != "decode_loop"` 时也返回 `MegaGraphBackend`；`MegaGraphBackend.capture_one` 先 `capture_native()` 录宿主 draft 图（保留为回退），再在宿主捕获**之外**用 `runtime.capture_step_graph(...)` 录一张**单步** Session 存进 `_step_sessions[shape_key]`；`replay` 行为不变（仍是宿主 NPU 图，四元组由宿主 `draft_forward` 产出）；`cleanup()` 一并关闭 `_step_sessions`。单步 Session 的 `shape_key` 复用宿主 `execute()` 的算法（`eagle_draft_cuda_graph_runner.py:831-835`）：`_pad_to_bucket` → `_make_graph_key(bs, variant_label=_sampling_variant(fb), attention_variant=_resolve_attention_variant(fb, bs))`。**要求 padded bs == 原始 bs**：Session 按捕获形状录，`copy_into` 对 shape 不一致直接抛（`tensor_bind.py:69-76`），不满足就整轮回宿主 eager。**TP**：`capture_one` 里 `all_admit(unit is not None)`（`graph_backend.py:182`）保证各 rank 的 `_step_sessions` 完全一致；槽 A/B 的准入继续用 `_eligible` + `replicated` 直返 / `all_admit`。
+> 2026-12-09 review: the N5 description has been corrected, N7 has been verified to have zero read sites, and B19 has been measured (single-layer equivalent path); this table no longer has entries that need a device to settle. N7, C4 and `note_opaque_launch` / `uses_capture_batch` are decided to be kept as extension points and not deleted. Items not verified on the device side are tracked only in [known_issues.md](known_issues.md).
 
-**最终形态只有一条路径**：槽 B 只用 backend 的单步 Session；没有 Session 就 `stock()`。原先「`forward_mtp_phase` 懒录 + `ModelCache` 复用」那条路径整体删除（§10.5.1 与 §0.2.1（ModelCache 行））。
-
-**上机验证（2026-12-08，本机 8 卡，`mega_spec_no_fuse_draft` / MTP=5 / ctx 16384）**：8 个 rank 全部打出 `NPU megakernel architecture=GlmMoeDsaForCausalLMNextN role=nextn mode=native`（`mode` 是内部 `draft_mode()` 的取值，与启动模式名是两套东西，见 README「Dispatch」），`Ascend MK dispatch=capture_draft_decode_step N=5` 与 `Ascend MK dispatch=replay_draft_decode_step N=5` 各 8/8 rank 命中，`MK capture shape=…: host=True generic=True short=True` 16 行；`capture discarded the session` / `uses the original graph` / `NPU megakernel declined` / arg_gate warning / `TypeError` 全部 0 命中。分步模式下 `can_run_graph=False` 是预期（槽 A 主动让出宿主 draft 图），不是回退。三条已知限制：① 插件准入硬要求 `tp_size == 8`（`policy.py:15`、`models/glm52/spec.py:11-15`），TP≠8 时 MK 不装；② 只有 `padded bs == 原始 bs` 的 batch 才用单步 Session，其余整轮回宿主 eager（`draft_step.recorded_step`）；③ 宿主只对 decode runner 调 `backend.cleanup()`（`cuda_graph_setup.py:398`），EAGLE draft runner 无调用点，step Session 生命周期等于进程。
-
-### 10.6 draft 契约面：鸭子类型 vs 声明式 ⏳ 部分解决
-
-- **文档**：`plugin_kernels/npu/README.md` 只说「A `nextn` binding supplies an EAGLE draft runtime for draft decode」，没写方法名。
-- **代码**：`getattr(draft_runtime, "replay_draft_graph", None)`。
-- **裁决**：**代码不合适，应补声明。** 契约面靠 `getattr` 意味着方法名/签名漂移不会在任何检查点暴露，后果是融合 draft 静默失效——这是最坏的一类失败（性能无声下降、无异常、无告警）。
-- **已实施并在 fork 分支落地**（`sgl_mega_npu_dev@348a20381e`，已推送 `origin`）：`replay_draft_graph(*, runner, batch, forward_batch, can_run_graph)` 声明在 `EagleDraftRuntime` 基类上，默认返回 `None`；`EagleDraftWorker` 删掉 `getattr`，直接调用并传 `can_run_graph=can_run_decode_cuda_graph`；`plugin_kernels/npu/README.md` 写明该入口，以及「`can_run_graph` 为假时也要调用，好让 provider 参与 TP 准入」。
-- **与插件的对齐**：插件签名 `(*, runner, batch, forward_batch, can_run_graph=False, shape_key=None)` 覆盖宿主声明，shape key 由插件按 §3.5 的方式重建；唯一残留是宿主不再传的 `shape_key=None`（§13 D-3）。
-- **状态**：已在 fork 分支实现并推送（`348a20381e`），fork 即部署基线，不计划单独合入上游。旧的本地分支 `code/npu-contract-followups`（`shape_key` 版签名）已被 `348a20381e` 取代，不要再基于它施工。
-
-## 11. 未决问题
-
-### 11.1 需要设备才能定的技术债（来自 `审核遗留.md`，仍成立）
-
-> 2026-12-08 复核：B8 已关闭（路径休眠）、N5 描述已纠正、N7 已核实零读取点；仍真正需要设备的只有 B19 的 KV-B 重复占用量测。逐条证据见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md) §4 / §5。
-
-| 编号 | 内容 | 现状 |
+| Number | Content | Current state |
 | --- | --- | --- |
-| B8 | `Session::bindCapturedIo` 只改写 placeholder 与已匹配地址槽，其余 8 字节保留捕获时的值；可能是长度/标志，也可能是未识别的张量地址 | **已关闭（2026-12-08）**：生产者已删除，路径休眠，无参数包可 dump；将来复活前需补两张槽表的重叠检查与 8 字节对齐检查（见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md) C1 / §5） |
-| B19 | KV-B 预处理是否真的释放了原存储（`w_kc`/`w_vc` 拷贝 + 条件 `resize_(0)`） | **静态已判定（2026-12-08）**：生产路径上 `resize_(0)` 不执行（`host_owned` 覆盖所有 live 权重）；且 `resize_(0)` 不看引用计数，持有者不阻止释放、只会造成 use-after-free。仍需上机量的是每 rank 约 286 MB 的 KV-B 重复占用（todo C2） |
-| N5 | 捕获前多跑一次宿主 forward（父类已跑过一次） | **描述已纠正（2026-12-08）**：`capture_native()` 恰好一次且不可省（唯一产生 `_graphs[shape_key]` 的调用，fallback / draft 主路径 / `can_run()` 都依赖）；多出的是 MK 侧 1–2 次 `record()` forward。「降级为一次 warmup」仅作可选优化（todo C3） |
-| N7 | `_capture_inputs` 只写不读，`graph_backend` 每个 shape 前清成 `None` | **已核实零读取点（2026-12-08）**：三仓 + site-packages 无读者（含反射式），可删 4 处写与清（todo C4） |
-| B15 | `draft_kv_ring` 分页 draft KV 只留扩展点，当前不实现 | 就绪条件仍要求 `draft_kv_ring is None` |
-| F10 | `Req.npu_draft_kv_generation` 是动态属性 | 确认 `Req` 不是序列化字段表后补默认 `None` |
-| N3 | `Glm52MegaKernel.forward`、`ModelCache`、`prewarm` | **已关闭**：target 侧 `ModelCache` 与离线 `forward`（2026-12-07）、MTP 侧 `graph_cache`（2026-12-08，§10.5.1 与 §0.2.1（ModelCache 行））均已删除 |
-| N9 | `get_parallel()` 在安装的 `try` 之外 | 保持不动（并行状态坏了就让该 rank 抛） |
-| B21 / B22 / B23 / B24 / B27 / B29 | 捕获契约与既有行为 | 明确不改 |
+| B19 | Whether KV-B preprocessing really releases the original storage (`w_kc`/`w_vc` copy + conditional `resize_(0)`) | **Measured (2026-12-09, single-layer equivalent path)**: on the production path `resize_(0)` does not execute (`host_owned` covers all live weights, and the host storage's `nbytes`/`data_ptr` are unchanged before and after). With TP=8 each layer duplicates `3,670,016 B` per rank (the host's `kv_b_proj.weight` `(3584,512)` bf16; = `w_kc` 1,572,864 + `w_vc` 2,097,152), totaling **286.26 MB** over 78 layers; allocator delta 285.86 MB (0.14% deviation). The MTP layer adds another 3.67 MB, so target+draft is about **289.93 MB/rank**. No full-weight end-to-end measurement has been done |
+| N5 | One extra host forward before capture (the parent class has already run one) | **Description corrected (2026-12-08)**: `capture_native()` runs exactly once and cannot be skipped (it is the only call that produces `_graphs[shape_key]`, and fallback / the draft main path / `can_run()` all depend on it); what is extra is 1–2 `record()` forwards on the MK side. "Downgrade it to one warmup" is only an optional optimization and has not been scheduled separately |
+| N7 | `_capture_inputs` is write-only, and `graph_backend` clears it to `None` before every shape | **Verified to have zero read sites (2026-12-08)**: no reader (including reflective ones) across the three repos + site-packages. Decided 2026-12-09: keep it as an extension point, do not delete (it may be re-enabled during performance tuning), only note it in the documentation |
+| B15 | `draft_kv_ring` paged draft KV is kept only as an extension point and is not implemented today | The readiness condition still requires `draft_kv_ring is None` |
+| F10 | `Req.npu_draft_kv_generation` is a dynamic attribute | `Req` is a plain class (`schedule_batch.py:443`, not a dataclass/slots), so dynamic attributes travel with the object normally; the host is not changed for it, and the `getattr` read is kept |
+| N9 | `get_parallel()` is outside the install `try` | Left as is (if the parallel state is broken, let that rank raise) |
+| B21 / B23 / B24 / B27 / B29 | Capture contract and existing behavior | Explicitly not changed |
 
-### 11.2 已知问题（来自 `known_issues.md`）
+### 11.2 Known issues
 
-| 编号 | 状态 | 内容 |
-| --- | --- | --- |
-| MK-KI-004 | **OPEN** | L2 数值等价门禁失败：25 条 prompt 的 greedy 回放 exact match 1/25，共同前缀 `|Δlogprob|` 均值 0.078。文档建议把门禁从「逐 token 相同」改成「共同前缀 `|Δlogprob|` ≤ 1e-2 + 模型质量同分」——**门禁定义本身待决** |
-| MK-KI-007 | **OPEN** | BS≥4 的图捕获/显存边界：capture abort 与运行期 OOM |
-| MK-KI-009 A | **OPEN** | 首点被 blade `static_tune` 污染，需同 shape 预热 + 16384 对照后复测（`warmup_requests` 已支持，结论未出） |
-| MK-KI-012 | **OPEN** | 短 ISL 下 MK TTFT 高于同口径基线 |
-| MK-KI-013 | **OPEN** | `_Glm52ModelCore.forward` 类型注解与实际返回不一致 |
+Items not verified on the device side (MK-KI-009 A) are tracked only in [known_issues.md](known_issues.md) and are not registered again here; for the measured data on KV-B duplicate occupancy see B19 in §11.1.
 
-### 11.4 暂停的跨仓改动（2026-12-07 决定先不做）
+### 11.3 Reserved extension points and hidden risks
 
-以下改动需要同时动 `megakernel` 或 `sglang`，本轮**暂停**，只登记事实与边界，等跨仓协同窗口再实施。
+The following capabilities currently have no production user, but per the 2026-12-09 decision the **code is kept, not deleted**, and they are only noted in the documentation:
 
-#### 11.4.1 payload 改名：`blockrt_ops.so` → `ascendc_ops.so`（已实施）
+- **The captured-launch path** (`note_opaque_launch` / `bindCapturedIo`): the entry point is explicitly
+  rejected by `Session::build()` (`cbe6145dc`). Before reviving it, the overlap check between the two slot tables
+  and the 8-byte alignment check of `writeCapturedU64` must be added; `note_opaque_launch` has zero calls and waits for the producer to come back and reuse it.
+- **`uses_capture_batch` and the `capture_inputs is not None` branch**: host contract extension points. The host currently
+  does not read that flag, and both runners pass `capture_inputs=None`; `capture_one` uses the capture hook to get the real batch.
+- **`_capture_inputs`** (write-only): an extension point, cleared before every shape, and possibly re-enabled during performance tuning.
+- **The lazy `preprocess_weights()` in `glm5_2_attention.py`**: currently unreachable (`build.py:87-103` guarantees
+  `mark_host_owned_storages` runs first), but if the order is broken it would `resize_(0)` the host's live weights, which is
+  a use-after-free-shaped hazard; this constraint must be preserved when changing the initialization order.
 
-**2026-12-07 已实施**（`sgl-npu-mega` 的 `code/ascendc-payload-rename` + `megakernel` 的 `code/ascendc-payload-name`）。新名 `ascendc_ops.so`，模块名 `ascendc_ops`（`PyInit_ascendc_ops`）；旧名 `blockrt_ops.so` 在插件探测链里继续被接受，旧 wheel 与旧 `MK_OPERATOR_HOME` 覆盖目录不受影响。
+## 12. Wheel Packaging and Deployment
 
-**插件侧改了什么**：
+### 12.1 Three-repo packaging order
 
-| 位置 | 改动 |
-| --- | --- |
-| `operators/ascendc/src/CMakeLists.txt` | target `blockrt_ops` → `ascendc_ops`；`OUTPUT_NAME "ascendc_ops"`；4 处 `TORCH_EXTENSION_NAME=ascendc_ops`；`BUILD_BLOCKRT` 选项名保留（注明为兼容调用方） |
-| `paths.py` | 新增 `PAYLOAD_SO_NAME` / `LEGACY_PAYLOAD_SO_NAME` 与 `_payload_so(home)`；探测新名优先、旧名兜底；`blockrt_ops_so()` → `ascendc_payload_so()`，保留同名别名 |
-| `setup.py` | 定位兼容新旧名；打进 wheel 时统一命名 `ascendc_ops.so`；`artifacts.json` 增加 `"operator_so": "ascendc_ops"` |
-| `operators/ascendc/_payload.py` | `ExtensionFileLoader("ascendc_ops", path)`；导出 `BLOCKRT_OPS` → `ASCENDC_OPS` |
-| `operators/ascendc/__init__.py`、`moe_init_routing.py` | 跟随 `ASCENDC_OPS` |
-| `scripts/build.sh` | 产物断言改新名，并校验 `artifacts.json: operator_so` |
-| `tests/unit/test_paths.py`、`tests/unit/test_moe_init_routing_dispatch.py`、`tests/operators/test_native_swiglu_mx_quant.py` | 新名用例 + 旧名兜底用例 + 别名断言 |
+**sglang → blade (megakernel) → sgl-npu-mega**; all three must use the same Python interpreter and the same CANN.
 
-**megakernel 侧已经完成，不需要再改**：`megakernel` 的 `code/ascendc-payload-name`（已推送 `origin`，未合入 `oss-sgl-npu-mega`）包含 `78eb2ff7f`（`refactor(payload): recognise ascendc_ops.so as the consumer payload library`）与 `e1d839e96`（bump 0.3.2）。分工是：
+Why the order cannot change:
 
-- `artifacts.json: operator_so` 自 `433335cf7`（2026-11-28）起就存在，**blade 0.3.1 已支持**；`DEFAULT_OPERATOR_SO_NAME` 仍保持 `blockrt_ops` 作为旧载荷兜底，新载荷靠 `operator_so` 自描述。
-- `ascendc_ops.so` 的**布局标记**（`constants._LAYOUT_MARKERS`）只在 `78eb2ff7f`（0.3.2）加入；0.3.1 的标记只有 `blockrt_ops.so` / `lib/blockrt_ops.so` / `kernels` / `examples/operators`。因此 0.3.1 下「只有 `.so`、没有 `kernels/`」的载荷目录识别不到；本仓 wheel 载荷带 `kernels/*.o`，仍能通过 `kernels` 标记识别。
-- `78eb2ff7f` 的其余改动是 docstring/注释与 device 测试按名定位，不改变运行行为。
+1. Install sglang first: the plugin is discovered through the generic entry point `sglang.srt.plugins`, so the host side must have the NPU contract (§1.2); also, the clean-environment check in this repo's `scripts/build.sh` imports the SGLang plugin path (it validates `MegaGraphBackend` only when sglang is installed).
+2. Then install `blade`: `sgl-npu-mega/pyproject.toml` depends on `blade==0.3.2`; the plugin's CMake uses `blade/cmake/megakernelConfig.cmake` from the installed blade to do `find_package(megakernel)`. **The source tree does not contain this cmake file, so the source tree cannot be used as the blade for building**.
+3. Install the plugin last.
 
-**配套关系（2026-12-08 决定）**：本分支与 megakernel `code/ascendc-payload-name` 配套，两边一起合入；`pyproject` 的 `blade==0.3.2` 保持不变，本分支的代码部分不单独合并。
+【code】The "three-repo order" section of `sgl-npu-mega/README.md` states exactly this order and points to `../megakernel/README.md` for the complete steps (including sglang wheel packaging, blade wheel packaging and AICPU registration).
 
-**验证边界（2026-12-08 更新）**：本机已有 CANN（`/usr/local/Ascend/cann-9.2.0`）与 torch / torch_npu，三仓已出包并安装（sglang `0.5.24.dev0+g0d4e51bd4698`、blade `0.3.2`、sgl-npu-mega `0.3.2`，wheel 在各仓 `dist/`）。`scripts/build.sh -c` 出包与装 wheel 后的干净环境校验已通过：wheel 内 `sgl_npu_mega/operators/runtime` 有 `ascendc_ops.so`，`artifacts.json` 的 `operator_so` 是 `ascendc_ops`、`kernels` 含 `moe_init_routing`（见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md) B3）。**本次只做到出包与安装，没有跑 forward/MTP**，也没有在设备上确认 `moe_init_routing` 的 direct-route 是否仍命中。
-
-#### 11.4.2 跨仓协同（已不再是阻塞项）
-
-NPU 契约与 `replay_draft_graph` 声明只存在于 fork 分支 `sgl_mega_npu_dev`。**fork 就是部署基线，不计划直接合入 SGLang 主线**；三仓按同一 fork 分支、同一解释器、同一 CANN 出包部署即可，不再把「上游化」当作待办。
-
----
-
-## 12. 出包与部署
-
-### 12.1 三仓出包顺序
-
-**sglang → blade（megakernel）→ sgl-npu-mega**，三者必须用同一个 Python 解释器、同一套 CANN。
-
-顺序不能换的原因：
-
-1. 先装 sglang：插件通过通用 entry point `sglang.srt.plugins` 被发现，宿主侧要有 NPU 契约（§1.2）；并且本仓 `scripts/build.sh` 的干净环境校验会 import SGLang 插件路径（装了 sglang 时才校验 `MegaGraphBackend`）。
-2. 再装 `blade`：`sgl-npu-mega/pyproject.toml` 依赖 `blade==0.3.2`；插件的 CMake 用已安装 blade 里的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。**源码树里没有这份 cmake，不能拿源码树当构建用的 blade**。
-3. 最后装插件。
-
-【码】`sgl-npu-mega/README.md` 的「三仓顺序」一节写的正是这个顺序，并指向 `../megakernel/README.md` 的完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）。
-
-公共环境（README 给出，部署前建议照做）：
+Common environment (given by the README; recommended before deployment):
 
 ```bash
 export ROOT=/path/to/mega_oss
@@ -750,80 +747,81 @@ export PY=/path/to/python3
 export CANN_DIR=/usr/local/Ascend/cann-9.2.0
 source "$CANN_DIR/set_env.sh"
 export PATH="$(dirname "$PY"):$PATH"
-unset PYTHONPATH MEGA_KERNEL_HOME MEGA_KERNEL_DIR MK_OPERATOR_HOME MK_SOURCE_DIR MK_WHEEL_ARTIFACTS
+unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 ```
 
-### 12.2 包边界（双 whl）
+### 12.2 Package boundary (dual wheel)
 
-| | `blade`（PyPI 名，仓库 `megakernel`） | `sgl-npu-mega`（导入名 `sgl_npu_mega`） |
+| | `blade` (PyPI name, repo `megakernel`) | `sgl-npu-mega` (import name `sgl_npu_mega`) |
 | --- | --- | --- |
-| 版本 | `0.3.2` | `0.3.2` |
-| 拥有 | 图构建、`libmega.so`、`libmk_system_builder.so`、`blade_rt` / `blade_schema`、callback、AICPU tar、公开头、`megakernelConfig.cmake` | 插件入口、模型、Native 算子契约；带 payload 的包另含手写 AscendC 源码、`ascendc_ops.so`、`kernels/*.o`、`artifacts.json`（含 `operator_so`） |
-| 不拥有 | 算子 `.o`、`ascendc_ops.so`、SGLang 模型 | Blade 运行库、CANN、SHMEM 源码 |
-| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 纯 Python 包只需 Python / setuptools；带 payload 的包另需 `blade`、CANN、SHMEM 源码 |
-| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前可找到 | `blade==0.3.2`；进程启动前能找到 `blade/lib` |
+| Version | `0.3.2` | `0.3.2` |
+| Owns | Graph building, `libpkruntime.so`, `libbuildGraph.so`, `libmk_system_builder.so`, `blade_rt` / `blade_schema`, callback, AICPU tar, public headers, `megakernelConfig.cmake` | Plugin entry point, models, Native operator contracts; the package with payload additionally contains hand-written AscendC sources, `ascendc_ops.so`, `kernels/*.o`, `artifacts.json` (with `operator_so`) |
+| Does not own | Operator `.o`, `ascendc_ops.so`, SGLang models | Blade runtime libraries, CANN |
+| Build dependencies | CANN (`ASCEND_TOOLKIT_HOME`), torch, torch_npu, pybind11 | A pure Python package needs only Python / setuptools; the package with payload additionally needs `blade` and CANN |
+| Runtime dependencies | CANN's `libascendcl.so` and friends must be findable before process start | `blade==0.3.2`; `blade/lib` must be findable before process start |
 
-**Catlass 已不在任何一个 whl 里**（§1.1）：`setup.py` 不再打包 `3rdparty/catlass_a5/include`，本仓与 megakernel 都不再 vendored；需要 catlass 头的算子用 CANN 自带 include，blade 侧可用 `MK_CATLASS_ROOT` 覆盖。
+**Catlass is no longer in either whl** (§1.1): `setup.py` no longer packages `3rdparty/catlass_a5/include`, and neither this repo nor megakernel vendors it any more; operators that need catlass headers use the include bundled with CANN (neither repo resolves `MK_CATLASS_ROOT` any more, and restoring the override capability would require reintroducing the resolution).
 
-**交叉点只有三处**：
+**There are only three crossing points**:
 
-- 插件 CMake import 已安装的 `blade` 取 cmake 配置；
-- 手写算子路径把算子目录写进 `MK_OPERATOR_HOME`、源码目录写进 `MK_OPERATOR_SOURCE_DIR`，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`（写 `MK_KERNEL_MANIFEST`）；
-- `ascendc_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`，后者在 `blade/lib` 而不在算子目录，所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`（`python -m blade.env` 负责这一段）。
+- The plugin's CMake imports the installed `blade` to get the cmake config;
+- the hand-written operator path hands the operator directory to blade through `blade.graph.constants.set_operator_home()`, and hands the absolute path of each `.o` to `blade.graph.artifacts.declare()`;
+- the `DT_NEEDED` of `ascendc_ops.so` includes `libmk_system_builder.so`, which lives in `blade/lib` and not in the operator directory, so `blade/lib` must be put into `LD_LIBRARY_PATH` before process start (`python -m blade.env` takes care of this).
 
-### 12.3 两条构建路径
+The authoritative list of L4's external interfaces is the megakernel repo's `docs/blade算子开发指南.md` and `blade/graph`; this document does not copy it. The plugin depends on only four kinds of entry points: `blade.graph.constants.set_operator_home()` (injecting the operator payload root), `blade.graph.artifacts.declare()` (registering `.o`), `blade.graph.native.load_native()` (loading the native execution layer) and `blade.graph.capture.MegaCapture` (native operator graph capture).
 
-【码】`scripts/build.sh` 与 `README.md` 描述的是**两条不同的路径**，选择取决于是否需要按需手写的 AscendC 算子（当前只有 `moe_init_routing`）。
+### 12.3 Two build paths
 
-#### 路径 A：纯 Python wheel（不含 payload，仅用于开发构建）
+【code】`scripts/build.sh` and `README.md` describe **two different paths**; the choice depends on whether the on-demand hand-written AscendC operator is needed (currently only `moe_init_routing`).
+
+#### Path A: pure Python wheel (no payload, for development builds only)
 
 ```bash
 cd sgl-npu-mega
 python -m pip wheel --no-deps .
 ```
 
-- 只含插件入口、模型、`operators/native/` 契约。
-- **不含** `ascendc_ops.so` 与 `kernels/*.o`。
-- 这条路径只用于不启用手写算子的开发构建，**不作为部署形态**。后果：`operators/ascendc/_payload.py` 在 import 时加载失败，只记 warning 并返回 `None`；`try_direct_route` 见到 `ASCENDC_OPS is None` 就返回 `None`，**静默回退到通用 SDK routing**（`moe_init_routing.py:155-157`）。功能正确，但 direct-route 的小批量收益拿不到；命中窗口时日志里会有一次 `_warn_missing_payload` 的 warning，服务继续运行。
+- Contains only the plugin entry point, the models and the `operators/native/` contract.
+- **Does not contain** `ascendc_ops.so` or `kernels/*.o`.
+- This path is only for development builds that do not enable hand-written operators, and is **not a deployment form**. Consequences: `operators/ascendc/_payload.py` fails to load at import time, only logs a warning and returns `None`; `try_direct_route` returns `None` as soon as it sees `ASCENDC_OPS is None`, **silently falling back to generic SDK routing** (`moe_init_routing.py:155-157`). Functionally correct, but the small-batch benefit of direct-route is lost; when the window is hit, the log has one `_warn_missing_payload` warning and serving continues.
 
-#### 路径 B：带 payload 的平台 wheel（`scripts/build.sh`）
+#### Path B: platform wheel with payload (`scripts/build.sh`)
 
 ```bash
 cd sgl-npu-mega
-export SHMEM_HOME_PATH=/path/to/shmem      # 目录里要有 include/shmem.h
-PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c 清 build/ output/ dist/
+PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c clears build/ output/ dist/
 ```
 
-【码】它做的事，按顺序（`ba459b0` 之后）：
+【code】What it does, in order (after `ba459b0`):
 
-1. `source scripts/set_env.sh`，要求 `ASCEND_TOOLKIT_HOME`；要求 `SHMEM_HOME_PATH` 且含 `include/shmem.h`（否则退出）。
-2. 固定 `ENABLE_PLATFORM_A5=ON`、`ENABLE_PLATFORM_A3=OFF`、`ENABLE_PRE_DISPATCH=ON`。**不再初始化 Catlass 子模块**（已删除）。
-3. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 -DBUILD_OPERATOR_EXAMPLES=OFF` → `cmake --build` → `cmake --install` 到 `output/ascendc/`。
-4. **断言产物存在**：`output/ascendc/ascendc_ops.so` 与 `output/ascendc/kernels/moe_init_routing.o`，缺一个就退出。
-5. `pip wheel --no-build-isolation --no-deps`（清掉 `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME`）→ `pip install --force-reinstall --no-deps`。
-6. **从 wheel 目录做干净环境校验**（不用开发树 `PYTHONPATH`、不用 `MK_OPERATOR_HOME`）：`load_native()` → `packaged_ascendc_root()` 非空 → `ensure_operator_home()` 写出的 `MK_OPERATOR_HOME` 与解析一致 → `ascendc_payload_so()` 是 `ascendc_ops.so` 且属于该目录 → `artifacts.json` 的 `operator_so` 是 `ascendc_ops`、`kernels` 含 `moe_init_routing` → import `sgl_npu_mega.operators` / `MegaGraphBackend`（若装了 sglang）/ `glm52.adapter` 的 `Target` 与 `NextN`。
-7. whl 拷到 `dist/`。
+1. `source scripts/set_env.sh`, requiring `ASCEND_TOOLKIT_HOME` (`SHMEM_HOME_PATH` / Catlass are not needed).
+2. Fixes `ENABLE_PLATFORM_A5=ON`, `ENABLE_PLATFORM_A3=OFF`, `ENABLE_PRE_DISPATCH=ON`. **The Catlass submodule is no longer initialized** (deleted).
+3. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 -DBUILD_OPERATOR_EXAMPLES=OFF` → `cmake --build` → `cmake --install` into `output/ascendc/`.
+4. **Asserts that the artifacts exist**: `output/ascendc/ascendc_ops.so` and `output/ascendc/kernels/moe_init_routing.o`; it exits if either is missing.
+5. `pip wheel --no-build-isolation --no-deps` (with `MEGA_KERNEL_HOME` cleared) → `pip install --force-reinstall --no-deps`.
+6. **Runs a clean-environment check from the wheel directory** (without the development tree `PYTHONPATH` and without payload override environment variables): `load_native()` → `packaged_ascendc_root()` is non-empty → the value `ensure_operator_home()` injects through `set_operator_home()` matches the resolution → `ascendc_payload_so()` is `ascendc_ops.so` and belongs to that directory → `operator_so` in `artifacts.json` is `ascendc_ops` and `kernels` contains `moe_init_routing` → import `sgl_npu_mega.operators` / `MegaGraphBackend` (if sglang is installed) / `Target` and `NextN` of `glm52.adapter`.
+7. Copies the whl to `dist/`.
 
-`libmega.so` 与 `libaicpu_manager` 来自 blade wheel，**不由这次构建产出**。
+`libpkruntime.so`, `libbuildGraph.so` and the AICPU tar come from the blade wheel and **are not produced by this build**.
 
-wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`；`packaged_ascendc_root()` 依次探测 `operators/runtime`、`operators/ascendc`、`ascendc`。
+The AscendC payload in the wheel lives at `sgl_npu_mega/operators/runtime`; `packaged_ascendc_root()` probes `operators/runtime`, `operators/ascendc` and `ascendc` in that order.
 
-**SHMEM 的两副面孔**：`SHMEM_HOME_PATH` 是构建期硬门禁（`build.sh` 与 `CMakeLists.txt` 都要求），但当前唯一的手写算子 `moe_init_routing` 并不 include shmem；运行期真正需要的是 `shmem` Python 模块（`blade.graph.compile.shmem`），`build.py:_init_shmem` 在 `ep_size > 1` 时调用它。
+**SHMEM / Catlass have been removed entirely (2026-12-08)**: `scripts/build.sh`, `CMakeLists.txt` and `set_env.sh` no longer resolve `SHMEM_HOME_PATH` / `MK_CATLASS_ROOT`, and `blade.graph.compile.shmem` and `build.py:_init_shmem` have been deleted. The build needs only CANN and the installed `blade`; the `shmem` Python module is no longer needed at runtime either.
 
-### 12.4 部署机
+### 12.4 Deployment machine
 
 ```bash
 source "$CANN_DIR/set_env.sh"                       # LD_LIBRARY_PATH / ASCEND_HOME_PATH / ASCEND_TOOLKIT_HOME
 pip install --force-reinstall --no-deps sglang-*.whl blade-*.whl sgl_npu_mega-*.whl
-eval "$(python -m blade.env)"                       # 把 blade/lib 前插进 LD_LIBRARY_PATH（必须）
-# 然后启动服务
+eval "$(python -m blade.env)"                       # prepends blade/lib to LD_LIBRARY_PATH (required)
+# then start the server
 ```
 
-**必须保留 `mk-env`**：`ascendc_ops.so` 的 `$ORIGIN` RPATH 找不到另一个 whl 里的 `libmk_system_builder.so`（`packaging_and_wheel_build.md` P5，已验证）。
+**`mk-env` must be kept**: the `$ORIGIN` RPATH of `ascendc_ops.so` cannot find `libmk_system_builder.so` in the other whl (`packaging_and_wheel_build.md` P5, verified).
 
-**不要 source** `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`；**不要预设** `MK_OPERATOR_HOME` / `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE` / `MK_WHEEL_ARTIFACTS`。
+**Do not source** `megakernel/set_env.sh` or `sgl-npu-mega/scripts/set_env.sh`; **do not preset** `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE`.
 
-**部署自检**（README 给出，能一次确认三仓版本与插件发现）：
+**Deployment self-check** (given by the README; it confirms the three repo versions and plugin discovery in one go):
 
 ```bash
 cd /tmp
@@ -837,35 +835,32 @@ print([e.name for e in m.entry_points(group="sglang.srt.plugins")])
 PY
 ```
 
-`SGLANG_PLUGINS` 若设了白名单，必须含 `npu_megakernel`，否则插件不会被加载。
+If `SGLANG_PLUGINS` sets a whitelist, it must include `npu_megakernel`, otherwise the plugin will not be loaded.
 
-import 期由代码写入的变量：
+Variables written by code at import time:
 
-| 变量 | 谁写 | 值 |
+| Variable | Written by | Value |
 | --- | --- | --- |
-| `MK_SOURCE_DIR` | `blade/__init__.py` | `setdefault` 为包根；显式 export 优先，路径不同时 `RuntimeWarning` |
-| `MK_OPERATOR_HOME` | `paths.ensure_operator_home()` | 解析顺序：目录或 `lib/` 里已有 `ascendc_ops.so`（或旧名 `blockrt_ops.so`）的 `MK_OPERATOR_HOME` → 同样条件的 `MEGA_KERNEL_HOME` → whl 内 `operators/runtime` → 开发树 `output/ascendc` |
-| `MK_OPERATOR_SOURCE_DIR` | 同上 | `setdefault` 为包内 `operators/ascendc` |
-| `MK_KERNEL_MANIFEST` | `blade.graph.artifacts.declare()` | 临时文件，`名字<TAB>绝对路径`；**C++ 第一次解析算子对象时只读一次**，所以 `import sgl_npu_mega` 必须发生在第一次构图之前（当前 import 顺序满足） |
+| `MK_SOURCE_DIR` | `blade/__init__.py` | `setdefault` to the package root; an explicit export takes precedence, and a `RuntimeWarning` is raised when the paths differ |
 
-### 12.5 启动模式（`scripts/launch.sh`）
+### 12.5 Launch modes (`scripts/launch.sh`)
 
-【码】一个 MODE 同时表达两个**独立**维度：谁执行 target/draft 计算（`sglang` | `mega`），以及递推 draft 步是否融合成一张图。
+【code】A single MODE expresses two **independent** dimensions at once: who executes the target/draft computation (`sglang` | `mega`), and whether the recurrence draft steps are fused into one graph.
 
-| MODE | plugin | spec | `MK_DRAFT_DECODE` | `FUSE_DRAFT_DECODE` | target | draft | 融合 |
+| MODE | plugin | spec | `MK_DRAFT_DECODE` | `FUSE_DRAFT_DECODE` | target | draft | fused |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `sglang_nospec` | 0 | 0 | 0 | 0 | sglang | none | 0 |
 | `sglang_spec` | 0 | 1 | 0 | 0 | sglang | sglang | 0 |
 | `mega_nospec` | 1 | 0 | 0 | 0 | mega | none | 0 |
 | `mega_spec_sglang_draft` | 1 | 1 | 0 | 0 | mega | sglang | 0 |
-| **`mega_spec_fused_draft`**（默认） | 1 | 1 | 1 | 1 | mega | mega | 1 |
+| **`mega_spec_fused_draft`** (default) | 1 | 1 | 1 | 1 | mega | mega | 1 |
 | `mega_spec_no_fuse_draft` | 1 | 1 | 1 | 0 | mega | mega | 0 |
 
-别名（带 warning 映射）：`mega_spec` / `mega_spec_fuse_draft` / `decode_loop` → `mega_spec_fused_draft`；`native` → `mega_spec_sglang_draft`；`off` → `sglang_spec`；`off_target` → `sglang_nospec`；`target` → `mega_nospec`。
+Only the canonical names in the table above are accepted; any other value reports `Unknown launch mode` directly, with no mapping from old names.
 
-`--print-config` 只打印解析后的标志（`target_impl` / `draft_impl` / `draft_fused` / `supported`）并退出，不启动服务。
+`--print-config` only prints the resolved flags (`target_impl` / `draft_impl` / `draft_fused` / `supported`) and exits, without starting the server.
 
-【码】`launch.sh` 导出的环境与参数：
+【code】The environment and arguments exported by `launch.sh`:
 
 ```bash
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
@@ -873,7 +868,7 @@ export SGLANG_NPU_MK_DRAFT_DECODE=$mk_draft
 export SGLANG_NPU_FUSE_DRAFT_DECODE=$fuse_draft
 export SGLANG_ENABLE_EMBED_REPLICATION=1
 export SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0
-# 插件模式下再 eval 出 MK_OPERATOR_HOME（由 ensure_operator_home 解析）
+# at runtime the plugin injects the payload root through set_operator_home() via ensure_operator_home()
 
 python -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
   --device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim \
@@ -888,118 +883,134 @@ python -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
    --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3]
 ```
 
-**这些参数与 §8.1 的门禁逐条对应**：`--page-size 128`、`--kv-cache-dtype fp8_e4m3`、`--tp-size 8`、`decode.backend=full`、投机 `topk=1` 且 `draft_tokens == steps+1`。`--enable-npu-megakernel` 只在 `use_plugin=1` 时加。
+**These arguments correspond one by one to the gates in §8.1**: `--page-size 128`, `--kv-cache-dtype fp8_e4m3`, `--tp-size 8`, `decode.backend=full`, speculative `topk=1` and `draft_tokens == steps+1`. `--enable-npu-megakernel` is added only when `use_plugin=1`.
 
-**并发与捕获必须一起调**：`launch.sh` 的注释写明「a batch size that is served but never captured runs eager, which is an order of magnitude slower and not comparable to the captured lane」。所以 `MAX_RUNNING_REQUESTS` 与 `CUDA_GRAPH_BS` 要一起改。这与 `known_issues.md` 的 MK-KI-007（BS≥4 capture abort / 运行期 OOM）直接相关。
+**Concurrency and capture must be tuned together**: the comment in `launch.sh` states "a batch size that is served but never captured runs eager, which is an order of magnitude slower and not comparable to the captured lane". So `MAX_RUNNING_REQUESTS` and `CUDA_GRAPH_BS` must be changed together.
 
-### 12.6 CI 与验证
+### 12.6 CI and validation
 
-【码】`scripts/ci/ci.sh` 是统一入口，三段可单独跑：
+【code】`scripts/ci/ci.sh` is the unified entry point, and its three stages can be run separately:
 
 ```bash
 bash scripts/ci/ci.sh                                   # build + ops + forward
-bash scripts/ci/ci.sh -c                                # 清 build/output/dist 后重建
-bash scripts/ci/ci.sh build                             # 只跑 scripts/build.sh
-bash scripts/ci/ci.sh ops                               # 只跑单算子测试
-bash scripts/ci/ci.sh forward weights=synthetic         # 进程内构造权重，无需 checkpoint
-bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # 真实权重整网 forward + MTP
-bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空闲等待
+bash scripts/ci/ci.sh -c                                # clear build/output/dist, then rebuild
+bash scripts/ci/ci.sh build                             # run only scripts/build.sh
+bash scripts/ci/ci.sh ops                               # run only the single-operator tests
+bash scripts/ci/ci.sh forward weights=synthetic         # build weights in-process, no checkpoint needed
+bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # real weights, full-network forward + MTP
+bash scripts/ci/ci.sh --devices 3,4 ops forward         # specify cards, skip the idle wait
 ```
 
-不带 stage 名时三段都跑；`scripts/build.sh` 会先安装 wheel 再返回。
+Without a stage name all three stages run; `scripts/build.sh` installs the wheel first and then returns.
 
-【码】`ops` 段实际是 `python3 -m unittest discover -s tests/unit -p "test_*.py" -v`，再 `discover -s tests/operators -p "test_native_*.py" -v`；`forward` 段由 `scripts/ci/run_glm52.sh` 每 rank 一进程跑 `tests/models/test_glm52_forward.py`，再由 `run_glm52_mtp.sh` 跑 `tests/models/test_glm52_mtp.py`，可用 `NUM_LAYERS`（15）、`ITERATIONS`（100）、`BATCH_SIZE`（8）、`MTP_TEST_ARGS`、`FORWARD_TIMEOUT`（300）、`FORWARD_STALL_SEC`（180）、`CI_DEVICE_POLL_SEC`（8）、`OUTPUT_DIR`（默认 `<repo>/report`）等环境变量。
+【code】The `ops` stage is actually `python3 -m unittest discover -s tests/unit -p "test_*.py" -v`, then `discover -s tests/operators -p "test_native_*.py" -v`; the `forward` stage runs `tests/models/test_glm52_forward.py` with one process per rank through `scripts/ci/run_glm52.sh`, then `tests/models/test_glm52_mtp.py` through `run_glm52_mtp.sh`, with environment variables such as `NUM_LAYERS` (15), `ITERATIONS` (100), `BATCH_SIZE` (8), `MTP_TEST_ARGS`, `FORWARD_TIMEOUT` (300), `FORWARD_STALL_SEC` (180), `CI_DEVICE_POLL_SEC` (8) and `OUTPUT_DIR` (default `<repo>/report`).
 
-`docs/ci.md` 已按同一口径重写，参数分类、设备检查与超时变量都与 `scripts/ci/` 一致；细节以文档与 `ci.sh -h` 为准。
+`docs/ci.md` has been rewritten to the same measurement definition, and its parameter classification, device checks and timeout variables are all consistent with `scripts/ci/`; for details, the documentation and `ci.sh -h` are authoritative.
 
-### 12.7 出包 / 部署的陷阱与文档冲突
+### 12.7 Packaging / deployment pitfalls and documentation conflicts
 
-| # | 项 | 证据 | 影响 | 建议 |
+| # | Item | Evidence | Impact | Recommendation |
 | --- | --- | --- | --- | --- |
-| D1 | **`SCHEDULING_MODE` 必须是 `static`** | 【码】`policy.open_native_capture` 要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`；`graph_backend._capture_unit` 捕获后只记 warning 并返回 `None` | `SCHEDULING_MODE=dynamic` 会让**所有 MK Session 都不录**，服务静默全量退回宿主 NPU graph——没有异常，只有 capture 日志里的 warning | 部署文档把「static」写成硬要求；`launch.sh` 已 `:-static` 兜底，但外部预设会覆盖它 |
-| D2 | **缺 payload 只打一次 warning** | 【码】`_payload.py` 加载失败只 warning；命中窗口且 `ASCENDC_OPS is None` 时 `_warn_missing_payload` 打一次 warning 后回退 | 走路径 A 出包时 direct-route 收益会消失，但日志里有一次性提示，服务不中断 | 已按「不阻断服务」定稿；排查时搜这条 warning |
-| D7 | **退役变量会让启动失败** | 【码】`policy.draft_mode()` 见到 `MK_FUSED_DRAFT` 或 `SGLANG_ASCEND_DRAFT_MODE` 即 `ValueError`；连带 `MK_FUSED_DRAFT_STEP_OPT` 永远到不了 | 旧部署脚本带着旧变量会直接报错 | 部署前确认这两个变量不在环境里 |
-| D8 | **不要设 `MEGA_KERNEL_HOME` / `MEGA_KERNEL_DIR`** | `packaging_and_wheel_build.md` §4.5 | 前者只在目录里已有 `ascendc_ops.so`（或旧名）时被当作覆盖并告警；后者已弃用 | 保持不设 |
-| D13 | **SHMEM 的构建期门禁与运行期需求不是一回事** | 【码】`build.sh` / `CMakeLists.txt` 要求 `SHMEM_HOME_PATH`，但 `moe_init_routing` 不 include shmem；运行期需要的是 `shmem` Python 模块（`blade.graph.compile.shmem`） | 构建机要准备 SHMEM 源码仓，运行期要装 Python 模块，容易被当成一件 | 文档里分开写（§9.2 M19） |
+| D1 | **`SCHEDULING_MODE` currently supports only `static`** | 【code】`policy.open_native_capture` requires `SCHEDULING_MODE == "static"` and a device name starting with `Ascend950`, otherwise it raises `UnsupportedNativeCapture`; `graph_backend._capture_unit` only logs a warning and returns `None` after capture | Under `SCHEDULING_MODE=dynamic` no MK Session is captured and serving falls back to the host NPU graph. `dynamic` is a mode to be supported later; the design neither blocks nor errors, and handles it as "warn + fall back" | The `:-static` fallback in the launch script is enough; re-evaluate whether a new gate is needed once the `dynamic` mode lands |
+| D2 | **A missing payload only logs one warning** | 【code】`_payload.py` only warns when loading fails; when the window is hit and `ASCENDC_OPS is None`, `_warn_missing_payload` logs one warning and falls back | When packaging via path A the direct-route benefit disappears, but there is a one-time hint in the log and serving is not interrupted | Finalized as "do not block serving"; search for this warning when troubleshooting |
+| D7 | **Retired variables make startup fail** | 【code】`policy.draft_mode()` raises `ValueError` as soon as it sees `MK_FUSED_DRAFT` or `SGLANG_ASCEND_DRAFT_MODE`; consequently `MK_FUSED_DRAFT_STEP_OPT` can never be reached | Old deployment scripts carrying the old variables will error out directly | Confirm before deployment that these two variables are not in the environment |
+| D8 | **Do not preset `MEGA_KERNEL_HOME`** | `packaging_and_wheel_build.md` §4.5 | It is only the build output root; the plugin no longer treats it as a payload candidate; `MEGA_KERNEL_DIR` is deprecated and the plugin no longer reads it | Keep it unset |
 
 ---
 
-## 13. 设计与实现差异复核（2026-12-08）
+## 13. Review of Design vs. Implementation Differences
 
-本节只记录**本次 rebase + review 中新发现或发生变化**的差异；2026-12-07 已裁决的条目仍在 §10。每条给出：设计/旧文档怎么说、当前代码怎么做、证据、哪一侧更合适、处理建议。**尚未处理的条目按 A/B/C 三组单独记录在 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md)。**
+The differences found and closed out in the 2026-12-08 review have been deleted and their history is in git; for unresolved device-side items see [known_issues.md](known_issues.md), and for the reserved extension points see §11.3.
 
-| # | 差异点 | 设计 / 旧文档 | 当前代码 | 判断 | 处理建议 |
-| --- | --- | --- | --- | --- | --- |
-| D-1 | 分步 draft 的 `can_run_graph` 钩子与批量 | §10.5.1 写 `REPLACE` 恒置 `False`，并把「只支持 `batch_size == 1`」列为代价 | 最终形态（2026-12-08）：两个 AROUND hook 删除，宿主新增 `owns_draft_round` / `run_draft_step` 两个声明式槽；`_eligible` 支持任意 batch、`window_fits` 与 TP 投票保留；单步 Session 由 `MegaGraphBackend._step_sessions` 托管 | **代码更合适**：宿主原生 draft 图不再被无条件剥夺，MK 与宿主回退共存；且不再 patch 宿主私有方法 | §5.5 标为历史；现行契约与上机验证见 §10.5.1 |
-| D-2 | 录图时如何拿到 capture batch | §5.1 写「`uses_capture_batch = True`，所以 `capture_one` 能拿到 runner 的 capture batch」 | `capture_one` 在 `capture_inputs is None` 时临时挂 `ModelRunner.capture_head_hooks`（target）或 `capture_tail_hooks`（nextn）记住真实 batch，跑完摘掉（`graph_backend.py:47-69`）；宿主调用签名是 head `hook(runner, forward_batch)`、tail `hook(runner, out, forward_batch, num_tokens)` | **代码更合适**，且宿主 `plugin_kernels/npu/README.md` 已把这两个 hook 写成契约 | §4 / §5.1 已更新；建议补一条单测锁住两个钩子的参数个数（宿主改签名时能立刻发现） |
-| D-3 | `replay_draft_graph` 签名 | 2026-12-07 记的是 `shape_key` 版声明；本文 2026-12-08 早先版本据旧本地分支判为「插件多 `can_run_graph`、分支不可达」 | 宿主 `sgl_mega_npu_dev@348a20381e` 已改成 `(*, runner, batch, forward_batch, can_run_graph)`，worker 传 `can_run_graph=can_run_decode_cuda_graph`（`eagle_worker_v2.py:805`）；插件 `(*, runner, batch, forward_batch, can_run_graph=False, shape_key=None)` 与之对齐，shape key 由插件重建（§3.5） | **两侧已对齐，结论反转**；残留的 `shape_key=None` 没人传，属兼容垃圾。插件依赖 `_pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant` / `capture_bs` 五个宿主成员，但宿主自己 `execute()` 也用同一套，可接受 | 删掉插件的 `shape_key` 参数；补一条单测断言「插件算出的 shape key 与宿主 `execute()` 选中的 key 相同」；把这五个成员写进 L1 契约的风险清单 |
-| D-4 | dump 模块名 | §1.3 写 `glm5_2*.py … debug` | `d420a6a` 改名 `glm5_2_dump.py` | 代码更合适（dump 命名统一 + 删死代码） | 文档已更新；旧脚本与旧文档里的 `glm5_2_debug` 引用需一并替换 |
-| D-5 | 回放输出双缓冲的持有期 | §6.3 写「只能持有到下一次回放消费完成」，并归因于 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 门禁 | `_copy_output` 每个 key 两个 buffer 交替，返回张量能撑过下一次回放、被再下一次覆盖（`tests/unit/test_graph_backend.py` 的 `test_output_copies_reuse_two_generations_without_aliasing_session`） | **代码更准确**：原文比代码保守，且 overlap-plan 门禁只影响调度，不决定缓冲代数 | §6.3 已按代码改写；调用方契约写成「同一 key 的连续两次回放之间有效」 |
-| D-6 | `benchmark/agentx` 引用 | `docs/known_issues.md` 10 余处引用 `benchmark/agentx/{reports,results,prompts}` | `5d997c5` 已整目录移除 | 文档过时 | **已处理（2026-12-08）**：`known_issues.md` 重写为只保留未解决条目、不再引用 agentx 路径；未解决条目的后续动作见 [megakernel-plugin-design-todo.md](megakernel-plugin-design-todo.md) C5 |
-| D-7 | `__pycache__` 描述自相矛盾 | §1.3 说「还留着已删模块字节码，建议清理」，而分支实际已清理 | 分支已清理；`__pycache__/` 在 `.gitignore` | 文档过时 | §1.3 已改为与现状一致 |
-| D-8 | target 侧 `ModelCache` 与离线 `forward` | §10.5.1 与 §0.2.1（ModelCache 行） 记录「本轮删除」 | 本分支已落地：`build_graph_for` 只返回 `list[GraphUnit]`、新增 `replay_unit`、`clear_graph_cache` → `reset_outputs`，`tests/unit/test_graph_ownership.py` 去掉 ModelCache 用例 | 与 §10.5.1 与 §0.2.1（ModelCache 行） 裁决一致 | 已完成；MTP 侧 `graph_cache` 保留（§10.5.1 与 §0.2.1（ModelCache 行）），本次未动 |
-| D-9 | payload 改名与 blade 版本 | §11.4.1 记录改名但未绑定发布顺序 | 本分支落地 `ascendc_ops.so` + `artifacts.json: operator_so`，并把 `pyproject` 依赖钉到 `blade==0.3.2`；`operator_so` 字段 blade 0.3.1 已有（`433335cf7`），但 `ascendc_ops.so` 的布局标记只在 0.3.2（`78eb2ff7f`）加入 | 改名在 0.3.1 上「可用但有条件」（载荷目录必须带 `kernels/`）；0.3.2 才是完整配套 | **已定（2026-12-08）**：保持 `blade==0.3.2`，本分支与 megakernel `code/ascendc-payload-name` 配套、一起合入；不改 pin，不单独合并本分支的代码部分 |
+## Appendix A: Key File Index
 
-| D-10 | `plugin_kernels/README.md` 硬件表缺 NPU | 旧记录写「已补」，但只存在于已被取代的本地分支 | 已在 fork 分支补上 `npu/` 一行（`25b140080b`）；`plugin_kernels/npu/README.md` 完整 | 文档已对齐 | 保持该行即可 |
-
-### 13.1 插件内收尾
-
-- **D-3**：删掉 `shape_key` 参数并补「插件 key == 宿主 `execute()` key」单测。
-- **D-2**：补两个 capture hook 参数个数的单测（已完成，`7b149f7`）。
-
-### 13.2 本次 review 中改掉的代码问题
-
-- `paths.py` 的覆盖告警在目录里只有旧名 payload 时会打印新文件名；已改为打印实际探测到的文件名（`resolve_operator_home`）。
-
----
-
-## 附录 A：关键文件索引
-
-| 主题 | 文件 |
+| Topic | File |
 | --- | --- |
-| L1 契约（provider 侧） | `sglang/python/sglang/kernels/plugin_kernels/npu/spec.py`、`.../npu/README.md` |
-| L1 集成 | `sglang/python/sglang/srt/kernel_plugins/npu/{__init__,binding}.py` |
-| L1 消费点 | `sglang/.../model_executor/model_runner.py:1261`（`install_npu_megakernel`）、`.../runner_backend/utils.py:111`（`graph_backend`）、`.../speculative/eagle_megakernel.py:165-170`（`draft_runtime`）、`.../speculative/eagle_worker_v2.py:805`（`replay_draft_graph`） |
-| L1 capture hooks | `ModelRunner.capture_head_hooks`（target，`hook(runner, forward_batch)`）、`capture_tail_hooks`（nextn，`hook(runner, out, forward_batch, num_tokens)`）——2026-12-08 起插件用它们取真实 capture batch |
-| L1 契约文档 | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md`（声明式 draft 入口 + 两个 hook）；总表 `plugin_kernels/README.md` 仍缺 NPU（§13 D-10） |
+| L1 contract (provider side) | `sglang/python/sglang/kernels/plugin_kernels/npu/spec.py`, `.../npu/README.md` |
+| L1 integration | `sglang/python/sglang/srt/kernel_plugins/npu/{__init__,binding}.py` |
+| L1 consumption points | `install_npu_megakernel` (installation), `Binding.graph_backend()` (graph backend and NextN runtime) |
+| L1 capture hooks | `ModelRunner.capture_head_hooks` (target, `hook(runner, forward_batch)`), `capture_tail_hooks` (nextn, `hook(runner, out, forward_batch, num_tokens)`) — since 2026-12-08 the plugin uses them to get the real capture batch |
+| L1 contract documentation | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md` (declarative draft entry point + two hooks); the hardware table in `plugin_kernels/README.md` already lists the `npu/` row, and "How a plugin runs" has also been extended with NPU's warn + prepare-decline form |
 | L1 server arg | `sglang/python/sglang/srt/arg_groups/fields/exec_.py:279` |
-| L2 安装与绑定 | `sgl_npu_mega/integration/binding.py`、`policy.py`、`routing.py`、`preflight_log.py` |
-| L2 图与回放 | `sgl_npu_mega/integration/graph_backend.py` |
-| L2 draft | `sgl_npu_mega/integration/draft.py`（融合）、`draft_step.py`（分步）、`pd_decode.py` |
-| L2 公共设施 | `sgl_npu_mega/integration/tensor_bind.py`、`graph_registry.py`、`profile_follow.py`、`audit.py` |
-| L3 GLM-5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
-| L3 通用 | `sgl_npu_mega/layers/*.py`、`sgl_npu_mega/operators/{native,ascendc}/*`、`sgl_npu_mega/parallel.py` |
+| L2 install and binding | `sgl_npu_mega/integration/binding.py`, `policy.py`, `routing.py`, `preflight_log.py` |
+| L2 graphs and replay | `sgl_npu_mega/integration/graph_backend.py` |
+| L2 draft | `sgl_npu_mega/integration/draft.py` (fused), `draft_step.py` (stepwise), `pd_decode.py` |
+| L2 shared facilities | `sgl_npu_mega/integration/tensor_bind.py`, `graph_registry.py`, `profile_follow.py`, `audit.py` |
+| L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
+| L3 generic | `sgl_npu_mega/layers/*.py`, `sgl_npu_mega/operators/{native,ascendc}/*`, `sgl_npu_mega/parallel.py` |
 | L4 runtime | `megakernel/blade/graph/{capture,compile,ops,cache,native}` |
-| L4 同步文档 | `megakernel/docs/megakernel_oss_sync_adaptation.md` |
-| 边界守卫 | `sgl-npu-mega/tests/unit/test_layer_boundaries.py` |
+| L4 sync documentation | `megakernel/docs/megakernel_oss_sync_adaptation.md` |
+| Boundary guards | `sgl-npu-mega/tests/unit/test_layer_boundaries.py` |
 
-## 附录 B：核对方法
+## Appendix B: How to Verify
 
-本文的【码】结论可用下列命令复核（在各仓根目录执行）：
+The 【code】 conclusions in this document can be re-checked with the following commands (run in each repo root):
 
 ```bash
-# L1 契约是否已上游
+# whether the L1 contract is already upstream
 
-# 插件包结构与已删模块
+# plugin package structure and deleted modules
 ls sgl-npu-mega/sgl_npu_mega/{integration,layers,operators,models/glm52}
 grep -rn "blockrt\|MEGA_KERNEL" --include="*.py" sgl-npu-mega/sgl_npu_mega
 
-# target 侧 ModelCache 是否已删干净（期望：空）
+# whether the target-side ModelCache is fully deleted (expected: empty)
 grep -rn "model_cache\|compute_graph_cache_key" --include="*.py" sgl-npu-mega/sgl_npu_mega sgl-npu-mega/tests
-# MTP 侧缓存也已删除（期望：只剩 clear_graph_cache 的融合 extend 分支）
+# the MTP-side cache is deleted as well (expected: only the fused extend branch of clear_graph_cache remains)
 grep -rn "graph_cache\|ModelCache" --include="*.py" sgl-npu-mega/sgl_npu_mega sgl-npu-mega/tests | head
 
-# 手写 AscendC 是否在服务路径
+# whether hand-written AscendC is on the serving path
 grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 
-# 文档里已消失的标识符
+# identifiers that have disappeared from the documentation
 for k in target_supported supports_decode SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE \
          note_opaque_launch capture_backend PrewarmDriver fused_extend npu-mtp-mode \
          glm5_2_debug test_capture_backend _no_draft_graph; do
   printf "%-40s %s\n" "$k" "$(grep -rl --include='*.py' -- "$k" sgl-npu-mega/sgl_npu_mega | wc -l)"
 done
-
-# replay_draft_graph 的宿主声明与插件实现是否一致（§13 D-3）
-grep -n -A6 "def replay_draft_graph" sglang/python/sglang/srt/speculative/eagle_megakernel.py
-grep -n -A3 "def replay_draft_graph" sgl-npu-mega/sgl_npu_mega/integration/draft.py
 ```
+
+## Appendix C: Integrating a New Model
+
+### C.1 Support list and constraints
+
+Add the model's architecture key (one entry each for target and nextn) and a `ModelConstraints` to `integration/supported_models.py`; the model's `spec.py` references the entry in the table directly and does not write its own copy of the values. `arg_gate` only recognizes the architectures in the table, and models outside it are silently skipped.
+
+### C.2 Files and responsibilities
+
+| File | Responsibility |
+| --- | --- |
+| `models/<arch>/spec.py` | `MegakernelSpec(role, prepare)`; `prepare` calls `open_role(...)` and hands in `accept` / `shape_ok` / `build_runtime` / `constraints` |
+| `models/<arch>/sglang_bridge.py` | `accept(model, pool, *, draft)` validates the model and KV pool layout; `target_shape_ok`; the bridge for fused/stepwise draft (decode view, suffix inputs, step inputs) |
+| `models/<arch>/build.py` | `_rank_local_weights` (zero-copy + `host_owned` + the necessary absorbed-weight rebuild) and `build_runtime` |
+| `models/<arch>/adapter.py` | `Target` / `NextN` adapter layer: `capture_target_graph` / `capture_suffix_graph` / `capture_step_graph`, and the sampler boundary |
+| `models/<arch>/model_args.py` | HF config → MK hyperparameters + `ForwardBatchInfo` field mapping |
+
+### C.3 Registration
+
+In `register()` of `__init__.py`, add one `register_spec(architecture=..., path="models.<arch>.spec:...")` each for target and nextn. `find_spec` only does a string import and does not preload the model.
+
+### C.4 The host surface the plugin reads
+
+Before integrating, list clearly which host objects the plugin will read; a change to any of these names is a contract break:
+
+- `ModelRunner` / graph runner: `device`, `is_draft_worker`, `server_args`, `model`, `token_to_kv_pool`, `runner_ids`;
+- Draft runner key selection helpers `_make_graph_key`, `_sampling_variant`, `_resolve_attention_variant`, and `capture_bs`.
+- capture hooks: `capture_head_hooks` (target) and `capture_tail_hooks` (nextn);
+- `EagleDraftRuntime` lifecycle entry points `bind_draft_graphs()` and `begin_draft_round()`.
+- KV pool: `get_key_buffer`, `get_index_k_buffer`, `get_index_k_scale_buffer` and the layer count / page size;
+- batch: `forward_mode`, `seq_lens_cpu`, `out_cache_loc`, `spec_info` (`topk_index` / `hidden_states`), `req_pool_indices`, `input_ids`, `positions`.
+
+### C.5 Tests and gates
+
+- `tests/unit/test_layer_boundaries.py`: AST locks that `integration/` does not import `models/`, and that `layers/` and `operators/` have no reverse dependency;
+- `tests/unit/test_arg_gate.py`: `SUPPORTED_MODELS` and the spec's constraints are the same object, and the set of registered architectures matches the table;
+- on the model side, add shape / voting / bridge layout tests (see `test_draft_step.py` and `test_glm52_bridge.py`);
+- the clean-environment check in `scripts/build.sh` imports `Target` / `NextN`, and a new model must pass at that step.
+
+### C.6 Common constraints
+
+- The TP constraint is decided by `ModelConstraints.tp_size`; GLM-5.3 is 8 (dictated by the weight scale, with TP<8 a single card cannot hold it);
+- the KV layout's dimensions, scale and page size are validated only in `accept`, so change that place first when switching models;
+- the embedding must be replicated (the bridge layer raises outright when it is not);
+- Stepwise Draft requires an exact captured batch size. Other batches use the native graph or native eager execution.
+- there must be no TP collective during capture; voting is done uniformly by the host's `all_gather_object`.
