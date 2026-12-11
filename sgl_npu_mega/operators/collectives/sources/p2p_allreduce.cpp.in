@@ -1,0 +1,172 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+ * BladeRT is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+// Single-node P2P symmetric-memory OneShot BF16 AllReduce (2-slot ping-pong, single barrier).
+#include "kernel_operator.h"
+
+struct PkNativeSystemArgs;
+
+static constexpr uint64_t kSlotStrideBytes = 1024ULL * 1024ULL;
+static constexpr uint64_t kFlagBaseOffset  = 2048ULL * 1024ULL;
+static constexpr uint64_t kEpochBaseOffset = 2304ULL * 1024ULL;
+static constexpr uint32_t kMaxWorld = 8;
+
+extern "C" __attribute__((noinline)) __aicore__ void mk_p2p_allreduce_bfloat16_impl(
+    __gm__ const uint64_t *args, const PkNativeSystemArgs *)
+{
+    __gm__ const uint64_t *meta = reinterpret_cast<__gm__ const uint64_t *>(args[0]);
+    __gm__ const bfloat16_t *src_ptr = reinterpret_cast<__gm__ const bfloat16_t *>(args[1]);
+    __gm__ bfloat16_t *out_ptr = reinterpret_cast<__gm__ bfloat16_t *>(args[2]);
+
+    const uint32_t bid = AscendC::GetBlockIdx();
+    const uint32_t my_rank = static_cast<uint32_t>(meta[8]);
+    const uint32_t numel   = static_cast<uint32_t>(meta[9]);
+    const uint32_t blocks  = static_cast<uint32_t>(meta[10]);
+    const uint32_t world   = static_cast<uint32_t>(meta[11]);
+
+    // Partition in 16-element (32-byte) units so every core's DataCopy is 32B-aligned.
+    const uint32_t total_vec = numel / 16U;
+    const uint32_t active_blocks = total_vec < blocks ? total_vec : blocks;
+    if (bid >= active_blocks) {
+        return;
+    }
+    const uint32_t base_vec = total_vec / active_blocks;
+    const uint32_t rem_vec = total_vec % active_blocks;
+    const uint32_t my_vec = base_vec + (bid < rem_vec ? 1U : 0U);
+    const uint32_t start_vec = bid * base_vec + (bid < rem_vec ? bid : rem_vec);
+    const uint32_t elem_off = start_vec * 16U;
+    const uint32_t chunk = my_vec * 16U;
+
+    uint64_t peer_base[kMaxWorld];
+    for (uint32_t r = 0; r < world; ++r) {
+        peer_base[r] = meta[r];
+    }
+
+    AscendC::TPipe pipe;
+    AscendC::TBuf<AscendC::TPosition::VECCALC> flag_ub_buf, poll_ub_buf, in_buf, acc_buf, tmp_buf;
+    pipe.InitBuffer(flag_ub_buf, 64);
+    pipe.InitBuffer(poll_ub_buf, kMaxWorld * 64);
+    pipe.InitBuffer(in_buf, world * chunk * sizeof(bfloat16_t));
+    pipe.InitBuffer(acc_buf, chunk * sizeof(float));
+    pipe.InitBuffer(tmp_buf, chunk * sizeof(float));
+
+    AscendC::LocalTensor<uint64_t> flag_ub = flag_ub_buf.Get<uint64_t>();
+    AscendC::LocalTensor<uint64_t> poll_ub = poll_ub_buf.Get<uint64_t>();
+    AscendC::LocalTensor<bfloat16_t> in_lt = in_buf.Get<bfloat16_t>();
+    AscendC::LocalTensor<float> acc_lt = acc_buf.Get<float>();
+    AscendC::LocalTensor<float> tmp_lt = tmp_buf.Get<float>();
+
+    // 1. Load local input slice into UB and advance per-core monotonic epoch.
+    AscendC::GlobalTensor<bfloat16_t> src_gm;
+    src_gm.SetGlobalBuffer(const_cast<__gm__ bfloat16_t *>(src_ptr + elem_off), chunk);
+    AscendC::DataCopy(in_lt[my_rank * chunk], src_gm, chunk);
+
+    AscendC::GlobalTensor<uint64_t> epoch_gm;
+    epoch_gm.SetGlobalBuffer(
+        reinterpret_cast<__gm__ uint64_t *>(peer_base[my_rank] + kEpochBaseOffset + bid * 64ULL), 8);
+    AscendC::DataCopy(flag_ub, epoch_gm, 4);
+    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
+
+    const uint64_t epoch = flag_ub.GetValue(0) + 1ULL;
+    flag_ub.SetValue(0, epoch);
+    const uint32_t slot = static_cast<uint32_t>(epoch & 1ULL);
+    const uint64_t data_off_bytes =
+        slot * kSlotStrideBytes + static_cast<uint64_t>(elem_off) * sizeof(bfloat16_t);
+
+    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(0);
+    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(0);
+
+    // 2. Publish local slice into local symmetric slot and persist epoch before signaling peers.
+    AscendC::GlobalTensor<bfloat16_t> local_sym_gm;
+    local_sym_gm.SetGlobalBuffer(
+        reinterpret_cast<__gm__ bfloat16_t *>(peer_base[my_rank] + data_off_bytes), chunk);
+    AscendC::DataCopy(local_sym_gm, in_lt[my_rank * chunk], chunk);
+    AscendC::DataCopy(epoch_gm, flag_ub, 4);
+    AscendC::PipeBarrier<PIPE_MTE3>();
+
+    // 3. Signal all peers on this core's cache-line-isolated flag slot.
+    for (uint32_t r = 0; r < world; ++r) {
+        if (r == my_rank) continue;
+        const uint64_t off = kFlagBaseOffset + (((slot * 64ULL + bid) * kMaxWorld + my_rank) * 64ULL);
+        AscendC::GlobalTensor<uint64_t> pflag;
+        pflag.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t *>(peer_base[r] + off), 4);
+        AscendC::DataCopy(pflag, flag_ub, 4);
+    }
+
+    // 4. Poll all peer flags in one 512B MTE2 read until every peer arrives at epoch.
+    const uint64_t local_flag_row_off = kFlagBaseOffset + ((slot * 64ULL + bid) * kMaxWorld * 64ULL);
+    AscendC::GlobalTensor<uint64_t> lflags_gm;
+    lflags_gm.SetGlobalBuffer(
+        reinterpret_cast<__gm__ uint64_t *>(peer_base[my_rank] + local_flag_row_off), kMaxWorld * 8);
+    while (true) {
+        AscendC::DataCopy(poll_ub, lflags_gm, kMaxWorld * 8);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(1);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(1);
+        bool ready = true;
+        for (uint32_t r = 0; r < world; ++r) {
+            if (r == my_rank) continue;
+            if (poll_ub.GetValue(r * 8) < epoch) {
+                ready = false;
+                break;
+            }
+        }
+        if (ready) break;
+        AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(1);
+        AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(1);
+    }
+
+    // 5. Pipelined MTE2 reads from all remote peers (local rank is already in in_lt[my_rank * chunk]).
+    for (uint32_t r = 0; r < world; ++r) {
+        if (r == my_rank) continue;
+        AscendC::GlobalTensor<bfloat16_t> peer_gm;
+        peer_gm.SetGlobalBuffer(
+            reinterpret_cast<__gm__ bfloat16_t *>(peer_base[r] + data_off_bytes), chunk);
+        AscendC::DataCopy(in_lt[r * chunk], peer_gm, chunk);
+    }
+
+    AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(0);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(0);
+
+    // 6. Sequential BF16 reduction (rank 0..world-1) matching Eager HCCL rounding.
+    AscendC::Cast(acc_lt, in_lt[0], AscendC::RoundMode::CAST_NONE, chunk);
+    AscendC::PipeBarrier<PIPE_V>();
+    for (uint32_t r = 1; r < world; ++r) {
+        AscendC::Cast(tmp_lt, in_lt[r * chunk], AscendC::RoundMode::CAST_NONE, chunk);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Add(acc_lt, acc_lt, tmp_lt, chunk);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Cast(in_lt[0], acc_lt, AscendC::RoundMode::CAST_RINT, chunk);
+        AscendC::PipeBarrier<PIPE_V>();
+        if (r + 1 < world) {
+            AscendC::Cast(acc_lt, in_lt[0], AscendC::RoundMode::CAST_NONE, chunk);
+            AscendC::PipeBarrier<PIPE_V>();
+        }
+    }
+
+    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(0);
+    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(0);
+
+    AscendC::GlobalTensor<bfloat16_t> out_gm;
+    out_gm.SetGlobalBuffer(out_ptr + elem_off, chunk);
+    AscendC::DataCopy(out_gm, in_lt[0], chunk);
+
+    AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(0);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(0);
+}
+
+extern "C" __global__ __aicore__ void mk_p2p_allreduce_bfloat16(GM_ADDR, GM_ADDR, GM_ADDR) {}
+
+static const FunLevelKType mkType __attribute__((used, section(".ascend.meta.mk_p2p_allreduce_bfloat16"))) = {
+    {{F_TYPE_KTYPE, sizeof(unsigned int)}, K_TYPE_AIV}};
+SK_BIND(mk_p2p_allreduce_bfloat16, 0, mk_p2p_allreduce_bfloat16_impl, mk_p2p_allreduce_bfloat16_impl,
+        mk_p2p_allreduce_bfloat16_impl, mk_p2p_allreduce_bfloat16_impl);

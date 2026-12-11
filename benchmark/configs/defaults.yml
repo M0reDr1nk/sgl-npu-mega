@@ -1,0 +1,84 @@
+# Shared defaults for the benchmark harness.
+# Every value can be overridden by a later include, a run file, or an env var.
+
+model:
+  name: glm-5.3
+  path: /data/x00983868/weights/GLM-5.3-W4A8C8-from-MXFP8
+  served_name: ${model.path}
+  tokenizer: ${model.path}
+  reasoning: true
+
+runtime:
+  python: /usr/local/python3.12.15/bin/python3
+  cann_env: /usr/local/Ascend/cann-9.2.0/set_env.sh
+
+server:
+  host: 127.0.0.1
+  port: 18333
+  steps: 5
+  mem: 0.75
+  context_length: 262144
+  visible_devices: "0,1,2,3,4,5,6,7"
+  extra_args: ["--enable-metrics"]
+  load_timeout: 2400
+  stop_timeout: 90
+  start_retries: 2
+  start_retry_settle: 10
+  start_retry_wait: 1800
+  card_wait_limit: 0
+  wait_cards_timeout: 7200
+  idle_hbm_mb: 12000
+  idle_samples: 2
+  kill_stale: true
+
+loadgen:
+  default: aiperf
+  aiperf:
+    binary: aiperf
+    request_count: 32
+    warmup_requests: 2
+    random_seed: 42
+    extra_inputs:
+      ignore_eos: true
+      return_spec_tokens_details: true
+  ais_bench:
+    binary: ais_bench
+    model_config: configs/aisbench/perf_sglang.py
+    seed: 42
+    request_count: 4
+    warmup_requests: 2
+    retry: 2
+    generation_kwargs:
+      temperature: 0
+      ignore_eos: true
+      return_spec_tokens_details: true
+
+quality:
+  enabled: false
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  limit: 100
+  max_out_len: 1024
+  few_shot_num: 4
+  generation_kwargs:
+    temperature: 0
+    top_k: 1
+
+workload:
+  # Greedy decoding keeps accept length reproducible: with temperature 0 the
+  # draft/target tokens no longer depend on the sampler RNG.  The seed is kept
+  # so any residual sampling (or a temperature override) stays reproducible.
+  extra_inputs:
+    temperature: 0
+    seed: 42
+
+run:
+  suites: [perf]
+  modes: [sglang_spec, mega_spec_fused_draft]
+  baseline: sglang_spec
+  perf_scope: internal
+  context_reserve: 512
+  dry_run_quality: false
+
+results_root: results

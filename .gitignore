@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+output/
+# CI single-op test artifacts (see ci/run_operator_tests.sh)
+report/*
+!report/.gitkeep
+!report/pylint_report.txt
+
+# builder tile-graph dump (generated, not source)
+optimized_tile_graph.dot
+
+# megakernel/CANN compile cache (generated)
+kernel_meta/
+
+# report snapshots stay local; only markdown reports are tracked
+benchmark/reports/*/

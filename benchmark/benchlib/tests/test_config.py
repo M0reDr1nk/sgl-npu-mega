@@ -1,0 +1,42 @@
+from pathlib import Path
+
+import pytest
+
+from benchlib.config import ConfigError, load_config
+
+
+def test_include_merge_and_reference(write_yaml):
+    write_yaml("base.yml", "server:\n  port: 1\n  host: localhost\n")
+    run = write_yaml(
+        "run.yml",
+        "include:\n  - base.yml\nserver:\n  port: 2\nurl: http://${server.host}:${server.port}\n",
+    )
+    cfg = load_config(run)
+    assert cfg.get("server.port") == 2
+    assert cfg.get("server.host") == "localhost"
+    assert cfg.get("url") == "http://localhost:2"
+    assert cfg.source_of("server.port").endswith("run.yml")
+    assert cfg.source_of("server.host").endswith("base.yml")
+
+
+def test_include_cycle_detected(write_yaml):
+    a = write_yaml("a.yml", "include:\n  - b.yml\n")
+    write_yaml("b.yml", "include:\n  - a.yml\n")
+    with pytest.raises(ConfigError):
+        load_config(a)
+
+
+def test_env_override(tmp_path):
+    config = tmp_path / "run.yml"
+    config.write_text("server:\n  port: 1\n", encoding="utf-8")
+    cfg = load_config(config, env={"PORT": "9", "STEPS": "3"})
+    assert cfg.get("server.port") == 9
+    assert cfg.get("server.steps") == 3
+    assert cfg.source_of("server.port") == "env:PORT"
+
+
+def test_generic_env_override(tmp_path):
+    config = tmp_path / "run.yml"
+    config.write_text("server:\n  port: 1\n", encoding="utf-8")
+    cfg = load_config(config, env={"BENCH__server__port": "7"})
+    assert cfg.get("server.port") == 7

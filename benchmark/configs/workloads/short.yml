@@ -1,0 +1,10 @@
+workload:
+  name: short
+  scenario: synthetic
+  isl: [512, 1024]
+  osl: [128]
+  requests: 4
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1

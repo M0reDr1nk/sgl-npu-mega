@@ -1,0 +1,22 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+run:
+  id: accept_stability
+  suites: [perf]
+  perf_scope: npu_external
+  modes: [mega_spec_fused_draft]
+  baseline: sglang_spec
+  # Reproducibility probe: the same two points are run twice (different
+  # --run-id); per-request accept length and input tokens must match.
+  matrix:
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [1024], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [65536], osl: [4096], requests: 4}
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1

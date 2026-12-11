@@ -1,0 +1,25 @@
+stack:
+  name: sglang-megakernel
+  launcher: scripts/launch.sh
+  baseline_mode: sglang_spec
+  modes:
+    sglang_nospec:
+      family: sglang
+    sglang_spec:
+      family: sglang
+    mega_nospec:
+      family: mega
+      mk: true
+    mega_spec_sglang_draft:
+      family: mega
+      mk: true
+    mega_spec_fused_draft:
+      family: mega
+      mk: true
+      greedy_required: true
+    mega_spec_no_fuse_draft:
+      family: mega
+      mk: true
+  mk:
+    active_max_isl: 16384
+    dispatch_marker: "Ascend MK dispatch"

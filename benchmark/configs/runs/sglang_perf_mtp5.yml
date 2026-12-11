@@ -1,0 +1,65 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+run:
+  id: sglang_perf_mtp5
+  suites: [perf]
+  perf_scope: npu_external
+  modes: [sglang_spec]
+  baseline: sglang_spec
+  matrix:
+    # BS=1
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [1024, 16384, 65536, 131072], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [4096], osl: [2048], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [8192], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [65536], osl: [4096], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75,
+       isl: [131072], osl: [4096], requests: 4}
+    # BS=2
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75,
+       isl: [1024, 16384, 65536, 131072], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75,
+       isl: [4096], osl: [2048], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75,
+       isl: [8192], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75,
+       isl: [65536], osl: [4096], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75,
+       isl: [131072], osl: [4096], requests: 4}
+    # BS=4
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75,
+       isl: [1024, 16384, 65536], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75,
+       isl: [4096], osl: [2048], requests: 4}
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75,
+       isl: [8192], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75,
+       isl: [65536], osl: [4096], requests: 4}
+    # BS=8
+    - {steps: 5, concurrency: 8, context_length: 262144, mem: 0.75,
+       isl: [1024, 16384], osl: [1024], requests: 8}
+    - {steps: 5, concurrency: 8, context_length: 262144, mem: 0.75,
+       isl: [4096], osl: [2048], requests: 8}
+    - {steps: 5, concurrency: 8, context_length: 262144, mem: 0.75,
+       isl: [8192], osl: [1024], requests: 8}
+    - {steps: 5, concurrency: 8, context_length: 262144, mem: 0.75,
+       isl: [16384], osl: [4096], requests: 8}
+    # BS=16
+    - {steps: 5, concurrency: 16, context_length: 262144, mem: 0.75,
+       isl: [1024, 16384], osl: [1024], requests: 16}
+    - {steps: 5, concurrency: 16, context_length: 262144, mem: 0.75,
+       isl: [4096], osl: [2048], requests: 16}
+    - {steps: 5, concurrency: 16, context_length: 262144, mem: 0.75,
+       isl: [8192], osl: [1024], requests: 16}
+    - {steps: 5, concurrency: 16, context_length: 262144, mem: 0.75,
+       isl: [1024], osl: [4096], requests: 16}
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1
