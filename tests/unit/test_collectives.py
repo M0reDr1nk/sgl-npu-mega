@@ -177,7 +177,7 @@ class CollectiveCaptureTests(unittest.TestCase):
             self.assertEqual(kernel.artifact, p2p_bin)
             self.assertEqual(kernel.input_names, ["meta", "source"])
             self.assertIs(kernel.domain, provider._p2p_domain)
-            self.assertTrue(kernel.sync_all)
+            self.assertFalse(kernel.sync_all)
 
             # Oversized (>768 KB) skips P2P and falls back to SDK path.
             provider.aiv_allreduce = False
