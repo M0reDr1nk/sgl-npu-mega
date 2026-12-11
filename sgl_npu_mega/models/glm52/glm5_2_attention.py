@@ -454,7 +454,13 @@ class Glm52Attention(nn.Module):
             info.mla_cos_cache.view(1, rows, 1, -1), info.mla_sin_cache.view(1, rows, 1, -1),
             layout="BSND", rotary_mode="interleave",
         )
-        info.kv_pool.set_kv_buffer(self, info.slot_mapping, k_nope, k_pe)
+        from sgl_npu_mega.operators.ascendc.pack_scatter_dsa_c8_kv import (
+            try_pack_scatter_dsa_c8_kv,
+        )
+        if not try_pack_scatter_dsa_c8_kv(
+            info.kv_pool, self.layer_id, info.slot_mapping, k_nope, k_pe, current_capture(),
+        ):
+            info.kv_pool.set_kv_buffer(self, info.slot_mapping, k_nope, k_pe)
         cache, _ = info.kv_pool.get_kv_buffer(self.layer_id)
         query = torch.cat(
             (q_absorbed.view(-1, self.kv_lora_rank), q_pe.view(-1, self.qk_rope_head_dim)),
