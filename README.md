@@ -1,13 +1,13 @@
 # sgl-npu-mega (Ascend NPU MegaKernel for SGLang)
 
-SGLang's NPU MegaKernel plugin: it provides whole-network native graphs for the GLM-5.3 target / NextN draft, per-operator native tile contracts, on-demand hand-written AscendC/Triton operator payloads, and the graph backend and draft hooks on the SGLang side. The runtime and builder come from the `bladert` package.
+SGLang's NPU MegaKernel plugin: it provides whole-network native graphs for the GLM-5.3/5.2 target / NextN draft, per-operator native tile contracts, on-demand hand-written AscendC/Triton operator payloads, and the graph backend and draft hooks on the SGLang side. The runtime and builder come from the `bladert` package.
 
 ## Supported models
 
-| Model | Scenario | Hardware | TP | PP | BS | Context | MTP steps | KV cache |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GLM-5.3 | Target decode / verify | Atlas A5 (Ascend950), CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | fp8_e4m3 |
-| GLM-5.3 | NextN MTP draft (fused / stepwise) | Same as above | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | fp8_e4m3 |
+| Model | Scenario | Hardware | TP | PP | BS | Context | MTP steps | Quantization | KV cache |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GLM-5.3/5.2 | Target decode / verify | Atlas A5 (Ascend950), CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | modelslim (W4A8) | fp8_e4m3 |
+| GLM-5.3/5.2 | NextN MTP draft (fused / stepwise) | Same as above | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | modelslim (W4A8) | fp8_e4m3 |
 
 
 ## Installation
@@ -87,7 +87,7 @@ No environment variable override is provided. At runtime initialization, `ensure
 ## Quick start
 
 ```bash
-export MODEL=/path/to/GLM-5.3-ModelSlim        # required
+export MODEL=/path/to/GLM-5.3/5.2-ModelSlim        # required
 bash scripts/launch.sh --print-config           # only print the resolved config, do not start the server
 bash scripts/launch.sh sglang_spec              # baseline for comparison
 bash scripts/launch.sh mega_spec_sglang_draft
@@ -166,7 +166,7 @@ See [docs/ci.md](docs/ci.md) for CI and test commands, stages and environment va
 | Repository | Owns | Docs |
 | --- | --- | --- |
 | **bladert** | Common graph capture, dependency graph, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload | [bladert/README.md](../megakernel/README.md) |
-| **sgl-npu-mega** (this repo) | SGLang plugin entry point, GLM-5.3 weight and KV zero-copy binding, model group graphs, per-operator native tile contracts, on-demand hand-written AscendC/Triton payloads | This README, [docs/architecture.md](docs/architecture.md) |
+| **sgl-npu-mega** (this repo) | SGLang plugin entry point, GLM-5.3/5.2 weight and KV zero-copy binding, model group graphs, per-operator native tile contracts, on-demand hand-written AscendC/Triton payloads | This README, [docs/architecture.md](docs/architecture.md) |
 | **sglang** | Framework, scheduler, KV pool, graph runner lifecycle; discovers plugins only through the `sglang.srt.plugins` entry point | [sglang/README.md](../sglang/README.md) |
 
 `pyproject.toml` registers `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`; `register()` only publishes the architecture → `models/glm52/spec.py` paths, and installs profile-follow and the argument-parsing-time warning gate (`arg_gate`); the two declarative slots of stepwise draft are called by the host on the runtime and need no installation. It does not import models and does not initialize the NPU. SGLang lazily selects the Target / NextN provider by architecture.
@@ -177,7 +177,7 @@ See [docs/ci.md](docs/ci.md) for CI and test commands, stages and environment va
 sgl-npu-mega/
 ├── sgl_npu_mega/
 │   ├── integration/          # graph_backend, draft/draft_step, policy, binding, routing, arg_gate, env, supported_models, audit, graph_registry, profile_follow, pd_decode, tensor_bind, preflight_log
-│   ├── models/glm52/         # GLM-5.3 target / NextN: adapter, build, spec, weight loading, MTP graph and runtime
+│   ├── models/glm52/         # GLM-5.3/5.2 target / NextN: adapter, build, spec, weight loading, MTP graph and runtime
 │   ├── layers/               # communicator, layernorm, linear, moe, quant_linear
 │   ├── operators/
 │   │   ├── native/           # operator contracts on the serving path (one TiledOperator per CANN operator)

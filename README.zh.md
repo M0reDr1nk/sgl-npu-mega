@@ -1,13 +1,13 @@
 # sgl-npu-mega（Ascend NPU MegaKernel for SGLang）
 
-SGLang 的 NPU MegaKernel 插件：提供 GLM-5.3 target / NextN draft 的整网原生图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 算子载荷，以及 SGLang 侧的图后端与 draft 钩子。运行时与 builder 来自 `bladert` 包。
+SGLang 的 NPU MegaKernel 插件：提供 GLM-5.3/5.2 target / NextN draft 的整网原生图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 算子载荷，以及 SGLang 侧的图后端与 draft 钩子。运行时与 builder 来自 `bladert` 包。
 
 ## 已支持模型
 
-| 模型 | 场景 | 硬件 | TP | PP | BS | Context | MTP steps | KV cache |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GLM-5.3 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | fp8_e4m3 |
-| GLM-5.3 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | fp8_e4m3 |
+| 模型 | 场景 | 硬件 | TP | PP | BS | Context | MTP steps | 量化方式 | KV cache |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GLM-5.3/5.2 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | modelslim（W4A8） | fp8_e4m3 |
+| GLM-5.3/5.2 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | modelslim（W4A8） | fp8_e4m3 |
 
 
 ## 安装
@@ -87,7 +87,7 @@ cd "$ROOT/sgl-npu-mega"
 ## 快速开始
 
 ```bash
-export MODEL=/path/to/GLM-5.3-ModelSlim        # 必填
+export MODEL=/path/to/GLM-5.3/5.2-ModelSlim        # 必填
 bash scripts/launch.sh --print-config           # 只打印解析结果，不起服务
 bash scripts/launch.sh sglang_spec              # 对照基线
 bash scripts/launch.sh mega_spec_sglang_draft
@@ -166,7 +166,7 @@ CI 与测试的命令、阶段和环境变量见 [docs/ci.md](docs/ci.zh.md)。
 | 仓库 | 拥有 | 文档 |
 | --- | --- | --- |
 | **bladert** | 公共录图、依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷 | [bladert/README.md](../megakernel/README.md) |
-| **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.3 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.zh.md) |
+| **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.3/5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.zh.md) |
 | **sglang** | 框架、调度器、KV 池、图 runner 生命周期；只通过 `sglang.srt.plugins` entry point 发现插件 | [sglang/README.md](../sglang/README.md) |
 
 `pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径，并安装 profile-follow 与参数解析期告警门（`arg_gate`）；分步 draft 的两个声明式槽由宿主在 runtime 上调用，不需要安装。它不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
@@ -177,7 +177,7 @@ CI 与测试的命令、阶段和环境变量见 [docs/ci.md](docs/ci.zh.md)。
 sgl-npu-mega/
 ├── sgl_npu_mega/
 │   ├── integration/          # graph_backend、draft/draft_step、policy、binding、routing、arg_gate、env、supported_models、audit、graph_registry、profile_follow、pd_decode、tensor_bind、preflight_log
-│   ├── models/glm52/         # GLM-5.3 target / NextN：adapter、build、spec、权重加载、MTP 图与运行时
+│   ├── models/glm52/         # GLM-5.3/5.2 target / NextN：adapter、build、spec、权重加载、MTP 图与运行时
 │   ├── layers/               # communicator、layernorm、linear、moe、quant_linear
 │   ├── operators/
 │   │   ├── native/           # 服务路径的算子契约（每个 CANN 算子一个 TiledOperator）

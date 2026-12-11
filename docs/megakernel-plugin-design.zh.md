@@ -200,7 +200,7 @@ sgl_npu_mega/
 ├── operators/
 │   ├── native/            # 32 个模块、46 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
 │   └── ascendc/           # moe_init_routing（BaseOp/@register）+ src/ + _payload.py
-└── models/glm52/          # L3：GLM-5.3 私有
+└── models/glm52/          # L3：GLM-5.3/5.2 私有
     ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
     ├── sglang_bridge.py   # accept / target_shape_ok / Glm52PackedDecodeBridge / NextNBridge
     ├── build.py           # build_runtime（权重零拷贝 + host_owned 标记）
@@ -509,7 +509,7 @@ generic_ready 且 input_embeds is None
 否则                                                → HOST
 ```
 
-`shape_ok` 由模型交进来（GLM-5.3 是 `target_shape_ok`：decode 一行、verify 为 `steps+1` 行）。**捕获期不查 `greedy`**（capture batch 没有 `sampling_info`），回放期才查。
+`shape_ok` 由模型交进来（GLM-5.3/5.2 是 `target_shape_ok`：decode 一行、verify 为 `steps+1` 行）。**捕获期不查 `greedy`**（capture batch 没有 `sampling_info`），回放期才查。
 
 ### 5.3 跨 rank 投票
 
@@ -653,7 +653,7 @@ generic_ready 且 input_embeds is None
 | --- | --- | --- |
 | `--enable-npu-megakernel` | 必须为真（默认 `False`） | `srt/kernel_plugins/npu/__init__.py:5`（读 `get_exec().kernel.enable_npu_megakernel`）；字段定义 `arg_groups/fields/exec_.py:279` |
 | `device` | `npu` | `policy.linear_config_failures` |
-| `page_size` | `128`（GLM-5.3 的 `ModelConstraints`） | 同上 |
+| `page_size` | `128`（GLM-5.3/5.2 的 `ModelConstraints`） | 同上 |
 | `kv_cache_dtype` | `fp8_e4m3` | 同上 |
 | `tp_size` | `8` | 同上 |
 | `disaggregation_mode` | `null` 或 `decode` | 同上 |
@@ -986,7 +986,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | L2 图与回放 | `sgl_npu_mega/integration/graph_backend.py` |
 | L2 draft | `sgl_npu_mega/integration/draft.py`（融合）、`draft_step.py`（分步）、`pd_decode.py` |
 | L2 公共设施 | `sgl_npu_mega/integration/tensor_bind.py`、`graph_registry.py`、`profile_follow.py`、`audit.py` |
-| L3 GLM-5.3 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
+| L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 通用 | `sgl_npu_mega/layers/*.py`、`sgl_npu_mega/operators/{native,ascendc}/*`、`sgl_npu_mega/parallel.py` |
 | L4 runtime | `megakernel/blade/graph/{capture,compile,ops,cache,native}` |
 | L4 同步文档 | `megakernel/docs/megakernel_oss_sync_adaptation.md` |

@@ -200,7 +200,7 @@ sgl_npu_mega/
 ├── operators/
 │   ├── native/            # TiledOperator contract with 32 modules and 46 register() sites (TORCH_CAPTURE)
 │   └── ascendc/           # moe_init_routing (BaseOp/@register) + src/ + _payload.py
-└── models/glm52/          # L3: GLM-5.3 private
+└── models/glm52/          # L3: GLM-5.3/5.2 private
     ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
     ├── sglang_bridge.py   # accept / target_shape_ok / Glm52PackedDecodeBridge / NextNBridge
     ├── build.py           # build_runtime (zero-copy weights + host_owned marking)
@@ -509,7 +509,7 @@ generic_ready and input_embeds is None
 otherwise                                            → HOST
 ```
 
-`shape_ok` is handed in by the model (for GLM-5.3 it is `target_shape_ok`: one row for decode, `steps+1` rows for verify). **`greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
+`shape_ok` is handed in by the model (for GLM-5.3/5.2 it is `target_shape_ok`: one row for decode, `steps+1` rows for verify). **`greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
 
 ### 5.3 Cross-rank voting
 
@@ -653,7 +653,7 @@ Current reporting scope (`operators/native` by default + on-demand hand-written 
 | --- | --- | --- |
 | `--enable-npu-megakernel` | Must be true (default `False`) | `srt/kernel_plugins/npu/__init__.py:5` (reads `get_exec().kernel.enable_npu_megakernel`); field definition `arg_groups/fields/exec_.py:279` |
 | `device` | `npu` | `policy.linear_config_failures` |
-| `page_size` | `128` (GLM-5.3's `ModelConstraints`) | Same as above |
+| `page_size` | `128` (GLM-5.3/5.2's `ModelConstraints`) | Same as above |
 | `kv_cache_dtype` | `fp8_e4m3` | Same as above |
 | `tp_size` | `8` | Same as above |
 | `disaggregation_mode` | `null` or `decode` | Same as above |
@@ -986,7 +986,7 @@ The differences found and closed out in the 2026-12-08 review have been deleted 
 | L2 graphs and replay | `sgl_npu_mega/integration/graph_backend.py` |
 | L2 draft | `sgl_npu_mega/integration/draft.py` (fused), `draft_step.py` (stepwise), `pd_decode.py` |
 | L2 shared facilities | `sgl_npu_mega/integration/tensor_bind.py`, `graph_registry.py`, `profile_follow.py`, `audit.py` |
-| L3 GLM-5.3 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
+| L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 generic | `sgl_npu_mega/layers/*.py`, `sgl_npu_mega/operators/{native,ascendc}/*`, `sgl_npu_mega/parallel.py` |
 | L4 runtime | `megakernel/blade/graph/{capture,compile,ops,cache,native}` |
 | L4 sync documentation | `megakernel/docs/megakernel_oss_sync_adaptation.md` |
