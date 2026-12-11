@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from .ais_bench import AISBenchEvaluator
 from .base import Evaluator, EvaluatorError
-from .evalscope import EvalScopeEvaluator
 
 EVALUATORS: dict[str, type] = {
     "ais_bench": AISBenchEvaluator,
-    "evalscope": EvalScopeEvaluator,
 }
 
 
