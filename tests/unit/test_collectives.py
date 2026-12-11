@@ -179,10 +179,10 @@ class CollectiveCaptureTests(unittest.TestCase):
             self.assertIs(kernel.domain, provider._p2p_domain)
             self.assertTrue(kernel.sync_all)
 
-            # Oversized (>256 KB) skips P2P and falls back to SDK path.
+            # Oversized (>768 KB) skips P2P and falls back to SDK path.
             provider.aiv_allreduce = False
-            large = NS(dtype=torch.bfloat16, shape=(64, 6144), device=torch.device("cpu"),
-                       numel=lambda: 64 * 6144, element_size=lambda: 2)
+            large = NS(dtype=torch.bfloat16, shape=(128, 6144), device=torch.device("cpu"),
+                       numel=lambda: 128 * 6144, element_size=lambda: 2)
             with patch.object(collectives_provider, "_vector_core_count", return_value=64):
                 with self.assertRaises(NotImplementedError):
                     provider.prepare_all_reduce(large, group)
