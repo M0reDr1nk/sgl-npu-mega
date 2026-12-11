@@ -36,7 +36,7 @@
 | BS | ISL/OSL | TTFT <base> | TPOT <base> | ITL p50 <base> | ITL p99 <base> | out tok/s <base> | accept <base> | TTFT <cand> | TPOT <cand> | ITL p50 <cand> | ITL p99 <cand> | out tok/s <cand> | accept <cand> |
 ```
 
-单位：TTFT/TPOT/ITL 为 ms，吞吐为 tok/s。`ITL` 是 **chunk 级**间隔（一个 verify step 一次），不是每 token；每 token 成本见下一张表的 `ITL/token`。
+单位：TTFT/TPOT/ITL 为 ms，吞吐为 tok/s。`ITL` 是 **chunk 级**间隔（一个 verify step 一次），不是每 token。
 
 表格按 run 目录里的 `plan.json` 展开：计划里有、本次没跑的点，所有指标列写 **`待测试`**；有结果但 `status` 不是 `ok`（如 `server_down`、`missing_metrics`）写 **`失败`**。这样部分完成的 run 也能直接贴进报告，不用手工补行。
 
@@ -45,7 +45,7 @@
 由「### ITL 分布（chunk 级）」段生成：
 
 ```markdown
-| BS | ISL/OSL | p50 <base> | p90 <base> | p99 <base> | max <base> | ITL/token <base> | p50 <cand> | p90 <cand> | p99 <cand> | max <cand> | ITL/token <cand> | Δp50 | Δp99 |
+| BS | ISL/OSL | p50 <base> | p90 <base> | p99 <base> | max <base> | p50 <cand> | p90 <cand> | p99 <cand> | max <cand> | Δp50 | Δp99 |
 ```
 
 ## 4. 结论写法（固定几条）

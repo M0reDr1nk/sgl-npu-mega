@@ -3,7 +3,7 @@
 The tables follow ``docs/perf-report-template.md``:
 
 * a latency/throughput table (TTFT, TPOT, out tok/s, accept length);
-* a chunk-level ITL table (p50/p90/p99/max) plus ``ITL/token``.
+* a chunk-level ITL table (p50/p90/p99/max).
 
 ITL is the inter-*chunk* latency published by AISBench (``np.diff`` of the
 streamed chunk timestamps), so under speculative decoding one chunk carries
@@ -269,9 +269,8 @@ def render_tables(
                 f"p90 {label}",
                 f"p99 {label}",
                 f"max {label}",
-                f"ITL/token {label}",
             ]
-            rule += ["---:", "---:", "---:", "---:", "---:"]
+            rule += ["---:", "---:", "---:", "---:"]
         if len(pairs) > 1:
             header += ["Δp50", "Δp99"]
             rule += ["---:", "---:"]
@@ -287,16 +286,6 @@ def render_tables(
                     _cell(rows, key, lambda row: row["itl"].get("p90")),
                     _cell(rows, key, lambda row: row["itl"].get("p99")),
                     _cell(rows, key, lambda row: row["itl"].get("max"), 0),
-                    _cell(
-                        rows,
-                        key,
-                        lambda row: (
-                            row["itl"]["p50"] / row["accept"]
-                            if row["itl"].get("p50") and row.get("accept")
-                            else None
-                        ),
-                        2,
-                    ),
                 ]
             if len(pairs) > 1:
                 bi = base_rows.get(key, {}).get("itl") or {}

@@ -64,7 +64,7 @@ Generates:
 - `report.md`: perf table, baseline comparison, quality table, per-question pairing;
 - `compare/perf_compare.csv`, `compare/quality_compare.csv`.
 
-`bench table` outputs two sections: the performance table (TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept) and the ITL distribution table (p50/p90/p99/max + `ITL/token` + Δ); when the `metrics.json` of a historical run lacks quantiles, it falls back to reading AISBench's `synthetic.csv`.
+`bench table` outputs two sections: the performance table (TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept) and the ITL distribution table (p50/p90/p99/max + Δ); when the `metrics.json` of a historical run lacks quantiles, it falls back to reading AISBench's `synthetic.csv`.
 
 ## 5. Comparing two quality results separately
 
