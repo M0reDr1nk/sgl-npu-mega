@@ -64,7 +64,7 @@ run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mt
 - `report.md`：perf 表、baseline 对比、quality 表、逐题配对；
 - `compare/perf_compare.csv`、`compare/quality_compare.csv`。
 
-`bench table` 输出两段：性能表（TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept）和 ITL 分布表（p50/p90/p99/max + `ITL/token` + Δ）；历史 run 的 `metrics.json` 缺分位数时会回退到 AISBench 的 `synthetic.csv` 读取。
+`bench table` 输出两段：性能表（TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept）和 ITL 分布表（p50/p90/p99/max + Δ）；历史 run 的 `metrics.json` 缺分位数时会回退到 AISBench 的 `synthetic.csv` 读取。
 
 ## 5. 单独比较两个 quality 结果
 

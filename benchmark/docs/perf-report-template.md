@@ -36,7 +36,7 @@ Generated from the `### 性能` (performance) section of `./bench table`; the co
 | BS | ISL/OSL | TTFT <base> | TPOT <base> | ITL p50 <base> | ITL p99 <base> | out tok/s <base> | accept <base> | TTFT <cand> | TPOT <cand> | ITL p50 <cand> | ITL p99 <cand> | out tok/s <cand> | accept <cand> |
 ```
 
-Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token; for the per-token cost, see `ITL/token` in the next table.
+Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token.
 
 The table is expanded according to `plan.json` in the run directory: for points that are in the plan but were not run this time, write **`待测试`** (pending) in all metric columns; for points that have results but whose `status` is not `ok` (such as `server_down`, `missing_metrics`), write **`失败`** (failed). That way a partially completed run can be pasted directly into the report without manually adding rows.
 
@@ -45,7 +45,7 @@ The table is expanded according to `plan.json` in the run directory: for points 
 Generated from the `### ITL 分布（chunk 级）` (ITL distribution, chunk level) section:
 
 ```markdown
-| BS | ISL/OSL | p50 <base> | p90 <base> | p99 <base> | max <base> | ITL/token <base> | p50 <cand> | p90 <cand> | p99 <cand> | max <cand> | ITL/token <cand> | Δp50 | Δp99 |
+| BS | ISL/OSL | p50 <base> | p90 <base> | p99 <base> | max <base> | p50 <cand> | p90 <cand> | p99 <cand> | max <cand> | Δp50 | Δp99 |
 ```
 
 ## 4. How to write conclusions (fixed set)

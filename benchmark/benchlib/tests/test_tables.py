@@ -86,15 +86,7 @@ def test_render_single_run(tmp_path):
     text = render_tables(run)
     assert "Δp50" not in text
     assert "TTFT mega" in text
-    assert "ITL/token mega" in text
-
-
-def test_itl_per_token_matches_tpot(tmp_path):
-    base = _make_run(tmp_path / "base", "sglang_spec", 0.0)
-    text = render_tables(base, include_perf=False)
-    # 22.9 / 3.5 = 6.54, 28.5 / 4.1 = 6.95
-    assert "| 6.54 |" in text
-    assert "| 6.95 |" in text
+    assert "ITL/token" not in text
 
 
 def test_planned_but_missing_point_is_marked(tmp_path):
