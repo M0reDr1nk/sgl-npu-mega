@@ -54,8 +54,8 @@ _AIV_REDUCTIONS = {
     b'AivAllReduceSoleMeshTwoShot': 'twoshot',
 }
 _MAX_TRANSFER_BYTES = 256 * 1024 * 1024
-_P2P_MAX_BYTES = 256 * 1024
-_P2P_BUFFER_BYTES = 2 * 1024 * 1024
+_P2P_MAX_BYTES = 768 * 1024
+_P2P_BUFFER_BYTES = 4 * 1024 * 1024
 _PROVIDERS = weakref.WeakKeyDictionary()
 
 

@@ -15,9 +15,9 @@
 
 struct PkNativeSystemArgs;
 
-static constexpr uint64_t kSlotStrideBytes = 256ULL * 1024ULL;
-static constexpr uint64_t kFlagBaseOffset  = 512ULL * 1024ULL;
-static constexpr uint64_t kEpochBaseOffset = 768ULL * 1024ULL;
+static constexpr uint64_t kSlotStrideBytes = 1024ULL * 1024ULL;
+static constexpr uint64_t kFlagBaseOffset  = 2048ULL * 1024ULL;
+static constexpr uint64_t kEpochBaseOffset = 2304ULL * 1024ULL;
 static constexpr uint32_t kMaxWorld = 8;
 
 extern "C" __attribute__((noinline)) __aicore__ void mk_p2p_allreduce_bfloat16_impl(

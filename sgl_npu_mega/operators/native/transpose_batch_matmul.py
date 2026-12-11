@@ -38,6 +38,6 @@ TransposeBatchMatMul = register(  # pylint: disable=invalid-name
     'npu::npu_transpose_batchmatmul',
     a5_op('TransposeBatchMatMul', _TENSORS, coarse={'cube': '*'},
           torch_attributes=_ATTRIBUTES, variants=(
-              ({'row': range(1, 33), 'head': 8, 'inner': 512, 'column': 256}, _MATMUL_HEADS),
+              ({'row': range(1, 65), 'head': 8, 'inner': 512, 'column': 256}, _MATMUL_HEADS),
           )),
 )
