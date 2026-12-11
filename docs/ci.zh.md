@@ -2,7 +2,7 @@
 
 > 统一入口是 `scripts/ci/ci.sh`，编排细节见下；`scripts/build.sh`、`scripts/launch.sh`、`scripts/set_env.sh` 仍是构建与启动入口。
 
-编排在 `scripts/ci/`，用例在 `tests/`。这个分法和 SGLang 一样：`scripts/` 负责构建和安装，`scripts/ci/` 负责怎么跑，`tests/` 放用例。这里不引入 SGLang 的 workflow 矩阵和夜间评测。
+编排在 `scripts/ci/`，用例在 `tests/`。这个分法和 SGLang 一样：`scripts/` 负责构建和安装，`scripts/ci/` 负责怎么跑，`tests/` 放用例。这里不引入 SGLang 的 workflow 矩阵和夜间评测；`.github/workflows/` 只放本仓自己的 CPU 门禁与 lint。
 
 ## 目录
 
@@ -12,8 +12,10 @@ scripts/
   launch.sh                # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
   set_env.sh               # CANN / PYTHONPATH
   ci/
-    ci.sh                  # 统一入口：build / ops / forward / all
+    ci.sh                  # 统一入口：build / unit / operators / forward / all
     env.sh                 # CANN、设备空闲检查、超时与杀进程
+    unit_tests.py          # CPU 单测门禁（pytest 跑 tests/unit 与 benchmark/benchlib/tests）
+    scope.py               # 按改动文件决定需要跑哪些阶段
     run_glm52.sh           # 整网 forward（每 rank 一个进程），随后跑 MTP
     run_glm52_mtp.sh       # MTP 单独入口
 tests/
@@ -22,23 +24,30 @@ tests/
   models/
     test_glm52_forward.py  # 整网 forward 与 --benchmark
     test_glm52_mtp.py      # MTP 递推
+  e2e/
+    test_glm53_server.py   # 服务级冒烟：起服务、一次生成、日志里有 MegaKernel dispatch
+.github/workflows/
+  unit-test.yml            # 每次 PR 与 push 跑 CPU 门禁
+  lint.yml                 # pylint，仅 error
 ```
 
 `tools/` 目录已删除（旧的 `check_operator_parity.py`、`migrate_operators.py` 不再存在）。
 
 ## 统一入口
 
-在仓库根目录执行。不写阶段名时，三段都跑：编译出包、单元与原生算子、整网。前一步失败则停止后续阶段。
+在仓库根目录执行。不写阶段名时，四段都跑：编译出包、CPU 单测、原生算子、整网。前一步失败则停止后续阶段。
 
 ```bash
-bash scripts/ci/ci.sh                                   # build + ops + forward
+bash scripts/ci/ci.sh                                   # build + unit + operators + forward
 bash scripts/ci/ci.sh -c                                # 清 build/output/dist 后重建
 bash scripts/ci/ci.sh build                             # 只跑 scripts/build.sh
-bash scripts/ci/ci.sh ops                               # 只跑 tests/unit + tests/operators
+bash scripts/ci/ci.sh unit                              # 只跑 CPU 单测门禁，不需要 NPU
+bash scripts/ci/ci.sh operators                         # 只跑原生算子用例，需要卡
+bash scripts/ci/ci.sh ops                               # unit + operators
 bash scripts/ci/ci.sh forward weights=synthetic         # 整网，进程内构造权重
 bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # 真实权重，卡 0 和 1
-bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空卡等待
-bash scripts/ci/ci.sh all -c                            # 显式写全三段
+bash scripts/ci/ci.sh --devices 3,4 operators forward   # 指定卡，跳过空卡等待
+bash scripts/ci/ci.sh all -c                            # 显式写全四段
 bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1  # 显式阶段 + forward 参数
 ```
 
@@ -53,18 +62,27 @@ bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1  # 显式�
 
 `weights=real` 必须有 `model=`，或事先 `export MODEL=`；`MODEL_PATH` 只在 `MODEL` 未设置时作为别名。没有 `MODEL`、也没写 `weights=` 时，forward 与 MTP 用 `weights=synthetic`（不读 checkpoint，参数在进程里构造）；给了 `MODEL` 且没写 `weights=` 时仍是 `weights=real`。
 
-## 三段各自做什么
+## 各阶段做什么
 
 **build**：`ci_resolve_python` 找一个装了 `blade` 的解释器，再 `PYTHON=<该解释器> bash scripts/build.sh`。`scripts/build.sh` 做 CMake 安装、在临时目录打 wheel、`pip install --force-reinstall`，并从 wheel 目录做干净环境校验（见 `README.zh.md` 的「本仓构建」）。出包固定 `BUILD_OPERATOR_EXAMPLES=OFF`。
 
-**ops**：先 `ci_bootstrap_operator_test_env`（导入 CANN/NPU 环境），再用 `ci_wait_devices_idle` 检查空卡（`--devices` 时改为 `ci_pin_devices`）。然后：
+**unit**：跑 [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py)，即用 pytest 跑两个 suite，各用各的工作目录：`tests/unit` 在仓库根，`benchlib/tests` 在 `benchmark/`（harness 把 `benchlib` 当顶层包导入，`configs/...` 也相对该目录解析）。不导入 CANN/NPU 环境，也不等卡。带 `--base <ref>` 时会在 `<ref>` 的 worktree 里再跑一遍，只判相对它的新失败。
+
+**operators**：先 `ci_bootstrap_operator_test_env`（导入 CANN/NPU 环境），再用 `ci_wait_devices_idle` 检查空卡（`--devices` 时改为 `ci_pin_devices`）。然后：
 
 ```bash
-python3 -m unittest discover -s tests/unit -p "test_*.py" -v
 python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # 有 ops 参数时改为 unittest <args>
 ```
 
 **forward**：`ci_bootstrap_wheel_test_env` 后调用 [scripts/ci/run_glm52.sh](../scripts/ci/run_glm52.sh)。它每 rank 一个进程跑 `tests/models/test_glm52_forward.py`，然后用 [run_glm52_mtp.sh](../scripts/ci/run_glm52_mtp.sh) 跑 `tests/models/test_glm52_mtp.py`。
+
+## CPU 门禁、契约测试与 e2e 冒烟
+
+- `tests/unit` 里需要 `blade`、`torch_npu` 或宿主 SGLang 的模块，用模块级 `unittest.SkipTest` 守卫自行跳过，因此同一套用例可以在 CPU runner 上被收集。门禁还会收集 `tests/unit/test_forward_warmup.py`（pytest 风格）与 `benchmark/benchlib/tests`，这两处 `unittest discover` 收不到。
+- `tests/unit/test_sglang_contract.py` 用 AST 断言插件对外表面：`register` 入口、两个架构绑定、`TARGET` / `NEXTN`，以及 `MegaGraphBackend` / `Binding` 的方法面。宿主侧只在 `SGLANG_NPU_MEGA_HOST_CONTRACT=1` 时跑，因为 NPU 钩子在配套的 SGLang 构建里。
+- `tests/e2e/test_glm53_server.py` 经 `scripts/launch.sh` 起服务（先 `eval "$(python -m blade.env)"`），发一次 chat completion，并断言服务日志里出现 `Ascend MK dispatch=`。它需要 checkpoint（`MODEL`）和卡，`ci.sh` 不跑它。
+- `.github/workflows/unit-test.yml` 在每次 PR 与 push 上跑 CPU 门禁；`lint.yml` 跑 pylint（仅 error）。
+- `scripts/ci/scope.py` 按改动文件决定需要跑哪些阶段：纯文档改动不需要任何阶段，无法识别的路径按全阶段处理。
 
 ## 设备检查与超时
 
@@ -97,7 +115,10 @@ bash scripts/ci/run_glm52.sh --no-preflight 3 4      # 跳过空卡等待（调�
 
 bash scripts/ci/run_glm52_mtp.sh 0 1
 python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --weights synthetic
-python -m unittest discover -s tests/unit -p 'test_*.py'
+python3 scripts/ci/unit_tests.py                        # CPU 单测门禁
+python3 scripts/ci/unit_tests.py --base origin/develop  # 只判相对基线的新失败
+SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v
+MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 ```
 
 `run_glm52.sh` 读取的环境变量：`MODEL` / `MODEL_PATH`、`GLM_WEIGHTS`（`real` | `synthetic`，未设置时跟随 `MODEL`）、`NUM_LAYERS`（15）、`ITERATIONS`（100）、`BATCH_SIZE`（8）、`MTP_TEST_ARGS`（`--iterations 100`）、`OUTPUT_DIR`（默认 `<repo>/report`），以及上表的超时变量。
