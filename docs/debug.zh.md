@@ -1,6 +1,6 @@
-# GLM-5.2 调试与 dump 指南
+# GLM-5.3/5.2 调试与 dump 指南
 
-本文记录 GLM-5.2 的 dump 与调试开关，以及用 dump 数据定位精度/接线问题的基本流程。这些开关不是部署开关，默认关闭；开启后可能打印日志、写盘或降低运行速度，不要用于性能测试或生产服务。
+本文记录 GLM-5.3/5.2 的 dump 与调试开关，以及用 dump 数据定位精度/接线问题的基本流程。这些开关不是部署开关，默认关闭；开启后可能打印日志、写盘或降低运行速度，不要用于性能测试或生产服务。
 
 ## 1. dump 变量
 
@@ -103,7 +103,7 @@ MK_DUMP_INPUTS=1 \
 MK_DUMP_WEIGHTS=0 \
 python tests/models/test_glm52_forward.py \
   --dump \
-  --model-path /path/to/GLM-5.2-checkpoint \
+  --model-path /path/to/GLM-5.3/5.2-checkpoint \
   --device_id 0
 ```
 
