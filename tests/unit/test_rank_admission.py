@@ -8,6 +8,12 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
 from sgl_npu_mega.integration.binding import (
     TargetRoute,
     agree_target_route,

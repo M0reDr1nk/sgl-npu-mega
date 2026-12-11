@@ -1,13 +1,19 @@
 """Arg-time configuration gate: previous-first, warn-and-fall-back, never over-reject."""
 
+import unittest
 import ast
 import os
 import pathlib
 import subprocess
 import sys
-import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import arg_gate
 from sgl_npu_mega.integration.supported_models import SUPPORTED_MODELS

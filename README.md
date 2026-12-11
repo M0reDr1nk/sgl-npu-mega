@@ -219,8 +219,7 @@ Ready-to-use `configs/runs/*.yml`:
 
 - perf: `sglang_perf_mtp5.yml`, `mega_perf_mtp5.yml`
 - quality: `sglang_quality_gsm8k_mtp5.yml`, `mega_quality_gsm8k_mtp5.yml`
-- smoke / quick: `quick.yml`, `smoke.yml`, `smoke_external.yml`
-- stepwise: `stage4_mk_stepwise_mtp5_tp8.yml`, `stage4_mk_stepwise_mtp5_tp8_bs2.yml`
+- quick: `quick.yml`
 - accept stability: `accept_stability.yml`
 
 Run results go to `results/`; see [benchmark/docs/runbook.md](benchmark/docs/runbook.md) and [benchmark/docs/artifacts.md](benchmark/docs/artifacts.md) for commands and artifact descriptions.

@@ -219,8 +219,7 @@ cd benchmark
 
 - perf：`sglang_perf_mtp5.yml`、`mega_perf_mtp5.yml`
 - quality：`sglang_quality_gsm8k_mtp5.yml`、`mega_quality_gsm8k_mtp5.yml`
-- smoke / quick：`quick.yml`、`smoke.yml`、`smoke_external.yml`
-- stepwise：`stage4_mk_stepwise_mtp5_tp8.yml`、`stage4_mk_stepwise_mtp5_tp8_bs2.yml`
+- quick：`quick.yml`
 - accept 稳定性：`accept_stability.yml`
 
 运行结果在 `results/`；命令与产物说明见 [benchmark/docs/runbook.md](benchmark/docs/runbook.zh.md)、[benchmark/docs/artifacts.md](benchmark/docs/artifacts.zh.md)。

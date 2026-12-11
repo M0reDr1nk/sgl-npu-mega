@@ -1,13 +1,20 @@
 """MegaGraphBackend: capture admission, replay routing and output copies."""
 
+import unittest
 import ast
 import inspect
 import os
 import pathlib
-import unittest
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, call, patch
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import sglang  # noqa: F401
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires sglang, blade, torch_npu: {exc}") from exc
 
 import sglang
 import torch

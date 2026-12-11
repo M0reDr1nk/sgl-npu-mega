@@ -6,6 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
 from sgl_npu_mega.integration import graph_registry
 from sgl_npu_mega.integration.graph_registry import (
     GRAPH_HISTORY_LIMIT,

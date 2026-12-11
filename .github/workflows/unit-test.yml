@@ -1,0 +1,41 @@
+name: Unit Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # --base needs the merge base, so the full history is required.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # No NPU here: blade / torch_npu / the host SGLang stay uninstalled and
+      # the tests that need them skip themselves.
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pyyaml
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Run the CPU unit gate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/ci/unit_tests.py --base "$BASE"
