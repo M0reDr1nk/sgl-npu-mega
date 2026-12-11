@@ -9,6 +9,7 @@ def _stage_target(  # pylint: disable=invalid-name
     IDS, POS, SLOTS, REQS, REQ_TABLE, ROPE, INDEX_ROPE,
     OUT_IDS, OUT_POS, OUT_SLOTS, OUT_PAGES, OUT_KV_LEN, OUT_Q_LEN,
     OUT_COS, OUT_SIN, OUT_INDEX_COS, OUT_INDEX_SIN, OUT_SHORT_INDICES,
+    HIDDEN, OUT_HIDDEN,
     BATCH: tl.constexpr, ROWS: tl.constexpr, BLOCK_ROWS: tl.constexpr, SHORT_INDICES: tl.constexpr,
     POS_STRIDE: tl.constexpr, IDS_STRIDE: tl.constexpr,
     TABLE_ROW_STRIDE: tl.constexpr, TABLE_COL_STRIDE: tl.constexpr,
@@ -17,6 +18,8 @@ def _stage_target(  # pylint: disable=invalid-name
     SPLIT_HALF: tl.constexpr, INDEX_ROW_STRIDE: tl.constexpr, INDEX_COL_STRIDE: tl.constexpr,
     FIXED_PREFIX_WINDOW: tl.constexpr = False,
     PAGE_SLOTS: tl.constexpr = 128,
+    HIDDEN_SIZE: tl.constexpr = 0, HIDDEN_BLOCK: tl.constexpr = 0,
+    HIDDEN_ROW_STRIDE: tl.constexpr = 0, HIDDEN_COL_STRIDE: tl.constexpr = 0,
 ):
     task = tl.program_id(0)
     step, request = task // BATCH, task % BATCH
@@ -74,10 +77,18 @@ def _stage_target(  # pylint: disable=invalid-name
             idx, row[:, None] < ROWS,
         )
 
+    if HIDDEN_SIZE:
+        col = tl.arange(0, HIDDEN_BLOCK)
+        value = tl.load(
+            HIDDEN + request * HIDDEN_ROW_STRIDE + col * HIDDEN_COL_STRIDE,
+            col < HIDDEN_SIZE, 0,
+        )
+        tl.store(OUT_HIDDEN + request * HIDDEN_SIZE + col, value, col < HIDDEN_SIZE)
+
 
 def stage_target(
     buffers, ids, positions, slots, request_indices, table, rope, page_size, *,
-    steps=1, split_half=True, index_rope=None, fixed_prefix_window=False,
+    steps=1, split_half=True, index_rope=None, fixed_prefix_window=False, hidden=None,
 ):
     """Stage ids, positions, slots and KV metadata into the fixed target buffers."""
     batch = request_indices.numel()
@@ -88,6 +99,12 @@ def stage_target(
         raise ValueError("Fused target staging requires a power-of-two page size")
     indices = getattr(buffers, "short_context_indices", None)
     index_rope = rope if index_rope is None else index_rope
+    hidden_size, hidden_row_stride, hidden_col_stride = 0, 0, 0
+    if hidden is not None:
+        if steps != 1 or rows != 1:
+            raise ValueError("Hidden staging requires one draft token per request")
+        hidden_size = hidden.shape[1]
+        hidden_row_stride, hidden_col_stride = hidden.stride()
     _stage_target[(steps * batch,)](
         ids, positions, slots, request_indices, table, rope, index_rope,
         buffers.input_ids, buffers.positions, buffers.slot_mapping,
@@ -95,10 +112,16 @@ def stage_target(
         buffers.mla_cos_cache, buffers.mla_sin_cache,
         buffers.indexer_cos_cache, buffers.indexer_sin_cache,
         indices if indices is not None else buffers.q_seq_len,
+        hidden if hidden is not None else ids,
+        buffers.previous_hidden_states if hidden is not None else ids,
         batch, rows, triton.next_power_of_2(rows),
         indices.shape[-1] if indices is not None else 0, positions.stride(0), ids.stride(0),
         table.stride(0), table.stride(1), table.shape[1], page_size, page_size.bit_length() - 1,
         rope.stride(0), rope.stride(1), split_half, index_rope.stride(0), index_rope.stride(1),
         PAGE_SLOTS=buffers.block_tables.shape[1],
+        HIDDEN_SIZE=hidden_size,
+        HIDDEN_BLOCK=triton.next_power_of_2(hidden_size) if hidden_size else 0,
+        HIDDEN_ROW_STRIDE=hidden_row_stride,
+        HIDDEN_COL_STRIDE=hidden_col_stride,
         FIXED_PREFIX_WINDOW=bool(fixed_prefix_window), num_warps=1,
     )

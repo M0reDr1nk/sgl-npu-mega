@@ -116,7 +116,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 - `SGLANG_NPU_MK_DRAFT_DECODE=1`：MK 执行 draft 模型（切模型实现）。
 - `SGLANG_NPU_FUSE_DRAFT_DECODE=1`：把递推的 N−1 步融合成一次 MK 图（切 loop 归属）。
 - 融合要求 MK 先接管 draft 模型：`FUSE=1` 且 `MK_DRAFT=0` 直接报错；`MK_DRAFT` 未设置时跟随 `FUSE`。
-- 分步模式（`mega_spec_no_fuse_draft`）由宿主两个声明式槽接线：`EagleDraftRuntime.owns_draft_round`（这一轮由 MK 跑，宿主让出自己的 draft 图）与 `run_draft_step`（替换 `draft_forward` 里的单步模型 forward）。SGLang 继续驱动循环、**sampler 留在 SGLang，支持 top-k / top-p / temperature**；单步 MK Session 由 `MegaGraphBackend` 的 `_step_sessions` 按 shape 托管。融合模式只支持 top-1；draft extend 仍由 SGLang 执行。
+- 分步模式（`mega_spec_no_fuse_draft`）每轮选择一次单步 MK Session，命中后由 backend 回放每一步，原生 `draft_forward()` 循环负责采样。融合模式走 `MegaGraphBackend.replay()`，只支持 top-1。Draft Extend 继续走原生流程。
 
 #### 在已有 sglang 启动命令上启用
 
@@ -130,7 +130,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
    - `SGLANG_PLUGINS`：只有用白名单时才需要设置，且必须包含 `npu_megakernel`。
    - 仅排障用：`SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`），见 [docs/debug.md](docs/debug.zh.md)。
 2. **必选启动参数**：`--device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 --enable-npu-megakernel`（TP 约束由模型的 `ModelConstraints` 决定）。
-3. **图捕获与 draft**：`--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`，`--max-running-requests` 不要超过已捕获的最大 bs（未捕获的 batch 会走 eager）；启用 draft 时加 `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`。
+3. **图捕获与 draft**：`--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`，`--max-running-requests` 不要超过已捕获的最大 bs。实际 batch 没有匹配的 MK Session 时，使用可用的原生图或原生 eager。启用 draft 时加 `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`。
 
 融合 draft（`mega_spec_fused_draft`）的最小示例：
 
@@ -169,7 +169,7 @@ CI 与测试的命令、阶段和环境变量见 [docs/ci.md](docs/ci.zh.md)。
 | **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.zh.md) |
 | **sglang** | 框架、调度器、KV 池、图 runner 生命周期；只通过 `sglang.srt.plugins` entry point 发现插件 | [sglang/README.md](../sglang/README.md) |
 
-`pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径，并安装 profile-follow 与参数解析期告警门（`arg_gate`）；分步 draft 的两个声明式槽由宿主在 runtime 上调用，不需要安装。它不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
+`pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径，并安装 profile-follow 与参数解析期告警门（`arg_gate`）；NextN 的 Draft runtime 由 `Binding.graph_backend()` 在创建 Draft 图 backend 时安装。它不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
 
 ## 目录结构
 

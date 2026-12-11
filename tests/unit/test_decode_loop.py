@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 import torch
 from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import EAGLEDraftCudaGraphRunner
-from sglang.srt.speculative.eagle_megakernel import init_eagle_draft_runtime
 from sgl_npu_mega.integration.binding import Binding
+from sgl_npu_mega.integration import draft, graph_backend
 from sgl_npu_mega.integration.supported_models import GLM52
-from sgl_npu_mega.integration import draft
+from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
 
 ModelStub = torch.nn.Module
 
@@ -77,6 +77,8 @@ class TestDecode(unittest.TestCase):
             hot_token_id=None,
             draft_attn_backend=SimpleNamespace(attn_backends=[object()]),
             draft_runner=SimpleNamespace(model_config=SimpleNamespace(hidden_size=1)),
+            _topk1_parents_prealloc=torch.zeros(size, 6),
+            _topk1_score_indices_prealloc=torch.arange(7).repeat(size, 1),
         )
 
         class Model(torch.nn.Module):
@@ -108,12 +110,9 @@ class TestDecode(unittest.TestCase):
         entries = []
         captured_key = ShapeKey(size=size, attention_variant="dense")
 
-        def execute(unit, forward_batch, key):
-            self.assertIs(unit, session)
-            self.assertIs(forward_batch, forward)
-            self.assertEqual(key, captured_key)
-            entries.append(key)
-            return proposer(
+        def execute():
+            entries.append(captured_key)
+            session.outputs.token_ids = proposer(
                 infos[0],
                 seed.topk_index.reshape(-1).int(),
                 forward.positions,
@@ -125,70 +124,94 @@ class TestDecode(unittest.TestCase):
                 later_sample_indices=torch.arange(size),
             ).token_ids
 
-        bridge = SimpleNamespace(
-            model=SimpleNamespace(config=SimpleNamespace(hidden_size=1))
-        )
+        bridge = NextNBridge(SimpleNamespace(config=SimpleNamespace(hidden_size=1)))
+        bridge.short_verify = short
+        bridge.draft_round_inputs = Mock(return_value={})
         npu_binding = Binding("nextn", "decode_loop", 7, bridge, constraints=GLM52)
-        session = object()
-        sessions = {}
+        npu_binding.hit = Mock()
+        session = SimpleNamespace(update=Mock(), replay=execute, outputs=SimpleNamespace())
+        larger_key = ShapeKey(size=4, attention_variant="dense")
+        sessions = {larger_key: object()} if size == 3 else {}
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
         runner.capture_bs = [1, 2, 4]
         runner._sampling_variant = lambda batch: None
         runner._resolve_attention_variant = lambda batch, bs: "dense"
+        runner.can_run_graph = Mock(return_value=True)
         runner.draft_attn_backend = worker.draft_attn_backend
-        runner.backend = SimpleNamespace(
-            _copy_output=lambda key, value, dtype: value.to(dtype=dtype, copy=True),
-            npu_binding=npu_binding,
-            get_draft_graph=Mock(side_effect=sessions.get),
-            execute_draft_graph=execute,
+        runner.eagle_worker = worker
+        backend = runner.backend = object.__new__(graph_backend.MegaGraphBackend)
+        backend._decode_runner = runner
+        backend.npu_binding = npu_binding
+        backend._output_copies = {}
+        backend._short_verify_sessions = {captured_key: session} if short else {}
+        backend.get_draft_graph = Mock(
+            side_effect=lambda key, **kwargs: sessions.get(key)
         )
-        worker.draft_runner.npu_binding = npu_binding
-        runtime = init_eagle_draft_runtime(draft_worker=worker)
+        runtime = npu_binding.draft_runtime(worker)
+        runtime.bind_draft_graphs(runner)
 
-        def replay(**kwargs):
-            return runtime.replay_draft_graph(
-                runner=runner, batch=batch, forward_batch=forward, **kwargs
+        def replay(*, active=True, shape_key=None):
+            runner.can_run_graph(forward)
+            runtime.begin_draft_round(
+                runner=runner, batch=batch, draft_input=seed, active=active
             )
+            if active:
+                runner.raw_bs = size
+                return backend.replay(shape_key or captured_key, forward)
 
         with (
             patch.object(mtp, "torch_npu", npu),
-            patch.object(draft, "forward_context", return_value=nullcontext()),
+            patch.object(graph_backend, "forward_context", return_value=nullcontext()),
+            patch.object(graph_backend.NPUCudaGraphBackend, "replay", return_value=None),
             patch.object(draft, "all_admit", side_effect=bool) as vote,
         ):
-            self.assertIsNone(replay(can_run_graph=True))
-            bucket = 4 if size == 3 else size
-            runner.backend.get_draft_graph.assert_called_once_with(
-                ShapeKey(size=bucket, attention_variant="dense")
-            )
+            self.assertIsNone(replay())
+            if size == 3:
+                backend.get_draft_graph.assert_not_called()
+            else:
+                backend.get_draft_graph.assert_called_once_with(captured_key, short=short)
             vote.assert_not_called()
-            runner.backend.get_draft_graph.reset_mock()
-            self.assertIsNone(replay(can_run_graph=False))
-            runner.backend.get_draft_graph.assert_not_called()
+            if size == 3:
+                with patch.object(npu_binding, "vote_mode", "always"):
+                    for kwargs in ({}, {"shape_key": larger_key}):
+                        self.assertIsNone(replay(**kwargs))
+                        vote.assert_called_once_with(False)
+                        vote.reset_mock()
+            backend.get_draft_graph.reset_mock()
+            self.assertIsNone(replay(active=False))
+            backend.get_draft_graph.assert_not_called()
             vote.assert_not_called()
             runner.capture_bs = [1, 2, 3, 4]
             sessions[captured_key] = session
             with patch.object(npu_binding, "pd_decode", True), patch.object(draft, "all_admit", return_value=False) as peer_decline:
-                self.assertIsNone(replay(can_run_graph=False))
+                self.assertIsNone(replay(active=False))
                 peer_decline.assert_called_once_with(False)
             self.assertEqual(entries, [])
-            out = replay(can_run_graph=True)
+            if size < larger_key.size:
+                self.assertIsNone(replay(shape_key=larger_key))
+                self.assertEqual(entries, [])
+            parents, scores, out, probs = replay()
+            self.assertEqual(parents.tolist(), worker._topk1_parents_prealloc.tolist())
+            self.assertEqual(scores.tolist(), worker._topk1_score_indices_prealloc.tolist())
+            self.assertIsNone(probs)
             self.assertEqual(entries, [captured_key])
+            self.assertEqual(bridge.draft_round_inputs.call_args.kwargs["short"], short)
             self.assertEqual(calls, [[start + step for start in starts] for step in range(6)])
             graph_output.zero_()
             self.assertEqual(out.tolist(), [list(range(start, start + 7)) for start in starts])
             npu_binding.pd_decode = True
             npu_binding.vote_mode = "always"
-            self.assertIsNone(replay(can_run_graph=True))
+            self.assertIsNone(replay())
             self.assertEqual(entries, [captured_key])
             for req in requests:
                 req.npu_draft_kv_generation = req.retraction_count
-            remote_seed = replay(can_run_graph=True)
+            _, _, remote_seed, _ = replay(shape_key=captured_key)
             self.assertEqual(remote_seed.tolist(), [list(range(start, start + 7)) for start in starts])
             request.retraction_count += 1
-            self.assertIsNone(replay(can_run_graph=True))
+            self.assertIsNone(replay())
             request.npu_draft_kv_generation = request.retraction_count
             batch.sampling_info.is_all_greedy = False
-            self.assertIsNone(replay(can_run_graph=True))
+            self.assertIsNone(replay())
             self.assertEqual(entries, [captured_key, captured_key])
 
 

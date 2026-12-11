@@ -307,6 +307,29 @@ class Glm52MTPProposer(nn.Module):
         selected = self._select_rows(topk_indices, indices)
         return selected.unsqueeze(1)
 
+    def forward_step_hidden(
+        self,
+        batch_info: ForwardBatchInfo,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        previous_hidden_states: torch.Tensor,
+        *,
+        position_zero: torch.Tensor | None = None,
+        mask_position_zero: bool = True,
+    ) -> torch.Tensor:
+        """Run one MTP layer and return its normalized recurrent hidden states."""
+        _, hidden, _ = self.mtp_model(
+            batch_info,
+            positions,
+            self.token_embedder(input_ids),
+            previous_hidden_states,
+            position_zero=position_zero,
+            spec_step_idx=0,
+            force_reuse_topk=False,
+            mask_position_zero=mask_position_zero,
+        )
+        return hidden
+
     def forward(
         self,
         first_batch_info: ForwardBatchInfo,

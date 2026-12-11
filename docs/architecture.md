@@ -44,7 +44,7 @@ Inside this repo there are four more layers, and dependencies never go backwards
 2. `install_profile_follow()`: AFTER hooks on `SchedulerProfilerManager._start_profile` / `_stop_profile`.
 3. `install_arg_gate()`: uses `register_resolution_hook("handle_other_validations")` to run a pure-configuration gate at argument-parsing time (warning + fall back to native, no exception raised).
 
-Stepwise draft needs no hooks installed: the host calls the provider's two declarative slots `owns_draft_round` / `run_draft_step` on `EagleDraftRuntime`.
+`Binding.graph_backend()` installs the NextN draft runtime. `draft_step.install_forward_dispatch()` wraps `draft_forward` and `draft_runner.forward` on the current worker.
 
 The host lazily imports the spec by architecture. `spec.prepare_*` calls `integration.binding.open_role`, passing in the model's own `accept`, `shape_ok`, `build_runtime` and `ModelConstraints`. `open_role` first runs the common gates (`decode.backend == full`, `linear_config_failures`, physical request id), then calls the model's `accept`. On rejection it returns SGLang's `Decline`, and the server keeps running the host's original path.
 
@@ -57,7 +57,7 @@ The host lazily imports the spec by architecture. `spec.prepare_*` calls `integr
 | `ForwardBatch`, KV pool, `req_to_token` | `sglang_bridge` reads the pool and uses `target_metadata.stage_target` to write this step into MK's fixed buffers | Does not own pool allocation and eviction |
 | `LogitsProcessor` / `ModelRunnerOutput` | Stepwise draft hands MK's hidden back to the host logits, which then go to the host sampler | The fused suffix path replays tokens itself; the stepwise path does not sample |
 | `get_parallel()` | Takes the tp group and performs the all-reduce vote at install time and capture time | Does not create parallel groups |
-| `HookRegistry` | profile and PD decode handoff hooks | Does not wrap `resolve_decode_backend`; stepwise draft no longer goes through HookRegistry (it uses the host's declarative slots instead). The host calls `npu_binding.graph_backend()` directly |
+| `HookRegistry` | Profile and PD decode handoff hooks | The host calls `npu_binding.graph_backend()` directly. Stepwise Draft uses wrappers on the worker instance. |
 
 ### 2.3 The host graph and the three kinds of MK Session on one shape
 
@@ -65,19 +65,19 @@ The host lazily imports the spec by architecture. `spec.prepare_*` calls `integr
 
 1. All ranks run one `MIN` vote on the route (`agree_target_route`).
 2. Always capture the host NPU graph (`_graphs[shape_key]`), which serves sampling, layout, out-of-window and non-admitted batches.
-3. When the route is not HOST, capture MK Sessions by role: the general `_sessions`; short-context verify additionally captures `_short_verify_sessions`; stepwise draft (`mode=native`) captures `_step_sessions`, and has no short variant.
+3. For routes other than HOST, record MK Sessions by role. General Sessions are stored in `_sessions`, short-context Verify and fused Draft Sessions in `_short_verify_sessions` as applicable, and stepwise Draft Sessions (`mode=native`) in `_step_sessions`. Stepwise Draft has no short variant.
 
 Replay only reads the batch that the scheduler has already replicated to each rank. Ordinary decode / verify no longer votes on the CPU step by step; PD decode's KV readiness is rank-local state and still goes through `all_admit`.
 
-The Session outputs read during replay are copied into the plugin's own double buffers before being handed to the host. The host only consumes these tensors for the current step and must not hold them long-term. `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` is rejected at install time.
+The plugin copies Target and fused Draft replay outputs into its own double buffers before handing them to the host. The host consumes these tensors for the current step and must not retain them long-term. The binding rejects `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` at install time.
 
 ### 2.4 The three execution seams
 
 | Path | Who drives the loop | What MK does | Fallback |
 |---|---|---|---|
 | Target decode / verify | SGLang runner | `sglang_bridge` fills `ForwardBatchInfo`, `capture_target_graph` / Session `replay` | `NPUCudaGraphBackend.replay` when the route is HOST |
-| Fused draft (`SGLANG_NPU_FUSE_DRAFT_DECODE=1`) | `MegaGraphBackend.execute_draft_graph` | Captures the whole suffix once, replays tokens | The host draft backend when there is no fused graph |
-| Stepwise draft (MK draft on, fusion off) | SGLang's draft loop and sampler | The host calls `NpuEagleDraftRuntime.owns_draft_round` / `run_draft_step`; `draft_step.eligible` decides, `recorded_step` takes the single-step Session from `MegaGraphBackend._step_sessions`, and `run_step` replays it | When `owns_draft_round` is false the host uses its own draft graph; when there is no matching single-step Session or `eligible` is not satisfied, `run_draft_step` returns `stock()` |
+| Fused Draft (`SGLANG_NPU_FUSE_DRAFT_DECODE=1`) | Graph runner | Select a whole-round Session by actual batch size and replay it with `MegaGraphBackend.replay()` | Use the native graph or eager execution if there is no matching Session |
+| Stepwise Draft (MK draft on, fusion off) | SGLang's draft loop and sampler | Select one single-step Session per round. `execute_draft_step()` replays each step and the plugin returns logits. | Use the native graph or eager execution if the round is declined or there is no matching Session |
 
 The stepwise path allows batch>1, but requires one token per request, physical slots, bf16 hidden, and the current stream not being inside an NPU graph capture.
 
@@ -104,13 +104,13 @@ SHMEM and Catlass inputs have been removed entirely and are no longer needed for
 
 ## 4. Replay, output ownership and cross-boundary data
 
-`integration/graph_backend.py` reuses the `NPUCudaGraphBackend` lifecycle. At capture time the whole TP group confirms the readiness of each Session; ordinary replay only reads the scheduler batch that is consistent across ranks and does not vote on the CPU step by step; PD Draft's KV readiness is local state and still requires all ranks to admit.
+`integration/graph_backend.py` reuses the `NPUCudaGraphBackend` lifecycle. During capture, all TP ranks confirm each Session's readiness. In the default `replicated` mode, replay uses the same scheduler batch on every rank. PD Draft KV readiness is rank-local and still requires admission from all ranks.
 
 Each bucket keeps the host NPU graph and the general MK Session, and conditionally captures a short-context Session as well; stepwise draft additionally captures single-step Sessions per shape. These four kinds of graph/session carry extra startup and device memory cost; the capture log records per-bucket duration, the allocated device memory increment and whether the host / general / short-context graphs exist; the increment is an allocator statistic, not the bytes exclusively owned by graph objects. There is currently no deployment mode guaranteed never to fall back, so the native graph or the general Session cannot be removed unconditionally.
 
 Short context uses a per-token sequential `position + 1` prefix, whose range is bounded by `index_topk` and the number of MTP steps; long-context Draft keeps the first step's visible KV length when reusing the first-step QLI. The two topologies and their cache keys are separate; once the threshold is crossed it switches back to the general graph, and the short graph must not keep being used for long requests.
 
-Session outputs are handed to the host through pre-allocated double buffers, which preserves isolation and avoids per-call allocation; admission still rejects `SGLANG_ENABLE_OVERLAP_PLAN_STREAM`. The returned tensors may only be used according to the runner's per-step consumption contract and must not be held long-term.
+Target and fused Draft hand their Session outputs to the host through preallocated double buffers to isolate them from Session storage and avoid per-replay allocation. Admission rejects `SGLANG_ENABLE_OVERLAP_PLAN_STREAM`. The runner consumes the returned tensors per step and must not retain them long-term.
 
 | Data | Where it comes from | Where it goes | Ownership |
 |---|---|---|---|
@@ -133,7 +133,7 @@ Identical static requests are deduplicated across nodes and compiled in parallel
 
 MlaPrologV3 and the interleaved decomposition path follow the host's MLA/RoPE layout choice; you cannot unilaterally flip MK switches in a way that makes the KV layout mismatch on native fallback. Normalization weight conversion is done in preprocessing, and the Indexer coefficients are written once by the metadata kernel and read directly inside the graph. The projection Gather on the decomposition path still materializes contiguous storage; before removing it, the general stride integration must be completed and numerically validated.
 
-Verify → host Draft Extend → MK Draft Suffix is the current execution boundary. Bringing Extend into a Session requires separately validating sampling, hidden-state handoff and KV lifetime; it cannot be done by restoring old switches.
+The current execution boundary is Verify → host Draft Extend → MK Draft Decode. Bringing Extend into a Session requires separate validation of sampling, hidden-state handoff, and the KV lifecycle.
 
 The hardware synchronization direction and consumer prewait must be decided by single-variable measurement on A5, after the same tile layout and precision pass. Source simplification and CPU regression cannot replace the TP8 Verify / TPOT / accept length / precision comparison.
 

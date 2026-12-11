@@ -65,7 +65,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | 序列长度用 `window_fits`，上界 `page_slots() * page_size` | §0.4.5 | ✅ 已采用 | 【码】`policy.page_slots` / `window_fits` |
 | 同一个 shape 再次捕获时先关旧 Session 再写 | §0.4.5 | ✅ 已采用 | 【码】`graph_backend._capture_session` 的 `previous` 处理 + `_close_unit` |
 | 记录结束后 `rejected` 或多段则丢弃该 Session | §0.4.5 | ✅ 已采用 | 【码】`_session_or_none`（要求 `len(capture.segments()) <= 1`） |
-| `unit.update` 地址对不上时 warning 并退回 NPU graph；`SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE=1` 时改为抛 | §0.4.5 | ❌ 未采用 | 【码】`_replay_target`（`graph_backend.py:324-342`，`unit.update` :332、`unit.replay` :333）与 `execute_draft_graph`（`:410-421`，update :418、replay :419）的 `unit.update` / `unit.replay` **都没有 try/except**，异常直接上抛；宿主 `plugin_kernels/npu/README.md` 也写明「Execution failures propagate to the caller」。文档设想的「逐 rank 静默退回 NPU graph」在 TP 下会造成路由分叉，反而更危险（§0.2.1（执行期失败行））。严格开关本身也是死变量 |
+| `unit.update()` 与 `unit.replay()` 的失败处理 | §0.4.5 | 已实现 | 模型 bridge 的更新或回放异常直接向调用方传播。 |
 | 未匹配 8 字节槽保留捕获时的值（`note_opaque_launch`） | §0.4.7 | 🔒 保留扩展点（2026-12-09） | 2026-12-08 核实：captured-launch 生产者（`record_captured_launch` / `ObserveLaunches` / `libmk_capture.so`）已随 native 执行层删除，三仓 + site-packages 零调用点；`note_opaque_launch` 同样零调用 → `bindCapturedIo` 与「跳过的 launch 不进图」当前都没有生效路径。2026-12-09 定案：代码保留，等生产者回来复用，不删 |
 | PD 分页 draft KV（`draft_kv_ring`）只留扩展点 | §0.4.7、§7.6 | ✅ 已采用（按预留处理） | 【码】`pd_decode.py` 就绪条件要求 `draft_kv_ring is None` |
 | `§0.0.4` 的三值 `--npu-mtp-mode`（`native`/`decode_loop`/`fused_extend`） | §0.0.4 | ❌ 未采用（§0.0.4 已按两个 env 改写） | 两个正交 env：`SGLANG_NPU_MK_DRAFT_DECODE` × `SGLANG_NPU_FUSE_DRAFT_DECODE`（§0.2.1（模式开关行））；`fused_extend` 是未来扩展项，当前不开放（§9.2 M7） |
@@ -79,20 +79,20 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | **I1 / I2** | 参数解析期设默认值 + `config_disable_reasons` 一次列全后 fail-fast | ✅ 按 NPU 契约改写（2026-12-09） | 校验半边按“**参数解析期告警 + `prepare` 的 `Decline` 回退原生 NPU**”实现：`arg_gate.py` 用 `register_resolution_hook("handle_other_validations")` 跑 `linear_config_failures`，只 warning 不拦启动；可预期的不支持由 `prepare` 返回 `Decline`，宿主记 info/warning 后保留 `NPUCudaGraphBackend`。fail-fast 只保留给非预期状态（`prepare` 抛异常、各 rank 签名不一致）。I1 的默认值半边（`decode.backend=disabled`、`decode.bs` 快照）属已否决的方案 1，不采用 |
 | **I3** | `init_backend` 门控 | 🗑 判定不可达 | 未动 |
 | **I4** | REPLACE `post_load_model` 构造 MK + 权重 handoff | ❌ 未采用 | 改为宿主 `install_npu_megakernel` → `install_megakernels`（`model_runner.py:1261`），插件不 patch 平台方法 |
-| **I5** | `_Dispatch` 替换模型实例的 `forward` 属性 | ❌ 未采用 | decode/verify 走 graph backend；分步 draft 走宿主的 `owns_draft_round` / `run_draft_step` 两个声明式槽，不再 patch `ModelRunner.forward`（§10.5.1） |
+| **I5** | 执行入口 | 已实现 | Target 和融合 Draft 走图 backend。分步 Draft 通过实例级包装进入单步回放（§10.5.1）。 |
 | **I6** | REPLACE `KVCacheConfigurator._build_ascend_mla_kv_pool` 返回 packed FP8 子类 | ❌ 未采用 | 零拷贝视图，不换池（§0.2.1（KV 行）） |
 | **I7 / I8 / I9 / I13 / I14 / I15 / I18** | 分页分配器 / KV dtype 登记 / 图 runner 类 / MoE executor / compile backend / attention backend / profile 默认值 | 🗑 判定不可达或不用 | 未动，与文档判定一致 |
 | **I10** | 图 backend 工厂先问插件 | ✅ 已采用 | 【码】`runner_backend/utils.py:111` 宿主直接调 `npu_binding.graph_backend()`。**实现方式与文档不同**：文档写 AROUND 包 `resolve_decode_backend`，代码是宿主显式调用（§0.2.1（I10 行）） |
-| **I11 / I12** | 投机 worker / 投机图 runner | ⚠️ 部分采用 | draft 走 `NpuEagleDraftRuntime`（宿主 `init_eagle_draft_runtime` 显式分支）；未替换 worker / runner 类。分步模式不再用 hook：宿主新增 `owns_draft_round` / `run_draft_step` 两个声明式槽，单步 Session 由 `MegaGraphBackend` 托管（§10.5.1） |
+| **I11 / I12** | 投机 worker / 投机图 runner | ⚠️ 部分采用 | `Binding.graph_backend()` 初始化 NextN 图 backend 时安装 `NpuEagleDraftRuntime`，backend 托管 Draft Session。 |
 | **I16** | 自建 NPU spec registry（`register` / `spec_registered` / `find_spec`，三层键） | ⚠️ 部分采用 | registry **在宿主侧**（`plugin_kernels/npu/spec.py`），只有 `architecture` 一层键，没有 `model_type` 键，也没有 `spec_registered` 快速分流 |
-| **I17** | 通用 `HookRegistry` | ✅ 已采用 | 【码】两处：profile 跟随（AFTER×2）、PD handoff（AFTER）；分步 draft 已改为宿主显式调用的声明式槽，不再用 AROUND（§10.5.1） |
+| **I17** | 通用 `HookRegistry` | ✅ 已采用 | 【码】用于 profile 跟随（两个 AFTER 钩子）和 PD handoff（AFTER）；分步 Draft 使用当前 worker 的实例级包装（§10.5.1） |
 | **I19** | worker warmup 通知 | 🗑 方案 3 不需要 | `capture_one` 已完成 warmup，未实现 |
 
 #### 0.2.3 投机推理（历史接入文档 §3.2）
 
 | 设计点 | 状态 | 说明 |
 | --- | --- | --- |
-| 方案 5：decode loop 融合与不融合双模式，共用同一份单步 model | ✅ 已采用 | 融合 = `MegaGraphBackend.execute_draft_graph`；不融合 = 宿主的 `owns_draft_round` / `run_draft_step` 两个声明式槽，单步执行在 `draft_step.run_step`。开关是两个 env |
+| Decode Loop 的融合与分步模式 | ✅ 已采用 | 融合使用 `MegaGraphBackend.replay()`，分步使用 `draft_step.run_step()` 调用 backend 单步回放。 |
 | 融合模式 sampler 在 loop 内，仅 top-1 | ✅ 已采用 | 【码】`SuffixProposer.identity_recurrent_sampling = True`；`can_decode` 要求 `greedy(batch)` |
 | 不融合模式走 SGLang 全功能 sampler | ✅ 已采用 | 【码】`draft_step.eligible()` 不检查 greedy，单步路径保留宿主的全功能 sampler |
 | extend 只换单步 model（路线 C） | ❌ 未采用 | draft extend 仍走宿主；`forward_mtp_sequence` / `sglang_fused_extend_abi` 是未来扩展项，当前不开放（§9.2 M7） |
@@ -125,7 +125,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | `MK_CACHE_DIR` 指定进程统一缓存根 | ✅ 已采用 | 【码】`blade/graph/compile/cache_paths.py:8` |
 | 每桶 capture 日志记录耗时与已分配显存增量 | ✅ 已采用 | 【码】`graph_backend.capture_one` 末尾 |
 | 三仓分工：SGLang 持 bucket/warmup/`_graphs`，插件持 Session | ✅ 已采用 | `architecture.zh.md` §1 |
-| 插件不改 SGLang 源码、不 AROUND 包 `resolve_decode_backend` | ✅ 已遵守（2026-12-08） | decode/verify 遵守；分步 draft 的两个 AROUND hook 已删除，改为宿主显式调用的声明式槽（§10.5.1） |
+| 插件保留 SGLang 源码，通过 binding 接入图 backend | ✅ 这些入口均遵守 | Decode 和 Verify 走图 backend；分步 Draft 在当前 worker 实例绑定单步执行（§10.5.1） |
 | 服务回放不查 `Glm52MegaKernel.model_cache` | ✅ 已采用 | 见 §0.2.1 |
 | 第二个模型新增 `models/<arch>/{spec,handoff,build}.py` + `register_spec` | ⚠️ 部分采用 | 目录与文件名不同（`sglang_bridge.py` 而非 `handoff.py`），`ModelConstraints` 参数化已就位 |
 
@@ -153,7 +153,7 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 
 | 仓 | 本地分支 | 关键事实 | 证据 |
 | --- | --- | --- | --- |
-| `sglang` | `sgl_mega_npu_dev`（`origin` = `0d4e51bd46`；本地 HEAD `25b140080b`，未推送） | fork（`origin` = `M0reDr1nk/sglang`），领先 fork `main` **777 笔**，含 101 笔 NPU/Ascend/megakernel 相关提交；已 merge 过 upstream main。capture hook 契约、安装入口收口（§3.3）与 `replay_draft_graph` 在 `origin@0d4e51` 上；**声明式 draft 槽（`owns_draft_round` / `run_draft_step`）由本地未推送的 `9f95e1bb` 引入**（`eagle_megakernel.py:70,84`），按 `origin@0d4e51` 部署时分步槽不会被调用。旧的本地分支 `code/npu-contract-followups`（`025f3957d1`，`shape_key` 版签名）已被 `348a20381e` 取代，不要再用 | `git rev-list --left-right --count origin/main...HEAD` |
+| `sglang` | NPU binding 与图 backend 接口 | NextN 通过已有 EAGLE 生命周期接入 Draft | 见 §3.4、§3.5 |
 | `megakernel` | `oss-sgl-npu-mega` | 顶层 Python 包是 `blade/`（不是 `python/blockrt`），`setup.py` version `0.3.2` | 【码】`megakernel/setup.py:249`、`megakernel/blade/graph/native.py` |
 | `sgl-npu-mega` | `develop` | `version = "0.3.2"`，`dependencies = ["blade==0.3.2"]`，entry point `npu_megakernel = "sgl_npu_mega:register"` | 【码】`pyproject.toml:7-13` |
 
@@ -187,8 +187,8 @@ sgl_npu_mega/
 │   ├── graph_backend.py   # MegaGraphBackend（NPUCudaGraphBackend 子类）
 │   ├── graph_registry.py  # record_graph / flush_graph_registry / dump_dag_nodes_to_file
 │   ├── tensor_bind.py     # 地址快照、copy_into、三态 FieldBinder
-│   ├── draft.py           # NpuEagleDraftRuntime（融合 draft 回放 + 两个声明式槽）
-│   ├── draft_step.py      # 分步 draft 的 eligible / run_step（声明式槽的实现体）
+│   ├── draft.py           # NpuEagleDraftRuntime（融合 draft 回放 + EAGLE 生命周期）
+│   ├── draft_step.py      # 分步 Draft 准入、实例级包装与单步回放
 │   ├── arg_gate.py        # 参数解析期告警门（只 warning，不拦启动）
 │   ├── supported_models.py # 支持模型表：arch → ModelConstraints（arg-time 门查它，spec 引用同一条目）
 │   ├── env.py             # 插件层环境变量解析（env_flag / env_int）
@@ -237,7 +237,7 @@ sgl_npu_mega/
 
 **换框架时能搬走的是 L4。** L3 的 `models/` 与模型绑定，`layers/`/`operators/` 可外挂；L1/L2 与 SGLang 绑定，不追求复用。
 
-**L4 已不再依赖 `ModelCache`。** 【码】target 侧 `model_cache` 已删除（2026-12-07）；MTP 侧 `self.graph_cache` 与 `forward_mtp_phase` 也已删除（2026-12-08，§10.5.1 / §10.5.1 与 §0.2.1（ModelCache 行））。target 录图走 `runtime.capture_target_graph`（`capture_units`）、融合 draft 走 `adapter.capture_suffix_graph` → `record_suffix`、分步 draft 走 `adapter.capture_step_graph` → `record_suffix`（Session 由 `MegaGraphBackend` 托管）。
+**L4 不依赖 `ModelCache`。** Target 录图使用 `runtime.capture_target_graph`（`capture_units`），融合 Draft 使用 `adapter.capture_suffix_graph` → `record_suffix`，分步 Draft 使用 `adapter.capture_step_graph` → `record_step`。Session 由 `MegaGraphBackend` 托管。
 
 ---
 
@@ -257,7 +257,7 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 **draft。**
 
-两个正交开关：`SGLANG_NPU_MK_DRAFT_DECODE` 决定 MK 是否执行 draft，`SGLANG_NPU_FUSE_DRAFT_DECODE` 决定递推步是否融合。融合走 `execute_draft_graph`（要求 greedy、top-1）；分步走宿主的 `owns_draft_round` / `run_draft_step` 两个声明式槽，保留 SGLang 全功能 sampler。未采用 AROUND hook 方案（已删除），也不再提供 `fused_extend`（保留为未来扩展）。
+两个正交开关：`SGLANG_NPU_MK_DRAFT_DECODE` 决定 MK 是否执行 Draft，`SGLANG_NPU_FUSE_DRAFT_DECODE` 决定递推步是否融合。融合由 backend 回放整轮，分步由原生循环逐步回放并采样。
 
 **失败语义。**
 
@@ -289,7 +289,7 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 1. `register_spec(architecture="GlmMoeDsaForCausalLM", path="sgl_npu_mega.models.glm52.spec:TARGET")`
 2. `register_spec(architecture="GlmMoeDsaForCausalLMNextN", path="sgl_npu_mega.models.glm52.spec:NEXTN")`
-3. `install_profile_follow()` + `install_arg_gate()`（分步 draft 的两个声明式槽不需要安装，宿主直接在 `EagleDraftRuntime` 上调用，见 §10.5.1）
+3. `install_profile_follow()` 和 `install_arg_gate()`。NextN runtime 由 `Binding.graph_backend()` 在创建 Draft 图 backend 时安装（§10.5.1）。
 
 【码】`find_spec(architecture)`（`plugin_kernels/npu/spec.py:46-64`）：注册表为空 → `RuntimeError`（提示装 provider 并检查 `SGLANG_PLUGINS`）；同一 architecture 多条路径 → `RuntimeError`（冲突由 TP 预检报出）；路径指向的对象不是 `MegakernelSpec` → `TypeError`。
 
@@ -348,39 +348,16 @@ signature 不一致            → RuntimeError
 | 消费点 | 宿主代码 | 插件实现 | 语义 |
 | --- | --- | --- | --- |
 | decode 图 backend | `runner_backend/utils.py:111` | `Binding.graph_backend(runner, enable_memory_saver)` | 返回 `None` 则宿主用 `NPUCudaGraphBackend` |
-| draft runtime | `speculative/eagle_megakernel.py:194-199`（`init_eagle_draft_runtime`） | `Binding.draft_runtime(worker)` | 仅当 `npu_binding.role == "nextn"` |
+| draft runtime | 初始化 NextN 图 backend | `Binding.draft_runtime(worker)` | 初始化时安装 `NpuEagleDraftRuntime` |
 | 构建 | `srt/kernel_plugins/npu/binding.py:74` | `Binding.build(model)` | 权重零拷贝交接 + 前后指针断言 |
 
 **宿主不调用 `hit` / `record` / `target_route`**，这些是插件自己的打点与路由。
 
-### 3.5 draft 回放入口：声明式（2026-12-08 与插件对齐）
+### 3.5 draft 回放入口
 
-`replay_draft_graph` 声明在 `EagleDraftRuntime` 基类上（`eagle_megakernel.py:70-79`），默认返回 `None`（与 stock 行为一致）；`EagleDraftWorker` 直接调用，不再 `getattr`：
+融合 Draft 由 `NpuEagleDraftRuntime.begin_draft_round()` 选择 Session，再由 `MegaGraphBackend.replay()` 核对选择的 backend、shape key 与实际 batch 大小并回放。
 
-```python
-# sglang/python/sglang/srt/speculative/eagle_megakernel.py:70
-class EagleDraftRuntime:
-    def replay_draft_graph(
-        self, *, runner: EAGLEDraftCudaGraphRunner, batch: ScheduleBatch,
-        forward_batch: ForwardBatch, can_run_graph: bool,
-    ) -> Optional[torch.Tensor]:
-        """Return the fused draft token chain, or None to use native draft."""
-        return None
-
-# eagle_worker_v2.py:805（_is_npu and isinstance(runner, EAGLEDraftCudaGraphRunner)）
-chain = self.draft_runtime.replay_draft_graph(
-    runner=runner, batch=batch, forward_batch=forward_batch,
-    can_run_graph=can_run_decode_cuda_graph,
-)
-```
-
-要点（【码】`sgl_mega_npu_dev@0d4e51bd46`，并见 `plugin_kernels/npu/README.md`）：
-
-- **宿主不再传 `shape_key`**，只给 `can_run_graph`（该 rank 能否跑 decode 图）；`can_run_graph=False` 时也会调用，让 provider 参与 TP 准入投票。
-- **shape key 由插件自己算**：`NpuEagleDraftRuntime.replay_draft_graph`（`integration/draft.py:39-101`）用 `runner._pad_to_bucket(bs, runner.capture_bs)` → `runner._make_graph_key(bs, variant_label=runner._sampling_variant(forward_batch), attention_variant=runner._resolve_attention_variant(forward_batch, bs))` 重建，与宿主 `EAGLEDraftCudaGraphRunner.execute()` 自己的选 key 路径一致（`eagle_draft_cuda_graph_runner.py:831-834`）。这四个成员都在 `EAGLEDraftCudaGraphRunner(DecodeCudaGraphRunner)` 上：`_make_graph_key:357`、`_sampling_variant:363`、`capture_bs:171`、`_resolve_attention_variant` 继承自 `decode_cuda_graph_runner.py:848`、`_pad_to_bucket` 继承自 `base_cuda_graph_runner.py:189`。
-- **插件签名与宿主声明一致**：`(*, runner, batch, forward_batch, can_run_graph=False)`；旧 worker 的 `shape_key` 兼容参数已删（历史差异 B1）。
-
-收益不变：方法名或签名漂移会在声明处暴露；未 override 的 provider 自动退化为原生 draft。裁决见 §10.6。
+shape key 由 `_draft_shape_key()` 使用实际 batch 大小、采样变体和 attention 变体生成。没有匹配的 Session 时使用原生图或原生 eager。
 
 ---
 
@@ -393,7 +370,7 @@ chain = self.draft_runtime.replay_draft_graph(
 | **T2 构建** | `install_megakernels` 末尾 | `Binding.build(model)`：快照权重 storage → `build_runtime` → 断言宿主权重未被移动/释放 | 断言失败 → `RuntimeError` |
 | **T3 录图** | decode / draft graph runner 的 bucket 循环 → `MegaGraphBackend.capture_one` | 先拿到 capture batch：`capture_inputs` 非空则直接用；否则临时挂宿主 `ModelRunner.capture_head_hooks`（target）或 `capture_tail_hooks`（nextn）记住真实 batch（2026-12-08）。全 rank 对 route 做一次 MIN 投票；**始终**录宿主 NPU graph；route 非 HOST 时再录 MK Session；短上下文 verify 再录第三份 | `UnsupportedNativeCapture` / `rejected` / 多段 → 丢掉这张 Session，NPU graph 仍可用 |
 | **T4 回放** | graph runner → `MegaGraphBackend.replay` | `target_route()` 选 Session；`unit.update(info, ids, positions)` → `unit.replay()`；输出拷进插件双缓冲 | 路由为 HOST → `super().replay()` |
-| **T5 draft 回放** | `eagle_worker_v2:805` → `replay_draft_graph(..., can_run_graph=)` | 插件按 `can_run_graph` 与 batch 自行选 shape key → 全 rank 准入 → `execute_draft_graph` → 返回 token ids | 返回 `None` → 宿主走原生 draft（`can_run_graph` 为真时重放宿主 draft 图） |
+| **T5 draft 回放** | `NpuEagleDraftRuntime` 每轮选择 Session | 融合由 backend 回放整轮，分步在原生循环中回放每一步 | 未选中 Session 时沿用原生 Draft |
 
 
 ---
@@ -444,8 +421,8 @@ chain = self.draft_runtime.replay_draft_graph(
 ### 4.5 回放与 draft 入口
 
 - target：`MegaGraphBackend.replay(shape_key, batch)` 调 `target_route` 选 Session 或回父类；`unit.update(...)` / `unit.replay()` 的异常直接上抛（不做逐 rank 静默回退），输出经双缓冲拷给宿主。
-- 融合 draft（`decode_loop`）：宿主 `EAGLEDraftCudaGraphRunner` 在 `can_run_graph` 里调 `draft_runtime.owns_draft_round`，为真就让出宿主 draft 图；随后 `replay_draft_graph` 重建 shape key → 全 rank 准入 → `backend.execute_draft_graph`。
-- 分步 draft（`native`）：宿主在 `draft_forward` 里调 `run_draft_step`，插件走 `draft_step.eligible` / `recorded_step` / `run_step`；只有 batch size 本身等于某个 graph bucket（`_pad_to_bucket(size) == size`）时命中 `_step_sessions`，需要 padding 的 batch 回宿主 eager。
+- 融合 draft（`decode_loop`）：`begin_draft_round()` 按实际 batch 选择 Session，`MegaGraphBackend.replay()` 校验形状并回放。
+- 分步 draft（`native`）：`_prepare_stepwise()` 每轮选择一次单步 Session。原生循环内由 `run_step()` 回放一步并交回 logits，找不到 Session 时沿用原生路径。
 
 ### 4.6 宿主插入点清单
 
@@ -454,11 +431,11 @@ chain = self.draft_runtime.replay_draft_graph(
 | I1 / I2 | 参数解析 | `arg_gate` 告警；准入在 `prepare` 的 `Decline` | 采用（改语义，不 fail-fast） |
 | I3 | `init_backend` 门控 | 无 | 不可达 |
 | I4 | `post_load_model` | 改为 `init_attention_backends` 显式安装 | 未采用 |
-| I5 | `_Dispatch` 替换 forward | backend / 声明式槽 | 未采用 |
+| I5 | `_Dispatch` 替换 forward | backend / 实例级单步分派 | 未采用 |
 | I6 / I7 / I8 | KV pool 构造、pool 类、dtype 钩子 | 零拷贝视图 + 一次性校验，不换池 | 未采用 |
 | I9 | 图捕获钩子 | 无 | 未采用 |
 | I10 | 图 backend 工厂 | 宿主显式调 `npu_binding.graph_backend()` | 采用 |
-| I11 / I12 | 投机 worker / runner 类 | `draft_runtime` + 两个声明式槽 | 部分采用 |
+| I11 / I12 | 投机 worker / runner 类 | `draft_runtime` + EAGLE 生命周期 | 部分采用 |
 | I13–I15 / I18 | — | 无 | 不可达 / 不用 |
 | I16 | spec registry | 宿主侧单层 `architecture` 键 | 采用 |
 | I17 | `HookRegistry` | profile AFTER ×2、PD handoff AFTER | 采用 |
@@ -466,12 +443,12 @@ chain = self.draft_runtime.replay_draft_graph(
 
 ### 4.7 不在宿主侧 patch 平台方法
 
-NPU 的 `NPUSRTPlatform` 只有设备属性方法，没有 `post_load_model` / `get_kv_pool_cls` / `get_graph_runner_cls` 这类工厂钩子。早期方案 1 曾计划用 REPLACE 补这些空方法，现行方案改为“entry point + 宿主显式调用 + AFTER 钩子 + 声明式槽”：
+`NPUSRTPlatform` 提供设备属性，没有 `post_load_model`、`get_kv_pool_cls` 或 `get_graph_runner_cls` 这类工厂钩子。接入使用插件 entry point、宿主显式调用、AFTER 钩子和 EAGLE 生命周期。
 
 - 入口只有 `register()` 登记字符串，不做任何 patch；
 - 安装点收敛在 `init_attention_backends`，一次完成准入与构建；
 - 观测类能力（profile、PD handoff）用 `HookRegistry` 的 AFTER 钩子；
-- draft 用宿主的两个声明式槽，不再 AROUND `can_run_graph` / `ModelRunner.forward`。
+- Draft 由插件使用 EAGLE 生命周期，分步模式在当前 worker 实例绑定单步执行。
 
 这样不会影响其它 NPU 模型，也不依赖 `_propagate_patch` 修陈旧绑定；代价是插件必须跟随宿主的显式调用点，升级时以 §1.4 的边界测试与 `§3.4` 的三个消费点为准。
 
@@ -529,41 +506,23 @@ generic_ready 且 input_embeds is None
 
 【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=1`（后者默认 `0`）。
 
-- 录图：`MegaGraphBackend._capture_session` 用 `bridge.suffix(...)` 一次性准备 `steps-1` 步的输入，`runtime.capture_suffix_graph(...)` 录成一张 Session。
-- 回放：`NpuEagleDraftRuntime.replay_draft_graph`（`draft.py:39-101`）做 replicated 拒绝判断 → `can_decode`（greedy、`hot_token_id is None`、`topk_index.shape == (bs,1)`、hidden bf16 且形状匹配、`window_fits`、`out_cache_loc.numel() == bs*steps`）→ 全 rank 准入 → `backend.execute_draft_graph` → 返回 `(bs, steps)` 的 token ids。
-- 选图前有一道 `can_run_graph` 门：插件用 `runner._pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant` 自行重建 shape key，与宿主 `execute()` 的选 key 路径一致（§3.5）；`can_run_graph=False` 的 rank 仍参与 TP 投票后返回 `None`。签名与宿主声明一致（历史差异）。
-- **采样在 MK 内**（`SuffixProposer.identity_recurrent_sampling = True`），因此要求 greedy batch；宿主拿到 `chain` 后走标准 EAGLE proposal 与 verify。
+- 录图：`NextNBridge.prepare_capture()` 准备递推输入，并提供 `adapter.capture_suffix_graph()` 录图回调。backend 保存融合 Session。
+- 回放：`begin_draft_round()` 用 `can_decode()` 检查 greedy、`hot_token_id`、seed、写槽和窗口，按配置做 TP 准入。命中时由 `MegaGraphBackend.replay()` 回放，返回的候选结果包含形状为 `(bs, steps)` 的 token ids。
+- 选图使用实际 batch 大小构造 shape key（§3.5）。回放还检查 `runner.raw_bs == shape_key.size`。
+- **采样在 MK 内**（`SuffixProposer.identity_recurrent_sampling = True`），因此要求 greedy batch；融合回放返回候选 token 和树结构，验收沿用原生 Verify。
 
-### 5.5 分步 draft（`native`）——历史：hook 式过渡实现（已由 §10.5.1 取代）
+### 5.5 分步 draft（`native`）
 
-【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=0`（`policy.stepwise_mk_draft()`）。此时 `Binding.graph_backend()` 对 nextn 返回 `None`（`binding.py:212-215`），改由 `integration/draft_step.py` 装两个宿主钩子：
+【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=0`。`Binding.graph_backend()` 为 NextN 创建 `MegaGraphBackend`。
 
-| 钩子 | 目标 | 类型 | 作用 |
-| --- | --- | --- | --- |
-| `_around_can_run_graph` | `EAGLEDraftCudaGraphRunner.can_run_graph` | `HookType.AROUND` | 这一轮 MK 能自己跑（`_eligible(..., whole_round=True)`）时返回 `False`，让 SGLang 逐步驱动 `draft_forward`；否则**交给宿主原函数**，保留宿主原生 draft 图回放 |
-| `_around_model_forward` | `ModelRunner.forward` | `HookType.AROUND` | 单步满足 `_eligible` 时跑一个 MK draft step 并返回 logits，否则调原函数 |
+| 入口 | 作用 |
+| --- | --- |
+| `NpuEagleDraftRuntime._prepare_stepwise()` | 在 `can_run_graph()` 中整轮准入一次。命中单步 Session 时返回到原生 Draft 循环，缺图时使用原有 `can_run_graph()` 的判断 |
+| `draft_step.install_forward_dispatch()` | 包装当前 worker 的 `draft_forward` 和 `draft_runner.forward`。只在本轮选中 Session 的 batch 上替换单步执行 |
 
-**2026-12-08 的三处变化（`a1a9f62`）**：
+`draft_step.eligible()` 检查 Decode 模式、捕获状态和窗口。模型 bridge 检查形状，包括 `(bs, 1)` 的 seed token、`(bs,)` 的 positions、`(bs * steps,)` 的写槽及形状匹配的 bf16 hidden。整轮还要求实际 batch 大小匹配捕获形状。TP 准入在 `replicated` 下使用本地结论，其他模式使用 `all_admit()`。
 
-1. `can_run_graph` 从 `HookType.REPLACE`（恒 `False`）改成 `AROUND`——宿主不再被无条件剥夺原生 draft 图；MK 不能跑这一轮时才回落到宿主。
-2. **不再限制 `batch_size == 1`**：`_eligible` 现在接受任意 `size >= 1`，按 `size` 校验 `input_ids` / `topk_index` / `out_cache_loc` / `positions` / `hidden` 的形状，并用 `window_fits(forward_batch, binding.steps - 1, positive=True, max_window=binding.constraints.max_window)` 卡窗口。
-3. **接入 TP 投票**：`vote_mode == "replicated"` 时用本地结论，其余模式走 `all_admit`；旧的「所有 eligible 输入都是 replicated，直接跳过 collective」被替换成显式投票。
-
-`_eligible` 的条件（历史位置 `draft_step.py:44-88`；该实现已删除，现行 API 见 §10.5.1 的 `draft_step.eligible()`）：
-
-- `binding.role == "nextn"`，且是 `Binding` 实例且 `binding.mode == "native"`；
-- `forward_mode.is_decode()` 且 `batch_size >= 1`；
-- 不在捕获期：`get_is_capture_mode()` 为假且 `torch.npu.is_current_stream_capturing()` 为假（宿主 warmup 也在保护范围内）；
-- 单步：`(size,)` 的 `input_ids`、`(size,)` 的写槽、positions `(size,)`；整轮（`whole_round=True`）：`spec_info.topk_index` 形状 `(size, 1)`、写槽 `(size * steps,)`；
-- `spec_info.hidden_states` 为 bf16 且形状 `(size, model.config.hidden_size)`；
-- `window_fits(..., steps - 1, positive=True, max_window=constraints.max_window)`；
-- 投票：`replicated` 直接返回本地结论，否则 `all_admit(admitted)`。
-
-`_run_step`（历史位置 `draft_step.py:91-118`；该实现已删除，现行入口是 `run_step(model_runner, forward_batch, backend, unit)`）：`binding.bridge.suffix(forward_batch, input_ids, positions, hidden, out_cache_loc.unsqueeze(0))` → `binding.runtime.forward_mtp_phase("mtp_decode", ...)` → 宿主 `model.logits_processor(...)` 算 logits → `binding.hit("replay_draft_decode_step")` → 返回 `ModelRunnerOutput(logits_output=logits, can_run_graph=False)`。
-
-**本节的 hook 描述已过期（历史记录，勿据此施工）**：两个 AROUND hook 已删除，`Binding.graph_backend()` 对 nextn + `native` 也返回 `MegaGraphBackend`，单步 Session 由 backend 托管，宿主通过 `owns_draft_round` / `run_draft_step` 两个声明式槽调用插件。现行契约与四元组硬约束的解法见 §10.5.1。
-
-**这条路径保留 SGLang 的全功能 sampler**（不要求 greedy），已支持 batch>1 与 TP 投票，但仍直接 patch 宿主内部函数。§10.5 给出裁决。
+`draft_step.run_step()` 通过 `execute_draft_step()` 回放单步 Session，将 hidden 交给 logits 处理器。原生循环负责采样，无 greedy 准入要求。
 
 ### 5.6 回退矩阵
 
@@ -576,10 +535,9 @@ generic_ready 且 input_embeds is None
 | 某 rank 拒绝录图 | 全体丢弃该 shape 的 Session | NPU graph 仍可用 |
 | Session `rejected` 或多段 | 丢弃该 Session | warning |
 | replay 时非 greedy / 超窗 / shape 不符 | 该 shape 的 NPU graph | `hit("host_*")` 计数 |
-| `execute_draft_graph` 无 Session | 宿主逐步 NPU graph | 返回 `None` |
+| 融合 Draft 未命中 Session | 原生 Draft 图或原生 eager | 沿用原生路径 |
 | `unit.update` / `unit.replay` 抛异常（地址漂移等） | **无回退，异常上抛给宿主** | 不做逐 rank 静默回退（§0.2.1（执行期失败行）） |
-| 分步 draft 单步不满足 `eligible` | 原 `ModelRunner.forward` | 无日志 |
-| 分步 draft 整轮不满足 `eligible` | 宿主 `can_run_graph` 原实现（原生 EAGLE draft 图回放） | 无日志 |
+| 分步 Draft 整轮不满足 `eligible()` 或缺图 | 原生图或原生 eager | 由原生 `can_run_graph()` 决定 |
 
 ---
 
@@ -719,27 +677,19 @@ generic_ready 且 input_embeds is None
 
 已解决的裁决条目已删除，历史见 git；以下保留现行实现的设计说明。
 
-### 10.5 执行路径：graph backend（现行）
+### 10.5 执行路径
 
-decode / verify 走 `MegaGraphBackend`；分步 draft 由宿主的 `owns_draft_round` / `run_draft_step` 两个声明式槽驱动，单步 Session 由 backend 托管。现行契约见 §10.5.1。
+Target 与融合 Draft 由 `MegaGraphBackend.replay()` 回放。分步 Draft 从原生循环进入 `execute_draft_step()`。三条路径共用 `_replay_session()`。
 
-#### 10.5.1 分步 draft：声明式槽 + backend 托管单步 Session（现行）
+#### 10.5.1 分步 draft：backend 托管单步 Session
 
-**为什么不能只靠 `backend.replay`**（四元组硬约束）：`EAGLEDraftCudaGraphRunner._replay_graph` 直接返回 `backend.replay(shape_key, forward_batch)`（`eagle_draft_cuda_graph_runner.py:347-349`），`execute()`（`:837`）原样返回，`eagle_worker_v2.py:816/835` 把它解包成 `parent_list, top_scores_index, draft_tokens, draft_probs`。而这四元组由 `draft_forward`（`eagle_worker_v2.py:867-1063`）在 per-step 循环里与 `select_top_k_tokens` / `draft_step_fold` / `organize_draft_results` 交织产出，**一次 `replay` 对应一整轮、而 MK 只替换轮内的一步**，插件侧拼不出来。因此接缝必须落在循环**内部**：宿主加两个声明式槽（候选 2 的最小形态），backend 只负责 Session 生命周期。
+`NpuEagleDraftRuntime` 在 `can_run_graph()` 中为整轮选择一次单步 Session。命中后由实例级包装将该 Session 绑定到本轮，`draft_runner.forward` 每步提供 logits，原生循环负责采样和整理候选结果。
 
-**槽 A（判定槽）** `EagleDraftRuntime.owns_draft_round(*, runner, forward_batch) -> bool`，基类默认 `return False`；宿主在 `EAGLEDraftCudaGraphRunner.can_run_graph` 开头调用，为真则 `return False`（把这一轮推回 eager）。宿主在 `EAGLEDraftCudaGraphRunner.can_run_graph` 开头调用（`eagle_draft_cuda_graph_runner.py:380`）；`eagle_worker_common.py:439` 的 `prepare_for_draft` 调的是 `can_run_graph`。捕获期不调（`capture_one_shape` 不经过它）。
+`MegaGraphBackend.capture_one()` 保留原生 Draft 图，并在原生捕获之外录制单步 Session，存入 `_step_sessions[shape_key]`。实际 batch 形状不匹配或缺少 Session 时沿用原生执行路径。`cleanup()` 一并关闭单步 Session。
 
-**槽 B（执行槽）** `EagleDraftRuntime.run_draft_step(*, runner, forward_batch, stock) -> Any`，基类默认 `return stock()`；宿主在 `draft_forward` 里把 `self.draft_runner.forward(forward_batch).logits_output`（`eagle_worker_v2.py:983-985`）换成 `self.draft_runtime.run_draft_step(runner=self.draft_runner, forward_batch=forward_batch, stock=lambda: ...)`。返回 `LogitsProcessorOutput`，宿主继续 `maybe_detect_nan/inf`、采样、`fold`、`organize_draft_results`。**eager 期与捕获期都会调**（捕获期走 `run_stock` → `draft_forward`），所以插件侧必须继续拒绝在捕获期跑 MK。
+### 10.6 draft 契约面
 
-**backend 侧（a-2）**：`Binding.graph_backend()` 在 nextn + `mode != "decode_loop"` 时也返回 `MegaGraphBackend`；`MegaGraphBackend.capture_one` 先 `capture_native()` 录宿主 draft 图（保留为回退），再在宿主捕获**之外**用 `runtime.capture_step_graph(...)` 录一张**单步** Session 存进 `_step_sessions[shape_key]`；`replay` 行为不变（仍是宿主 NPU 图，四元组由宿主 `draft_forward` 产出）；`cleanup()` 一并关闭 `_step_sessions`。单步 Session 的 `shape_key` 复用宿主 `execute()` 的算法（`eagle_draft_cuda_graph_runner.py:838-841`）：`_pad_to_bucket` → `_make_graph_key(bs, variant_label=_sampling_variant(fb), attention_variant=_resolve_attention_variant(fb, bs))`。**要求 padded bs == 原始 bs**：Session 按捕获形状录，`copy_into` 对 shape 不一致直接抛（`tensor_bind.py:69-76`），不满足就整轮回宿主 eager。**TP**：`capture_one` 里 `all_admit(unit is not None)`（`graph_backend.py:183`）保证各 rank 的 `_step_sessions` 完全一致；槽 A/B 的准入继续用 `eligible` + `replicated` 直返 / `all_admit`。
-
-**最终形态只有一条路径**：槽 B 只用 backend 的单步 Session；没有 Session 就 `stock()`。原先「`forward_mtp_phase` 懒录 + `ModelCache` 复用」那条路径整体删除（§10.5.1 与 §0.2.1（ModelCache 行））。
-
-**上机验证（2026-12-08，本机 8 卡，`mega_spec_no_fuse_draft` / MTP=5 / ctx 16384）**：8 个 rank 全部打出 `NPU megakernel architecture=GlmMoeDsaForCausalLMNextN role=nextn mode=native`（`mode` 是内部 `draft_mode()` 的取值，与启动模式名是两套东西，见 README「Dispatch」），`Ascend MK dispatch=capture_draft_decode_step N=5` 与 `Ascend MK dispatch=replay_draft_decode_step N=5` 各 8/8 rank 命中，`MK capture shape=…: host=True generic=True short=True` 16 行；`capture discarded the session` / `uses the original graph` / `NPU megakernel declined` / arg_gate warning / `TypeError` 全部 0 命中。分步模式下 `can_run_graph=False` 是预期（槽 A 主动让出宿主 draft 图），不是回退。三条已知限制：① 插件准入硬要求 `tp_size == 8`（`policy.py:15`、`models/glm52/spec.py:11-15`），TP≠8 时 MK 不装；② 只有 `padded bs == 原始 bs` 的 batch 才用单步 Session，其余整轮回宿主 eager（`draft_step.recorded_step`）；③ 宿主只对 decode runner 调 `backend.cleanup()`（`cuda_graph_setup.py:398`），EAGLE draft runner 无调用点，step Session 生命周期等于进程。
-
-### 10.6 draft 契约面：声明式入口（现行）
-
-`replay_draft_graph(*, runner, batch, forward_batch, can_run_graph)` 声明在 `EagleDraftRuntime` 基类上，默认返回 `None`；`EagleDraftWorker` 直接调用，不再用 `getattr`。插件签名与宿主声明一致，shape key 由插件按 §3.5 的方式重建；`can_run_graph=False` 时也调用，以便参与 TP 准入。
+融合 Draft 通过 `begin_draft_round()` 选 Session，graph backend 消费该选择。shape key 按实际 batch 大小与图变体构造，见 §3.5。
 
 ## 11. 未决问题
 
@@ -978,7 +928,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | --- | --- |
 | L1 契约（provider 侧） | `sglang/python/sglang/kernels/plugin_kernels/npu/spec.py`、`.../npu/README.md` |
 | L1 集成 | `sglang/python/sglang/srt/kernel_plugins/npu/{__init__,binding}.py` |
-| L1 消费点 | `sglang/.../model_executor/model_runner.py:1261`（`install_npu_megakernel`）、`.../runner_backend/utils.py:111`（`graph_backend`）、`.../speculative/eagle_megakernel.py:194-199`（`draft_runtime`）、`.../speculative/eagle_worker_v2.py:805`（`replay_draft_graph`） |
+| L1 消费点 | `install_npu_megakernel`（安装），`Binding.graph_backend()`（图 backend 与 NextN runtime） |
 | L1 capture hooks | `ModelRunner.capture_head_hooks`（target，`hook(runner, forward_batch)`）、`capture_tail_hooks`（nextn，`hook(runner, out, forward_batch, num_tokens)`）——2026-12-08 起插件用它们取真实 capture batch |
 | L1 契约文档 | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md`（声明式 draft 入口 + 两个 hook）；总表 `plugin_kernels/README.md` 的硬件表已列 `npu/` 行，「How a plugin runs」也已补上 NPU 的 warn + prepare-decline 形态 |
 | L1 server arg | `sglang/python/sglang/srt/arg_groups/fields/exec_.py:279` |
@@ -1017,10 +967,6 @@ for k in target_supported supports_decode SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE \
          glm5_2_debug test_capture_backend _no_draft_graph; do
   printf "%-40s %s\n" "$k" "$(grep -rl --include='*.py' -- "$k" sgl-npu-mega/sgl_npu_mega | wc -l)"
 done
-
-# replay_draft_graph 的宿主声明与插件实现是否一致（历史差异）
-grep -n -A6 "def replay_draft_graph" sglang/python/sglang/srt/speculative/eagle_megakernel.py
-grep -n -A3 "def replay_draft_graph" sgl-npu-mega/sgl_npu_mega/integration/draft.py
 ```
 
 ## 附录 C：接入一个新模型
@@ -1048,9 +994,9 @@ grep -n -A3 "def replay_draft_graph" sgl-npu-mega/sgl_npu_mega/integration/draft
 接入前先列清插件会读哪些宿主对象，这些名字变化就是契约断裂：
 
 - `ModelRunner` / graph runner：`device`、`is_draft_worker`、`server_args`、`model`、`token_to_kv_pool`、`runner_ids`；
-- draft runner 的选 key 辅助：`_pad_to_bucket`、`_make_graph_key`、`_sampling_variant`、`_resolve_attention_variant`、`capture_bs`；
+- draft runner 的选 key 辅助：`_make_graph_key`、`_sampling_variant`、`_resolve_attention_variant`、`capture_bs`；
 - 捕获钩子：`capture_head_hooks`（target）与 `capture_tail_hooks`（nextn）；
-- `EagleDraftRuntime` 的声明式槽：`owns_draft_round`、`run_draft_step`；
+- `EagleDraftRuntime` 的 `bind_draft_graphs()` 和 `begin_draft_round()` 生命周期入口；
 - KV pool：`get_key_buffer`、`get_index_k_buffer`、`get_index_k_scale_buffer` 与层数/页大小；
 - batch：`forward_mode`、`seq_lens_cpu`、`out_cache_loc`、`spec_info`（`topk_index` / `hidden_states`）、`req_pool_indices`、`input_ids`、`positions`。
 
@@ -1066,6 +1012,5 @@ grep -n -A3 "def replay_draft_graph" sgl-npu-mega/sgl_npu_mega/integration/draft
 - TP 约束由 `ModelConstraints.tp_size` 决定；GLM-5.3 为 8（权重规模决定，TP<8 单卡放不下）；
 - KV 布局的维度、scale 与页大小只在 `accept` 一处校验，换模型时先改这一处；
 - embedding 必须是 replicated（不满足时桥接层直接报错）；
-- 分步 draft 只有 bucket 精确命中的 batch 走 Session，其余回宿主 eager；
+- 分步 Draft 要求实际 batch 大小和捕获大小完全一致。其余批次使用原生图或原生 eager。
 - 捕获期不能有 TP collective，投票统一由宿主 `all_gather_object` 完成。
-

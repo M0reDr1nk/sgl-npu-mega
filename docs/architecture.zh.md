@@ -44,7 +44,7 @@ megakernel / blade
 2. `install_profile_follow()`：AFTER 钩在 `SchedulerProfilerManager._start_profile` / `_stop_profile`。
 3. `install_arg_gate()`：用 `register_resolution_hook("handle_other_validations")` 在参数解析期跑纯配置门禁（warning + 回退原生，不抛异常）。
 
-分步 draft 不需要安装任何钩子：宿主在 `EagleDraftRuntime` 上调用 provider 的 `owns_draft_round` / `run_draft_step` 两个声明式槽。
+NextN 的 Draft runtime 由 `Binding.graph_backend()` 安装。分步 Draft 由 `draft_step.install_forward_dispatch()` 包装当前 worker 的 `draft_forward` 和 `draft_runner.forward`。
 
 宿主按架构延迟 import spec。`spec.prepare_*` 调用 `integration.binding.open_role`，把模型自己的 `accept`、`shape_ok`、`build_runtime` 和 `ModelConstraints` 交进去。`open_role` 先跑公共门（`decode.backend == full`、`linear_config_failures`、物理 request id），再调用模型的 `accept`。拒绝时返回 SGLang 的 `Decline`，服务继续走宿主原路径。
 
@@ -57,7 +57,7 @@ megakernel / blade
 | `ForwardBatch`、KV pool、`req_to_token` | `sglang_bridge` 读 pool，用 `target_metadata.stage_target` 把本步写进 MK 的固定缓冲 | 不拥有 pool 的分配和淘汰 |
 | `LogitsProcessor` / `ModelRunnerOutput` | 分步 draft 把 MK 的 hidden 交回宿主 logits，再交给宿主采样器 | 融合 suffix 路径自己回放 token；分步路径不采样 |
 | `get_parallel()` | 取 tp group，做安装期和录图期的 all-reduce 投票 | 不创建并行组 |
-| `HookRegistry` | profile、PD decode 的 handoff 钩子 | 不包 `resolve_decode_backend`；分步 draft 不再走 HookRegistry（改为宿主声明式槽）。宿主直接调 `npu_binding.graph_backend()` |
+| `HookRegistry` | profile、PD decode 的 handoff 钩子 | 不包 `resolve_decode_backend`；分步 Draft 使用实例级包装。宿主直接调 `npu_binding.graph_backend()` |
 
 ### 2.3 一个 shape 上的宿主图与三类 MK Session
 
@@ -65,19 +65,19 @@ megakernel / blade
 
 1. 全体 rank 对 route 做一次 `MIN` 投票（`agree_target_route`）。
 2. 始终录宿主 NPU graph（`_graphs[shape_key]`），给采样、布局、超窗、未准入的 batch。
-3. route 不是 HOST 时按角色录 MK Session：通用 `_sessions`；短上下文 verify 再录 `_short_verify_sessions`；分步 draft（`mode=native`）录 `_step_sessions`，且没有 short 变体。
+3. route 不是 HOST 时按角色录 MK Session：通用 `_sessions`；短上下文 Verify 和融合 Draft 按需录 `_short_verify_sessions`；分步 draft（`mode=native`）录 `_step_sessions`，且没有 short 变体。
 
 回放只读调度器已经复制到各 rank 的 batch。普通 decode / verify 不再逐步 CPU 投票；PD decode 的 KV readiness 是 rank 本地状态，仍走 `all_admit`。
 
-回放读到的 Session 输出拷进插件自己的双缓冲再交给宿主。宿主只按当步消费这些张量，不能长期持有。`SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 在安装期就被拒绝。
+Target 和融合 Draft 的回放输出拷进插件自己的双缓冲再交给宿主。宿主只按当步消费这些张量，不能长期持有。`SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 在安装期就被拒绝。
 
 ### 2.4 三条执行缝
 
 | 路径 | 谁驱动循环 | MK 做什么 | 回退 |
 |---|---|---|---|
 | Target decode / verify | SGLang runner | `sglang_bridge` 填 `ForwardBatchInfo`，`capture_target_graph` / Session `replay` | route 为 HOST 时 `NPUCudaGraphBackend.replay` |
-| 融合 draft（`SGLANG_NPU_FUSE_DRAFT_DECODE=1`） | `MegaGraphBackend.execute_draft_graph` | 一次录完 suffix，回放 token | 无 fused graph 时宿主 draft backend |
-| 分步 draft（MK draft 开、融合关） | SGLang 的 draft 循环和采样器 | 宿主调用 `NpuEagleDraftRuntime.owns_draft_round` / `run_draft_step`；`draft_step.eligible` 判定，`recorded_step` 取 `MegaGraphBackend._step_sessions` 的单步 Session，再由 `run_step` 回放 | `owns_draft_round` 为假时宿主用自己的 draft 图；无对应单步 Session 或不满足 `eligible` 时 `run_draft_step` 返回 `stock()` |
+| 融合 draft（`SGLANG_NPU_FUSE_DRAFT_DECODE=1`） | 图 runner | 按实际 batch 选整轮 Session，由 `MegaGraphBackend.replay()` 回放 | 缺图时沿用原生图或 eager |
+| 分步 draft（MK draft 开、融合关） | SGLang 的 draft 循环和采样器 | 每轮选择一次单步 Session，`execute_draft_step()` 回放每一步，插件交回 logits | 整轮未准入或缺图时沿用原生图或 eager |
 
 分步路径允许 batch>1，但要求每请求一个 token、物理 slot、bf16 hidden，且当前 stream 不在 NPU graph capture 里。
 
@@ -104,13 +104,13 @@ SHMEM 与 Catlass 输入已整体移除，构建与运行都不再需要；`oper
 
 ## 4. 回放、输出所有权与跨界数据
 
-`integration/graph_backend.py` 复用 `NPUCudaGraphBackend` 生命周期。录图时全 TP 确认每个 Session 的就绪状态，普通回放只读各 rank 一致的调度批次，不逐步 CPU 投票；PD Draft 的 KV readiness 是本地状态，仍须全体准入。
+`integration/graph_backend.py` 复用 `NPUCudaGraphBackend` 生命周期。录图时全 TP 确认每个 Session 的就绪状态，默认 `replicated` 模式下，回放使用各 rank 一致的调度批次；PD Draft 的 KV readiness 是本地状态，仍须全体准入。
 
 每个桶保留宿主 NPU graph、通用 MK Session，按条件再录短上下文 Session；分步 draft 另按 shape 录单步 Session。这四类图/会话有额外启动和显存成本，capture 日志记录每桶耗时、已分配显存增量与宿主/通用/短上下文图的存在情况；增量是 allocator 统计，不是图对象独占字节数。当前不存在保证永不回退的部署模式，因此不能无条件删除原生图或通用 Session。
 
 短上下文采用逐 token 的 `position + 1` 顺序前缀，范围受 `index_topk` 与 MTP 步数约束；长上下文 Draft 复用首步 QLI 时保持首步 KV 可见长度。两类拓扑和缓存键分离，越过阈值后切回通用图，不能把短图继续用于长请求。
 
-Session 输出通过预分配双缓冲交给宿主，保留隔离、避免逐次分配；准入仍拒绝 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM`。返回张量只按 runner 的逐步消费契约使用，不能长期持有。
+Target 和融合 Draft 的 Session 输出通过预分配双缓冲交给宿主，保留隔离、避免逐次分配；准入仍拒绝 `SGLANG_ENABLE_OVERLAP_PLAN_STREAM`。返回张量只按 runner 的逐步消费契约使用，不能长期持有。
 
 | 数据 | 从哪来 | 到哪去 | 所有权 |
 |---|---|---|---|
@@ -133,7 +133,7 @@ Session 输出通过预分配双缓冲交给宿主，保留隔离、避免逐次
 
 MlaPrologV3 与 interleaved 分解路径遵循宿主 MLA/RoPE 布局选择，不能单方面改 MK 开关导致原生 fallback 的 KV 布局失配。归一化权重转换在预处理完成，Indexer 系数由元数据 kernel 一次写出，图内直接读取。分解路径的投影 Gather 仍承担连续存储物化，删除前须补齐通用 stride 接入并做数值验证。
 
-Verify → 宿主 Draft Extend → MK Draft Suffix 是当前执行边界。Extend 进入 Session 必须另行验证采样、隐藏状态交接和 KV 生命周期，不能靠恢复旧开关。
+Verify → 宿主 Draft Extend → MK Draft Decode 是当前执行边界。Extend 进入 Session 必须另行验证采样、隐藏状态交接和 KV 生命周期。
 
 硬件同步方向与消费者 prewait 必须在相同 tile 排布、精度通过后用 A5 单变量实测决定。源码简化和 CPU 回归不能替代 TP8 的 Verify / TPOT / 接受长度 / 精度对照。
 

@@ -2,15 +2,68 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, replace
+from functools import partial
 
 import torch
 from sglang.srt.model_executor.forward_context import (
     get_req_to_token_pool,
     get_token_to_kv_pool,
 )
+from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
 from sgl_npu_mega.integration.policy import page_slots
+from sgl_npu_mega.integration.routing import TargetRoute
+
+
+_request_table_override = ContextVar("sgl_npu_mega_request_table", default=None)
+
+
+@contextmanager
+def use_request_table(table):
+    """Use isolated request mappings while staging startup inputs."""
+    token = _request_table_override.set(table)
+    try:
+        yield
+    finally:
+        _request_table_override.reset(token)
+
+
+def _request_table():
+    table = _request_table_override.get()
+    return get_req_to_token_pool().req_to_token if table is None else table
+
+
+@contextmanager
+def _prepare_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
+    """Give the capture batch valid GLM positions and isolated KV mappings."""
+    size = batch.batch_size
+    prefix = int(init_prefix is not None)
+    with borrow_kv(size, prefix + width) as request_table:
+        if request_table is None:
+            yield None
+            return
+
+        prepared = copy(batch)
+        prepared.req_pool_indices = torch.arange(
+            size, dtype=batch.req_pool_indices.dtype, device=request_table.device
+        )
+        prepared.out_cache_loc = request_table[:, prefix : prefix + width].flatten()
+        positions = torch.arange(
+            prefix,
+            prefix + (1 if prefix else width),
+            dtype=batch.positions.dtype,
+            device=request_table.device,
+        )
+        prepared.positions = positions.repeat(size)
+        if init_prefix is not None:
+            init_prefix(request_table[:, 0].contiguous())
+
+        with use_request_table(request_table):
+            yield prepared
 
 
 @dataclass
@@ -418,7 +471,7 @@ class Glm52PackedDecodeBridge:
         # Slice the page starts before gathering the row. This also bounds reads
         # when the request table is narrower than the graph's page columns.
         width = buffers.block_tables.shape[1]
-        table = get_req_to_token_pool().req_to_token[:, : width * block_size : block_size]
+        table = _request_table()[:, : width * block_size : block_size]
         slots = table.index_select(0, forward_batch.req_pool_indices.long())
         pages = slots.div(block_size, rounding_mode="floor")
         pages = pages.repeat(kv_seq_len.numel() // pages.shape[0], 1)
@@ -457,7 +510,7 @@ class Glm52PackedDecodeBridge:
 
             stage_target(
                 b, ids, positions, batch.out_cache_loc.reshape(-1),
-                batch.req_pool_indices, get_req_to_token_pool().req_to_token,
+                batch.req_pool_indices, _request_table(),
                 self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                 split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),
@@ -516,6 +569,68 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
+    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
+        """Lay out the Target query tokens starting at position zero."""
+        width = batch.input_ids.numel() // batch.batch_size
+        return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
+
+    def supports_variant(
+        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
+    ):
+        """Check the model-specific variant after the shared Target gates."""
+        if variant == TargetRoute.GENERIC:
+            return True
+        return (
+            variant == TargetRoute.SHORT
+            and mode == "target_verify"
+            and self.short_verify
+            and batch.input_ids.numel() == batch.batch_size * (steps + 1)
+            and (
+                capture
+                or max(int(length) for length in batch.seq_lens_cpu) + steps + 1
+                <= self.index_topk
+            )
+        )
+
+    def _target_inputs(self, batch, input_ids, mode, variant):
+        if mode == "target_verify":
+            return self.build_target_verify(
+                batch, input_ids, batch.positions, short=variant == TargetRoute.SHORT
+            )
+        return self.build(batch, input_ids, batch.positions)
+
+    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+        """Stage Target inputs before returning its BlockRT recorder."""
+        reset = getattr(runtime, "reset_capture_inputs", None)
+        if reset is not None:
+            reset()
+        elif hasattr(runtime, "_capture_inputs"):
+            runtime._capture_inputs = None
+        step = self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
+
+        def build():
+            return runtime.capture_target_graph(step.info, step.ids, step.positions, None)[0]
+
+        return build
+
+    def replay(
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+    ):
+        from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+        step = self._target_inputs(batch, batch.input_ids, mode, variant)
+        unit.update(step.info, step.ids, step.positions)
+        unit.replay()
+        logits, hidden = unit.outputs
+        return LogitsProcessorOutput(
+            next_token_logits=copy_output((shape_key, "logits"), logits),
+            hidden_states=(
+                copy_output((shape_key, "hidden"), hidden)
+                if mode == "target_verify"
+                else None
+            ),
+        )
+
     def build(self, forward_batch, input_ids, positions):
         """Build step inputs for one decode iteration."""
         info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
@@ -533,7 +648,157 @@ class Glm52PackedDecodeBridge:
 class NextNBridge(Glm52PackedDecodeBridge):
     """Bridge that stages NextN/MTP suffix steps on top of the packed decode bridge."""
 
-    def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
+    def __init__(self, model, *, packed_rope_split_half=True):
+        super().__init__(model, packed_rope_split_half=packed_rope_split_half)
+        self._sample_rows = {}
+
+    def supports_variant(
+        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
+    ):
+        """Check the Draft input layout, or short-context eligibility after admission."""
+        if variant == TargetRoute.SHORT:
+            return (
+                mode == "draft_decode"
+                and self.short_verify
+                and (
+                    capture
+                    or max(int(length) for length in seq_lens) + steps - 1
+                    <= self.index_topk
+                )
+            )
+
+        size = getattr(batch, "batch_size", 0)
+        positions = getattr(batch, "positions", None)
+        seed = getattr(batch, "spec_info", None)
+        hidden = getattr(seed, "hidden_states", None)
+        if size < 1 or positions is None or hidden is None:
+            return False
+        if capture:
+            return positions.numel() == size and hidden.shape[0] == size
+        ids = getattr(seed, "topk_index", None)
+        slots = batch.out_cache_loc
+        if mode == "draft_decode_step":
+            layout_ok = positions.shape == (size,) and getattr(slots, "shape", None) == (
+                size * steps,
+            )
+        else:
+            layout_ok = (
+                positions.numel() == size
+                and slots is not None
+                and slots.numel() == size * steps
+            )
+        return (
+            layout_ok
+            and getattr(ids, "shape", None) == (size, 1)
+            and hidden.dtype == torch.bfloat16
+            and hidden.shape == (size, self.model.config.hidden_size)
+        )
+
+    def _mtp_inputs(self, batch, ids, hidden, slots, *, short=False):
+        first, later = self.suffix(batch, ids, batch.positions, hidden, slots, short=short)
+        size = batch.batch_size
+        device = first.ids.device
+        key = (size, device)
+        # Row indices are a stable capture input across replays of this shape.
+        if key not in self._sample_rows:
+            self._sample_rows[key] = torch.arange(size, dtype=torch.int64, device=device)
+        return {
+            "first_batch_info": first.info,
+            "input_ids": first.ids,
+            "positions": first.positions,
+            "target_hidden_states": first.hidden,
+            "token_indices_to_sample": self._sample_rows[key],
+            "next_batch_infos": later,
+        }, first
+
+    def draft_round_inputs(self, batch, ids, hidden, *, steps, short, bind_output=False):
+        size = batch.batch_size
+        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[: steps * size], size, 1, steps)
+        # The returned chain includes the seed; only N-1 steps write KV.
+        inputs, first = self._mtp_inputs(batch, ids, hidden, slots[:-1], short=short)
+        if bind_output:
+            inputs["draft_output_buffer"] = first.draft_tokens
+        return inputs
+
+    def _draft_step_inputs(self, batch, ids, hidden, slots):
+        first, _ = self.suffix(
+            batch, ids, batch.positions, hidden, slots.unsqueeze(0), phase="draft_step"
+        )
+        return {
+            "batch_info": first.info,
+            "input_ids": first.ids,
+            "positions": first.positions,
+            "previous_hidden_states": first.hidden,
+        }
+
+    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+        """Build a recorder for the selected Draft mode using staged inputs."""
+        seed = batch.spec_info
+        ids = torch.zeros_like(seed.topk_index.reshape(-1))
+        hidden = torch.zeros_like(seed.hidden_states)
+        if mode == "draft_decode_step":
+            slots = batch.out_cache_loc.view(batch.batch_size, steps)[:, 0].contiguous()
+            inputs = self._draft_step_inputs(batch, ids, hidden, slots)
+            return partial(runtime.capture_step_graph, **inputs)
+        inputs = self.draft_round_inputs(
+            batch, ids, hidden, steps=steps, short=variant == TargetRoute.SHORT, bind_output=True
+        )
+        return partial(runtime.capture_suffix_graph, num_spec_steps=steps - 1, **inputs)
+
+    def replay(
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+    ):
+        seed = batch.spec_info
+        if mode == "draft_decode_step":
+            inputs = self._draft_step_inputs(
+                batch, batch.input_ids, seed.hidden_states, batch.out_cache_loc
+            )
+            unit.update(**inputs)
+            unit.replay()
+            return unit.outputs
+
+        inputs = self.draft_round_inputs(
+            batch,
+            seed.topk_index.reshape(-1),
+            seed.hidden_states,
+            steps=steps,
+            short=variant == TargetRoute.SHORT,
+        )
+        unit.update(**inputs)
+        unit.replay()
+
+        tokens = unit.outputs.token_ids
+        size = batch.batch_size
+        if tokens.shape != (size, steps):
+            raise RuntimeError("Invalid NextN suffix width")
+        tokens = copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
+        return (
+            worker._topk1_parents_prealloc[:size],
+            worker._topk1_score_indices_prealloc[:size],
+            tokens,
+            None,
+        )
+
+    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
+        """Use the same slots after a one-token prefix in both draft modes."""
+        return _prepare_capture_batch(
+            batch,
+            width=steps,
+            borrow_kv=borrow_kv,
+            init_prefix=self.clear_warmup_prefix,
+        )
+
+    def clear_warmup_prefix(self, slots):
+        """Initialize the one-token seed in the allocator's scratch pages."""
+        cache = self._shared_cache
+        for keys, index, scale in zip(
+            cache.k_cache, cache.index_k_buffer, cache.index_k_scale_buffer
+        ):
+            keys.view(torch.uint8).flatten(0, 1).index_fill_(0, slots, 0)
+            index.view(torch.uint8).index_fill_(0, slots, 0)
+            scale.index_fill_(0, slots, 1)
+
+    def suffix(self, batch, ids, positions, hidden, slots, *, short=False, phase="suffix"):
         """Stage the suffix seed and return per-step decode inputs."""
         size = batch.batch_size
         if (
@@ -550,7 +815,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
         b = self._get_phase_buffers(
-            phase="suffix",
+            phase=phase,
             batch_size=size,
             num_tokens=size,
             steps=count,
@@ -567,10 +832,19 @@ class NextNBridge(Glm52PackedDecodeBridge):
         staged_indices = b.short_context_indices
         if not short:
             b.short_context_indices = None
-        seed = b.input_ids[:size].detach()
+        stepwise = phase == "draft_step"
+        seed = b.input_ids if stepwise else b.input_ids[:size].detach()
+        use_device_staging = (
+            ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None
+        )
         if b.previous_hidden_states is None:
-            b.previous_hidden_states = torch.empty_like(hidden)
-        b.previous_hidden_states.copy_(hidden)
+            b.previous_hidden_states = torch.empty_like(
+                hidden, memory_format=(
+                    torch.contiguous_format if stepwise else torch.preserve_format
+                )
+            )
+        if not (stepwise and use_device_staging):
+            b.previous_hidden_states.copy_(hidden)
         # GLM-5.2/5.3 MTP IndexShare seeds all draft decode steps with the
         # draft-extend verified prefix window [0..pos_step0-1], keeping
         # actual_seq_lengths_kv aligned with the visible prefix so CANN
@@ -578,16 +852,17 @@ class NextNBridge(Glm52PackedDecodeBridge):
         fixed_prefix = bool(
             short and getattr(self.model.config, "index_share_for_mtp_iteration", False)
         )
-        if ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None:
+        if use_device_staging:
             from .target_metadata import stage_target
 
             stage_target(
                 b, ids, positions, slots.reshape(-1), batch.req_pool_indices,
-                get_req_to_token_pool().req_to_token,
+                _request_table(),
                 self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                 steps=count, split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),
                 fixed_prefix_window=fixed_prefix,
+                hidden=hidden if stepwise else None,
             )
         else:
             seed.copy_(ids)
@@ -613,6 +888,8 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 b.short_context_indices.copy_(torch.where(index < visible, index, -1))
         all_steps = self._step_info(batch, pool, cache, b, mtp=True)
         b.short_context_indices = staged_indices
+        if stepwise:
+            return StepInputs(all_steps, b.input_ids, b.positions, b.previous_hidden_states), ()
 
         # The DAG must preserve each sliced address instead of resolving it to
         # the base tensor shared by all steps.

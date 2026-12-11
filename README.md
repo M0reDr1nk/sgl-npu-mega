@@ -116,7 +116,7 @@ The modes distinguish **two independent dimensions**: who executes the target / 
 - `SGLANG_NPU_MK_DRAFT_DECODE=1`: MK executes the draft model (switches the model implementation).
 - `SGLANG_NPU_FUSE_DRAFT_DECODE=1`: fuses the recursive N−1 steps into a single MK graph (switches loop ownership).
 - Fusing requires MK to take over the draft model first: `FUSE=1` with `MK_DRAFT=0` raises an error outright; when `MK_DRAFT` is unset it follows `FUSE`.
-- The stepwise mode (`mega_spec_no_fuse_draft`) is wired through two declarative slots on the host: `EagleDraftRuntime.owns_draft_round` (MK runs this round and the host yields its own draft graph) and `run_draft_step` (replaces the single-step model forward inside `draft_forward`). SGLang keeps driving the loop, and **the sampler stays in SGLang, supporting top-k / top-p / temperature**; single-step MK Sessions are managed per shape by `MegaGraphBackend`'s `_step_sessions`. The fused mode only supports top-1; draft extend is still executed by SGLang.
+- Stepwise mode (`mega_spec_no_fuse_draft`) selects one single-step MK Session per round. The backend replays each step, and the native `draft_forward()` loop handles sampling. Fused mode uses `MegaGraphBackend.replay()` and supports top-1 only. Draft Extend continues to run natively.
 
 #### Enabling on an existing sglang launch command
 
@@ -130,7 +130,7 @@ The modes distinguish **two independent dimensions**: who executes the target / 
    - `SGLANG_PLUGINS`: only needed when using an allowlist, and it must include `npu_megakernel`.
    - Troubleshooting only: `SGLANG_NPU_MK_TP_VOTE` (`replicated` default / `auto` / `always`), see [docs/debug.md](docs/debug.md).
 2. **Required launch arguments**: `--device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 --enable-npu-megakernel` (the TP constraint is determined by the model's `ModelConstraints`).
-3. **Graph capture and draft**: `--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`; `--max-running-requests` must not exceed the largest captured bs (an uncaptured batch falls back to eager); when enabling draft add `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`.
+3. **Graph capture and draft**: `--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`. Keep `--max-running-requests` at or below the largest captured batch size. A batch without a matching MK Session uses the available native graph or native eager execution. When enabling draft, add `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`.
 
 Minimal example for fused draft (`mega_spec_fused_draft`):
 
@@ -169,7 +169,7 @@ See [docs/ci.md](docs/ci.md) for CI and test commands, stages and environment va
 | **sgl-npu-mega** (this repo) | SGLang plugin entry point, GLM-5.2 weight and KV zero-copy binding, model group graphs, per-operator native tile contracts, on-demand hand-written AscendC/Triton payloads | This README, [docs/architecture.md](docs/architecture.md) |
 | **sglang** | Framework, scheduler, KV pool, graph runner lifecycle; discovers plugins only through the `sglang.srt.plugins` entry point | [sglang/README.md](../sglang/README.md) |
 
-`pyproject.toml` registers `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`; `register()` only publishes the architecture → `models/glm52/spec.py` paths, and installs profile-follow and the argument-parsing-time warning gate (`arg_gate`); the two declarative slots of stepwise draft are called by the host on the runtime and need no installation. It does not import models and does not initialize the NPU. SGLang lazily selects the Target / NextN provider by architecture.
+`pyproject.toml` registers `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`. `register()` publishes the architecture mappings to `models/glm52/spec.py` and installs profile-follow and the argument-parsing warning gate (`arg_gate`), without importing models or initializing the NPU. `Binding.graph_backend()` installs the NextN draft runtime when it creates the Draft graph backend. SGLang selects the Target or NextN provider lazily by architecture.
 
 ## Directory structure
 

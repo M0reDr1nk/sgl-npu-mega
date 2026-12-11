@@ -65,7 +65,7 @@ The megakernel repo's `docs/megakernel_oss_sync_adaptation.md` is the authoritat
 | Sequence length uses `window_fits`, upper bound `page_slots() * page_size` | §0.4.5 | ✅ adopted | 【code】`policy.page_slots` / `window_fits` |
 | When the same shape is captured again, close the old Session before writing | §0.4.5 | ✅ adopted | 【code】the `previous` handling in `graph_backend._capture_session` + `_close_unit` |
 | After recording, discard the Session if `rejected` or multi-segment | §0.4.5 | ✅ adopted | 【code】`_session_or_none` (requires `len(capture.segments()) <= 1`) |
-| When `unit.update` addresses do not match, warn and fall back to the NPU graph; raise instead when `SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE=1` | §0.4.5 | ❌ not adopted | 【code】`unit.update` / `unit.replay` in `_replay_target` (`graph_backend.py:324-342`, `unit.update` :332, `unit.replay` :333) and in `execute_draft_graph` (`:410-421`, update :418, replay :419) have **no try/except at all**; exceptions propagate directly. The host's `plugin_kernels/npu/README.md` also states "Execution failures propagate to the caller". The "silently fall back to the NPU graph per rank" that the document envisioned would fork routing under TP and is therefore more dangerous (§0.2.1 (runtime-failure row)). The strict switch itself is also a dead variable |
+| Failure handling for `unit.update()` and `unit.replay()` | §0.4.5 | Implemented | Update and replay exceptions from the model bridge propagate to the caller. |
 | Unmatched 8-byte slots keep the value from capture time (`note_opaque_launch`) | §0.4.7 | 🔒 reserved extension point (2026-12-09) | Verified 2026-12-08: the captured-launch producers (`record_captured_launch` / `ObserveLaunches` / `libmk_capture.so`) were deleted along with the native execution layer, leaving zero call sites across the three repos + site-packages; `note_opaque_launch` likewise has zero calls → neither `bindCapturedIo` nor "skipped launches do not enter the graph" currently has an effective path. Decided 2026-12-09: keep the code, reuse it when the producer returns, do not delete |
 | PD paged draft KV (`draft_kv_ring`) kept only as an extension point | §0.4.7, §7.6 | ✅ adopted (handled as reserved) | 【code】`pd_decode.py` readiness condition requires `draft_kv_ring is None` |
 | The three-valued `--npu-mtp-mode` (`native`/`decode_loop`/`fused_extend`) from `§0.0.4` | §0.0.4 | ❌ not adopted (§0.0.4 has been rewritten to two envs) | Two orthogonal envs: `SGLANG_NPU_MK_DRAFT_DECODE` × `SGLANG_NPU_FUSE_DRAFT_DECODE` (§0.2.1 (mode switch row)); `fused_extend` is a future extension and is not open today (§9.2 M7) |
@@ -79,20 +79,20 @@ The megakernel repo's `docs/megakernel_oss_sync_adaptation.md` is the authoritat
 | **I1 / I2** | Set defaults during argument parsing + list all `config_disable_reasons` at once, then fail fast | ✅ rewritten to the NPU contract (2026-12-09) | The validation half is implemented as "**warn during argument parsing + `prepare` returns `Decline` to fall back to native NPU**": `arg_gate.py` uses `register_resolution_hook("handle_other_validations")` to run `linear_config_failures`, only warning and never blocking startup; expected unsupported cases are handled by `prepare` returning `Decline`, after which the host logs info/warning and keeps `NPUCudaGraphBackend`. Fail-fast is kept only for unexpected states (`prepare` raising, signatures inconsistent across ranks). The defaults half of I1 (`decode.backend=disabled`, `decode.bs` snapshot) belongs to the rejected Option 1 and is not adopted |
 | **I3** | `init_backend` gating | 🗑 judged unreachable | Untouched |
 | **I4** | REPLACE `post_load_model` to construct MK + weight handoff | ❌ not adopted | Changed to the host's `install_npu_megakernel` → `install_megakernels` (`model_runner.py:1261`); the plugin does not patch platform methods |
-| **I5** | `_Dispatch` replaces the model instance's `forward` attribute | ❌ not adopted | decode/verify go through the graph backend; stepwise draft goes through the host's two declarative slots `owns_draft_round` / `run_draft_step`, no longer patching `ModelRunner.forward` (§10.5.1) |
+| **I5** | Execution entry point | Implemented | Target and fused Draft use the graph backend. Stepwise Draft reaches single-step replay through wrappers on the worker instance (§10.5.1). |
 | **I6** | REPLACE `KVCacheConfigurator._build_ascend_mla_kv_pool` to return a packed FP8 subclass | ❌ not adopted | Zero-copy view, no pool swap (§0.2.1 (KV row)) |
 | **I7 / I8 / I9 / I13 / I14 / I15 / I18** | Paged allocator / KV dtype registration / graph runner class / MoE executor / compile backend / attention backend / profile defaults | 🗑 judged unreachable or unused | Untouched, consistent with the document's own judgment |
 | **I10** | The graph backend factory asks the plugin first | ✅ adopted | 【code】`runner_backend/utils.py:111`, the host directly calls `npu_binding.graph_backend()`. **The implementation differs from the document**: the document says AROUND-wrap `resolve_decode_backend`, the code has the host call it explicitly (§0.2.1 (I10 row)) |
-| **I11 / I12** | Speculative worker / speculative graph runner | ⚠️ partially adopted | draft goes through `NpuEagleDraftRuntime` (an explicit branch in the host's `init_eagle_draft_runtime`); the worker / runner classes were not replaced. Stepwise mode no longer uses hooks: the host added two declarative slots `owns_draft_round` / `run_draft_step`, and the single-step Session is managed by `MegaGraphBackend` (§10.5.1) |
+| **I11 / I12** | Speculative worker / speculative graph runner | ⚠️ partially adopted | `Binding.graph_backend()` installs `NpuEagleDraftRuntime` when it initializes the NextN graph backend. The backend manages Draft Sessions. |
 | **I16** | Self-built NPU spec registry (`register` / `spec_registered` / `find_spec`, three-level key) | ⚠️ partially adopted | The registry **lives on the host side** (`plugin_kernels/npu/spec.py`), with only the `architecture` key level, no `model_type` key and no `spec_registered` fast path |
-| **I17** | Generic `HookRegistry` | ✅ adopted | 【code】two places: profile follow (AFTER ×2) and PD handoff (AFTER); stepwise draft has been changed to declarative slots called explicitly by the host and no longer uses AROUND (§10.5.1) |
+| **I17** | Common `HookRegistry` | ✅ adopted | Two uses are profile-follow (two AFTER hooks) and PD handoff (AFTER). Stepwise Draft uses wrappers on the worker instance (§10.5.1). |
 | **I19** | worker warmup notification | 🗑 not needed by Option 3 | `capture_one` already completes the warmup; not implemented |
 
 #### 0.2.3 Speculative inference (historical integration document §3.2)
 
 | Design point | Status | Notes |
 | --- | --- | --- |
-| Option 5: fused and non-fused decode loop modes sharing the same single-step model | ✅ adopted | Fused = `MegaGraphBackend.execute_draft_graph`; non-fused = the host's two declarative slots `owns_draft_round` / `run_draft_step`, with single-step execution in `draft_step.run_step`. The switches are two envs |
+| Fused and stepwise decode modes | ✅ adopted | Fused Draft uses `MegaGraphBackend.replay()`. In stepwise Draft, `draft_step.run_step()` calls the backend's single-step replay. |
 | In fused mode the sampler lives inside the loop, top-1 only | ✅ adopted | 【code】`SuffixProposer.identity_recurrent_sampling = True`; `can_decode` requires `greedy(batch)` |
 | Non-fused mode goes through SGLang's full-featured sampler | ✅ adopted | 【code】`draft_step.eligible()` does not check greedy; the single-step path keeps the host's full-featured sampler |
 | extend only swaps the single-step model (route C) | ❌ not adopted | draft extend still goes through the host; `forward_mtp_sequence` / `sglang_fused_extend_abi` are future extensions and are not open today (§9.2 M7) |
@@ -125,7 +125,7 @@ The megakernel repo's `docs/megakernel_oss_sync_adaptation.md` is the authoritat
 | `MK_CACHE_DIR` specifies a process-wide cache root | ✅ adopted | 【code】`blade/graph/compile/cache_paths.py:8` |
 | Each bucket's capture log records elapsed time and the device memory increment allocated | ✅ adopted | 【code】the end of `graph_backend.capture_one` |
 | Three-repo division of labor: SGLang holds bucket/warmup/`_graphs`, the plugin holds Sessions | ✅ adopted | `architecture.md` §1 |
-| The plugin does not modify SGLang source and does not AROUND-wrap `resolve_decode_backend` | ✅ respected (2026-12-08) | Respected for decode/verify; the two AROUND hooks for stepwise draft have been deleted and replaced by declarative slots called explicitly by the host (§10.5.1) |
+| The plugin leaves SGLang source unchanged and calls the backend factory through the binding | ✅ followed for these entry points | Decode and Verify use the graph backend. Stepwise Draft binds single-step execution on the current worker instance (§10.5.1). |
 | Serving replay does not consult `Glm52MegaKernel.model_cache` | ✅ adopted | See §0.2.1 |
 | A second model adds `models/<arch>/{spec,handoff,build}.py` + `register_spec` | ⚠️ partially adopted | Directory and file names differ (`sglang_bridge.py` instead of `handoff.py`); `ModelConstraints` parameterization is in place |
 
@@ -153,7 +153,7 @@ To decide which layer a piece of logic belongs to, use these three (the four-lay
 
 | Repo | Local branch | Key facts | Evidence |
 | --- | --- | --- | --- |
-| `sglang` | `sgl_mega_npu_dev` (`origin` = `0d4e51bd46`; local HEAD `25b140080b`, unpushed) | A fork (`origin` = `M0reDr1nk/sglang`), **777 commits** ahead of the fork's `main`, including 101 NPU/Ascend/megakernel-related commits; upstream main has been merged in. The capture hook contract, the consolidated install entry point (§3.3) and `replay_draft_graph` are on `origin@0d4e51`; **the declarative draft slots (`owns_draft_round` / `run_draft_step`) are introduced by the local unpushed `9f95e1bb`** (`eagle_megakernel.py:70,84`), so when deploying from `origin@0d4e51` the stepwise slots are never called. The old local branch `code/npu-contract-followups` (`025f3957d1`, `shape_key` signature) has been superseded by `348a20381e` and must not be used any more | `git rev-list --left-right --count origin/main...HEAD` |
+| `sglang` | NPU binding and graph backend interfaces | NextN integrates with Draft through the existing EAGLE lifecycle | See §3.4 and §3.5 |
 | `megakernel` | `oss-sgl-npu-mega` | The top-level Python package is `blade/` (not `python/blockrt`), `setup.py` version `0.3.2` | 【code】`megakernel/setup.py:249`, `megakernel/blade/graph/native.py` |
 | `sgl-npu-mega` | `develop` | `version = "0.3.2"`, `dependencies = ["blade==0.3.2"]`, entry point `npu_megakernel = "sgl_npu_mega:register"` | 【code】`pyproject.toml:7-13` |
 
@@ -187,8 +187,8 @@ sgl_npu_mega/
 │   ├── graph_backend.py   # MegaGraphBackend (subclass of NPUCudaGraphBackend)
 │   ├── graph_registry.py  # record_graph / flush_graph_registry / dump_dag_nodes_to_file
 │   ├── tensor_bind.py     # address snapshot, copy_into, three-state FieldBinder
-│   ├── draft.py           # NpuEagleDraftRuntime (fused draft replay + two declarative slots)
-│   ├── draft_step.py      # eligible / run_step for stepwise draft (the implementation body of the declarative slots)
+│   ├── draft.py           # NpuEagleDraftRuntime (fused draft replay + EAGLE lifecycle)
+│   ├── draft_step.py      # Stepwise Draft admission, instance wrappers, and step replay
 │   ├── arg_gate.py        # argument-parsing-time warning gate (warn only, does not block startup)
 │   ├── supported_models.py # supported model table: arch → ModelConstraints (the arg-time gate consults it; specs reference the same entry)
 │   ├── env.py             # plugin-layer environment variable parsing (env_flag / env_int)
@@ -237,7 +237,7 @@ sgl_npu_mega/
 
 **What can be carried away when changing frameworks is L4.** L3's `models/` is bound to the model, and `layers/`/`operators/` can be plugged in externally; L1/L2 are bound to SGLang and reuse is not a goal.
 
-**L4 no longer depends on `ModelCache`.** 【code】`model_cache` on the target side has been deleted (2026-12-07); `self.graph_cache` and `forward_mtp_phase` on the MTP side have also been deleted (2026-12-08, §10.5.1 / §10.5.1 and §0.2.1 (ModelCache row)). Target graph capture goes through `runtime.capture_target_graph` (`capture_units`), fused draft goes through `adapter.capture_suffix_graph` → `record_suffix`, stepwise draft goes through `adapter.capture_step_graph` → `record_suffix` (the Session is managed by `MegaGraphBackend`).
+**L4 has no dependency on `ModelCache`.** Target capture uses `runtime.capture_target_graph` (`capture_units`). Fused Draft uses `adapter.capture_suffix_graph` → `record_suffix`, and stepwise Draft uses `adapter.capture_step_graph` → `record_step`. `MegaGraphBackend` manages the Sessions.
 
 ---
 
@@ -257,7 +257,7 @@ The KV pool is allocated by SGLang; the plugin only builds zero-copy per-layer v
 
 **draft.**
 
-Two orthogonal switches: `SGLANG_NPU_MK_DRAFT_DECODE` decides whether MK executes draft, and `SGLANG_NPU_FUSE_DRAFT_DECODE` decides whether the recurrence steps are fused. Fused goes through `execute_draft_graph` (requires greedy, top-1); stepwise goes through the host's two declarative slots `owns_draft_round` / `run_draft_step`, keeping SGLang's full-featured sampler. The AROUND hook approach was not adopted (deleted), and `fused_extend` is no longer provided (kept as a future extension).
+Two switches control Draft execution. `SGLANG_NPU_MK_DRAFT_DECODE` enables MK Draft, and `SGLANG_NPU_FUSE_DRAFT_DECODE` fuses the recursive steps. The backend replays the whole round in fused mode. In stepwise mode, the native loop replays one step at a time and handles sampling.
 
 **Failure semantics.**
 
@@ -289,7 +289,7 @@ The first version supports TP only; cross-rank routing and voting use MIN `all_r
 
 1. `register_spec(architecture="GlmMoeDsaForCausalLM", path="sgl_npu_mega.models.glm52.spec:TARGET")`
 2. `register_spec(architecture="GlmMoeDsaForCausalLMNextN", path="sgl_npu_mega.models.glm52.spec:NEXTN")`
-3. `install_profile_follow()` + `install_arg_gate()` (the two declarative slots for stepwise draft need no installation; the host calls them directly on `EagleDraftRuntime`, see §10.5.1)
+3. `install_profile_follow()` and `install_arg_gate()`. `Binding.graph_backend()` installs the NextN runtime when it creates the Draft graph backend (§10.5.1).
 
 【code】`find_spec(architecture)` (`plugin_kernels/npu/spec.py:46-64`): empty registry → `RuntimeError` (telling you to install a provider and check `SGLANG_PLUGINS`); multiple paths for the same architecture → `RuntimeError` (the conflict is reported by the TP pre-check); the object the path points to is not a `MegakernelSpec` → `TypeError`.
 
@@ -348,39 +348,16 @@ otherwise                        → npu_binding.build(runner.model)
 | Consumption point | Host code | Plugin implementation | Semantics |
 | --- | --- | --- | --- |
 | decode graph backend | `runner_backend/utils.py:111` | `Binding.graph_backend(runner, enable_memory_saver)` | Returning `None` makes the host use `NPUCudaGraphBackend` |
-| draft runtime | `speculative/eagle_megakernel.py:194-199` (`init_eagle_draft_runtime`) | `Binding.draft_runtime(worker)` | Only when `npu_binding.role == "nextn"` |
+| Draft runtime | NextN graph backend initialization | `Binding.draft_runtime(worker)` | Installs `NpuEagleDraftRuntime` during initialization |
 | build | `srt/kernel_plugins/npu/binding.py:74` | `Binding.build(model)` | Zero-copy weight handoff + pointer assertions before and after |
 
 **The host does not call `hit` / `record` / `target_route`**; those are the plugin's own instrumentation and routing.
 
-### 3.5 The draft replay entry point: declarative (aligned with the plugin on 2026-12-08)
+### 3.5 Draft replay entry point
 
-`replay_draft_graph` is declared on the `EagleDraftRuntime` base class (`eagle_megakernel.py:70-79`) and returns `None` by default (consistent with stock behavior); `EagleDraftWorker` calls it directly, no longer via `getattr`:
+`NpuEagleDraftRuntime.begin_draft_round()` selects the Session for fused Draft. `MegaGraphBackend.replay()` checks the selected backend, shape key, and actual batch size before replay.
 
-```python
-# sglang/python/sglang/srt/speculative/eagle_megakernel.py:70
-class EagleDraftRuntime:
-    def replay_draft_graph(
-        self, *, runner: EAGLEDraftCudaGraphRunner, batch: ScheduleBatch,
-        forward_batch: ForwardBatch, can_run_graph: bool,
-    ) -> Optional[torch.Tensor]:
-        """Return the fused draft token chain, or None to use native draft."""
-        return None
-
-# eagle_worker_v2.py:805（_is_npu and isinstance(runner, EAGLEDraftCudaGraphRunner)）
-chain = self.draft_runtime.replay_draft_graph(
-    runner=runner, batch=batch, forward_batch=forward_batch,
-    can_run_graph=can_run_decode_cuda_graph,
-)
-```
-
-Key points (【code】`sgl_mega_npu_dev@0d4e51bd46`, also see `plugin_kernels/npu/README.md`):
-
-- **The host no longer passes `shape_key`**, only `can_run_graph` (whether this rank can run the decode graph); it is called even when `can_run_graph=False`, so that the provider takes part in TP admission voting.
-- **The shape key is computed by the plugin itself**: `NpuEagleDraftRuntime.replay_draft_graph` (`integration/draft.py:39-101`) rebuilds it with `runner._pad_to_bucket(bs, runner.capture_bs)` → `runner._make_graph_key(bs, variant_label=runner._sampling_variant(forward_batch), attention_variant=runner._resolve_attention_variant(forward_batch, bs))`, consistent with the host's own key-selection path in `EAGLEDraftCudaGraphRunner.execute()` (`eagle_draft_cuda_graph_runner.py:831-834`). All four members are on `EAGLEDraftCudaGraphRunner(DecodeCudaGraphRunner)`: `_make_graph_key:357`, `_sampling_variant:363`, `capture_bs:171`, `_resolve_attention_variant` inherited from `decode_cuda_graph_runner.py:848`, `_pad_to_bucket` inherited from `base_cuda_graph_runner.py:189`.
-- **The plugin signature matches the host declaration**: `(*, runner, batch, forward_batch, can_run_graph=False)`; the old worker's `shape_key` compatibility parameter has been removed (historical difference B1).
-
-The benefit is unchanged: method name or signature drift surfaces at the declaration; a provider that does not override it automatically degrades to native draft. The ruling is in §10.6.
+`_draft_shape_key()` constructs the shape key from the actual batch size, sampling variant, and attention variant. A batch without a matching Session uses the native graph or native eager execution.
 
 ---
 
@@ -393,7 +370,7 @@ The benefit is unchanged: method name or signature drift surfaces at the declara
 | **T2 build** | End of `install_megakernels` | `Binding.build(model)`: snapshot weight storage → `build_runtime` → assert that host weights were not moved/released | Assertion failure → `RuntimeError` |
 | **T3 graph capture** | The bucket loop of the decode / draft graph runner → `MegaGraphBackend.capture_one` | First obtain the capture batch: use `capture_inputs` directly if non-empty; otherwise temporarily attach a hook to the host's `ModelRunner.capture_head_hooks` (target) or `capture_tail_hooks` (nextn) to remember the real batch (2026-12-08). All ranks do one MIN vote on the route; the host NPU graph is **always** captured; when the route is not HOST an MK Session is captured as well; short-context verify captures a third one | `UnsupportedNativeCapture` / `rejected` / multi-segment → drop that Session, the NPU graph is still usable |
 | **T4 replay** | graph runner → `MegaGraphBackend.replay` | `target_route()` selects the Session; `unit.update(info, ids, positions)` → `unit.replay()`; the output is copied into the plugin's double buffer | Route is HOST → `super().replay()` |
-| **T5 draft replay** | `eagle_worker_v2:805` → `replay_draft_graph(..., can_run_graph=)` | The plugin picks the shape key itself based on `can_run_graph` and the batch → all-rank admission → `execute_draft_graph` → returns token ids | Returns `None` → the host goes to native draft (replaying the host draft graph when `can_run_graph` is true) |
+| **T5 Draft replay** | `NpuEagleDraftRuntime` selects a Session once per round | The backend replays the whole round in fused mode, or one step at a time from the native loop in stepwise mode | Use native Draft if no Session is selected |
 
 
 ---
@@ -444,8 +421,8 @@ Routing and capture: `target_route` first gives a local conclusion from replicat
 ### 4.5 Replay and the draft entry points
 
 - target: `MegaGraphBackend.replay(shape_key, batch)` calls `target_route` to pick a Session or fall back to the parent class; exceptions from `unit.update(...)` / `unit.replay()` propagate directly (no silent per-rank fallback), and the output is copied to the host via the double buffer.
-- Fused draft (`decode_loop`): the host's `EAGLEDraftCudaGraphRunner` calls `draft_runtime.owns_draft_round` in `can_run_graph`, and if true it yields the host draft graph; then `replay_draft_graph` rebuilds the shape key → all-rank admission → `backend.execute_draft_graph`.
-- Stepwise draft (`native`): the host calls `run_draft_step` in `draft_forward`, and the plugin goes through `draft_step.eligible` / `recorded_step` / `run_step`; `_step_sessions` is hit only when the batch size itself equals some graph bucket (`_pad_to_bucket(size) == size`), and batches that need padding go back to host eager.
+- Fused Draft (`decode_loop`). `begin_draft_round()` selects a Session by actual batch size, and `MegaGraphBackend.replay()` checks the shape before replay.
+- Stepwise Draft (`native`). `_prepare_stepwise()` selects one single-step Session per round. `run_step()` replays each step from the native loop and returns logits. A round without a matching Session uses the native path.
 
 ### 4.6 List of host insertion points
 
@@ -454,11 +431,11 @@ Routing and capture: `target_route` first gives a local conclusion from replicat
 | I1 / I2 | Argument parsing | `arg_gate` warning; admission is the `Decline` from `prepare` | Adopted (semantics changed, no fail-fast) |
 | I3 | `init_backend` gating | None | Unreachable |
 | I4 | `post_load_model` | Changed to explicit install in `init_attention_backends` | Not adopted |
-| I5 | `_Dispatch` replaces forward | backend / declarative slots | Not adopted |
+| I5 | `_Dispatch` replaces forward | Graph backend and instance-level single-step dispatch | Not adopted |
 | I6 / I7 / I8 | KV pool construction, pool class, dtype hook | Zero-copy view + one-time validation, no pool swap | Not adopted |
 | I9 | Graph capture hook | None | Not adopted |
 | I10 | Graph backend factory | The host explicitly calls `npu_binding.graph_backend()` | Adopted |
-| I11 / I12 | Speculative worker / runner class | `draft_runtime` + two declarative slots | Partially adopted |
+| I11 / I12 | Speculative worker / runner classes | `draft_runtime` and the EAGLE lifecycle | Partially adopted |
 | I13–I15 / I18 | — | None | Unreachable / unused |
 | I16 | spec registry | Host-side single-level `architecture` key | Adopted |
 | I17 | `HookRegistry` | profile AFTER ×2, PD handoff AFTER | Adopted |
@@ -466,12 +443,12 @@ Routing and capture: `target_route` first gives a local conclusion from replicat
 
 ### 4.7 No patching of platform methods on the host side
 
-The NPU's `NPUSRTPlatform` has only device attribute methods, with no factory hooks like `post_load_model` / `get_kv_pool_cls` / `get_graph_runner_cls`. Early Option 1 planned to use REPLACE to add these empty methods; the current approach is instead "entry point + explicit host call + AFTER hooks + declarative slots":
+`NPUSRTPlatform` exposes device attributes and has no factory hooks such as `post_load_model`, `get_kv_pool_cls`, or `get_graph_runner_cls`. The integration uses the plugin entry point, a direct host call, AFTER hooks, and the EAGLE lifecycle.
 
 - the entry point only has `register()` registering strings and does no patching;
 - the install point is consolidated in `init_attention_backends`, completing admission and build in one go;
 - observability capabilities (profile, PD handoff) use AFTER hooks from `HookRegistry`;
-- draft uses the host's two declarative slots and no longer AROUND-wraps `can_run_graph` / `ModelRunner.forward`.
+- Draft uses the EAGLE lifecycle. In stepwise mode the plugin binds single-step execution on the current worker instance.
 
 This does not affect other NPU models and does not rely on `_propagate_patch` to fix stale bindings; the cost is that the plugin must follow the host's explicit call sites, and on upgrade the boundary tests in §1.4 and the three consumption points in `§3.4` are the reference.
 
@@ -529,41 +506,23 @@ otherwise                                            → HOST
 
 【code】Switches: `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=1` (the latter defaults to `0`).
 
-- Graph capture: `MegaGraphBackend._capture_session` uses `bridge.suffix(...)` to prepare the inputs of `steps-1` steps in one go, and `runtime.capture_suffix_graph(...)` records them as one Session.
-- Replay: `NpuEagleDraftRuntime.replay_draft_graph` (`draft.py:39-101`) makes the replicated decline decision → `can_decode` (greedy, `hot_token_id is None`, `topk_index.shape == (bs,1)`, hidden bf16 with matching shape, `window_fits`, `out_cache_loc.numel() == bs*steps`) → all-rank admission → `backend.execute_draft_graph` → returns `(bs, steps)` token ids.
-- Before graph selection there is a `can_run_graph` gate: the plugin rebuilds the shape key itself with `runner._pad_to_bucket` / `_make_graph_key` / `_sampling_variant` / `_resolve_attention_variant`, consistent with the host's key-selection path in `execute()` (§3.5); ranks with `can_run_graph=False` still take part in the TP vote and then return `None`. The signature matches the host declaration (historical difference).
-- **Sampling is inside MK** (`SuffixProposer.identity_recurrent_sampling = True`), so a greedy batch is required; after receiving `chain` the host goes through the standard EAGLE proposal and verify.
+- Capture. `NextNBridge.prepare_capture()` prepares the recursive inputs and provides the `adapter.capture_suffix_graph()` callback. The backend stores the fused Session.
+- Replay. `begin_draft_round()` uses `can_decode()` to check greedy sampling, `hot_token_id`, seed, KV write slots, and the window. TP admission follows the configured mode. On a hit, `MegaGraphBackend.replay()` replays the Session and returns a proposal containing token IDs shaped `(bs, steps)`.
+- Selection builds the shape key from the actual batch size (§3.5). Replay also checks `runner.raw_bs == shape_key.size`.
+- **MK handles sampling** (`SuffixProposer.identity_recurrent_sampling = True`), so the batch must be greedy. Fused replay returns the candidate tokens and tree structure. Native Verify still handles acceptance.
 
-### 5.5 Stepwise draft (`native`) — history: the hook-style transitional implementation (superseded by §10.5.1)
+### 5.5 Stepwise Draft (`native`)
 
-【code】Switches: `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=0` (`policy.stepwise_mk_draft()`). In this case `Binding.graph_backend()` returns `None` for nextn (`binding.py:212-215`), and `integration/draft_step.py` installs two host hooks instead:
+【code】Stepwise Draft uses `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=0`. `Binding.graph_backend()` creates a `MegaGraphBackend` for NextN.
 
-| Hook | Target | Type | Purpose |
-| --- | --- | --- | --- |
-| `_around_can_run_graph` | `EAGLEDraftCudaGraphRunner.can_run_graph` | `HookType.AROUND` | Returns `False` when MK can run this round itself (`_eligible(..., whole_round=True)`), letting SGLang drive `draft_forward` step by step; otherwise **hands over to the host's original function**, keeping the host's native draft graph replay |
-| `_around_model_forward` | `ModelRunner.forward` | `HookType.AROUND` | Runs one MK draft step and returns logits when the single step satisfies `_eligible`, otherwise calls the original function |
+| Entry point | Purpose |
+| --- | --- |
+| `NpuEagleDraftRuntime._prepare_stepwise()` | Checks admission once per round inside `can_run_graph()`. A selected step Session sends execution through the native Draft loop. Without a matching Session, the original `can_run_graph()` decides. |
+| `draft_step.install_forward_dispatch()` | Wraps `draft_forward` and `draft_runner.forward` on the current worker. The replacement runs only for the batch that selected a Session for the round. |
 
-**Three changes on 2026-12-08 (`a1a9f62`)**:
+`draft_step.eligible()` checks Decode mode, capture state, and the window. The model bridge checks the seed tokens `(bs, 1)`, positions `(bs,)`, write slots `(bs * steps,)`, and compatible bf16 hidden-state shape. The actual batch size must match the capture shape. TP admission uses the local result in `replicated` mode and `all_admit()` in the other modes.
 
-1. `can_run_graph` changed from `HookType.REPLACE` (always `False`) to `AROUND` — the host is no longer unconditionally deprived of its native draft graph; it falls back to the host only when MK cannot run this round.
-2. **No longer restricted to `batch_size == 1`**: `_eligible` now accepts any `size >= 1`, validates the shapes of `input_ids` / `topk_index` / `out_cache_loc` / `positions` / `hidden` by `size`, and bounds the window with `window_fits(forward_batch, binding.steps - 1, positive=True, max_window=binding.constraints.max_window)`.
-3. **TP voting wired in**: when `vote_mode == "replicated"` the local conclusion is used, other modes go through `all_admit`; the old "all eligible inputs are replicated, so skip the collective" was replaced by explicit voting.
-
-The conditions of `_eligible` (historical location `draft_step.py:44-88`; that implementation has been deleted, and the current API is `draft_step.eligible()` in §10.5.1):
-
-- `binding.role == "nextn"`, and it is a `Binding` instance with `binding.mode == "native"`;
-- `forward_mode.is_decode()` and `batch_size >= 1`;
-- not in capture mode: `get_is_capture_mode()` is false and `torch.npu.is_current_stream_capturing()` is false (host warmup is covered by this protection as well);
-- single step: `(size,)` `input_ids`, `(size,)` write slots, positions `(size,)`; whole round (`whole_round=True`): `spec_info.topk_index` shape `(size, 1)`, write slots `(size * steps,)`;
-- `spec_info.hidden_states` is bf16 with shape `(size, model.config.hidden_size)`;
-- `window_fits(..., steps - 1, positive=True, max_window=constraints.max_window)`;
-- voting: `replicated` returns the local conclusion directly, otherwise `all_admit(admitted)`.
-
-`_run_step` (historical location `draft_step.py:91-118`; that implementation has been deleted, and the current entry point is `run_step(model_runner, forward_batch, backend, unit)`): `binding.bridge.suffix(forward_batch, input_ids, positions, hidden, out_cache_loc.unsqueeze(0))` → `binding.runtime.forward_mtp_phase("mtp_decode", ...)` → the host's `model.logits_processor(...)` computes logits → `binding.hit("replay_draft_decode_step")` → returns `ModelRunnerOutput(logits_output=logits, can_run_graph=False)`.
-
-**The hook description in this section is out of date (historical record, do not build on it)**: the two AROUND hooks have been deleted, `Binding.graph_backend()` also returns `MegaGraphBackend` for nextn + `native`, the single-step Session is managed by the backend, and the host calls the plugin through the two declarative slots `owns_draft_round` / `run_draft_step`. For the current contract and the solution to the four-tuple hard constraint, see §10.5.1.
-
-**This path keeps SGLang's full-featured sampler** (greedy is not required), already supports batch>1 and TP voting, but still patches host internals directly. §10.5 gives the ruling.
+`draft_step.run_step()` uses `execute_draft_step()` to replay the single-step Session and passes the hidden states to the logits processor. The native loop handles sampling, including non-greedy batches.
 
 ### 5.6 Fallback matrix
 
@@ -576,10 +535,9 @@ The conditions of `_eligible` (historical location `draft_step.py:44-88`; that i
 | Some rank refuses graph capture | All ranks discard that shape's Session | The NPU graph is still usable |
 | Session `rejected` or multi-segment | Discard that Session | warning |
 | Non-greedy / out-of-window / shape mismatch at replay | That shape's NPU graph | `hit("host_*")` counter |
-| `execute_draft_graph` has no Session | Host step-by-step NPU graph | Returns `None` |
+| No matching fused Draft Session | Native Draft graph or native eager execution | Use the native path |
 | `unit.update` / `unit.replay` raises (address drift, etc.) | **No fallback, the exception propagates to the host** | No silent per-rank fallback (§0.2.1 (runtime-failure row)) |
-| Stepwise draft single step does not satisfy `eligible` | The original `ModelRunner.forward` | No log |
-| Stepwise draft whole round does not satisfy `eligible` | The host's original `can_run_graph` implementation (native EAGLE draft graph replay) | No log |
+| Stepwise Draft round fails `eligible()` or has no matching Session | Native graph or native eager execution | The original `can_run_graph()` decides |
 
 ---
 
@@ -719,27 +677,19 @@ An "intermediate state" means code or documentation stopped mid-migration, the t
 
 Resolved ruling entries have been deleted and their history is in git; the design notes for the current implementation are kept below.
 
-### 10.5 Execution path: graph backend (current)
+### 10.5 Execution paths
 
-decode / verify go through `MegaGraphBackend`; stepwise draft is driven by the host's two declarative slots `owns_draft_round` / `run_draft_step`, and the single-step Session is managed by the backend. For the current contract see §10.5.1.
+Target and fused Draft replay through `MegaGraphBackend.replay()`. Stepwise Draft enters `execute_draft_step()` from the native loop. All three paths share `_replay_session()`.
 
-#### 10.5.1 Stepwise draft: declarative slots + backend-managed single-step Session (current)
+#### 10.5.1 Stepwise Draft: backend-managed single-step Sessions
 
-**Why `backend.replay` alone is not enough** (the four-tuple hard constraint): `EAGLEDraftCudaGraphRunner._replay_graph` returns `backend.replay(shape_key, forward_batch)` directly (`eagle_draft_cuda_graph_runner.py:347-349`), `execute()` (`:837`) returns it as is, and `eagle_worker_v2.py:816/835` unpacks it into `parent_list, top_scores_index, draft_tokens, draft_probs`. But that four-tuple is produced by `draft_forward` (`eagle_worker_v2.py:867-1063`) interleaved with `select_top_k_tokens` / `draft_step_fold` / `organize_draft_results` in the per-step loop, and **one `replay` corresponds to a whole round while MK only replaces one step inside the round**, which the plugin cannot assemble. So the seam must fall **inside** the loop: the host adds two declarative slots (the minimal form of candidate 2), and the backend is only responsible for the Session lifecycle.
+`NpuEagleDraftRuntime` selects a single-step Session for the round inside `can_run_graph()`. When it finds one, the instance wrappers bind the Session to that round. `draft_runner.forward` provides logits at each step, and the native loop samples and assembles the candidates.
 
-**Slot A (decision slot)** `EagleDraftRuntime.owns_draft_round(*, runner, forward_batch) -> bool`, base class default `return False`; the host calls it at the beginning of `EAGLEDraftCudaGraphRunner.can_run_graph`, and if true it does `return False` (pushing this round back to eager). The host calls it at the beginning of `EAGLEDraftCudaGraphRunner.can_run_graph` (`eagle_draft_cuda_graph_runner.py:380`); `prepare_for_draft` in `eagle_worker_common.py:439` calls `can_run_graph`. It is not called during capture (`capture_one_shape` does not go through it).
+`MegaGraphBackend.capture_one()` keeps the native Draft graph and records a separate single-step Session in `_step_sessions[shape_key]`. If the actual batch shape differs or the Session is missing, execution follows the native path. `cleanup()` also closes single-step Sessions.
 
-**Slot B (execution slot)** `EagleDraftRuntime.run_draft_step(*, runner, forward_batch, stock) -> Any`, base class default `return stock()`; in `draft_forward` the host replaces `self.draft_runner.forward(forward_batch).logits_output` (`eagle_worker_v2.py:983-985`) with `self.draft_runtime.run_draft_step(runner=self.draft_runner, forward_batch=forward_batch, stock=lambda: ...)`. It returns `LogitsProcessorOutput`, and the host continues with `maybe_detect_nan/inf`, sampling, `fold` and `organize_draft_results`. **It is called both in eager and in capture mode** (capture goes through `run_stock` → `draft_forward`), so the plugin side must keep refusing to run MK during capture.
+### 10.6 Draft contract
 
-**Backend side (a-2)**: `Binding.graph_backend()` also returns `MegaGraphBackend` for nextn + `mode != "decode_loop"`; `MegaGraphBackend.capture_one` first calls `capture_native()` to capture the host draft graph (kept as a fallback), then, **outside** the host capture, captures a **single-step** Session with `runtime.capture_step_graph(...)` into `_step_sessions[shape_key]`; `replay` behavior is unchanged (still the host NPU graph, with the four-tuple produced by the host's `draft_forward`); `cleanup()` closes `_step_sessions` as well. The single-step Session's `shape_key` reuses the host `execute()` algorithm (`eagle_draft_cuda_graph_runner.py:838-841`): `_pad_to_bucket` → `_make_graph_key(bs, variant_label=_sampling_variant(fb), attention_variant=_resolve_attention_variant(fb, bs))`. **Requires padded bs == original bs**: the Session is captured at the capture shape, and `copy_into` raises outright on a shape mismatch (`tensor_bind.py:69-76`); if that is not satisfied the whole round goes back to host eager. **TP**: `all_admit(unit is not None)` in `capture_one` (`graph_backend.py:183`) guarantees that `_step_sessions` are completely consistent across ranks; admission for slots A/B continues to use `eligible` + `replicated` direct return / `all_admit`.
-
-**The final shape has only one path**: slot B only uses the backend's single-step Session; with no Session it calls `stock()`. The former path of "`forward_mtp_phase` lazy capture + `ModelCache` reuse" has been deleted in its entirety (§10.5.1 and §0.2.1 (ModelCache row)).
-
-**On-device validation (2026-12-08, this machine with 8 cards, `mega_spec_no_fuse_draft` / MTP=5 / ctx 16384)**: all 8 ranks print `NPU megakernel architecture=GlmMoeDsaForCausalLMNextN role=nextn mode=native` (`mode` is the value of the internal `draft_mode()`, which is a different thing from the startup mode name, see "Dispatch" in the README), `Ascend MK dispatch=capture_draft_decode_step N=5` and `Ascend MK dispatch=replay_draft_decode_step N=5` each hit on 8/8 ranks, and `MK capture shape=…: host=True generic=True short=True` appears on 16 lines; `capture discarded the session` / `uses the original graph` / `NPU megakernel declined` / arg_gate warning / `TypeError` all have 0 hits. In stepwise mode `can_run_graph=False` is expected (slot A deliberately yields the host draft graph), not a fallback. Three known limitations: ① plugin admission hard-requires `tp_size == 8` (`policy.py:15`, `models/glm52/spec.py:11-15`), so MK is not installed when TP≠8; ② only batches with `padded bs == original bs` use the single-step Session, and the rest of the round goes back to host eager (`draft_step.recorded_step`); ③ the host only calls `backend.cleanup()` for the decode runner (`cuda_graph_setup.py:398`), and the EAGLE draft runner has no call site, so the step Session lifetime equals the process lifetime.
-
-### 10.6 The draft contract surface: declarative entry point (current)
-
-`replay_draft_graph(*, runner, batch, forward_batch, can_run_graph)` is declared on the `EagleDraftRuntime` base class and returns `None` by default; `EagleDraftWorker` calls it directly, no longer via `getattr`. The plugin signature matches the host declaration, and the shape key is rebuilt by the plugin as described in §3.5; it is called even when `can_run_graph=False`, so that it can take part in TP admission.
+Fused Draft selects a Session through `begin_draft_round()`, and the graph backend consumes that selection. The shape key reflects the actual batch size and graph variants (§3.5).
 
 ## 11. Open Questions
 
@@ -978,7 +928,7 @@ The differences found and closed out in the 2026-12-08 review have been deleted 
 | --- | --- |
 | L1 contract (provider side) | `sglang/python/sglang/kernels/plugin_kernels/npu/spec.py`, `.../npu/README.md` |
 | L1 integration | `sglang/python/sglang/srt/kernel_plugins/npu/{__init__,binding}.py` |
-| L1 consumption points | `sglang/.../model_executor/model_runner.py:1261` (`install_npu_megakernel`), `.../runner_backend/utils.py:111` (`graph_backend`), `.../speculative/eagle_megakernel.py:194-199` (`draft_runtime`), `.../speculative/eagle_worker_v2.py:805` (`replay_draft_graph`) |
+| L1 consumption points | `install_npu_megakernel` (installation), `Binding.graph_backend()` (graph backend and NextN runtime) |
 | L1 capture hooks | `ModelRunner.capture_head_hooks` (target, `hook(runner, forward_batch)`), `capture_tail_hooks` (nextn, `hook(runner, out, forward_batch, num_tokens)`) — since 2026-12-08 the plugin uses them to get the real capture batch |
 | L1 contract documentation | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md` (declarative draft entry point + two hooks); the hardware table in `plugin_kernels/README.md` already lists the `npu/` row, and "How a plugin runs" has also been extended with NPU's warn + prepare-decline form |
 | L1 server arg | `sglang/python/sglang/srt/arg_groups/fields/exec_.py:279` |
@@ -1017,10 +967,6 @@ for k in target_supported supports_decode SGLANG_NPU_MEGAKERNEL_STRICT_UPDATE \
          glm5_2_debug test_capture_backend _no_draft_graph; do
   printf "%-40s %s\n" "$k" "$(grep -rl --include='*.py' -- "$k" sgl-npu-mega/sgl_npu_mega | wc -l)"
 done
-
-# whether the host declaration of replay_draft_graph matches the plugin implementation (historical difference)
-grep -n -A6 "def replay_draft_graph" sglang/python/sglang/srt/speculative/eagle_megakernel.py
-grep -n -A3 "def replay_draft_graph" sgl-npu-mega/sgl_npu_mega/integration/draft.py
 ```
 
 ## Appendix C: Integrating a New Model
@@ -1048,9 +994,9 @@ In `register()` of `__init__.py`, add one `register_spec(architecture=..., path=
 Before integrating, list clearly which host objects the plugin will read; a change to any of these names is a contract break:
 
 - `ModelRunner` / graph runner: `device`, `is_draft_worker`, `server_args`, `model`, `token_to_kv_pool`, `runner_ids`;
-- the draft runner's key-selection helpers: `_pad_to_bucket`, `_make_graph_key`, `_sampling_variant`, `_resolve_attention_variant`, `capture_bs`;
+- Draft runner key selection helpers `_make_graph_key`, `_sampling_variant`, `_resolve_attention_variant`, and `capture_bs`.
 - capture hooks: `capture_head_hooks` (target) and `capture_tail_hooks` (nextn);
-- the declarative slots of `EagleDraftRuntime`: `owns_draft_round`, `run_draft_step`;
+- `EagleDraftRuntime` lifecycle entry points `bind_draft_graphs()` and `begin_draft_round()`.
 - KV pool: `get_key_buffer`, `get_index_k_buffer`, `get_index_k_scale_buffer` and the layer count / page size;
 - batch: `forward_mode`, `seq_lens_cpu`, `out_cache_loc`, `spec_info` (`topk_index` / `hidden_states`), `req_pool_indices`, `input_ids`, `positions`.
 
@@ -1066,6 +1012,5 @@ Before integrating, list clearly which host objects the plugin will read; a chan
 - The TP constraint is decided by `ModelConstraints.tp_size`; GLM-5.3 is 8 (dictated by the weight scale, with TP<8 a single card cannot hold it);
 - the KV layout's dimensions, scale and page size are validated only in `accept`, so change that place first when switching models;
 - the embedding must be replicated (the bridge layer raises outright when it is not);
-- stepwise draft only runs through a Session for batches that hit a bucket exactly; the rest go back to host eager;
+- Stepwise Draft requires an exact captured batch size. Other batches use the native graph or native eager execution.
 - there must be no TP collective during capture; voting is done uniformly by the host's `all_gather_object`.
-

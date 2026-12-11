@@ -127,16 +127,12 @@ class _Glm52SGLangMTPProposer(Glm52MTPProposer):
                 f"{(num_spec_steps, token_indices_to_sample.numel())}."
             )
 
-        token_hidden = self.token_embedder(input_ids)
-        _, recurrent_hidden_states, _ = self.mtp_model(
+        recurrent_hidden_states = self.forward_step_hidden(
             first_batch_info,
+            input_ids,
             positions,
-            token_hidden,
             target_hidden_states,
             position_zero=position_zero,
-            spec_step_idx=0,
-            prev_topk_indices=None,
-            force_reuse_topk=False,
         )
         selected_hidden_states = self._select_rows(
             recurrent_hidden_states,
