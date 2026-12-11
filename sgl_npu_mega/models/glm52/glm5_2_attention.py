@@ -224,6 +224,22 @@ class DSAIndexer(nn.Module):
         return topk_indices
 
 
+def _select_w_vc(value, host):
+    if (
+        host is not None
+        and host.dtype == value.dtype == torch.bfloat16
+        and host.device == value.device
+        and host.shape == value.shape
+        and host.is_contiguous()
+        and host.storage_offset() == 0
+        and host.untyped_storage().nbytes() == host.numel() * host.element_size()
+        and torch_npu.get_npu_format(host) == torch_npu.get_npu_format(value)
+        and torch.equal(host, value)
+    ):
+        return host
+    return value.contiguous()
+
+
 class Glm52Attention(nn.Module):
     """Multi-head Latent Attention (MLA) with Dynamic Sparse Attention indexer.
 
@@ -379,7 +395,8 @@ class Glm52Attention(nn.Module):
         ).split([self.qk_nope_head_dim, self.v_head_dim], dim=1)
 
         self.w_kc = w_kc.contiguous()
-        self.w_vc = w_vc.transpose(1, 2).contiguous()
+        self.w_vc = _select_w_vc(w_vc.transpose(1, 2), getattr(self, "_host_w_vc", None))
+        self._host_w_vc = None
         source = kv_b_weight.untyped_storage()
         kept = {
             self.w_kc.untyped_storage().data_ptr(),
