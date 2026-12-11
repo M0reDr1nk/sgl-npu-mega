@@ -54,6 +54,8 @@ _AIV_REDUCTIONS = {
     b'AivAllReduceSoleMeshTwoShot': 'twoshot',
 }
 _MAX_TRANSFER_BYTES = 256 * 1024 * 1024
+_P2P_MAX_BYTES = 256 * 1024
+_P2P_BUFFER_BYTES = 2 * 1024 * 1024
 _PROVIDERS = weakref.WeakKeyDictionary()
 
 
@@ -138,6 +140,15 @@ def _library(path):
         ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64)]
     library.aclrtMemcpy.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
     library.aclrtFree.argtypes = [ctypes.c_void_p]
+    library.mk_p2p_get_bare_tgid.argtypes = [ctypes.POINTER(ctypes.c_int32)]
+    library.mk_p2p_malloc.argtypes = [ctypes.c_uint64, ctypes.POINTER(ctypes.c_void_p)]
+    library.mk_p2p_free.argtypes = [ctypes.c_void_p]
+    library.mk_p2p_memset.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int32]
+    library.mk_p2p_export.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_uint64]
+    library.mk_p2p_set_import_pids.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int32), ctypes.c_uint64]
+    library.mk_p2p_enable_peer.argtypes = [ctypes.c_int32]
+    library.mk_p2p_import.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    library.mk_p2p_close.argtypes = [ctypes.c_char_p]
     for phase in ('begin', 'end', 'fail'):
         getattr(library, 'mk_sdk_service_' + phase).argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     return library
@@ -166,6 +177,9 @@ class NativeCollectives:
         self.domains = {}
         self._aiv_group = None
         self._aiv_parameters = {}
+        self._p2p_state = None  # False when unavailable, or dict once initialized
+        self._p2p_metas = {}
+        self._p2p_domain = object()
 
     @property
     def reference_group(self):
@@ -226,11 +240,100 @@ class NativeCollectives:
                 and tensor.numel() * tensor.element_size() <= _MAX_TRANSFER_BYTES
                 and tensor_layout(tensor) == 'ND')
 
+    def _ensure_p2p(self, group):
+        if not hasattr(self, '_p2p_state') or self._p2p_state is False:
+            return None
+        if self._p2p_state is not None:
+            return self._p2p_state
+        artifact = self._root / 'p2p_allreduce_bfloat16.bin'
+        if not artifact.is_file() or not hasattr(self._library, 'mk_p2p_malloc'):
+            self._p2p_state = False
+            return None
+        lib = self._library
+        rank = dist.get_rank(group)
+        local_ptr = ctypes.c_void_p()
+        imported_keys = []
+        try:
+            with torch._C._DisableTorchDispatch(), torch.npu.device(self.device):
+                if lib.mk_p2p_malloc(_P2P_BUFFER_BYTES, ctypes.byref(local_ptr)) != 0:
+                    raise RuntimeError('mk_p2p_malloc failed')
+                if lib.mk_p2p_memset(local_ptr, _P2P_BUFFER_BYTES, 0) != 0:
+                    raise RuntimeError('mk_p2p_memset failed')
+                key_buf = ctypes.create_string_buffer(65)
+                if lib.mk_p2p_export(local_ptr, _P2P_BUFFER_BYTES, key_buf, 65) != 0:
+                    raise RuntimeError('mk_p2p_export failed')
+                bare = ctypes.c_int32()
+                if lib.mk_p2p_get_bare_tgid(ctypes.byref(bare)) != 0:
+                    raise RuntimeError('mk_p2p_get_bare_tgid failed')
+                my_key = key_buf.value
+                all_info = [None] * self.world
+                dist.all_gather_object(all_info, (bare.value, int(self.device), my_key), group=group)
+                all_pids = (ctypes.c_int32 * self.world)(*[p for p, _, _ in all_info])
+                if lib.mk_p2p_set_import_pids(my_key, all_pids, self.world) != 0:
+                    raise RuntimeError('mk_p2p_set_import_pids failed')
+                dist.barrier(group=group)
+                peer_ptrs = []
+                for r in range(self.world):
+                    if r == rank:
+                        peer_ptrs.append(local_ptr.value)
+                    else:
+                        _, peer_dev, peer_key = all_info[r]
+                        lib.mk_p2p_enable_peer(peer_dev)
+                        ptr = ctypes.c_void_p()
+                        if lib.mk_p2p_import(peer_key, ctypes.byref(ptr)) != 0:
+                            raise RuntimeError(f'mk_p2p_import failed for peer {r}')
+                        imported_keys.append(peer_key)
+                        peer_ptrs.append(ptr.value)
+                dist.barrier(group=group)
+            entry = 'mk_p2p_allreduce_bfloat16'
+            metadata = child_vector_resources(artifact, entry, 0)
+            self._p2p_state = {
+                'rank': rank,
+                'local_ptr': local_ptr,
+                'peer_ptrs': peer_ptrs,
+                'imported_keys': imported_keys,
+                'artifact': artifact,
+                'entry': entry,
+                'resources': metadata,
+            }
+            logger.info('MK P2P AllReduce enabled: ranks=%d, rank=%d', self.world, rank)
+            return self._p2p_state
+        except Exception as exc:
+            logger.info('MK P2P AllReduce unavailable, falling back to SDK: %s', exc)
+            for key in imported_keys:
+                lib.mk_p2p_close(key)
+            if local_ptr.value:
+                lib.mk_p2p_free(local_ptr)
+            self._p2p_state = False
+            return None
+
     def prepare_all_reduce(self, source, group):
-        if not self._eligible(source, group) or self.aiv_allreduce is False:
+        if not self._eligible(source, group):
             raise NotImplementedError('A5 static AllReduce requires a supported tensor and HCCL AIV policy')
         blocks = _vector_core_count(self.device)
         payload_bytes = source.numel() * source.element_size()
+        if (source.dtype == torch.bfloat16 and source.numel() % 16 == 0
+                and payload_bytes <= _P2P_MAX_BYTES):
+            with _LOCK:
+                p2p = self._ensure_p2p(group)
+                if p2p is not None:
+                    meta_key = (source.numel(), blocks, source.device)
+                    meta = self._p2p_metas.get(meta_key)
+                    if meta is None:
+                        padded_peers = [*p2p['peer_ptrs'], *([0] * (8 - self.world))]
+                        meta = torch.tensor(
+                            [*padded_peers, p2p['rank'], source.numel(), blocks, self.world, 0, 0, 0, 0],
+                            dtype=torch.int64, device=source.device,
+                        )
+                        self._p2p_metas[meta_key] = meta
+                    return CollectiveKernel(
+                        entry=p2p['entry'], artifact=p2p['artifact'], blocks=blocks,
+                        resources=p2p['resources'], domain=self._p2p_domain,
+                        inputs=[meta, source], input_names=['meta', 'source'],
+                        outputs=[('sum', source.shape, source.dtype)], sync_all=True,
+                    )
+        if self.aiv_allreduce is False:
+            raise NotImplementedError('A5 static AllReduce requires a supported tensor and HCCL AIV policy')
         # Keep all lanes resident for SDK synchronization; only the data work
         # uses fewer lanes for medium TP8 BF16 messages.
         # SDK 同步仍全核驻留，仅为中等大小的 TP8 BF16 消息减少计算核数。

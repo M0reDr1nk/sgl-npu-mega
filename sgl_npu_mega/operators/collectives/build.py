@@ -55,6 +55,7 @@ def _build_plan(source, cann, work, templates):
                 add_device(f'allreduce_{suffix}', text
                            .replace('SDK_IMPLEMENTATION', f'sk_allreduce_mesh_1d_{suffix}')
                            .replace('SDK_GLOBAL', entry).replace('SDK_CHILD', f'{entry}_impl'), kernel)
+    add_device('p2p_allreduce_bfloat16', templates[source / 'p2p_allreduce.cpp.in'].decode())
     platform = cann / 'aarch64-linux'
     host_includes = [cann / 'pkg_inc', cann / 'include', platform / 'pkg_inc', platform / 'include',
                      platform / 'include/hcomm', platform / 'asc/include', sdk / 'tiling', sdk, sdk / 'lib']
@@ -63,7 +64,7 @@ def _build_plan(source, cann, work, templates):
     if host_flags[0] is None:
         raise RuntimeError('SDK communication adapters require g++')
     objects = []
-    for name in ('tiling', 'mc2_resource', 'replay_service'):
+    for name in ('tiling', 'mc2_resource', 'replay_service', 'p2p_ipc'):
         obj = work / f'{name}.o'
         units.append((host_flags, source / f'{name}.cpp', obj))
         objects.append(str(obj))
@@ -125,7 +126,8 @@ def build_sdk_hccl(home, cann):
     with tempfile.TemporaryDirectory(prefix='dependencies-', dir=cache) as temporary:
         work = Path(temporary)
         templates = {path: path.read_bytes() for path in
-                     (source / 'client.cpp.in', source / 'allreduce.cpp.in')}
+                     (source / 'client.cpp.in', source / 'allreduce.cpp.in',
+                      source / 'p2p_allreduce.cpp.in')}
         units, links, sdk_objects = _build_plan(source, cann, work, templates)
         names = tuple(Path(command[-1]).name for command in links)
         commands, dependencies = [], set()

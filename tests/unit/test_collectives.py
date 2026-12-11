@@ -150,6 +150,43 @@ class CollectiveCaptureTests(unittest.TestCase):
         provider._new_group.assert_called_once()
         destroy.assert_called_once_with(aiv_group)
 
+    def test_prepare_all_reduce_uses_p2p_for_small_bf16_and_falls_back_when_large(self):
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p2p_bin = root / "p2p_allreduce_bfloat16.bin"
+            p2p_bin.write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._eligible = Mock(return_value=True)
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+            provider._p2p_state = {
+                "rank": 0,
+                "local_ptr": None,
+                "peer_ptrs": [0x1000 + i * 0x100 for i in range(8)],
+                "imported_keys": [],
+                "artifact": p2p_bin,
+                "entry": "mk_p2p_allreduce_bfloat16",
+                "resources": {"regs": 2},
+            }
+            small = NS(dtype=torch.bfloat16, shape=(8, 6144), device=torch.device("cpu"),
+                       numel=lambda: 49152, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
+                kernel = provider.prepare_all_reduce(small, group)
+            self.assertEqual(kernel.entry, "mk_p2p_allreduce_bfloat16")
+            self.assertEqual(kernel.artifact, p2p_bin)
+            self.assertEqual(kernel.input_names, ["meta", "source"])
+            self.assertIs(kernel.domain, provider._p2p_domain)
+            self.assertTrue(kernel.sync_all)
+
+            # Oversized (>256 KB) skips P2P and falls back to SDK path.
+            provider.aiv_allreduce = False
+            large = NS(dtype=torch.bfloat16, shape=(64, 6144), device=torch.device("cpu"),
+                       numel=lambda: 64 * 6144, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(large, group)
+
 
 if __name__ == "__main__":
     unittest.main()
