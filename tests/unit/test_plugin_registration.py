@@ -1,6 +1,14 @@
 """Check provider registration through SGLang's real general plugin loader."""
 
 import unittest
+
+try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
+    import sglang.kernels.plugin_kernels.npu.spec  # noqa: F401
+    import sglang.srt.plugins  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires sglang.kernels.plugin_kernels.npu.spec, sglang.srt.plugins: {exc}") from exc
+
+import unittest
 import tomllib
 from importlib.metadata import EntryPoint, EntryPoints
 from pathlib import Path

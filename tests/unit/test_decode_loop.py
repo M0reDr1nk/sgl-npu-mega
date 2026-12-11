@@ -8,6 +8,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import torch
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import sglang  # noqa: F401
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires sglang, blade, torch_npu: {exc}") from exc
+
 from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import EAGLEDraftCudaGraphRunner
 from sgl_npu_mega.integration.binding import Binding

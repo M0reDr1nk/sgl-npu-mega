@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+import unittest
+
+try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
+
 import importlib.util
 import sys
 import types

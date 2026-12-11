@@ -1,4 +1,13 @@
 import unittest
+
+try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
+    import sglang.srt.disaggregation.decode  # noqa: F401
+    import sglang.srt.disaggregation.utils  # noqa: F401
+    import sglang.srt.plugins.hook_registry  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires sglang.srt.disaggregation.decode, sglang.srt.disaggregation.utils, sglang.srt.plugins.hook_registry: {exc}") from exc
+
+import unittest
 from collections import defaultdict
 from types import SimpleNamespace as NS
 from unittest.mock import patch
