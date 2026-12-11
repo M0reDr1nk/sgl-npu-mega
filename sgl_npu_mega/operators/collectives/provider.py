@@ -347,7 +347,7 @@ class NativeCollectives:
                         entry=p2p['entry'], artifact=p2p['artifact'], blocks=blocks,
                         resources=p2p['resources'], domain=self._p2p_domain,
                         inputs=[meta, source], input_names=['meta', 'source'],
-                        outputs=[('sum', source.shape, source.dtype)], sync_all=True,
+                        outputs=[('sum', source.shape, source.dtype)], sync_all=False,
                     )
         if self.aiv_allreduce is False:
             raise NotImplementedError('A5 static AllReduce requires a supported tensor and HCCL AIV policy')
