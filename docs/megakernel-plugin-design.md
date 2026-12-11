@@ -237,7 +237,7 @@ sgl_npu_mega/
 
 **换框架时能搬走的是 L4。** L3 的 `models/` 与模型绑定，`layers/`/`operators/` 可外挂；L1/L2 与 SGLang 绑定，不追求复用。
 
-**L4 已不再依赖 `ModelCache`。** 【码】target 侧 `model_cache` 已删除（2026-12-07）；MTP 侧 `self.graph_cache` 与 `forward_mtp_phase` 也已删除（2026-12-08，§10.5.1 / §10.5.1 与 §0.2.1（ModelCache 行））。target 录图走 `runtime.capture_target_graph`（`capture_units`）、融合 draft 走 `adapter.capture_suffix_graph` → `record_suffix`、分步 draft 走 `adapter.capture_step_graph` → `record_suffix`（Session 由 `MegaGraphBackend` 托管）。
+**L4 已不再依赖 `ModelCache`。** 【码】target 侧 `model_cache` 已删除（2026-12-07）；MTP 侧 `self.graph_cache` 与 `forward_mtp_phase` 也已删除（2026-12-08，§10.5.1 / §10.5.1 与 §0.2.1（ModelCache 行））。target 录图走 `runtime.capture_target_graph`（`capture_units`）、融合 draft 走 `adapter.capture_suffix_graph` → `record_suffix`、分步 draft 走 `adapter.capture_step_graph` → `record_step`（Session 由 `MegaGraphBackend` 托管）。
 
 ---
 

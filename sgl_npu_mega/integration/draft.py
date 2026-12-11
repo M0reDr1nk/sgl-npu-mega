@@ -43,6 +43,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         stock_can_run = runner.can_run_graph
         binding = self.npu_binding
         backend = runner.backend
+        if binding.mode == "native":
+            draft_step.skip_native_metadata_for_mk(
+                runner.draft_attn_backend, self.worker.draft_runner
+            )
 
         @wraps(stock_can_run)
         def can_run_graph(forward_batch):

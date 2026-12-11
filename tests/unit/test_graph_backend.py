@@ -393,7 +393,7 @@ class CaptureBackendTests(unittest.TestCase):
             hidden=seed.hidden_states,
         )
         npu_binding.bridge.suffix = Mock(return_value=(step, ()))
-        unit = Mock(outputs=NS(final_hidden_states=torch.ones(2, 4)))
+        unit = Mock(outputs=torch.ones(1, 4))
         npu_binding.runtime.capture_step_graph.return_value = unit
         shape_key = object()
         # draft_forward hands one step at a time: one write slot per request.
@@ -430,15 +430,17 @@ class CaptureBackendTests(unittest.TestCase):
         slots = npu_binding.bridge.suffix.call_args.args[-1]
         self.assertEqual(tuple(slots.shape), (1, 1))
         recorded = npu_binding.runtime.capture_step_graph.call_args.kwargs
-        self.assertEqual(recorded["num_spec_steps"], 1)
-        self.assertIsNone(recorded["next_batch_infos"])
-        self.assertIs(recorded["first_batch_info"], step.info)
+        self.assertEqual(
+            set(recorded), {"batch_info", "input_ids", "positions", "previous_hidden_states"}
+        )
+        self.assertIs(recorded["batch_info"], step.info)
+        self.assertEqual(npu_binding.bridge.suffix.call_args.kwargs["phase"], "draft_step")
         unit.runtime.warmup_static.assert_called_once()
         npu_binding.runtime.capture_suffix_graph.assert_not_called()
         unit.replay.assert_not_called()
 
         hidden = backend.execute_draft_step(unit, step_batch)
-        self.assertEqual(tuple(hidden.shape), (1, 4))
+        self.assertIs(hidden, unit.outputs)
         self.assertEqual(
             tuple(npu_binding.bridge.suffix.call_args.args[-1].shape), (1, 1)
         )
@@ -447,16 +449,66 @@ class CaptureBackendTests(unittest.TestCase):
             step_batch.out_cache_loc.data_ptr(),
         )
         update = unit.update.call_args.kwargs
-        self.assertIs(update["first_batch_info"], step.info)
-        self.assertIsNone(update["next_batch_infos"])
+        self.assertIs(update["batch_info"], step.info)
         self.assertEqual(update["input_ids"].tolist(), [19])
-        self.assertEqual(update["token_indices_to_sample"].tolist(), [0])
+        self.assertIs(update["previous_hidden_states"], seed.hidden_states)
         unit.replay.assert_called_once()
         npu_binding.hit.assert_any_call("replay_draft_decode_step")
 
         with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True):
             backend.cleanup()
         self.assertIsNone(backend.get_draft_step_graph(shape_key))
+
+    def test_stepwise_record_retains_hidden_and_reuses_fixed_input_storage(self):
+        from dataclasses import replace
+
+        from sgl_npu_mega.integration.tensor_bind import AddressChangedError
+        from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPProposer
+        from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
+        from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
+
+        ids = torch.tensor([1, 2], dtype=torch.int32)
+        positions = torch.tensor([127, 255])
+        hidden = torch.randn(2, 4, dtype=torch.bfloat16)
+        recurrent = torch.ones_like(hidden)
+        info = ForwardBatchInfo(
+            sin_cos_cache=None, k_cache=[], v_cache=[], num_blocks=3,
+            block_tables=torch.tensor([[0, -1], [1, 2]], dtype=torch.int32),
+            slot_mapping=torch.tensor([[127], [255]]),
+            kv_seq_len=torch.tensor([128, 256], dtype=torch.int32),
+            q_seq_len=torch.ones(2, dtype=torch.int32),
+            num_tokens=2, mask=None, index_rope_positions=positions,
+        )
+        mtp = Mock(return_value=(hidden, recurrent, None))
+        proposer = Glm52MTPProposer(mtp, Mock(return_value=hidden, global_vocab_size=8))
+        runner = Glm52MTPGraphRunner(proposer, device_id=0)
+        capture = Mock()
+        runtime = Mock()
+        with (
+            patch("blade.graph.capture.current_capture", return_value=capture),
+            patch.object(runner, "_build_recorded", return_value=runtime),
+        ):
+            unit = runner.record_step(info, ids, positions, hidden)
+
+        capture.retain_output.assert_called_once_with(recurrent)
+        mtp.compute_logits.assert_not_called()
+        self.assertIs(unit.outputs, recurrent)
+        self.assertIs(mtp.call_args.args[0].block_tables, info.block_tables)
+        self.assertFalse(mtp.call_args.kwargs["mask_position_zero"])
+
+        ids.add_(1)
+        info.slot_mapping.add_(1)
+        with patch("sgl_npu_mega.integration.tensor_bind.copy_into") as copy:
+            unit.update(
+                batch_info=replace(info), input_ids=ids.view_as(ids),
+                positions=positions, previous_hidden_states=hidden,
+            )
+            copy.assert_not_called()
+        with self.assertRaises(AddressChangedError):
+            unit.update(
+                batch_info=replace(info, slot_mapping=info.slot_mapping.clone()),
+                input_ids=ids, positions=positions, previous_hidden_states=hidden,
+            )
 
     def test_padded_draft_replay_uses_native_graph_even_with_a_session(self):
         from sglang.srt.model_executor.runner.shape_key import ShapeKey

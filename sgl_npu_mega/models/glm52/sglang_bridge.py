@@ -721,9 +721,15 @@ class NextNBridge(Glm52PackedDecodeBridge):
         return inputs
 
     def _draft_step_inputs(self, batch, ids, hidden, slots):
-        inputs, _ = self._mtp_inputs(batch, ids, hidden, slots.unsqueeze(0))
-        inputs["next_batch_infos"] = None
-        return inputs
+        first, _ = self.suffix(
+            batch, ids, batch.positions, hidden, slots.unsqueeze(0), phase="draft_step"
+        )
+        return {
+            "batch_info": first.info,
+            "input_ids": first.ids,
+            "positions": first.positions,
+            "previous_hidden_states": first.hidden,
+        }
 
     def prepare_capture(self, runtime, batch, *, mode, variant, steps):
         """Build a recorder for the selected Draft mode using staged inputs."""
@@ -733,7 +739,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         if mode == "draft_decode_step":
             slots = batch.out_cache_loc.view(batch.batch_size, steps)[:, 0].contiguous()
             inputs = self._draft_step_inputs(batch, ids, hidden, slots)
-            return partial(runtime.capture_step_graph, num_spec_steps=1, **inputs)
+            return partial(runtime.capture_step_graph, **inputs)
         inputs = self.draft_round_inputs(
             batch, ids, hidden, steps=steps, short=variant == TargetRoute.SHORT, bind_output=True
         )
@@ -747,18 +753,19 @@ class NextNBridge(Glm52PackedDecodeBridge):
             inputs = self._draft_step_inputs(
                 batch, batch.input_ids, seed.hidden_states, batch.out_cache_loc
             )
-        else:
-            inputs = self.draft_round_inputs(
-                batch,
-                seed.topk_index.reshape(-1),
-                seed.hidden_states,
-                steps=steps,
-                short=variant == TargetRoute.SHORT,
-            )
+            unit.update(**inputs)
+            unit.replay()
+            return unit.outputs
+
+        inputs = self.draft_round_inputs(
+            batch,
+            seed.topk_index.reshape(-1),
+            seed.hidden_states,
+            steps=steps,
+            short=variant == TargetRoute.SHORT,
+        )
         unit.update(**inputs)
         unit.replay()
-        if mode == "draft_decode_step":
-            return unit.outputs.final_hidden_states[: batch.input_ids.numel()]
 
         tokens = unit.outputs.token_ids
         size = batch.batch_size
@@ -791,7 +798,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
             index.view(torch.uint8).index_fill_(0, slots, 0)
             scale.index_fill_(0, slots, 1)
 
-    def suffix(self, batch, ids, positions, hidden, slots, *, short=False):
+    def suffix(self, batch, ids, positions, hidden, slots, *, short=False, phase="suffix"):
         """Stage the suffix seed and return per-step decode inputs."""
         size = batch.batch_size
         if (
@@ -808,7 +815,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
         b = self._get_phase_buffers(
-            phase="suffix",
+            phase=phase,
             batch_size=size,
             num_tokens=size,
             steps=count,
@@ -825,10 +832,19 @@ class NextNBridge(Glm52PackedDecodeBridge):
         staged_indices = b.short_context_indices
         if not short:
             b.short_context_indices = None
-        seed = b.input_ids[:size].detach()
+        stepwise = phase == "draft_step"
+        seed = b.input_ids if stepwise else b.input_ids[:size].detach()
+        use_device_staging = (
+            ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None
+        )
         if b.previous_hidden_states is None:
-            b.previous_hidden_states = torch.empty_like(hidden)
-        b.previous_hidden_states.copy_(hidden)
+            b.previous_hidden_states = torch.empty_like(
+                hidden, memory_format=(
+                    torch.contiguous_format if stepwise else torch.preserve_format
+                )
+            )
+        if not (stepwise and use_device_staging):
+            b.previous_hidden_states.copy_(hidden)
         # GLM-5.2/5.3 MTP IndexShare seeds all draft decode steps with the
         # draft-extend verified prefix window [0..pos_step0-1], keeping
         # actual_seq_lengths_kv aligned with the visible prefix so CANN
@@ -836,7 +852,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         fixed_prefix = bool(
             short and getattr(self.model.config, "index_share_for_mtp_iteration", False)
         )
-        if ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None:
+        if use_device_staging:
             from .target_metadata import stage_target
 
             stage_target(
@@ -846,6 +862,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 steps=count, split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),
                 fixed_prefix_window=fixed_prefix,
+                hidden=hidden if stepwise else None,
             )
         else:
             seed.copy_(ids)
@@ -871,6 +888,8 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 b.short_context_indices.copy_(torch.where(index < visible, index, -1))
         all_steps = self._step_info(batch, pool, cache, b, mtp=True)
         b.short_context_indices = staged_indices
+        if stepwise:
+            return StepInputs(all_steps, b.input_ids, b.positions, b.previous_hidden_states), ()
 
         # The DAG must preserve each sliced address instead of resolving it to
         # the base tensor shared by all steps.

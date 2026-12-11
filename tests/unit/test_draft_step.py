@@ -201,7 +201,10 @@ class StepwiseDispatchTests(unittest.TestCase):
             config=NS(hidden_size=8), logits_processor=Mock(), lm_head=Mock(),
             forward=Mock(return_value="stock"),
         )
-        return NS(model=model, forward=Mock(return_value=NS(logits_output="stock")))
+        return NS(
+            model=model, forward=Mock(return_value=NS(logits_output="stock")),
+            canary_manager=None,
+        )
 
     def _graph_runner(self, backend=None, capture_bs=(1, 2, 4)):
         runner = object.__new__(EAGLEDraftCudaGraphRunner)
@@ -210,6 +213,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         runner._resolve_attention_variant = lambda batch, bs: "dense"
         runner.backend = backend
         runner.can_run_graph = Mock(return_value=True)
+        runner.draft_attn_backend = NS(init_forward_metadata=Mock())
         return runner
 
     def _runtime(self, binding, *, backend):
@@ -304,6 +308,28 @@ class StepwiseDispatchTests(unittest.TestCase):
         )
         self.assertEqual(backend.get_draft_step_graph.call_count, 3)
 
+    def test_native_metadata_runs_on_fallback_and_with_canary(self):
+        binding = self._binding()
+        backend = NS(get_draft_step_graph=Mock(return_value=object()))
+        _, model_runner, runner = self._runtime(binding, backend=backend)
+        init = runner.draft_attn_backend.init_forward_metadata
+        native = init.__wrapped__
+
+        batch = self._round_batch(binding)
+        self.assertFalse(runner.can_run_graph(batch))
+        init(batch)
+        native.assert_not_called()
+
+        model_runner.canary_manager = object()
+        init(batch)
+        native.assert_called_once_with(batch)
+
+        native.reset_mock()
+        backend.get_draft_step_graph.return_value = None
+        self.assertTrue(runner.can_run_graph(batch))
+        init(batch)
+        native.assert_called_once_with(batch)
+
     def test_round_checks_and_selects_a_session_once_for_all_steps(self):
         binding = self._binding()
         binding.vote_mode = "always"
@@ -383,6 +409,8 @@ class StepwiseDispatchTests(unittest.TestCase):
             host.EagleDraftWorker._build_verify_draft_probs, worker
         )
         worker.draft_runtime = NpuEagleDraftRuntime(worker, binding)
+        runner.draft_attn_backend = worker.draft_attn_backend
+        native_init = worker.draft_attn_backend.init_forward_metadata
         worker.draft_runtime.bind_draft_graphs(runner)
 
         def step(_, forward_batch, **kwargs):
@@ -411,7 +439,7 @@ class StepwiseDispatchTests(unittest.TestCase):
         self.assertEqual(result.tolist(), [[0, 1, 2], [1, 2, 3]])
         backend.get_draft_step_graph.assert_called_once()
         self.assertEqual(replay.call_count, 2)
-        worker.draft_attn_backend.init_forward_metadata.assert_called_once_with(batch)
+        native_init.assert_not_called()
         stock_forward.assert_not_called()
 
     def test_step_failure_propagates_and_clears_the_forward_dispatch(self):

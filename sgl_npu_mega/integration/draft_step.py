@@ -80,6 +80,25 @@ def install_forward_dispatch(worker):
     draft_runner.forward = forward
 
 
+def skip_native_metadata_for_mk(attention_backend, draft_runner):
+    """The recorded MK steps stage their own attention inputs."""
+    stock_init = attention_backend.init_forward_metadata
+    if getattr(stock_init, "_npu_mk_stepwise", False) is True:
+        return
+
+    @wraps(stock_init)
+    def init_forward_metadata(forward_batch):
+        if (
+            getattr(forward_batch, "_npu_mk_draft_step", None) is not None
+            and draft_runner.canary_manager is None
+        ):
+            return
+        return stock_init(forward_batch)
+
+    init_forward_metadata._npu_mk_stepwise = True
+    attention_backend.init_forward_metadata = init_forward_metadata
+
+
 def run_step(model_runner, forward_batch, backend, unit):
     """Replay one MK draft step and hand logits back to SGLang's sampler."""
     from sglang.srt.layers.logits_processor import LogitsProcessorOutput
