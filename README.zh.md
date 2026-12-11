@@ -233,6 +233,13 @@ cd benchmark
 | `SGLANG_NPU_MK_DRAFT_DECODE` | 跟随 `FUSE` | `1` 表示 MK 执行 draft 模型；只能 `0`/`1`，其他值报错；`FUSE=1` 且本变量 `0` 会报错 |
 | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 把递推 N−1 步融合成一次 MK 图；只能 `0`/`1`，其他值报错 |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade 的编译/算子缓存根；指向已有缓存目录可复用编译产物，建议使用绝对路径并在进程启动前设置（import 时读取） |
+| `SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB` | `0` | 主模型 MK 静态图共用工作区容量，单位 MiB |
+| `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0` | MTP MK 静态图共用工作区容量，单位 MiB |
+| `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | 设为 `1` 时主模型和 MTP 共用一块区，容量取两项中的较大值 |
+| `MK_SHARE_HOST_W_VC` | `0` | 设为 `1` 时，经布局和逐值校验后借用原生 BF16 V 投影权重，校验失败时沿用插件权重 |
+| `MK_CCU_ALLGATHER_BUFFER_MIB` | `200` | A5 SDK AllGather 的 HCCL 组缓冲配置，单位 MiB，可设 1–256。各 TP rank 使用相同配置；偏离默认值且载荷超限时，MK 捕获回退原生 |
+
+注：`scripts/launch.sh` 在所有 MK 模式下默认开启上述显存优化（`SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB=896`、`SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB=208`、`MK_SHARE_RECYCLABLE_INTERMEDIATES=1`、`MK_CCU_ALLGATHER_BUFFER_MIB=32`、`MK_SHARE_HOST_W_VC=1`），外部传入同名环境变量可覆盖。
 
 投票策略 `SGLANG_NPU_MK_TP_VOTE` 属于排障开关（默认 `replicated`，PD decode 自动强制 `always`），不改变正常部署的推荐配置；语义与使用场景见 [docs/debug.md](docs/debug.zh.md)。
 
