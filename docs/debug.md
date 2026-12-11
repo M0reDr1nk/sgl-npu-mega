@@ -1,6 +1,6 @@
-# GLM-5.2 debugging and dump guide
+# GLM-5.3 debugging and dump guide
 
-This document records GLM-5.2's dump and debug switches, and the basic workflow for locating precision / wiring problems with dump data. These switches are not deployment switches and are off by default; once enabled they may print logs, write to disk or slow down execution, so do not use them for performance testing or production serving.
+This document records GLM-5.3's dump and debug switches, and the basic workflow for locating precision / wiring problems with dump data. These switches are not deployment switches and are off by default; once enabled they may print logs, write to disk or slow down execution, so do not use them for performance testing or production serving.
 
 ## 1. dump variables
 
@@ -103,7 +103,7 @@ MK_DUMP_INPUTS=1 \
 MK_DUMP_WEIGHTS=0 \
 python tests/models/test_glm52_forward.py \
   --dump \
-  --model-path /path/to/GLM-5.2-checkpoint \
+  --model-path /path/to/GLM-5.3-checkpoint \
   --device_id 0
 ```
 
