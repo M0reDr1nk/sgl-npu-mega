@@ -425,15 +425,15 @@ class Glm52Attention(nn.Module):
             )
         return tuple(projected.index_select(2, columns) for columns in capture.shared_inputs[key])
 
-    def _prepare_interleaved_mla(self, hidden, info):
-        rows = hidden.shape[0]
+    def _prepare_interleaved_mla(
+        self, hidden, info, *, hidden_quant=None, hidden_scale=None,
+    ):
+        rows = hidden_quant.shape[0] if hidden_quant is not None else hidden.shape[0]
         fp8 = torch.float8_e4m3fn
-        hidden_quant, hidden_scale = torch_npu.npu_dynamic_mx_quant(hidden, dst_type=fp8)
+        if hidden_quant is None or hidden_scale is None:
+            hidden_quant, hidden_scale = torch_npu.npu_dynamic_mx_quant(hidden, dst_type=fp8)
         q_a = self.q_a_proj(hidden_quant, hidden_scale, prefer_bf16=True)
-        q_lora, _ = torch_npu.npu_rms_norm(
-            q_a, self.q_a_layernorm.weight, epsilon=self.variance_epsilon,
-        )
-        q_quant, q_scale = torch_npu.npu_dynamic_mx_quant(q_lora, dst_type=fp8)
+        q_quant, q_scale = self.q_a_layernorm(q_a, self.variance_epsilon)
         q_b = self.q_b_proj(q_quant, q_scale, prefer_bf16=True)
         kv = torch_npu.npu_dtype_cast(
             self.kv_a_proj_with_mqa(hidden_quant, hidden_scale), torch.bfloat16
@@ -523,9 +523,11 @@ class Glm52Attention(nn.Module):
     def forward(
             self,
             forward_batch_info: ForwardBatchInfo,
-            hidden_state: torch.Tensor,
+            hidden_state: torch.Tensor | None,
             prev_topk_indices: torch.Tensor | None = None,
             force_reuse_topk: bool | None = None,
+            hidden_quant: torch.Tensor | None = None,
+            hidden_scale: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run MLA attention and return the attention output plus top-k indices."""
         reuse_topk = force_reuse_topk or self.indexer is None
@@ -549,6 +551,7 @@ class Glm52Attention(nn.Module):
                 alignment_tensors,
             ) = self._prepare_interleaved_mla(
                 hidden_state, forward_batch_info,
+                hidden_quant=hidden_quant, hidden_scale=hidden_scale,
             )
         else:
             raise ValueError(
