@@ -1,20 +1,21 @@
-# Benchmark 报告汇总（趋势 + 索引）
+# Benchmark report summary (trends + index)
 
-本页是 `benchmark/reports/` 的入口，只做两件事：**跨报告的关键数据趋势**与**测试记录索引**。
+This page is the entry point of `benchmark/reports/` and does two things only: **the key data trends across reports** and **the index of test records**.
 
-- 所有数值都取自各份报告里的表格，本页不引入新的测量值，也不改写单点数据；
-- 口径见各节说明，每期测试完成后按 §3 追加一列；
-- 单点明细与异常分析以各份报告为准，本页只给关键数据与索引。
+- Every number is taken from the tables of the individual reports; this page introduces no new measurements and does not rewrite single-point data;
+- The definitions are described in each section; after each round of testing, add one column per §3;
+- Single-point details and anomaly analysis stay in the individual reports; this page only gives the key data and the index.
+- The reports are written in English only; this page keeps a Chinese counterpart in `README.zh.md`, and the two are kept in sync.
 
-## 1. 关键数据趋势
+## 1. Key data trends
 
-### 1.1 性能：固定负载点
+### 1.1 Performance: fixed load points
 
-单点原值，不做任何跨点聚合。按 `ISL/OSL` 分两张表；每张表内 `较上一版` 填本期同点值 − 上期同点值（绝对值，带单位）。首期没有同点历史，`较上一版` 全为 `—`。
+Raw single-point values, no cross-point aggregation. The tables are split by `ISL/OSL`; in each table, `vs. previous` is the value of this round at the same point minus the value of the previous round (absolute, with unit). The first round has no history at the same point, so `vs. previous` is `—` everywhere. The two tables use different OSL (`2K` / `1K`); TPOT varies with the output length and is not comparable across points, so the fixed-point tables do not list TPOT (see §1.2).
 
-#### `4K/2K`（BS 1/2/4/8）
+#### `4K/2K` (BS 1/2/4/8)
 
-| 指标 | BS | sglang 基线 | 2026-12-11 | 较上一版 |
+| Metric | BS | sglang baseline | 2026-12-11 | vs. previous |
 |---|---:|---:|---:|---:|
 | TTFT (ms) | 1 | 404 | 408 | — |
 | TTFT (ms) | 2 | 611 | 599 | — |
@@ -24,10 +25,6 @@
 | ITL p50 (ms) | 2 | 32.9 | 25.5 | — |
 | ITL p50 (ms) | 4 | 37.5 | 31.4 | — |
 | ITL p50 (ms) | 8 | 46.7 | 41.5 | — |
-| TPOT (ms) | 1 | 7.4 | 5.9 | — |
-| TPOT (ms) | 2 | 8.2 | 6.7 | — |
-| TPOT (ms) | 4 | 10.4 | 7.9 | — |
-| TPOT (ms) | 8 | 11.4 | 10.8 | — |
 | out tok/s | 1 | 131.0 | 165.1 | — |
 | out tok/s | 2 | 233.4 | 282.4 | — |
 | out tok/s | 4 | 348.2 | 374.7 | — |
@@ -37,9 +34,9 @@
 | accept | 4 | 3.59 | 3.82 | — |
 | accept | 8 | 4.07 | 3.84 | — |
 
-#### `16K/1K`（BS 1/2/4/8）
+#### `16K/1K` (BS 1/2/4/8)
 
-| 指标 | BS | sglang 基线 | 2026-12-11 | 较上一版 |
+| Metric | BS | sglang baseline | 2026-12-11 | vs. previous |
 |---|---:|---:|---:|---:|
 | TTFT (ms) | 1 | 1672 | 1684 | — |
 | TTFT (ms) | 2 | 2320 | 2340 | — |
@@ -49,10 +46,6 @@
 | ITL p50 (ms) | 2 | 33.0 | 25.2 | — |
 | ITL p50 (ms) | 4 | 37.3 | 31.0 | — |
 | ITL p50 (ms) | 8 | 46.5 | 41.3 | — |
-| TPOT (ms) | 1 | 8.9 | 6.6 | — |
-| TPOT (ms) | 2 | 10.9 | 8.3 | — |
-| TPOT (ms) | 4 | 13.2 | 10.6 | — |
-| TPOT (ms) | 8 | 17.3 | 16.1 | — |
 | out tok/s | 1 | 95.1 | 121.0 | — |
 | out tok/s | 2 | 146.1 | 181.5 | — |
 | out tok/s | 4 | 207.4 | 253.3 | — |
@@ -62,11 +55,11 @@
 | accept | 4 | 3.10 | 3.29 | — |
 | accept | 8 | 3.41 | 3.36 | — |
 
-### 1.2 质量：GSM8K 4-shot（全量 1319 题）
+### 1.2 Quality: GSM8K 4-shot (all 1319 questions)
 
-每 BS 一行聚合值（整个 GSM8K run 的口径；`较上一版` 口径同 §1.1）；TTFT 是该质量 run 的并发场景值（客户端并发 = 该 group 的 BS），不与 §1.1 的性能 TTFT / accept 混读。
+One aggregate row per BS (the definition of the whole GSM8K run; `vs. previous` follows §1.1); TTFT is the concurrency-scenario value of that quality run (client concurrency = the BS of that group) and must not be read together with the performance TTFT / accept of §1.1.
 
-| 指标 | BS | sglang 基线 | 2026-12-11 | 较上一版 |
+| Metric | BS | sglang baseline | 2026-12-11 | vs. previous |
 |---|---:|---:|---:|---:|
 | acc (%) | 1 | 96.74 | 96.97 | — |
 | acc (%) | 2 | 96.74 | 96.97 | — |
@@ -80,36 +73,38 @@
 | TTFT (ms) | 2 | 419 | 427 | — |
 | TTFT (ms) | 4 | 462 | 552 | — |
 | TTFT (ms) | 8 | 575 | 629 | — |
+| TPOT (ms) | 1 | 6.76 | 5.02 | — |
+| TPOT (ms) | 2 | 8.96 | 7.38 | — |
+| TPOT (ms) | 4 | 13.02 | 12.30 | — |
+| TPOT (ms) | 8 | 21.33 | 22.80 | — |
 
-### 1.3 读表须知（不可比 / 异常 / 噪声）
+### 1.3 Reading notes (not comparable / anomalies / noise)
 
-- **性能 BS8 来自另一个 run**：放开 native 算子契约 `token <= 64/96` 后 Target Verify 完整走 MegaKernel（`results/20261211_142633_mega_perf_mtp5`）；BS1/2/4 仍来自 `results/20261211_055813_mega_perf_mtp5`。因此 BS8 与其他 BS 不是同一次运行。
-- **ctx 不一致（性能）**：mega 的 BS1/2/4 用 ctx=262144，BS8 用 65536；sglang 全部 262144。BS8 的对比不是同 ctx。
-- **质量 run 与性能 run 不同口径**：ctx=16384，mem=0.75；BS8 在该质量 run 中因 `token <= 32` 契约回退原始 ACLGraph，时延不代表目标形态（质量报告未随 12-11 的 BS8 性能重测更新）。
-- **冷启动首点**：每组首点 `1K/1K` 含首个请求的图捕获/JIT 停顿（BS4 TTFT `711 → 18809 ms`、BS8 `958 → 5002 ms`），TPOT / 吞吐不可用，ITL p50 不受影响；本页汇总不使用该点。
-- **当期弱于 sglang 的点**（剔除首点后；以下取自整份对比报告，不限于 §1.1 的两个固定点）：
-  - TTFT：BS2 `128K/1K` **+22.3%**（`15158 → 18538 ms`）、BS4 `4K/2K` **+16.2%**（`1387 → 1612 ms`）、BS1 `128K/4K` +2.4%；各 BS 的 TTFT 逐点相对差中位数仍在 ±1% 内。
-  - accept：BS1 `128K/4K` **-1.10**（`4.69 → 3.59`）、BS2 `128K/4K` -0.61、BS1 `8K/1K` -0.37、BS8 `8K/1K` -0.33。
-  - 质量 TTFT：BS4 +19.5%、BS8 +9.4%（并发场景，且 BS8 为 ACLGraph 回退数据）。
-- **噪声底**：每点请求数 BS1/2/4=4、BS8=8，点均值标准误约 0.1–0.3；逐点相对差 <2% 视为持平，accept 绝对差 <0.3 不下结论。
+- **Performance BS8 comes from another run and a different ctx**: after raising the native operator contract to `token <= 64/96`, Target Verify runs fully through MegaKernel (`results/20261211_142633_mega_perf_mtp5`), while BS1/2/4 still come from `results/20261211_055813_mega_perf_mtp5`; mega runs BS8 with ctx=65536, and BS1/2/4 and sglang with 262144. BS8 is therefore neither the same run nor the same ctx as the other BS.
+- **The quality run and the performance run use different settings**: ctx=16384, mem=0.75; in that quality run BS8 falls back to the original ACLGraph because of the `token <= 32` contract, so its latency does not represent the target shape (the quality report was not re-run together with the 12-11 BS8 performance re-run).
+- **Points weaker than sglang in this round** (taken from the whole comparison report, not only the two fixed points of §1.1):
+  - TTFT: BS2 `128K/1K` **+22.3%** (`15158 → 18538 ms`), BS4 `4K/2K` **+16.2%** (`1387 → 1612 ms`), BS1 `128K/4K` +2.4%; the median of the per-point TTFT differences stays within ±1% for every BS.
+  - accept: BS1 `128K/4K` **-1.10** (`4.69 → 3.59`), BS2 `128K/4K` -0.61, BS1 `8K/1K` -0.37, BS8 `8K/1K` -0.33.
+  - Quality TTFT / TPOT: BS4 TTFT +19.5%, BS8 TTFT +9.4%, BS8 TPOT +6.9% (`21.33 → 22.80 ms`) (concurrency scenario, and BS8 is ACLGraph fallback data).
+- **Noise floor**: 4 requests per point for BS1/2/4 and 8 for BS8, with a standard error of the point mean of about 0.1–0.3; a per-point relative difference <2% counts as on par, and an accept absolute difference <0.3 warrants no conclusion.
 
-## 2. 测试记录索引
+## 2. Test record index
 
-| 日期 | 报告 | 类型 | baseline run | candidate run | 代码版本 | 工具 | 规模 | 一句话结论 |
+| Date | Report | Type | baseline run | candidate run | Code version | Tool | Scale | One-line conclusion |
 |---|---|---|---|---|---|---|---|---|
-| 2026-12-11 | [`2026-12-11-perf-compare-sglang-vs-mega.md`](2026-12-11-perf-compare-sglang-vs-mega.md) | 性能对比 | `results/20261207_165904_sglang_perf_mtp5` | `results/20261211_055813_mega_perf_mtp5`（BS1/2/4/16）+ `results/20261211_142633_mega_perf_mtp5`（BS8） | `sgl-npu-mega@7cc522e` + `megakernel@09a91b27` | AISBench 3.1.20261125（npu_external） | 32/32 ok | ITL p50 全档优于 sglang；BS8 走 MegaKernel 后降幅由 `-0.5% ~ -2.4%` 升至 `-10.6% ~ -13.5%` |
-| 2026-12-11 | [`2026-12-11-mega-perf-mtp5.md`](2026-12-11-mega-perf-mtp5.md) | 单栈性能 | — | 同上 | 同上 | 同上 | 32/32 ok | mega 单栈记录（保留，不参与汇总；数值与对比报告的 mega 列一致）；ctx 按 BS 递减，BS8 为放开契约后的重测 |
-| 2026-12-11 | [`2026-12-11-quality-gsm8k-mtp5.md`](2026-12-11-quality-gsm8k-mtp5.md) | 质量对比 | `results/20261208_005038_sglang_quality_gsm8k_mtp5` | `results/20261211_083815_20261211_034215_mega_quality_gsm8k_mtp5`（BS1/2/4/8）+ `results/20261211_123731_mega_quality_gsm8k_mtp5`（BS16） | 同上 | AISBench 3.1.20261125（GSM8K 4-shot） | 5 档 × 1319 题 | 准确率无退化（最大差 0.23 pp），accept 持平 |
+| 2026-12-11 | [`2026-12-11-perf-compare-sglang-vs-mega.md`](2026-12-11-perf-compare-sglang-vs-mega.md) | Performance comparison | `results/20261207_165904_sglang_perf_mtp5` | `results/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/20261211_142633_mega_perf_mtp5` (BS8) | `sgl-npu-mega@7cc522e` + `megakernel@09a91b27` | AISBench 3.1.20261125 (npu_external) | 32/32 ok | ITL p50 beats sglang at every point; after BS8 moved to MegaKernel the gap rises from `-0.5% ~ -2.4%` to `-10.6% ~ -13.5%` |
+| 2026-12-11 | [`2026-12-11-mega-perf-mtp5.md`](2026-12-11-mega-perf-mtp5.md) | Single-stack performance | — | same as above | same as above | same as above | 32/32 ok | mega single-stack record (kept, not part of the summary; the values match the mega columns of the comparison report); ctx decreases with BS, and BS8 is the re-run after raising the contract |
+| 2026-12-11 | [`2026-12-11-quality-gsm8k-mtp5.md`](2026-12-11-quality-gsm8k-mtp5.md) | Quality comparison | `results/20261208_005038_sglang_quality_gsm8k_mtp5` | `results/20261211_083815_20261211_034215_mega_quality_gsm8k_mtp5` (BS1/2/4/8) + `results/20261211_123731_mega_quality_gsm8k_mtp5` (BS16) | same as above | AISBench 3.1.20261125 (GSM8K 4-shot) | 5 groups × 1319 questions | no accuracy regression (at most 0.23 pp), accept on par |
 
-模型与形态（各期一致才可跨期比较）：GLM-5.3，MTP=5，greedy（temperature=0，top_k=1），prompt seed=42。
+Model and shape (comparable across rounds only if they stay the same): GLM-5.3, MTP=5, greedy (temperature=0, top_k=1), prompt seed=42.
 
-## 3. 更新约定（每次测试完成后）
+## 3. Update conventions (after each round of testing)
 
-1. 在 `benchmark/` 目录下按本次测试是否做了对比出报告：做了对比用 `./bench table results/<candidate> --baseline results/<baseline>` 出**对比报告**；只跑单栈用 `./bench table results/<run>` 出**单栈报告**。输出贴进 `benchmark/reports/<YYYY-MM-DD>-<name>.md`，header 按 `benchmark/docs/perf-report-template.md` §1 写全（run 目录、代码版本、工具版本、ctx/mem/steps、每点请求数）。
-2. 在 §2 索引表追加一行（日期、报告链接、类型、两个 run、代码版本、工具、规模、一句话结论）；单栈报告照常登记，并注明不参与汇总。
-3. 按固定口径重算：§1.1 取当期报告两个固定点（`4K/2K`、`16K/1K`）的两侧原值，汇总只列 BS 1/2/4/8；`sglang 基线` 列取当期（最新）对比报告的 sglang 侧；`较上一版` 填本期同点值 − 上期同点值。新增期次时追加一列值，并把基线列更新为新报告的 sglang 侧。§1.2 取质量报告表的 acc / accept / TTFT 两侧原值。
-4. 只有单栈数据、没有对比报告的期次：`sglang 基线` 列填 `—`，日期列填单栈值，并在表下注明「本期无 baseline，仅单栈数据」。
-5. 同步 §1.3：新增的 ctx/mem 差异、run 拆分、回退、异常点。
-6. 报告与本页放在同一个 commit，避免索引与报告不同步。
+1. In `benchmark/`, generate the report according to whether this round ran a comparison: with a comparison use `./bench table results/<candidate> --baseline results/<baseline>` for the **comparison report**; a single stack uses `./bench table results/<run>` for the **single-stack report**. Paste the output into `benchmark/reports/<YYYY-MM-DD>-<name>.md` (reports are English only); the header follows `benchmark/docs/perf-report-template.md` §1 (run directory, code version, tool version, ctx/mem/steps, requests per point).
+2. Append one row to the index in §2 (date, report link, type, the two runs, code version, tool, scale, one-line conclusion); single-stack reports are registered as usual and marked as not part of the summary.
+3. Recompute with the fixed definitions: §1.1 takes the raw values of both sides at the two fixed points (`4K/2K`, `16K/1K`) of the current report and lists BS 1/2/4/8 only; the `sglang baseline` column takes the sglang side of the current (latest) comparison report; `vs. previous` is the value of this round at the same point minus the value of the previous round. When a new round is added, append one column of values and update the baseline column to the sglang side of the new report. §1.2 takes the acc / accept / TPOT / TTFT values of both sides from the quality report.
+4. For a round with single-stack data only and no comparison report: fill `—` in the `sglang baseline` column, put the single-stack value in the date column, and note "no baseline in this round, single-stack data only" under the table.
+5. Sync §1.3: new ctx/mem differences, run splits, fallbacks, anomalous points.
+6. Keep the reports and this page in the same commit so that the index and the reports do not drift apart.
 
-本页不引入新的测量值；聚合口径固定，便于以后脚本化。
+This page introduces no new measurements; the definitions are fixed so that the page can be scripted later.

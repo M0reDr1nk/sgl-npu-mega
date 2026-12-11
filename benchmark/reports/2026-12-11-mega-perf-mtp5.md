@@ -1,15 +1,15 @@
-# mega_perf_mtp5 性能数据（2026-12-11，MTP=5）
+# mega_perf_mtp5 performance data (2026-12-11, MTP=5)
 
-- run：`results/20261211_055813_mega_perf_mtp5`（BS1/2/4/16）+ `results/20261211_142633_mega_perf_mtp5`（BS8 放开 native 算子契约 `token <= 64/96` 后走 MegaKernel Target Verify）
-- 代码版本：`sgl-npu-mega@7cc522e`（含单机 P2P 对称内存 `BF16_seq` AllReduce）+ `megakernel@09a91b27`
-- 状态：**32/32 perf 点全部 ok**（BS1/2/4/8/16 全通过；BS16 此前 2026-12-07 失败，本次 5/5 全部产出）
-- 工具：AISBench `3.1.20261125`，`npu_external`
-- 模型 / 形态：GLM-5.3，MTP=5，mem=0.75
-- 采样：greedy（temperature=0，top_k=1），prompt seed=42
-- 每点请求数：BS1/2/4 为 4，BS8 为 8，BS16 为 16（accept/尾延迟统计噪声约 ±0.3）
-- 原始逐点产物在 `benchmark/results/`（gitignore），本报告只保留汇总表
+- run: `results/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract to `token <= 64/96`)
+- Code version: `sgl-npu-mega@7cc522e` (includes the single-node P2P symmetric-memory `BF16_seq` AllReduce) + `megakernel@09a91b27`
+- Status: **all 32/32 perf points ok** (BS1/2/4/8/16 all pass; BS16 failed on 2026-12-07 and produced 5/5 this time)
+- Tool: AISBench `3.1.20261125`, `npu_external`
+- Model / shape: GLM-5.3, MTP=5, mem=0.75
+- Sampling: greedy (temperature=0, top_k=1), prompt seed=42
+- Requests per point: 4 for BS1/2/4, 8 for BS8, 16 for BS16 (accept/tail-latency statistical noise is about ±0.3)
+- The raw per-point artifacts are in `benchmark/results/` (gitignored); this report keeps only the summary tables
 
-## 1. 性能
+## 1. Performance
 
 | BS | ISL/OSL | TTFT mega | TPOT mega | ITL p50 mega | ITL p99 mega | out tok/s mega | accept mega |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -46,7 +46,7 @@
 | 16 | 8K/1K | 7241 | 20.6 | 56.6 | 59.7 | 530.8 | 3.41 |
 | 16 | 16K/1K | 13354 | 28.7 | 56.8 | 60.7 | 329.3 | 3.35 |
 
-## 2. ITL 分布（chunk 级）
+## 2. ITL distribution (chunk level)
 
 | BS | ISL/OSL | p50 mega | p90 mega | p99 mega | max mega |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -83,8 +83,8 @@
 | 16 | 8K/1K | 56.6 | 58.9 | 59.7 | 9692 |
 | 16 | 16K/1K | 56.8 | 58.9 | 60.7 | 20555 |
 
-## 3. 备注
+## 3. Notes
 
-- **ctx 按 BS 递减**：BS1/2/4 用 262144；BS8 用 65536；BS16 用 32768。
-- **BS4/BS8/BS16 首点（1K/1K）冷启动异常**：首个请求包含图捕获/JIT 编译开销（ITL max 23–25 s），同组后续点正常；p50 不受影响，TPOT/out tok/s 均值不用于结论。
-- 与 sglang 的逐点对比见 `2026-12-11-perf-compare-sglang-vs-mega.md`。
+- **ctx decreases with BS**: 262144 for BS1/2/4, 65536 for BS8, 32768 for BS16.
+- **Cold start on the first point (1K/1K) of BS4/BS8/BS16**: the first request carries the graph capture/JIT compile cost (ITL max 23–25 s); the later points of the same group are normal. p50 is unaffected, and the TPOT/out tok/s averages are not used for conclusions.
+- For the point-by-point comparison against sglang, see `2026-12-11-perf-compare-sglang-vs-mega.md`.

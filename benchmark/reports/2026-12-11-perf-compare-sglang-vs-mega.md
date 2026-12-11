@@ -1,21 +1,21 @@
-# sglang_spec vs mega_spec_fused_draft 性能对比（2026-12-11，MTP=5）
+# sglang_spec vs mega_spec_fused_draft performance comparison (2026-12-11, MTP=5)
 
-- baseline：`results/20261207_165904_sglang_perf_mtp5`（sglang_spec，BS 1/2/4/8/16，32/32 ok）
-- candidate：`results/20261211_055813_mega_perf_mtp5`（BS1/2/4/16）+ `results/20261211_142633_mega_perf_mtp5`（BS8 放开 native 算子契约上限至 96 后走 MegaKernel Target Verify），**BS 1/2/4/8/16 共 32/32 全部 ok**
-- 工具：AISBench `3.1.20261125`，`npu_external`
-- 模型 / 形态：GLM-5.3，MTP=5，mem=0.75
-- 采样：greedy（temperature=0，top_k=1），prompt seed=42
-- 每点请求数：BS1/2/4 为 4，BS8 为 8，BS16 为 16（accept/尾延迟的统计噪声约 ±0.3）
-- 原始产物在 `benchmark/results/`（gitignore），本报告只保留汇总表
-- 单栈报告：`2026-12-07-sglang-perf-mtp5.md`、`2026-12-11-mega-perf-mtp5.md`
+- baseline: `results/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
+- candidate: `results/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract limit to 96), **BS 1/2/4/8/16, 32/32 ok in total**
+- Tool: AISBench `3.1.20261125`, `npu_external`
+- Model / shape: GLM-5.3, MTP=5, mem=0.75
+- Sampling: greedy (temperature=0, top_k=1), prompt seed=42
+- Requests per point: 4 for BS1/2/4, 8 for BS8, 16 for BS16 (accept/tail-latency statistical noise is about ±0.3)
+- The raw artifacts are in `benchmark/results/` (gitignored); this report keeps only the summary tables
+- Single-stack reports: `2026-12-07-sglang-perf-mtp5.md`, `2026-12-11-mega-perf-mtp5.md`
 
-> **服务端配置差异**：mega 的 BS1/2/4 用 ctx=262144；BS8 为 65536；BS16 为 32768（sglang 均为 262144）。
+> **Server configuration differences**: mega runs BS1/2/4 with ctx=262144, BS8 with 65536 and BS16 with 32768 (sglang uses 262144 everywhere).
 >
-> **首点冷启动异常**：mega 的 bs4/bs8/bs16 首点（1K/1K）包含首个请求触发的冷启动停顿（ITL max 23–25 s），拉高了该点 TPOT/p99，同组后续点均正常；p50 不受影响。
+> **Cold start on the first point**: the first point (1K/1K) of mega bs4/bs8/bs16 contains the cold-start stall triggered by the first request (ITL max 23–25 s), which raises the TPOT/p99 of that point; the later points of the same group are normal and p50 is unaffected.
 
-## 1. 性能与时延分布
+## 1. Performance and latency distribution
 
-### 性能
+### Performance
 
 | BS | ISL/OSL | TTFT sglang | TPOT sglang | ITL p50 sglang | ITL p99 sglang | out tok/s sglang | accept sglang | TTFT mega | TPOT mega | ITL p50 mega | ITL p99 mega | out tok/s mega | accept mega |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -52,7 +52,7 @@
 | 16 | 8K/1K | 7220 | 21.7 | 58.2 | 61.2 | 517.3 | 3.39 | 7241 | 20.6 | 56.6 | 59.7 | 530.8 | 3.41 |
 | 16 | 16K/1K | 13223 | 26.3 | 57.3 | 61.4 | 378.9 | 3.37 | 13354 | 28.7 | 56.8 | 60.7 | 329.3 | 3.35 |
 
-### ITL 分布（chunk 级）
+### ITL distribution (chunk level)
 
 | BS | ISL/OSL | p50 sglang | p90 sglang | p99 sglang | max sglang | p50 mega | p90 mega | p99 mega | max mega | Δp50 | Δp99 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -89,13 +89,13 @@
 | 16 | 8K/1K | 58.2 | 60.1 | 61.2 | 10194 | 56.6 | 58.9 | 59.7 | 9692 | -2.7% | -2.5% |
 | 16 | 16K/1K | 57.3 | 59.7 | 61.4 | 20346 | 56.8 | 58.9 | 60.7 | 20555 | -0.9% | -1.1% |
 
-## 2. 结论（较 2026-12-07 旧版提升）
+## 2. Conclusions (improvements over the 2026-12-07 version)
 
-- **全量 32/32 通过（含 BS16）**：此前失败的 BS16 全部 5 档跑通，且 ITL p50 全线优于 sglang（`-0.9% ~ -2.7%`），`1K/4K` 吞吐达 `937.4 tok/s`（vs sglang `901.8`）。
-- **ITL p50 全面再降（P2P AllReduce 收益）**：
-  - **BS1**：较 sglang 低 **`-22.9% ~ -26.8%`**（旧版 `-20.9% ~ -24.2%`），逐点比旧版再降 **`0.6–0.8 ms`**（`1K/1K`: `22.9 → 22.1 ms`）。
-  - **BS2**：较 sglang 低 **`-21.7% ~ -24.2%`**（旧版 `-19.0% ~ -22.4%`），逐点比旧版再降 **`0.6–1.0 ms`**。
-  - **BS4**：较 sglang 低 **`-16.2% ~ -16.9%`**（旧版 `-14.1% ~ -16.2%`）。
-  - **BS8**：放开 native 算子契约 `token <= 64/96` 后 Target Verify 完整走 MegaKernel，ITL p50 较 sglang 降幅从 `-0.5% ~ -2.4%` 跃升至 **`-10.6% ~ -13.5%`**，`16K/4K` 输出吞吐从 `451.7` 提至 **`548.3 tok/s` (`+21.4%`)**，且 TTFT 与 sglang 持平。
-  - **BS16**：保留 `limit=32` 稳定数据（ITL p50 较 sglang `-0.9% ~ -2.7%`）；放开至 `96` tokens 录全 16 档图（32 张 Target Verify 图）时，在 `mem=0.75` 下会触发 `blade/builder/include/memory/buffer_manager.h:52` `aclrtMalloc` HBM OOM（每张图独立分配 `Recyclable` pool），需在 Blade 侧跨 batch 共享 `Recyclable` 池或降低 `mem` 后再解锁 BS16。
-- **表格生成命令**：`./bench table results/20261211_055813_mega_perf_mtp5 --baseline results/20261207_165904_sglang_perf_mtp5`。
+- **All 32/32 pass (BS16 included)**: BS16, which failed before, now runs all 5 points, and its ITL p50 beats sglang everywhere (`-0.9% ~ -2.7%`); the `1K/4K` throughput reaches `937.4 tok/s` (vs. sglang `901.8`).
+- **ITL p50 drops again across the board (P2P AllReduce gain)**:
+  - **BS1**: `-22.9% ~ -26.8%` below sglang (previous version `-20.9% ~ -24.2%`), and another **`0.6–0.8 ms`** lower than the previous version point by point (`1K/1K`: `22.9 → 22.1 ms`).
+  - **BS2**: `-21.7% ~ -24.2%` below sglang (previous version `-19.0% ~ -22.4%`), and another **`0.6–1.0 ms`** lower point by point.
+  - **BS4**: `-16.2% ~ -16.9%` below sglang (previous version `-14.1% ~ -16.2%`).
+  - **BS8**: after raising the native operator contract to `token <= 64/96`, Target Verify runs fully through MegaKernel; the ITL p50 gap to sglang jumps from `-0.5% ~ -2.4%` to **`-10.6% ~ -13.5%`**, the `16K/4K` output throughput rises from `451.7` to **`548.3 tok/s` (`+21.4%`)**, and TTFT is on par with sglang.
+  - **BS16**: keeps the stable `limit=32` data (ITL p50 `-0.9% ~ -2.7%` vs. sglang). Raising it to `96` tokens and capturing all 16 graphs (32 Target Verify graphs) triggers an `aclrtMalloc` HBM OOM at `blade/builder/include/memory/buffer_manager.h:52` under `mem=0.75` (each graph allocates its own `Recyclable` pool); BS16 can only be unlocked after the `Recyclable` pool is shared across batches on the Blade side or `mem` is lowered.
+- **Table generation command**: `./bench table results/20261211_055813_mega_perf_mtp5 --baseline results/20261207_165904_sglang_perf_mtp5`.
