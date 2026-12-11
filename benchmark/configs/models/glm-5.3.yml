@@ -15,8 +15,7 @@ quality:
   max_out_len: 1024
   few_shot_num: 4
 
-# Capacity table used by the capacity suite.  Keep it short; full derivation
-# lives in docs/design.md.
+# Capacity table used by the capacity suite.  Keep it short.
 capacity:
   - {context_length: 262144, mem: 0.75, concurrency: 1}
   - {context_length: 131072, mem: 0.80, concurrency: 2}

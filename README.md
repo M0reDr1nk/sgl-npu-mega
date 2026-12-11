@@ -1,28 +1,28 @@
-# sgl-npu-mega（Ascend NPU MegaKernel for SGLang）
+# sgl-npu-mega (Ascend NPU MegaKernel for SGLang)
 
-SGLang 的 NPU MegaKernel 插件：提供 GLM-5.2 target / NextN draft 的整网原生图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 算子载荷，以及 SGLang 侧的图后端与 draft 钩子。运行时与 builder 来自 `bladert` 包。
+SGLang's NPU MegaKernel plugin: it provides whole-network native graphs for the GLM-5.2 target / NextN draft, per-operator native tile contracts, on-demand hand-written AscendC/Triton operator payloads, and the graph backend and draft hooks on the SGLang side. The runtime and builder come from the `bladert` package.
 
-## 已支持模型
+## Supported models
 
-| 模型 | 场景 | 硬件 | TP | PP | BS | Context | MTP steps | KV cache |
+| Model | Scenario | Hardware | TP | PP | BS | Context | MTP steps | KV cache |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| GLM-5.2 | Target decode / verify | Atlas A5（Ascend950），CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | fp8_e4m3 |
-| GLM-5.2 | NextN MTP draft（fused / stepwise） | 同上 | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | fp8_e4m3 |
+| GLM-5.2 | Target decode / verify | Atlas A5 (Ascend950), CANN >= 9.2.0 | 8 | 1 | 1-16 | 16K / 64K / 256K | — | fp8_e4m3 |
+| GLM-5.2 | NextN MTP draft (fused / stepwise) | Same as above | 8 | 1 | 1-16 | 16K / 64K / 256K | 3/5/7 | fp8_e4m3 |
 
 
-## 安装
+## Installation
 
-### 环境要求
+### Requirements
 
-- **平台**：Atlas A5（`ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`）；`open_native_capture()` 还要求 `SCHEDULING_MODE=static` 且设备名以 `Ascend950` 开头。
-- **CANN**：9.2.0 或更新；配套 Ascend HDK 25.6.rc3.1 或更新。
-- **Python**：`>=3.10`，需已安装 `blade==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
+- **Platform**: Atlas A5 (`ENABLE_PLATFORM_A5=ON`, `AICORE_ARCH=c310`); `open_native_capture()` additionally requires `SCHEDULING_MODE=static` and a device name starting with `Ascend950`.
+- **CANN**: 9.2.0 or newer; with the matching Ascend HDK 25.6.rc3.1 or newer.
+- **Python**: `>=3.10`, with `blade==0.3.2` (a `pyproject.toml` dependency), `torch`, `torch_npu`, `pybind11`, `setuptools`, `wheel` already installed. All three repos must use the same interpreter and the same CANN.
 
-### 三仓顺序
+### Order of the three repos
 
-固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.2`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [bladert/README.md]。
+The order is fixed as **sglang → bladert → sgl-npu-mega**: install sglang first, because this repo's post-build validation imports the SGLang plugin path; install `bladert` first, because this repo's CMake uses `find_package(megakernel)` and `pyproject.toml` depends on `blade==0.3.2`. See [bladert/README.md] for the complete steps (including sglang wheel packaging, blade wheel packaging and AICPU registration).
 
-公共环境：
+Common environment:
 
 ```bash
 export ROOT=/path/to/mega_oss
@@ -33,16 +33,16 @@ export PATH="$(dirname "$PY"):$PATH"
 unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 ```
 
-### 本仓构建
+### Building this repo
 
 ```bash
 cd "$ROOT/sgl-npu-mega"
-PYTHON="$PY" JOBS=32 bash scripts/build.sh -c      # -c 清理 build/ output/ dist/ 后重建
+PYTHON="$PY" JOBS=32 bash scripts/build.sh -c      # -c cleans build/ output/ dist/ and then rebuilds
 ```
 
-wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`（`packaged_ascendc_root()` 依次探测 `operators/runtime`、`operators/ascendc`、`ascendc`）。
+The AscendC payload inside the wheel lives at `sgl_npu_mega/operators/runtime` (`packaged_ascendc_root()` probes `operators/runtime`, `operators/ascendc`, `ascendc` in that order).
 
-### 部署与验证
+### Deployment and verification
 
 ```bash
 source "$CANN_DIR/set_env.sh"
@@ -61,78 +61,78 @@ print([e.name for e in m.entry_points(group="sglang.srt.plugins")])
 PY
 ```
 
-若设置 `SGLANG_PLUGINS`（逗号分隔白名单），必须包含 `npu_megakernel`，否则插件不会被加载。
+If `SGLANG_PLUGINS` (a comma-separated allowlist) is set, it must include `npu_megakernel`, otherwise the plugin will not be loaded.
 
-开发 / 调试时可以改用可编辑安装（不覆盖上面的 wheel 部署路径）：
+During development / debugging you can use an editable install instead (this does not replace the wheel deployment path above):
 
 ```bash
 cd "$ROOT/sgl-npu-mega"
 "$PY" -m pip install -e . --no-build-isolation --no-deps
 ```
 
-- 可编辑安装不带 wheel 载荷，`resolve_operator_home()` 回退到 `<repo>/output/ascendc`；先跑一次 `bash scripts/build.sh`（或保证该目录里有 `ascendc_ops.so` 与 `kernels/`）。
-- 验证：`sgl_npu_mega.__file__` 应指向仓库；`load_native()` + `ensure_operator_home()` 能解析到 `output/ascendc/ascendc_ops.so`；`python -m pytest tests/unit -q` 应当全部通过。
-- 若之前装过 wheel 且旧安装的 `RECORD` 缺失，`pip uninstall sgl-npu-mega` 会报 `No files were found to uninstall`，`site-packages/sgl_npu_mega/` 会遮蔽 editable finder。先手动删除 `site-packages/sgl_npu_mega/`、`sgl_npu_mega-0.3.2.dist-info/`、`__editable__.sgl_npu_mega-0.3.2.pth`、`__editable___sgl_npu_mega_0_3_2_finder.py`，再重装。
+- An editable install carries no wheel payload, so `resolve_operator_home()` falls back to `<repo>/output/ascendc`; run `bash scripts/build.sh` once first (or make sure that directory contains `ascendc_ops.so` and `kernels/`).
+- Verification: `sgl_npu_mega.__file__` should point at the repo; `load_native()` + `ensure_operator_home()` should resolve to `output/ascendc/ascendc_ops.so`; `python -m pytest tests/unit -q` should pass entirely.
+- If a wheel was installed before and the old install's `RECORD` is missing, `pip uninstall sgl-npu-mega` reports `No files were found to uninstall`, and `site-packages/sgl_npu_mega/` shadows the editable finder. First manually delete `site-packages/sgl_npu_mega/`, `sgl_npu_mega-0.3.2.dist-info/`, `__editable__.sgl_npu_mega-0.3.2.pth`, `__editable___sgl_npu_mega_0_3_2_finder.py`, then reinstall.
 
 
-### 算子载荷解析顺序
+### Operator payload resolution order
 
-`sgl_npu_mega.paths.resolve_operator_home()`：
+`sgl_npu_mega.paths.resolve_operator_home()`:
 
-1. wheel 内的 `operators/runtime`；
-2. 否则回退到 `<repo>/output/ascendc`。
+1. `operators/runtime` inside the wheel;
+2. otherwise fall back to `<repo>/output/ascendc`.
 
-不提供环境变量覆盖。`ensure_operator_home()` 在运行时初始化时把结果通过 `blade.graph.constants.set_operator_home()` 交给 blade，再通过 `blade.graph.artifacts.declare()` 把 `artifacts.json` / `kernels/*.o` 里的算子名绑定到绝对 `.o` 路径。载荷覆盖请安装不同的 wheel，而不是改环境变量。
+No environment variable override is provided. At runtime initialization, `ensure_operator_home()` hands the result to blade via `blade.graph.constants.set_operator_home()`, then binds the operator names in `artifacts.json` / `kernels/*.o` to absolute `.o` paths via `blade.graph.artifacts.declare()`. To override the payload, install a different wheel rather than changing environment variables.
 
-## 快速开始
+## Quick start
 
 ```bash
-export MODEL=/path/to/GLM-5.2-ModelSlim        # 必填
-bash scripts/launch.sh --print-config           # 只打印解析结果，不起服务
-bash scripts/launch.sh sglang_spec              # 对照基线
+export MODEL=/path/to/GLM-5.2-ModelSlim        # required
+bash scripts/launch.sh --print-config           # only print the resolved config, do not start the server
+bash scripts/launch.sh sglang_spec              # baseline for comparison
 bash scripts/launch.sh mega_spec_sglang_draft
-bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
+bash scripts/launch.sh mega_spec_fused_draft    # default mode when no argument is given
 ```
 
-`launch.sh` 固定 `--tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128`，默认 `--context-length 16384 --max-running-requests 1 --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static 0.67 --port 18333`，capture batch 由 `--cuda-graph-config` 给出。可覆盖环境变量：`STEPS`（默认 7）、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS`（默认 1）。并发与 capture batch 必须一起调：被服务但没被 capture 的 batch 会走 eager，量级更慢且不可比。
+`launch.sh` pins `--tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128`, and defaults to `--context-length 16384 --max-running-requests 1 --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static 0.67 --port 18333`; the capture batch is given by `--cuda-graph-config`. Overridable environment variables: `STEPS` (default 7), `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `PYTHON`, `MAX_RUNNING_REQUESTS`, `CUDA_GRAPH_BS` (default 1). Concurrency and the capture batch must be tuned together: a batch that is served but not captured falls back to eager, which is orders of magnitude slower and not comparable.
 
-## 使用
+## Usage
 
-### 启动模式与开关
+### Launch modes and switches
 
-`scripts/launch.sh` 是本仓提供的参考启动脚本，模式名就是它的位置参数（例如 `bash scripts/launch.sh mega_spec_fused_draft`；不带参数时默认 `mega_spec_fused_draft`）。没有使用这个脚本时，按同一张表单独设置环境变量和启动参数即可。
+`scripts/launch.sh` is the reference launch script provided by this repo; the mode name is its positional argument (for example `bash scripts/launch.sh mega_spec_fused_draft`; with no argument it defaults to `mega_spec_fused_draft`). When not using this script, just set the environment variables and launch arguments individually according to the same table.
 
-模式区分**两个独立维度**：谁执行 target / draft 的模型计算（`sglang` / `mega`），以及 draft 的多步是否融合成一次 MK 图（`fused` / `unfused`）。表中后四列就是不用 `launch.sh` 时需要单独配置的对应关系：
+The modes distinguish **two independent dimensions**: who executes the target / draft model computation (`sglang` / `mega`), and whether the draft's multiple steps are fused into a single MK graph (`fused` / `unfused`). The last four columns of the table are the corresponding settings you have to configure individually when not using `launch.sh`:
 
-| 模式（`launch.sh` 参数） | `SGLANG_NPU_MK_DRAFT_DECODE` | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `--enable-npu-megakernel` | `--speculative-*` | 行为 |
+| Mode (`launch.sh` argument) | `SGLANG_NPU_MK_DRAFT_DECODE` | `SGLANG_NPU_FUSE_DRAFT_DECODE` | `--enable-npu-megakernel` | `--speculative-*` | Behavior |
 | --- | ---: | ---: | --- | --- | --- |
-| `sglang_nospec` | `0` | `0` | 不加 | 不加 | target / draft 都走 SGLang，无投机 |
-| `sglang_spec` | `0` | `0` | 不加 | 加 | target 走 SGLang，draft 用宿主 EAGLE |
-| `mega_nospec` | `0` | `0` | 加 | 不加 | target 走 MK，无投机 |
-| `mega_spec_sglang_draft` | `0` | `0` | 加 | 加 | target 走 MK，draft 用宿主 EAGLE |
-| `mega_spec_fused_draft` | `1` | `1` | 加 | 加 | target 与 draft 都走 MK，N−1 步融合成一次图 |
-| `mega_spec_no_fuse_draft` | `1` | `0` | 加 | 加 | target 与 draft 都走 MK，每步一张图 |
+| `sglang_nospec` | `0` | `0` | not added | not added | target / draft both run on SGLang, no speculative |
+| `sglang_spec` | `0` | `0` | not added | added | target runs on SGLang, draft uses the host EAGLE |
+| `mega_nospec` | `0` | `0` | added | not added | target runs on MK, no speculative |
+| `mega_spec_sglang_draft` | `0` | `0` | added | added | target runs on MK, draft uses the host EAGLE |
+| `mega_spec_fused_draft` | `1` | `1` | added | added | target and draft both run on MK, the N−1 steps fused into one graph |
+| `mega_spec_no_fuse_draft` | `1` | `0` | added | added | target and draft both run on MK, one graph per step |
 
-- `SGLANG_NPU_MK_DRAFT_DECODE=1`：MK 执行 draft 模型（切模型实现）。
-- `SGLANG_NPU_FUSE_DRAFT_DECODE=1`：把递推的 N−1 步融合成一次 MK 图（切 loop 归属）。
-- 融合要求 MK 先接管 draft 模型：`FUSE=1` 且 `MK_DRAFT=0` 直接报错；`MK_DRAFT` 未设置时跟随 `FUSE`。
-- 分步模式（`mega_spec_no_fuse_draft`）每轮选择一次单步 MK Session，命中后由 backend 回放每一步，原生 `draft_forward()` 循环负责采样。融合模式走 `MegaGraphBackend.replay()`，只支持 top-1。Draft Extend 继续走原生流程。
+- `SGLANG_NPU_MK_DRAFT_DECODE=1`: MK executes the draft model (switches the model implementation).
+- `SGLANG_NPU_FUSE_DRAFT_DECODE=1`: fuses the recursive N−1 steps into a single MK graph (switches loop ownership).
+- Fusing requires MK to take over the draft model first: `FUSE=1` with `MK_DRAFT=0` raises an error outright; when `MK_DRAFT` is unset it follows `FUSE`.
+- Stepwise mode (`mega_spec_no_fuse_draft`) selects one single-step MK Session per round. The backend replays each step, and the native `draft_forward()` loop handles sampling. Fused mode uses `MegaGraphBackend.replay()` and supports top-1 only. Draft Extend continues to run natively.
 
-#### 在已有 sglang 启动命令上启用
+#### Enabling on an existing sglang launch command
 
-`launch.sh` 只是把下面的“必选参数 + 模式开关 + 捕获配置”拼好；手工维护启动脚本时按同样三块加：
+`launch.sh` merely assembles the "required arguments + mode switches + capture configuration" below; when maintaining a launch script by hand, add the same three blocks:
 
-1. **环境变量（模式开关）**
-   - `SGLANG_NPU_MK_DRAFT_DECODE`（0/1）：MK 是否执行 draft 模型；未设置时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE`。
-   - `SGLANG_NPU_FUSE_DRAFT_DECODE`（0/1）：递推步是否融合成一次 MK 图；`FUSE=1` 必须同时 `DRAFT=1`，否则启动报错。
-   - `SCHEDULING_MODE=static`（blade 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
-   - `SGLANG_ENABLE_EMBED_REPLICATION=1`、`SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`：MK binding 的准入条件。
-   - `SGLANG_PLUGINS`：只有用白名单时才需要设置，且必须包含 `npu_megakernel`。
-   - 仅排障用：`SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`），见 [docs/debug.md](docs/debug.md)。
-2. **必选启动参数**：`--device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 --enable-npu-megakernel`（TP 约束由模型的 `ModelConstraints` 决定）。
-3. **图捕获与 draft**：`--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`，`--max-running-requests` 不要超过已捕获的最大 bs（实际 batch 没有匹配的 MK Session 时，使用可用的原生图或原生 eager）；启用 draft 时加 `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`。
+1. **Environment variables (mode switches)**
+   - `SGLANG_NPU_MK_DRAFT_DECODE` (0/1): whether MK executes the draft model; when unset it follows `SGLANG_NPU_FUSE_DRAFT_DECODE`.
+   - `SGLANG_NPU_FUSE_DRAFT_DECODE` (0/1): whether the recursive steps are fused into a single MK graph; `FUSE=1` requires `DRAFT=1` as well, otherwise startup fails with an error.
+   - `SCHEDULING_MODE=static` (read by blade at import time; `static` is the default, an externally preset value overrides it).
+   - `SGLANG_ENABLE_EMBED_REPLICATION=1`, `SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`: admission conditions for the MK binding.
+   - `SGLANG_PLUGINS`: only needed when using an allowlist, and it must include `npu_megakernel`.
+   - Troubleshooting only: `SGLANG_NPU_MK_TP_VOTE` (`replicated` default / `auto` / `always`), see [docs/debug.md](docs/debug.md).
+2. **Required launch arguments**: `--device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim --kv-cache-dtype fp8_e4m3 --page-size 128 --enable-npu-megakernel` (the TP constraint is determined by the model's `ModelConstraints`).
+3. **Graph capture and draft**: `--cuda-graph-config '{"decode":{"backend":"full","bs":[1,2,4,8]}}'`. Keep `--max-running-requests` at or below the largest captured batch size. A batch without a matching MK Session uses the available native graph or native eager execution. When enabling draft, add `--speculative-algorithm NEXTN --speculative-eagle-topk 1 --speculative-num-steps N --speculative-num-draft-tokens N+1 --speculative-draft-model-quantization modelslim --speculative-draft-kv-cache-dtype fp8_e4m3`.
 
-融合 draft（`mega_spec_fused_draft`）的最小示例：
+Minimal example for fused draft (`mega_spec_fused_draft`):
 
 ```bash
 SCHEDULING_MODE=static \
@@ -152,52 +152,52 @@ SGLANG_NPU_FUSE_DRAFT_DECODE=1 \
   --max-running-requests 8
 ```
 
-分步 draft 把 `SGLANG_NPU_FUSE_DRAFT_DECODE` 改为 `0`；只要 target 走 MK（`mega_nospec`）就保留 `--enable-npu-megakernel` 并去掉 `--speculative-*`；纯 sglang 基线则不设这两个开关、也不加 `--enable-npu-megakernel`。
+For stepwise draft, set `SGLANG_NPU_FUSE_DRAFT_DECODE` to `0`; whenever the target runs on MK (`mega_nospec`), keep `--enable-npu-megakernel` and drop `--speculative-*`; for a pure sglang baseline, set neither switch and do not add `--enable-npu-megakernel`.
 
-启动后看日志确认：出现 `NPU megakernel architecture=... role=... mode=...`，运行期有 `Ascend MK dispatch`。只有 decline 的 info/warning 而没有前者，说明该配置没有装上 MK，服务仍在原生 NPU 路径上。
-- 启动模式只接受上表中的 canonical 名称；其他值直接报 `Unknown launch mode`。
-- 启动模式名与 `integration/policy.py` 内部的 `draft_mode()` 是两套东西；`draft_mode()` 的取值不是启动别名，不要混用。
-- `MK_FUSED_DRAFT`、`SGLANG_ASCEND_DRAFT_MODE` 是 retired 开关：只要出现在环境里，`draft_mode()` 直接报错。
+After startup, check the logs to confirm: you should see `NPU megakernel architecture=... role=... mode=...`, and at runtime `Ascend MK dispatch`. If there are only decline info/warning messages without the former, MK was not installed for this configuration and the server is still on the native NPU path.
+- The launch mode only accepts the canonical names in the table above; any other value raises `Unknown launch mode` outright.
+- The launch mode names and `draft_mode()` inside `integration/policy.py` are two separate things; the values of `draft_mode()` are not launch aliases, do not mix them.
+- `MK_FUSED_DRAFT` and `SGLANG_ASCEND_DRAFT_MODE` are retired switches: as soon as either appears in the environment, `draft_mode()` raises an error outright.
 
-CI 与测试的命令、阶段和环境变量见 [docs/ci.md](docs/ci.md)。
+See [docs/ci.md](docs/ci.md) for CI and test commands, stages and environment variables.
 
-## 仓库边界
+## Repository boundaries
 
-| 仓库 | 拥有 | 文档 |
+| Repository | Owns | Docs |
 | --- | --- | --- |
-| **bladert** | 公共录图、依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷 | [bladert/README.md](../megakernel/README.md) |
-| **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.md) |
-| **sglang** | 框架、调度器、KV 池、图 runner 生命周期；只通过 `sglang.srt.plugins` entry point 发现插件 | [sglang/README.md](../sglang/README.md) |
+| **bladert** | Common graph capture, dependency graph, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload | [bladert/README.md](../megakernel/README.md) |
+| **sgl-npu-mega** (this repo) | SGLang plugin entry point, GLM-5.2 weight and KV zero-copy binding, model group graphs, per-operator native tile contracts, on-demand hand-written AscendC/Triton payloads | This README, [docs/architecture.md](docs/architecture.md) |
+| **sglang** | Framework, scheduler, KV pool, graph runner lifecycle; discovers plugins only through the `sglang.srt.plugins` entry point | [sglang/README.md](../sglang/README.md) |
 
-`pyproject.toml` 在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`；`register()` 只发布 architecture → `models/glm52/spec.py` 的路径，并安装 profile-follow 与参数解析期告警门（`arg_gate`）；NextN 的 Draft runtime 由 `Binding.graph_backend()` 在创建 Draft 图 backend 时安装。它不导入模型、不初始化 NPU。SGLang 按架构延迟选择 Target / NextN provider。
+`pyproject.toml` registers `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`. `register()` publishes the architecture mappings to `models/glm52/spec.py` and installs profile-follow and the argument-parsing warning gate (`arg_gate`), without importing models or initializing the NPU. `Binding.graph_backend()` installs the NextN draft runtime when it creates the Draft graph backend. SGLang selects the Target or NextN provider lazily by architecture.
 
-## 目录结构
+## Directory structure
 
 ```text
 sgl-npu-mega/
 ├── sgl_npu_mega/
-│   ├── integration/          # graph_backend、draft/draft_step、policy、binding、routing、arg_gate、env、supported_models、audit、graph_registry、profile_follow、pd_decode、tensor_bind、preflight_log
-│   ├── models/glm52/         # GLM-5.2 target / NextN：adapter、build、spec、权重加载、MTP 图与运行时
-│   ├── layers/               # communicator、layernorm、linear、moe、quant_linear
+│   ├── integration/          # graph_backend, draft/draft_step, policy, binding, routing, arg_gate, env, supported_models, audit, graph_registry, profile_follow, pd_decode, tensor_bind, preflight_log
+│   ├── models/glm52/         # GLM-5.2 target / NextN: adapter, build, spec, weight loading, MTP graph and runtime
+│   ├── layers/               # communicator, layernorm, linear, moe, quant_linear
 │   ├── operators/
-│   │   ├── native/           # 服务路径的算子契约（每个 CANN 算子一个 TiledOperator）
-│   │   └── ascendc/          # 手写 AscendC 算子源码（当前仅 moe_init_routing）+ 打包后的 runtime 载荷（ascendc_ops.so）
-│   ├── paths.py              # 算子载荷解析（wheel payload / output/ascendc）
-│   └── _runtime_env.py       # paths 的兼容导入路径
+│   │   ├── native/           # operator contracts on the serving path (one TiledOperator per CANN operator)
+│   │   └── ascendc/          # hand-written AscendC operator sources (currently only moe_init_routing) + the packaged runtime payload (ascendc_ops.so)
+│   ├── paths.py              # operator payload resolution (wheel payload / output/ascendc)
+│   └── _runtime_env.py       # compatibility import path for paths
 ├── scripts/
-│   ├── build.sh              # CMake 构建 + 打 wheel + 安装 + 干净环境校验
+│   ├── build.sh              # CMake build + wheel packaging + install + clean-environment validation
 │   ├── set_env.sh            # CANN / PYTHONPATH
-│   ├── launch.sh             # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
-│   └── ci/                   # ci.sh、env.sh、run_glm52.sh、run_glm52_mtp.sh
-├── tests/                    # unit（不占卡）、operators（test_native_*）、models（GLM forward / MTP）
-├── benchmark/                # bench CLI：perf + quality 套件、配置、报告
-├── docs/                     # 架构、接入、profile/DFX、CI、已知问题等
-└── report/                   # CI 输出目录（forward/MTP 日志与 JSON）
+│   ├── launch.sh             # start the SGLang server (mode name = target/draft implementation × whether draft is fused)
+│   └── ci/                   # ci.sh, env.sh, run_glm52.sh, run_glm52_mtp.sh
+├── tests/                    # unit (no NPU cards used), operators (test_native_*), models (GLM forward / MTP)
+├── benchmark/                # bench CLI: perf + quality suites, configs, reports
+├── docs/                     # architecture, integration, profile/DFX, CI, known issues, etc.
+└── report/                   # CI output directory (forward/MTP logs and JSON)
 ```
 
-## Benchmark 测试
+## Benchmark testing
 
-入口是 [benchmark/](benchmark/) 的 `bench` CLI。
+The entry point is the `bench` CLI in [benchmark/](benchmark/).
 
 ```bash
 cd benchmark
@@ -210,49 +210,48 @@ cd benchmark
 ./bench run         -c configs/runs/sglang_perf_mtp5.yml --resume --only isl1024 --no-stop
 ./bench report      results/<run-dir>
 
-# 服务生命周期
+# server lifecycle
 ./bench serve modes|start|status|stop -c <cfg>
 ./bench wait --check -c <cfg>
 ```
 
-现成 `configs/runs/*.yml`：
+Ready-to-use `configs/runs/*.yml`:
 
-- perf：`sglang_perf_mtp5.yml`、`mega_perf_mtp5.yml`
-- quality：`sglang_quality_gsm8k_mtp5.yml`、`mega_quality_gsm8k_mtp5.yml`
-- smoke / quick：`quick.yml`、`smoke.yml`、`smoke_external.yml`
-- stepwise：`stage4_mk_stepwise_mtp5_tp8.yml`、`stage4_mk_stepwise_mtp5_tp8_bs2.yml`
-- accept 稳定性：`accept_stability.yml`
+- perf: `sglang_perf_mtp5.yml`, `mega_perf_mtp5.yml`
+- quality: `sglang_quality_gsm8k_mtp5.yml`, `mega_quality_gsm8k_mtp5.yml`
+- smoke / quick: `quick.yml`, `smoke.yml`, `smoke_external.yml`
+- stepwise: `stage4_mk_stepwise_mtp5_tp8.yml`, `stage4_mk_stepwise_mtp5_tp8_bs2.yml`
+- accept stability: `accept_stability.yml`
 
-运行结果在 `results/`；命令与产物说明见 [benchmark/docs/runbook.md](benchmark/docs/runbook.md)、[benchmark/docs/artifacts.md](benchmark/docs/artifacts.md)。
+Run results go to `results/`; see [benchmark/docs/runbook.md](benchmark/docs/runbook.md) and [benchmark/docs/artifacts.md](benchmark/docs/artifacts.md) for commands and artifact descriptions.
 
-## 运行期环境变量
+## Runtime environment variables
 
-### 本仓读取
+### Read by this repo
 
-| 变量 | 默认 | 作用 |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `SGLANG_NPU_MK_DRAFT_DECODE` | 跟随 `FUSE` | `1` 表示 MK 执行 draft 模型；只能 `0`/`1`，其他值报错；`FUSE=1` 且本变量 `0` 会报错 |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 把递推 N−1 步融合成一次 MK 图；只能 `0`/`1`，其他值报错 |
-| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade 的编译/算子缓存根；指向已有缓存目录可复用编译产物，建议使用绝对路径并在进程启动前设置（import 时读取） |
+| `SGLANG_NPU_MK_DRAFT_DECODE` | follows `FUSE` | `1` means MK executes the draft model; only `0`/`1` are allowed, any other value raises an error; `FUSE=1` with this variable `0` raises an error |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` fuses the recursive N−1 steps into a single MK graph; only `0`/`1` are allowed, any other value raises an error |
+| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade's compilation/operator cache root; pointing it at an existing cache directory reuses build artifacts; use an absolute path and set it before process startup (read at import time) |
 
-投票策略 `SGLANG_NPU_MK_TP_VOTE` 属于排障开关（默认 `replicated`，PD decode 自动强制 `always`），不改变正常部署的推荐配置；语义与使用场景见 [docs/debug.md](docs/debug.md)。
+The voting policy `SGLANG_NPU_MK_TP_VOTE` is a troubleshooting switch (default `replicated`; PD decode automatically forces `always`) and does not change the recommended configuration for normal deployments; see [docs/debug.md](docs/debug.md) for its semantics and use cases.
 
-## 文档索引
+## Documentation index
 
-| 主题 | 文档 |
+| Topic | Document |
 | --- | --- |
-| A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.md) |
-| Backend 插件与混图 | [docs/backend_plugin.md](docs/backend_plugin.md) |
-| Profile 采集 | [docs/profile.md](docs/profile.md) |
-| profile / DFX / 日志设计 | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
-| dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
-| 环境变量清单 | [docs/envs_list.md](docs/envs_list.md) |
-| 双 whl 边界、出包与运行期环境变量 | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md) |
-| CI 编排 | [docs/ci.md](docs/ci.md) |
-| 已知问题 | [docs/known_issues.md](docs/known_issues.md) |
-| 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
-| 运行时、builder、算子开发指南 | [../megakernel/README.md](../megakernel/README.md)、[../megakernel/docs/blade算子开发指南.md](../megakernel/docs/blade算子开发指南.md) |
+| A5 native fused architecture, layer boundaries, replay and output ownership | [docs/architecture.md](docs/architecture.md) |
+| Backend plugin and mixed graph | [docs/backend_plugin.md](docs/backend_plugin.md) |
+| Profile collection | [docs/profile.md](docs/profile.md) |
+| profile / DFX / logging design | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
+| dump / debug environment variables | [docs/debug.md](docs/debug.md) |
+| Environment variable list | [docs/envs_list.md](docs/envs_list.md) |
+| Dual wheel boundary, wheel packaging and runtime environment variables | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md) |
+| CI orchestration | [docs/ci.md](docs/ci.md) |
+| Known issues | [docs/known_issues.md](docs/known_issues.md) |
+| Performance and quality benchmarks | [benchmark/README.md](benchmark/README.md), [benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 
 ## License
 
-Apache License 2.0，详见 [LICENSE](LICENSE)。
+Apache License 2.0, see [LICENSE](LICENSE).
