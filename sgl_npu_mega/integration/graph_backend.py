@@ -21,6 +21,15 @@ from .routing import TargetRoute, agree_target_route, all_admit
 logger = logging.getLogger(__name__)
 
 
+
+def _stage_prewarm_enabled() -> bool:
+    import os
+
+    return os.environ.get("SGLANG_NPU_MK_STAGE_PREWARM", "1").strip().lower() not in (
+        "0", "off", "false", "no",
+    )
+
+
 class MegaGraphBackend(NPUCudaGraphBackend):
     """Own native fallback and MK Sessions; the model bridge owns their graph ABI.
 
@@ -112,6 +121,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             self._capture_session(shape_key, batch)
         if route == TargetRoute.SHORT:
             self._capture_session(shape_key, batch, short=True)
+        if route:
+            self._prewarm_serving_staging(batch, short=route == TargetRoute.SHORT)
         memory_after = self._device_module.memory_allocated()
         allocated_delta = (
             memory_after - memory_before
@@ -188,6 +199,24 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return
         sessions[shape_key] = unit
         self.npu_binding.hit("capture_" + role)
+
+
+    def _prewarm_serving_staging(self, batch, *, short):
+        """Compile the staging kernel for the serving variant of one captured shape."""
+        if not _stage_prewarm_enabled():
+            return
+        bridge = self.npu_binding.bridge
+        prewarm = getattr(type(bridge), "prewarm_serving_staging", None)
+        if prewarm is None:
+            return
+        try:
+            mode = self._execution_mode(batch)
+            variants = [TargetRoute.GENERIC] + ([TargetRoute.SHORT] if short else [])
+            for variant in variants:
+                prewarm(bridge, batch, mode=mode, variant=variant,
+                        steps=self.npu_binding.steps)
+        except Exception:
+            logger.warning("Ascend MK staging prewarm failed", exc_info=True)
 
     def _session_builder(self, batch, *, mode, variant):
         binding = self.npu_binding
