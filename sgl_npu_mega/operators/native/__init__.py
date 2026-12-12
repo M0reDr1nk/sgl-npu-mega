@@ -9,6 +9,7 @@ from . import (  # noqa: F401
     abs as _abs,
     add as _add,
     add_rms_norm as _add_rms_norm,
+    add_rms_norm_dynamic_mx_quant as _add_rms_norm_dynamic_mx_quant,
     apply_rotary_pos_emb as _apply_rotary_pos_emb,
     argmax_v2 as _argmax_v2,
     cast as _cast,

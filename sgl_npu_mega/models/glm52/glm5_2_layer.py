@@ -105,14 +105,18 @@ class Glm52DenseMLP(nn.Module):
 
     def forward(
         self,
-        x: Tensor,
+        x: Tensor | None,
         gate_up_override: Tensor | None = None,
         swiglu_override: Tensor | None = None,
+        x_quant: Tensor | None = None,
+        x_scale: Tensor | None = None,
     ) -> Tensor:
         """Run the dense SwiGLU MLP with optional stage overrides."""
         mlp_input = x
         if self.quantized:
-            return self._forward_quant(x, gate_up_override, swiglu_override)
+            return self._forward_quant(
+                x, gate_up_override, swiglu_override, x_quant=x_quant, x_scale=x_scale,
+            )
         computed_gate_up = self.gate_up_proj(x)
         gate_up_input = self._use_override(
             "gate_up_output", computed_gate_up, gate_up_override
@@ -142,13 +146,18 @@ class Glm52DenseMLP(nn.Module):
 
     def _forward_quant(
         self,
-        x: Tensor,
+        x: Tensor | None,
         gate_up_override: Tensor | None = None,
         swiglu_override: Tensor | None = None,
+        x_quant: Tensor | None = None,
+        x_scale: Tensor | None = None,
     ) -> Tensor:
         """W4A8 quantized forward with optional TP allreduce."""
-        mlp_input = x
-        x_fp8, x_scale = torch_npu.npu_dynamic_mx_quant(x, dst_type=torch_npu.float8_e4m3fn)
+        mlp_input = x if x is not None else x_quant
+        if x_quant is None or x_scale is None:
+            x_fp8, x_scale = torch_npu.npu_dynamic_mx_quant(x, dst_type=torch_npu.float8_e4m3fn)
+        else:
+            x_fp8 = x_quant
 
         # Column parallel: each device produces [M, intermediate_size/tp]
         computed_up = self.gate_up_proj(x_fp8, x_scale)
@@ -232,7 +241,7 @@ class Glm52MoESharedExpert(nn.Module):
             and capture._release_intermediate_storage
             and swiglu_override is None
             and gate_up_input.ndim == 2
-            and 0 < gate_up_input.shape[0] <= 32
+            and 0 < gate_up_input.shape[0] <= 64
             and gate_up_input.shape[1] in (512, 1024, 2048, 3072, 4096)
         ):
             down_input, swiglu_scale = torch_npu.npu_swiglu_mx_quant(
@@ -663,27 +672,59 @@ class Glm52DecoderLayer(nn.Module):
             })
             if residual is not None:
                 semantic["residual_input_decoderLayerOp"] = residual
-            # ① input_layernorm: fuse RMSNorm with the residual addition.
-            #    The first layer has residual=None and uses a standalone RMSNorm;
-            #    later layers use the fused AddRmsNorm.
-            input_norm_is_fused = residual is not None
-            hidden_state, residual = self.input_layernorm(hidden_state, residual)
-            semantic["output_inputLayernormOp"] = hidden_state
-            semantic["residual_after_inputLayernormOp"] = residual
-            if input_norm_is_fused:
-                semantic["inputLayernormRstdOp"] = (
-                    self.input_layernorm._last_add_rms_norm_rstd
-                )
-                semantic["inputLayernormWeightOp"] = self.input_layernorm.weight
-            semantic["input_selfAttnOp"] = hidden_state
-
-            # ② self_attn: run MLA attention and produce top-k indices.
-            hidden_state, topk_indices = self.self_attn(
-                forward_batch_info,
-                hidden_state,
-                prev_topk_indices=prev_topk_indices,
-                force_reuse_topk= force_reuse_topk,
+            # ① input_layernorm: fuse RMSNorm with the residual addition (and
+            #    MXFP8 quantization when attention skips the BF16 indexer).
+            capture = current_capture()
+            release_intermediates = (
+                capture is not None
+                and getattr(capture, "_release_intermediate_storage", False)
             )
+            reuse_topk = bool(force_reuse_topk) or self.self_attn.indexer is None
+            fuse_input_norm_quant = (
+                release_intermediates
+                and residual is not None
+                and reuse_topk
+                and not self.input_layernorm.with_bias
+                and not forward_batch_info.packed_rope_split_half
+                and forward_batch_info.kv_pool is not None
+            )
+            if fuse_input_norm_quant:
+                attn_quant, residual, attn_scale, _ = torch_npu.npu_add_rms_norm_dynamic_mx_quant(
+                    hidden_state,
+                    residual,
+                    self.input_layernorm.weight,
+                    epsilon=self.input_layernorm.variance_epsilon,
+                    dst_type=torch.float8_e4m3fn,
+                )
+                attn_scale = attn_scale.view(torch.float8_e8m0fnu)
+                semantic["residual_after_inputLayernormOp"] = residual
+                hidden_state, topk_indices = self.self_attn(
+                    forward_batch_info,
+                    None,
+                    prev_topk_indices=prev_topk_indices,
+                    force_reuse_topk=force_reuse_topk,
+                    hidden_quant=attn_quant,
+                    hidden_scale=attn_scale,
+                )
+            else:
+                input_norm_is_fused = residual is not None
+                hidden_state, residual = self.input_layernorm(hidden_state, residual)
+                semantic["output_inputLayernormOp"] = hidden_state
+                semantic["residual_after_inputLayernormOp"] = residual
+                if input_norm_is_fused:
+                    semantic["inputLayernormRstdOp"] = (
+                        self.input_layernorm._last_add_rms_norm_rstd
+                    )
+                    semantic["inputLayernormWeightOp"] = self.input_layernorm.weight
+                semantic["input_selfAttnOp"] = hidden_state
+
+                # ② self_attn: run MLA attention and produce top-k indices.
+                hidden_state, topk_indices = self.self_attn(
+                    forward_batch_info,
+                    hidden_state,
+                    prev_topk_indices=prev_topk_indices,
+                    force_reuse_topk=force_reuse_topk,
+                )
             computed_attention_output = hidden_state
             semantic.update(self.self_attn._alignment_tensors)
             if topk_indices is not None:
@@ -725,36 +766,30 @@ class Glm52DecoderLayer(nn.Module):
             semantic["output_selfAttnOp"] = hidden_state
 
             # ③ post_attention_layernorm: fuse RMSNorm with the residual addition on
-            # the attention output.
+            # the attention output (and MXFP8 quantization for quantized Dense MLP).
             semantic["input_postAttnLayernormOp"] = hidden_state
-            hidden_state, residual = self.post_attention_layernorm(hidden_state, residual)
-            semantic["output_postAttnLayernormOp"] = hidden_state
-            semantic["residual_after_postAttnLayernormOp"] = residual
-
-            # ④ mlp: feed-forward network (dense MLP or MoE).
             mlp_overrides = getattr(forward_batch_info, "mlp_input_overrides", None)
             mlp_override = (
                 mlp_overrides.get(self.layer_idx) if mlp_overrides else None
             )
-            if mlp_override is not None:
-                if (
-                    mlp_override.shape != hidden_state.shape
-                    or mlp_override.dtype != hidden_state.dtype
-                    or mlp_override.device != hidden_state.device
-                ):
-                    raise ValueError(
-                        "MLP input override metadata mismatch for layer "
-                        f"{self.layer_idx}: computed="
-                        f"(shape={tuple(hidden_state.shape)}, "
-                        f"dtype={hidden_state.dtype}, device={hidden_state.device}), "
-                        f"override=(shape={tuple(mlp_override.shape)}, "
-                        f"dtype={mlp_override.dtype}, device={mlp_override.device})"
-                    )
-                semantic["computed_input_mlpOp"] = hidden_state
-                hidden_state = mlp_override
-                semantic["mlp_input_override"] = mlp_override
-            semantic["input_mlpOp"] = hidden_state
-            if isinstance(self.mlp, Glm52DenseMLP):
+            fuse_post_norm_quant = (
+                release_intermediates
+                and residual is not None
+                and isinstance(self.mlp, Glm52DenseMLP)
+                and self.mlp.quantized
+                and mlp_override is None
+                and not self.post_attention_layernorm.with_bias
+            )
+            if fuse_post_norm_quant:
+                mlp_quant, residual, mlp_scale, _ = torch_npu.npu_add_rms_norm_dynamic_mx_quant(
+                    hidden_state,
+                    residual,
+                    self.post_attention_layernorm.weight,
+                    epsilon=self.post_attention_layernorm.variance_epsilon,
+                    dst_type=torch.float8_e4m3fn,
+                )
+                mlp_scale = mlp_scale.view(torch.float8_e8m0fnu)
+                semantic["residual_after_postAttnLayernormOp"] = residual
                 gate_up_overrides = getattr(
                     forward_batch_info, "gate_up_output_overrides", None
                 )
@@ -762,7 +797,7 @@ class Glm52DecoderLayer(nn.Module):
                     forward_batch_info, "swiglu_output_overrides", None
                 )
                 hidden_state = self.mlp(
-                    hidden_state,
+                    None,
                     gate_up_override=(
                         gate_up_overrides.get(self.layer_idx)
                         if gate_up_overrides
@@ -773,9 +808,55 @@ class Glm52DecoderLayer(nn.Module):
                         if swiglu_overrides
                         else None
                     ),
+                    x_quant=mlp_quant,
+                    x_scale=mlp_scale,
                 )
             else:
-                hidden_state = self.mlp(hidden_state, forward_batch_info)
+                hidden_state, residual = self.post_attention_layernorm(hidden_state, residual)
+                semantic["output_postAttnLayernormOp"] = hidden_state
+                semantic["residual_after_postAttnLayernormOp"] = residual
+
+                # ④ mlp: feed-forward network (dense MLP or MoE).
+                if mlp_override is not None:
+                    if (
+                        mlp_override.shape != hidden_state.shape
+                        or mlp_override.dtype != hidden_state.dtype
+                        or mlp_override.device != hidden_state.device
+                    ):
+                        raise ValueError(
+                            "MLP input override metadata mismatch for layer "
+                            f"{self.layer_idx}: computed="
+                            f"(shape={tuple(hidden_state.shape)}, "
+                            f"dtype={hidden_state.dtype}, device={hidden_state.device}), "
+                            f"override=(shape={tuple(mlp_override.shape)}, "
+                            f"dtype={mlp_override.dtype}, device={mlp_override.device})"
+                        )
+                    semantic["computed_input_mlpOp"] = hidden_state
+                    hidden_state = mlp_override
+                    semantic["mlp_input_override"] = mlp_override
+                semantic["input_mlpOp"] = hidden_state
+                if isinstance(self.mlp, Glm52DenseMLP):
+                    gate_up_overrides = getattr(
+                        forward_batch_info, "gate_up_output_overrides", None
+                    )
+                    swiglu_overrides = getattr(
+                        forward_batch_info, "swiglu_output_overrides", None
+                    )
+                    hidden_state = self.mlp(
+                        hidden_state,
+                        gate_up_override=(
+                            gate_up_overrides.get(self.layer_idx)
+                            if gate_up_overrides
+                            else None
+                        ),
+                        swiglu_override=(
+                            swiglu_overrides.get(self.layer_idx)
+                            if swiglu_overrides
+                            else None
+                        ),
+                    )
+                else:
+                    hidden_state = self.mlp(hidden_state, forward_batch_info)
             semantic["output_mlpOp"] = hidden_state
             semantic.update(getattr(self.mlp, "_alignment_tensors", {}))
 
