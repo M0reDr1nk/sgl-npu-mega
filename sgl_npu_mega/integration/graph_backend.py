@@ -30,6 +30,23 @@ def _stage_prewarm_enabled() -> bool:
     )
 
 
+def _session_warmup_enabled() -> bool:
+    import os
+
+    return os.environ.get("SGLANG_NPU_MK_SESSION_WARMUP", "1").strip().lower() not in (
+        "0", "off", "false", "no",
+    )
+
+
+def _session_warmup_count() -> int:
+    import os
+
+    try:
+        return max(0, int(os.environ.get("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", "1")))
+    except ValueError:
+        return 1
+
+
 class MegaGraphBackend(NPUCudaGraphBackend):
     """Own native fallback and MK Sessions; the model bridge owns their graph ABI.
 
@@ -178,6 +195,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                         self._close_unit(unit)
                         raise
                     self.npu_binding.hit("warmup_" + role)
+                    self._warm_session(unit, prepared, mode=mode, variant=variant,
+                                       shape_key=shape_key)
                 elif unit is not None:
                     self._device_module.synchronize()
                     self._close_unit(unit)
@@ -230,6 +249,55 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     prewarm(bridge, batch, mode=mode, variant=variant, steps=steps)
         except Exception:
             logger.warning("Ascend MK staging prewarm failed", exc_info=True)
+
+
+    def _warm_session(self, unit, batch, *, mode, variant, shape_key):
+        """Replay a freshly captured Session once while its scratch KV is still borrowed.
+
+        The first replay of a Session costs 1-4.5 s (first launch on the serving
+        path); warmup_static()'s own launches do not cover it, so the first
+        measured wave used to pay it per batch shape. Replaying here, with the
+        prepared capture batch and the scratch request table still active, moves
+        that cost ahead of "server ready". It must not run after capture: the
+        borrowed KV is released when the capture context exits.
+        """
+        if not _session_warmup_enabled():
+            return
+        count = _session_warmup_count()
+        if count <= 0:
+            return
+        bridge = self.npu_binding.bridge
+        worker = getattr(self._decode_runner, "eagle_worker", None)
+
+        def draft_context():
+            """The draft replay resolves the KV pool through the forward context, so it
+            must run inside the same draft attention context the session builder uses."""
+            if self.npu_binding.role != "nextn":
+                return nullcontext()
+            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
+            attention_backends = getattr(attention_backend, "attn_backends", None)
+            if not attention_backends:
+                return nullcontext()
+            return forward_context(
+                ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+            )
+
+        for _ in range(count):
+            try:
+                with draft_context():
+                    bridge.replay(
+                        unit, batch, mode=mode, variant=variant,
+                        steps=self.npu_binding.steps, shape_key=shape_key,
+                        copy_output=lambda key, tensor, dtype=None: tensor,
+                        worker=worker,
+                    )
+                self._device_module.synchronize()
+            except Exception:
+                logger.warning(
+                    "Ascend MK session warmup failed (mode=%s variant=%s)",
+                    mode, variant, exc_info=True,
+                )
+                return
 
     def _session_builder(self, batch, *, mode, variant):
         binding = self.npu_binding
