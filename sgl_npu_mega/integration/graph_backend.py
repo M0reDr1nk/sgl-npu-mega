@@ -212,9 +212,22 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         try:
             mode = self._execution_mode(batch)
             variants = [TargetRoute.GENERIC] + ([TargetRoute.SHORT] if short else [])
-            for variant in variants:
-                prewarm(bridge, batch, mode=mode, variant=variant,
-                        steps=self.npu_binding.steps)
+            steps = self.npu_binding.steps
+            if self.npu_binding.role != "nextn":
+                for variant in variants:
+                    prewarm(bridge, batch, mode=mode, variant=variant, steps=steps)
+                return
+            # The draft staging resolves the KV pool through the forward context, so it
+            # must run inside the same draft attention context the session builder uses.
+            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
+            attention_backends = getattr(attention_backend, "attn_backends", None)
+            if not attention_backends:
+                return
+            with forward_context(
+                ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+            ):
+                for variant in variants:
+                    prewarm(bridge, batch, mode=mode, variant=variant, steps=steps)
         except Exception:
             logger.warning("Ascend MK staging prewarm failed", exc_info=True)
 
