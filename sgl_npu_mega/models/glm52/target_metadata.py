@@ -1,6 +1,5 @@
 """Stage one packed target batch directly into the captured input buffers."""
 
-import os
 import triton
 import triton.language as tl
 
@@ -106,43 +105,6 @@ def stage_target(
             raise ValueError("Hidden staging requires one draft token per request")
         hidden_size = hidden.shape[1]
         hidden_row_stride, hidden_col_stride = hidden.stride()
-    shape_log = os.environ.get("MK_STAGE_SHAPE_LOG")
-    if shape_log:
-        import json as _json
-        import time as _time
-
-        def _align(tensor):
-            return int(tensor.data_ptr()) % 16 if tensor is not None else None
-
-        with open(shape_log, "a") as _handle:
-            _handle.write(_json.dumps({
-                "t": round(_time.time(), 3),
-                "batch": int(batch), "rows": int(rows),
-                "block_rows": int(triton.next_power_of_2(rows)),
-                "short_indices": int(indices.shape[-1]) if indices is not None else 0,
-                "table_width": int(table.shape[1]),
-                "page_size": int(page_size), "page_slots": int(buffers.block_tables.shape[1]),
-                "hidden_size": int(hidden_size),
-                "fixed_prefix_window": bool(fixed_prefix_window),
-                "split_half": bool(split_half), "steps": int(steps),
-                "dtypes": {
-                    "ids": str(ids.dtype), "positions": str(positions.dtype),
-                    "table": str(table.dtype), "rope": str(rope.dtype),
-                    "short": str(indices.dtype) if indices is not None else None,
-                    "hidden": str(hidden.dtype) if hidden is not None else None,
-                },
-                "align": {
-                    "ids": _align(ids), "positions": _align(positions),
-                    "table": _align(table), "rope": _align(rope),
-                    "short": _align(indices), "hidden": _align(hidden),
-                },
-                "strides": {
-                    "pos": int(positions.stride(0)), "ids": int(ids.stride(0)),
-                    "table": [int(table.stride(0)), int(table.stride(1))],
-                    "rope": [int(rope.stride(0)), int(rope.stride(1))],
-                },
-            }) + "\n")
-
     _stage_target[(steps * batch,)](
         ids, positions, slots, request_indices, table, rope, index_rope,
         buffers.input_ids, buffers.positions, buffers.slot_mapping,
