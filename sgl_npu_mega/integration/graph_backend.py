@@ -160,7 +160,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 # Every rank must reach calibration for the same Session.
                 if all_admit(unit is not None):
                     try:
-                        unit.runtime.warmup_static()
+                        if getattr(unit.runtime, '_static_scheduling', True):
+                            unit.runtime.warmup_static()
                     except Exception:
                         self._device_module.synchronize()
                         self._close_unit(unit)

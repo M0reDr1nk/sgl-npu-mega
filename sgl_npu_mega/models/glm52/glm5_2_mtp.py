@@ -27,7 +27,7 @@ def _draft_argmax(logits):
     from blade.graph.compile.scheduling import SCHEDULING_MODE
 
     segments = _DRAFT_SEGMENTS.get(logits.shape[0]) if logits.ndim == 2 else None
-    if (SCHEDULING_MODE == 'static' and segments is not None
+    if (SCHEDULING_MODE in ('static', 'dynamic') and segments is not None
             and logits.shape[1] == _DRAFT_VOCAB and logits.dtype == torch.bfloat16
             and logits.is_contiguous()
             and torch.npu.get_device_name(logits.device).startswith('Ascend950')):
