@@ -18,7 +18,7 @@ MoeFinalizeRoutingV2 = register(  # pylint: disable=invalid-name
             },
             'allow_sync_all': False,
             'dimension_multiples': {'routes': ('rows', 8)},
-            'dimension_maximums': {'rows': 64},
+            'dimension_maximums': {'rows': 96},
             'torch_parameter_aliases': {
                 'expanded_permuted_rows': 'expanded_x',
                 'skip1': 'x1', 'skip2': 'x2',
