@@ -112,6 +112,12 @@ def _capture_bridge(bridge_type=Glm52PackedDecodeBridge):
 
 class CaptureBackendTests(unittest.TestCase):
     def setUp(self):
+        # Capture-time replay warm-up is on by default, and it replays the unit
+        # once while the scratch KV is borrowed. These tests assert the
+        # "capture never replays" contract, so they run with it disabled;
+        # tests/unit/test_session_warmup.py covers the warm-up path.
+        os.environ["SGLANG_NPU_MK_SESSION_WARMUP"] = "0"
+        self.addCleanup(os.environ.pop, "SGLANG_NPU_MK_SESSION_WARMUP", None)
         for name in ("agree_target_route", "all_admit"):
             vote = patch.object(graph, name, side_effect=lambda value: value)
             vote.start()
