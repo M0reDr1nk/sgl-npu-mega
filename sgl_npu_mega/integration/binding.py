@@ -113,7 +113,6 @@ class Binding:
         bridge,
         pd_decode=False,
         *,
-        shape_ok=None,
         build_runtime=None,
         constraints: ModelConstraints,
     ):
@@ -139,7 +138,6 @@ class Binding:
             raise ValueError(
                 "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
             )
-        self.shape_ok = shape_ok
         self._build_runtime = build_runtime
         self.hits = set()
         # Debug-only route audit; never enable during timing runs.
@@ -224,8 +222,6 @@ class Binding:
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
             return TargetRoute.HOST
-        if self.shape_ok is None:
-            raise RuntimeError("NPU megakernel binding has no shape check")
         rows = batch.input_ids.numel()
         local = TargetRoute.HOST
         if (
@@ -235,7 +231,10 @@ class Binding:
             and batch.batch_size > 0
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == rows
-            and self.shape_ok(batch, self.steps)
+            and self.bridge.supports_batch_layout(
+                batch, "target_verify" if mode.is_target_verify() else "target_decode",
+                steps=self.steps, capture=capture
+            )
             and window_fits(
                 batch,
                 rows // batch.batch_size,
@@ -245,12 +244,12 @@ class Binding:
             local = TargetRoute.GENERIC
             if (
                 short_ready
-                and self.bridge.supports_variant(
+                and self.bridge.can_use_short_context(
                     batch,
                     "target_verify" if mode.is_target_verify() else "target_decode",
-                    TargetRoute.SHORT,
                     steps=self.steps,
                     capture=capture,
+                    seq_lens=getattr(batch, "seq_lens_cpu", None),
                 )
             ):
                 local = TargetRoute.SHORT
@@ -280,7 +279,6 @@ def open_role(
     role,
     *,
     accept,
-    shape_ok,
     build_runtime,
     constraints: ModelConstraints,
 ):
@@ -325,7 +323,6 @@ def open_role(
         cfg.speculative_num_steps,
         bridge,
         pd_decode=cfg.disaggregation_mode == "decode",
-        shape_ok=shape_ok,
         build_runtime=build_runtime,
         constraints=constraints,
     )

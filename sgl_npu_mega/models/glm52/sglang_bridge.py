@@ -574,20 +574,19 @@ class Glm52PackedDecodeBridge:
         width = batch.input_ids.numel() // batch.batch_size
         return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
 
-    def supports_variant(
-        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
-    ):
-        """Check the model-specific variant after the shared Target gates."""
-        if variant == TargetRoute.GENERIC:
-            return True
+    def supports_batch_layout(self, batch, mode, *, steps, capture=False):
+        """Check the target decode or verify input layout."""
+        return target_shape_ok(batch, steps)
+
+    def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
+        """Check whether target verify can use the short-context graph."""
         return (
-            variant == TargetRoute.SHORT
-            and mode == "target_verify"
+            mode == "target_verify"
             and self.short_verify
             and batch.input_ids.numel() == batch.batch_size * (steps + 1)
             and (
                 capture
-                or max(int(length) for length in batch.seq_lens_cpu) + steps + 1
+                or max(int(length) for length in seq_lens) + steps + 1
                 <= self.index_topk
             )
         )
@@ -663,21 +662,20 @@ class NextNBridge(Glm52PackedDecodeBridge):
         super().__init__(model, packed_rope_split_half=packed_rope_split_half)
         self._sample_rows = {}
 
-    def supports_variant(
-        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
-    ):
-        """Check the Draft input layout, or short-context eligibility after admission."""
-        if variant == TargetRoute.SHORT:
-            return (
-                mode == "draft_decode"
-                and self.short_verify
-                and (
-                    capture
-                    or max(int(length) for length in seq_lens) + steps - 1
-                    <= self.index_topk
-                )
+    def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
+        """Check whether fused draft can use the short-context graph."""
+        return (
+            mode == "draft_decode"
+            and self.short_verify
+            and (
+                capture
+                or max(int(length) for length in seq_lens) + steps - 1
+                <= self.index_topk
             )
+        )
 
+    def supports_batch_layout(self, batch, mode, *, steps, capture=False):
+        """Check the draft seed and KV slot layout for capture or replay."""
         size = getattr(batch, "batch_size", 0)
         positions = getattr(batch, "positions", None)
         seed = getattr(batch, "spec_info", None)

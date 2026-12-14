@@ -17,7 +17,6 @@ from contextvars import ContextVar
 from functools import wraps
 
 from .policy import window_fits
-from .routing import TargetRoute
 
 
 def eligible(binding, forward_batch) -> bool:
@@ -35,8 +34,8 @@ def eligible(binding, forward_batch) -> bool:
         return False
 
     return (
-        binding.bridge.supports_variant(
-            forward_batch, "draft_decode_step", TargetRoute.GENERIC, steps=binding.steps
+        binding.bridge.supports_batch_layout(
+            forward_batch, "draft_decode_step", steps=binding.steps
         )
         and window_fits(
             forward_batch,

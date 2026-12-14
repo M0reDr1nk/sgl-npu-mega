@@ -308,7 +308,7 @@ The first version supports TP only; cross-rank routing and voting use MIN `all_r
 
 **The second argument of `prepare` is `resolved_view(runner.server_args)`**, i.e. the resolved configuration view, not `ServerArgs` itself (`srt/kernel_plugins/npu/binding.py:29`).
 
-**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `shape_ok`, `runtime`, `hits`, `audit`, `counters`, `dispatch_counts`, `target_route()`, `record()`, `hit()`.
+**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `runtime`, `hits`, `audit`, `counters`, `dispatch_counts`, `target_route()`, `record()`, `hit()`.
 
 > The early layered design draft wrote `NpuBinding` as `role / mode / pd_decode / hit / build / graph_backend / supports_decode` (that draft has been deleted; history is in git). The actual Protocol has **no** `pd_decode`, `hit` or `supports_decode` (`supports_decode` does not exist anywhere in the repo), and **adds** `draft_runtime`.
 
@@ -480,13 +480,13 @@ generic_ready and input_embeds is None
   and (capture or greedy(batch))
   and batch_size > 0
   and out_cache_loc.numel() == rows
-  and shape_ok(batch, steps)
+  and bridge.supports_batch_layout(batch, mode, steps=steps, capture=capture)
   and window_fits(batch, rows // bs)                → GENERIC
       and additionally meeting the short conditions  → SHORT
 otherwise                                            → HOST
 ```
 
-`shape_ok` is handed in by the model (for GLM-5.3/5.2 it is `target_shape_ok`: one row for decode, `steps+1` rows for verify). **`greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
+The model bridge's `supports_batch_layout` checks the input layout. `can_use_short_context` checks the short-context variant after layout admission. **`greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
 
 ### 5.3 Cross-rank voting
 
@@ -979,7 +979,7 @@ Add the model's architecture key (one entry each for target and nextn) and a `Mo
 
 | File | Responsibility |
 | --- | --- |
-| `models/<arch>/spec.py` | `MegakernelSpec(role, prepare)`; `prepare` calls `open_role(...)` and hands in `accept` / `shape_ok` / `build_runtime` / `constraints` |
+| `models/<arch>/spec.py` | `MegakernelSpec(role, prepare)`; `prepare` calls `open_role(...)` and hands in `accept` / `build_runtime` / `constraints` |
 | `models/<arch>/sglang_bridge.py` | `accept(model, pool, *, draft)` validates the model and KV pool layout; `target_shape_ok`; the bridge for fused/stepwise draft (decode view, suffix inputs, step inputs) |
 | `models/<arch>/build.py` | `_rank_local_weights` (zero-copy + `host_owned` + the necessary absorbed-weight rebuild) and `build_runtime` |
 | `models/<arch>/adapter.py` | `Target` / `NextN` adapter layer: `capture_target_graph` / `capture_suffix_graph` / `capture_step_graph`, and the sampler boundary |

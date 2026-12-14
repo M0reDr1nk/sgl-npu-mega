@@ -81,7 +81,6 @@ def _open_nextn():
         _cfg(),
         "nextn",
         accept=lambda model, pool, *, draft: ([], Mock()),
-        shape_ok=lambda batch, steps: True,
         build_runtime=Mock(),
         constraints=GLM52,
     )
@@ -189,6 +188,31 @@ class StepwiseDispatchTests(unittest.TestCase):
     def _binding(self, steps=7, *, constraints=GLM52):
         bridge = NextNBridge(NS(config=NS(hidden_size=8)))
         return Binding("nextn", "native", steps, bridge, constraints=constraints)
+
+    def test_layout_and_short_context_checks_are_independent(self):
+        bridge = self._binding().bridge
+        bridge.short_verify = True
+        bridge.index_topk = 128
+        batch = self._round_batch(self._binding())
+        batch.positions = batch.positions.reshape(1, 1)
+        batch.out_cache_loc = batch.out_cache_loc.reshape(7, 1)
+        self.assertTrue(bridge.supports_batch_layout(
+            batch, "draft_decode_step", steps=7, capture=True
+        ))
+        self.assertFalse(bridge.supports_batch_layout(batch, "draft_decode_step", steps=7))
+        self.assertTrue(bridge.supports_batch_layout(batch, "draft_decode", steps=7))
+        self.assertTrue(bridge.can_use_short_context(
+            batch, "draft_decode", steps=7, seq_lens=[122]
+        ))
+        self.assertFalse(bridge.can_use_short_context(
+            batch, "draft_decode", steps=7, seq_lens=[123]
+        ))
+        self.assertTrue(bridge.can_use_short_context(
+            batch, "draft_decode", steps=7, capture=True
+        ))
+        self.assertFalse(bridge.can_use_short_context(
+            batch, "draft_decode_step", steps=7, capture=True
+        ))
 
     def _batch(self, batch_size=1, **overrides):
         batch = NS(

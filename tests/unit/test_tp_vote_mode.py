@@ -63,6 +63,7 @@ def make_binding(*, pd_decode=False, env=None):
     bridge = Glm52PackedDecodeBridge(
         SimpleNamespace(config=SimpleNamespace(num_attention_heads=64))
     )
+    bridge.supports_batch_layout = lambda batch, mode, **kwargs: True
     with patch.dict(os.environ, clean_env(env), clear=True):
         return Binding(
             "target",
@@ -70,7 +71,6 @@ def make_binding(*, pd_decode=False, env=None):
             7,
             bridge,
             pd_decode=pd_decode,
-            shape_ok=lambda batch, steps: True,
             constraints=GLM52,
         )
 

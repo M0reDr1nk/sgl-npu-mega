@@ -47,7 +47,7 @@
 
 | 路由 | 条件 |
 |---|---|
-| `HOST` | 非 decode / target_verify；`shape_ok` 或 `window_fits` 不满足；带 `input_embeds`；非 capture 时非 greedy；`out_cache_loc` 宽度与 `input_ids` 不符 |
+| `HOST` | 非 decode / target_verify；`supports_batch_layout` 或 `window_fits` 不满足；带 `input_embeds`；非 capture 时非 greedy；`out_cache_loc` 宽度与 `input_ids` 不符 |
 | `GENERIC` | 上述都通过，且该 `shape_key` 在 `_sessions` 里已有 Session |
 | `SHORT` | `GENERIC` 通过，加 `is_target_verify()`、`rows == batch_size * (steps + 1)`、`bridge.short_verify`、capture 或 `max(seq_lens_cpu) + steps + 1 <= bridge.index_topk`，且该 key 在 `_short_verify_sessions` 里已有 Session |
 

@@ -437,7 +437,7 @@ class TestGlm52Bridge(unittest.TestCase):
                 )
                 binding = Binding(
                     "target", "decode_loop", steps, bridge,
-                    shape_ok=packed.target_shape_ok, constraints=GLM52,
+                    constraints=GLM52,
                 )
                 with patch.object(binding, "hit"):
                     expected = TargetRoute.SHORT

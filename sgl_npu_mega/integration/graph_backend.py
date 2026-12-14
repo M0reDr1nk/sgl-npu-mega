@@ -118,14 +118,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 )
             else:
                 mode = self._execution_mode(batch)
-                supports_variant = self.npu_binding.bridge.supports_variant
+                bridge = self.npu_binding.bridge
                 steps = self.npu_binding.steps
-                if supports_variant(
-                    batch, mode, TargetRoute.GENERIC, steps=steps, capture=True
+                if bridge.supports_batch_layout(
+                    batch, mode, steps=steps, capture=True
                 ):
                     route = TargetRoute.GENERIC
-                    if mode != "draft_decode_step" and supports_variant(
-                        batch, mode, TargetRoute.SHORT, steps=steps, capture=True
+                    if mode != "draft_decode_step" and bridge.can_use_short_context(
+                        batch, mode, steps=steps, capture=True
                     ):
                         route = TargetRoute.SHORT
         # Capture entry and Session publication are collective decisions;

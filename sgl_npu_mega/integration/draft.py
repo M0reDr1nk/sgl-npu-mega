@@ -6,7 +6,7 @@ from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from . import draft_step
 from .policy import greedy, window_fits
-from .routing import TargetRoute, all_admit
+from .routing import all_admit
 
 
 def replicated_draft_decline(npu_binding, batch, forward_batch):
@@ -101,10 +101,9 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             )
         ):
             shape_key = _draft_shape_key(runner, forward_batch)
-            short = binding.bridge.supports_variant(
+            short = binding.bridge.can_use_short_context(
                 forward_batch,
                 "draft_decode",
-                TargetRoute.SHORT,
                 steps=binding.steps,
                 seq_lens=batch.seq_lens_cpu,
             )
@@ -149,8 +148,8 @@ def _draft_shape_key(runner, forward_batch):
 def can_decode(npu_binding, batch, forward_batch, hot_token_id):
     """Check that the draft seed and window can use the fused decode graph."""
     return (
-        npu_binding.bridge.supports_variant(
-            forward_batch, "draft_decode", TargetRoute.GENERIC, steps=npu_binding.steps
+        npu_binding.bridge.supports_batch_layout(
+            forward_batch, "draft_decode", steps=npu_binding.steps
         )
         and len(batch.reqs) == forward_batch.batch_size
         and greedy(batch)

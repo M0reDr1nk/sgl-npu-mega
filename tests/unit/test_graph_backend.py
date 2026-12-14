@@ -146,9 +146,8 @@ class CaptureBackendTests(unittest.TestCase):
                 backend._capture_session = Mock()
                 npu_binding = backend.npu_binding = Mock(role=role, mode="decode_loop")
                 npu_binding.target_route.return_value = TargetRoute.GENERIC
-                npu_binding.bridge.supports_variant.side_effect = (
-                    lambda batch, mode, variant, **_: variant == TargetRoute.GENERIC
-                )
+                npu_binding.bridge.supports_batch_layout.return_value = True
+                npu_binding.bridge.can_use_short_context.return_value = False
                 hooks = []
                 runner = backend._decode_runner = NS(
                     model_runner=NS(**{attribute: hooks})
@@ -689,11 +688,12 @@ class CaptureBackendTests(unittest.TestCase):
         allocator.alloc.return_value = scratch
         backend._decode_runner.model_runner.token_to_kv_pool_allocator = allocator
         bridge = Mock(
-            spec=["supports_variant", "prepare_capture_batch", "prepare_capture", "replay"]
+            spec=["supports_batch_layout", "can_use_short_context", "prepare_capture_batch", "prepare_capture", "replay"]
         )
-        bridge.supports_variant.return_value = False
+        bridge.supports_batch_layout.return_value = True
+        bridge.can_use_short_context.return_value = False
         backend.npu_binding = Binding(
-            "target", "native", 7, bridge, shape_ok=lambda *_: True, constraints=GLM52,
+            "target", "native", 7, bridge, constraints=GLM52,
         )
         backend.npu_binding.runtime = object()
         backend.npu_binding.hit = Mock()
@@ -840,8 +840,9 @@ class CaptureBackendTests(unittest.TestCase):
         backend._short_verify_sessions = {}
         bridge = _capture_bridge()
         bridge.short_verify = True
+        bridge.supports_batch_layout = Mock(return_value=True)
         npu_binding = backend.npu_binding = Binding(
-            "target", "native", 7, bridge, shape_ok=lambda batch, steps: True, constraints=GLM52,
+            "target", "native", 7, bridge, constraints=GLM52,
         )
         npu_binding.hit = Mock()
         npu_binding.runtime = Mock()

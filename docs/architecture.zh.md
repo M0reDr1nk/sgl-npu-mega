@@ -46,7 +46,7 @@ megakernel / blade
 
 NextN 的 Draft runtime 由 `Binding.graph_backend()` 安装。分步 Draft 由 `draft_step.install_forward_dispatch()` 包装当前 worker 的 `draft_forward` 和 `draft_runner.forward`。
 
-宿主按架构延迟 import spec。`spec.prepare_*` 调用 `integration.binding.open_role`，把模型自己的 `accept`、`shape_ok`、`build_runtime` 和 `ModelConstraints` 交进去。`open_role` 先跑公共门（`decode.backend == full`、`linear_config_failures`、物理 request id），再调用模型的 `accept`。拒绝时返回 SGLang 的 `Decline`，服务继续走宿主原路径。
+宿主按架构延迟 import spec。`spec.prepare_*` 调用 `integration.binding.open_role`，把模型自己的 `accept`、`build_runtime` 和 `ModelConstraints` 交进去。`open_role` 先跑公共门（`decode.backend == full`、`linear_config_failures`、物理 request id），再调用模型的 `accept`。拒绝时返回 SGLang 的 `Decline`，服务继续走宿主原路径。
 
 ### 2.2 运行时对象
 
