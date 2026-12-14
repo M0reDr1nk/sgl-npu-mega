@@ -3,16 +3,16 @@
  * MoeInitRouting Kernel entry.
  */
 
-#include "pk_kernel_args.h"
+#include "pk_kernel.h"
 #include "moe_init_routing.h"
 
 using namespace AscendC;
 using namespace mk::operators;
 
 extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl_v2(
-    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const PkNativeSystemArgs *sysArgs)
 {
-    auto *args = pk_runtime::OperatorTiling(sysArgs);
+    auto *args = PkOperatorTiling(sysArgs);
     if (args == nullptr) {
         return;
     }
@@ -44,6 +44,6 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl_v2(
 
 extern "C" __global__ __aicore__ void moe_init_routing()
 {
-    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
+    const PkOperatorCall invocation(nullptr, 0, 0);
     moe_init_routing_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }

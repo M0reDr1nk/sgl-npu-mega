@@ -167,7 +167,7 @@ class AISBenchEvaluator:
         ]
         concurrency = int(spec.get("concurrency") or 0)
         if concurrency > 0:
-            cmd += ["--batch-size", str(concurrency)]
+            cmd += ["--batch-size", str(concurrency), "--num-warmups", str(concurrency)]
         return cmd
 
     def _env(

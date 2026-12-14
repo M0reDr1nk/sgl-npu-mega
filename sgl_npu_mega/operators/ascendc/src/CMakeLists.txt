@@ -6,7 +6,7 @@ if(NOT MK_SOURCE_DIR)
         "MK_SOURCE_DIR is not set. Configure through the parent project, which "
         "calls find_package(megakernel) from the installed blockrt wheel.")
 endif()
-if(NOT EXISTS "${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h")
+if(NOT EXISTS "${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel.h")
     message(FATAL_ERROR
         "Blade payload not found at ${MK_SOURCE_DIR}. "
         "Install the blockrt wheel for this platform.")
@@ -202,14 +202,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -static
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
-            # The blockrt wheel's public kernel surface is five headers; the
-            # operator args / sync APIs were merged into pk_kernel_args.h and
-            # NativeSystemArgs into pk_types.h (native_system_args.h and
-            # operator_sync.h no longer exist). Same list as upstream
-            # megakernel examples/operators/CMakeLists.txt.
+            # Device kernels depend only on the standalone pk_kernel.h ABI.
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
-                ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel_args.h
-                ${MK_SOURCE_DIR}/blade/runtime/include/pk_types.h
+                ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
@@ -412,7 +407,7 @@ endfunction()
 
 # ── Common compiler settings for AscendC kernels ──────────────────────
 
-# Blade roots precede the toolkit. Device kernels include "pk_kernel_args.h"
+# Blade roots precede the toolkit. Device kernels include "pk_kernel.h"
 # and headers that say "graph/blade_graph.h"; colliding names were renamed.
 set(MK_CCE_COMMON_INCLUDES
     -I${MK_SOURCE_DIR}/blade/builder/include

@@ -54,7 +54,9 @@ _ND_MATMUL = a5_op('QuantBatchMatmulV3', {
     'independent_cube': True,
 }, coarse={'cube': '*'}, torch_attributes=None, variants=(
     ({'row': range(1, 97), 'inner': (256, 2048), 'column': 6144}, _COLUMN_MATMUL),
-    ({'row': range(1, 97), 'inner': 6144, 'column': 512}, _SHARED_GATE_UP),
+    # tiling_key 131092 uses n-outer (col-major) blocks when m > baseM (48);
+    # row > 48 falls back to coarse _ND_MATMUL so TileGraph stays sound.
+    ({'row': range(1, 49), 'inner': 6144, 'column': 512}, _SHARED_GATE_UP),
 ))
 
 QuantBatchMatmulV3 = register(  # pylint: disable=invalid-name

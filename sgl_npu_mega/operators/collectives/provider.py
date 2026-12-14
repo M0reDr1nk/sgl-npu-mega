@@ -57,8 +57,10 @@ _AIV_REDUCTIONS = {
 _MIB = 1024 * 1024
 _MAX_TRANSFER_BYTES = 256 * _MIB
 _DEFAULT_CCU_BUFFER_MIB = 200
-_P2P_MAX_BYTES = 768 * 1024
-_P2P_BUFFER_BYTES = 4 * _MIB
+# Keep payload <= 1.25 MB so 64-core single-pass UB (24 * chunk) stays <= 240 KB (< 256 KB),
+# while each ping-pong slot is 2 MB inside the 6 MB symmetric buffer.
+_P2P_MAX_BYTES = 1280 * 1024
+_P2P_BUFFER_BYTES = 6 * _MIB
 _PROVIDERS = weakref.WeakKeyDictionary()
 
 

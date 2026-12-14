@@ -75,6 +75,12 @@ class RMSNormDynamicMxFp8(nn.Module):
 
         if self.weight.dtype == torch.float32:
             self.weight = nn.Parameter(self.weight.to(torch.bfloat16), requires_grad=False)
+        rows = x.numel() // x.shape[-1] if x.ndim >= 2 else 1
+        if rows > 54:
+            # CANN RmsNormDynamicMxQuant full-load contract requires mTailCores == 0 (rows <= 54 on A5).
+            normed, _ = torch_npu.npu_rms_norm(x, self.weight, epsilon=eps)
+            y, scale = torch_npu.npu_dynamic_mx_quant(normed, dst_type=torch.float8_e4m3fn)
+            return y, scale.view(torch.float8_e8m0fnu).reshape(*x.shape[:-1], -1)
         y, scale, _ = torch_npu.npu_rms_norm_dynamic_mx_quant(
             x, self.weight, epsilon=eps, dst_type=torch.float8_e4m3fn,
         )
