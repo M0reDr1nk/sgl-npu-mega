@@ -592,6 +592,17 @@ class Glm52PackedDecodeBridge:
             )
         )
 
+
+    def prewarm_serving_staging(self, batch, *, mode, variant, steps):
+        """Re-run the capture-time staging with the live request table.
+
+        Capture stages with a borrowed scratch table, so the Triton specializations
+        it compiles (notably ``TABLE_WIDTH``) are unusable at serving time.  Replaying
+        the very same staging call outside the override compiles the serving variant
+        with real dtypes, strides and pointer alignment, and allocates no new buffers.
+        """
+        self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
+
     def _target_inputs(self, batch, input_ids, mode, variant):
         if mode == "target_verify":
             return self.build_target_verify(
@@ -730,6 +741,21 @@ class NextNBridge(Glm52PackedDecodeBridge):
             "positions": first.positions,
             "previous_hidden_states": first.hidden,
         }
+
+
+    def prewarm_serving_staging(self, batch, *, mode, variant, steps):
+        """Re-run the capture-time draft staging with the live request table."""
+        seed = batch.spec_info
+        ids = torch.zeros_like(seed.topk_index.reshape(-1))
+        hidden = torch.zeros_like(seed.hidden_states)
+        if mode == "draft_decode_step":
+            slots = batch.out_cache_loc.view(batch.batch_size, steps)[:, 0].contiguous()
+            self._draft_step_inputs(batch, ids, hidden, slots)
+            return
+        self.draft_round_inputs(
+            batch, ids, hidden, steps=steps,
+            short=variant == TargetRoute.SHORT, bind_output=True,
+        )
 
     def prepare_capture(self, runtime, batch, *, mode, variant, steps):
         """Build a recorder for the selected Draft mode using staged inputs."""

@@ -28,8 +28,8 @@ def open_native_capture():
     from blade.graph.compile.scheduling import SCHEDULING_MODE
     from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
-    if SCHEDULING_MODE != "static" or not torch.npu.get_device_name().startswith("Ascend950"):
-        raise UnsupportedNativeCapture("Native tiles require static scheduling on Ascend950")
+    if SCHEDULING_MODE not in ("static", "dynamic") or not torch.npu.get_device_name().startswith("Ascend950"):
+        raise UnsupportedNativeCapture("Native tiles require static or dynamic scheduling on Ascend950")
     return MegaCapture(native_ops=TORCH_CAPTURE)
 
 

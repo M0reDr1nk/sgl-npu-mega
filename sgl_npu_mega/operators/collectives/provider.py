@@ -17,6 +17,7 @@ from blade.graph.compile.cache_paths import CACHE_ROOT
 
 from functools import lru_cache
 import logging
+import os
 from pathlib import Path
 from threading import RLock
 from typing import NamedTuple
@@ -53,12 +54,27 @@ _AIV_REDUCTIONS = {
     b'AivAllReduceSoleMeshOneShot': 'oneshot',
     b'AivAllReduceSoleMeshTwoShot': 'twoshot',
 }
-_MAX_TRANSFER_BYTES = 256 * 1024 * 1024
+_MIB = 1024 * 1024
+_MAX_TRANSFER_BYTES = 256 * _MIB
+_DEFAULT_CCU_BUFFER_MIB = 200
 # Keep payload <= 1.25 MB so 64-core single-pass UB (24 * chunk) stays <= 240 KB (< 256 KB),
 # while each ping-pong slot is 2 MB inside the 6 MB symmetric buffer.
 _P2P_MAX_BYTES = 1280 * 1024
-_P2P_BUFFER_BYTES = 6 * 1024 * 1024
+_P2P_BUFFER_BYTES = 6 * _MIB
 _PROVIDERS = weakref.WeakKeyDictionary()
+
+
+def _ccu_buffer_mib():
+    value = os.getenv("MK_CCU_ALLGATHER_BUFFER_MIB")
+    if value is None:
+        return _DEFAULT_CCU_BUFFER_MIB
+    try:
+        size = int(value)
+    except ValueError:
+        size = 0
+    if not 1 <= size <= _MAX_TRANSFER_BYTES // _MIB:
+        raise ValueError("MK_CCU_ALLGATHER_BUFFER_MIB must be an integer from 1 to 256")
+    return size
 
 
 class CollectiveKernel(NamedTuple):
@@ -162,6 +178,7 @@ class NativeCollectives:
         self._reference_group = weakref.ref(reference_group)
         self.world = dist.get_world_size(reference_group)
         self.device = torch.npu.current_device()
+        self._ccu_buffer_mib = _ccu_buffer_mib()
         self._root = build_sdk_hccl(CACHE_ROOT, _toolkit())
         self._library = _library(self._root / 'host.so')
         reference = reference_group._get_backend(torch.device('npu', self.device))
@@ -205,7 +222,7 @@ class NativeCollectives:
         with _LOCK:
             if dtype in self.domains:
                 return self.domains[dtype]
-            group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, 200)
+            group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, self._ccu_buffer_mib)
             try:
                 name = str(dtype).removeprefix('torch.')
                 domain = _Domain(self._library, self._root / f'{name}.bin', group, dtype, self.device)
@@ -405,14 +422,24 @@ class NativeCollectives:
             )
 
     def prepare_all_gather(self, source, group):
-        if (not self._eligible(source, group)
-                or self.world * source.numel() * source.element_size() > _MAX_TRANSFER_BYTES):
+        if not self._eligible(source, group):
             raise NotImplementedError('Unsupported tensor for SDK AllGather')
+        size = source.numel()
+        transfer_bytes = self.world * size * source.element_size()
+        if transfer_bytes > _MAX_TRANSFER_BYTES:
+            raise NotImplementedError('Unsupported tensor for SDK AllGather')
+        if (self._ccu_buffer_mib != _DEFAULT_CCU_BUFFER_MIB
+                and transfer_bytes > self._ccu_buffer_mib * _MIB):
+            raise NotImplementedError(
+                f"SDK AllGather payload {transfer_bytes} bytes exceeds "
+                f"the configured CCU buffer of {self._ccu_buffer_mib} MiB"
+            )
         domain = self._domain(source.dtype, group)
         with _LOCK:
-            size = source.numel()
             if size not in domain.counts:
                 domain.counts[size] = torch.tensor([size], dtype=torch.int64, device=source.device)
+                logger.info("MK CCU AllGather dtype=%s ranks=%d bytes=%d buffer_mib=%d",
+                            source.dtype, self.world, transfer_bytes, self._ccu_buffer_mib)
             count = domain.counts[size]
         return CollectiveKernel(
             entry=domain.entry, artifact=domain.artifact, blocks=1, resources=domain.facts, domain=domain,
