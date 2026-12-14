@@ -146,9 +146,8 @@ class CaptureBackendTests(unittest.TestCase):
                 backend._capture_session = Mock()
                 npu_binding = backend.npu_binding = Mock(role=role, mode="decode_loop")
                 npu_binding.target_route.return_value = TargetRoute.GENERIC
-                npu_binding.bridge.supports_variant.side_effect = (
-                    lambda batch, mode, variant, **_: variant == TargetRoute.GENERIC
-                )
+                npu_binding.bridge.supports_batch_layout.return_value = True
+                npu_binding.bridge.can_use_short_context.return_value = False
                 hooks = []
                 runner = backend._decode_runner = NS(
                     model_runner=NS(**{attribute: hooks})
@@ -375,6 +374,12 @@ class CaptureBackendTests(unittest.TestCase):
                 torch.testing.assert_close(
                     scores, runner.eagle_worker._topk1_score_indices_prealloc
                 )
+                self.assertEqual(
+                    parents.data_ptr(), runner.eagle_worker._topk1_parents_prealloc.data_ptr()
+                )
+                self.assertEqual(
+                    scores.data_ptr(), runner.eagle_worker._topk1_score_indices_prealloc.data_ptr()
+                )
                 torch.testing.assert_close(tokens, unit.outputs.token_ids)
                 self.assertNotEqual(tokens.data_ptr(), unit.outputs.token_ids.data_ptr())
             self.assertTrue(npu_binding.bridge.suffix.call_args.kwargs["short"])
@@ -440,6 +445,8 @@ class CaptureBackendTests(unittest.TestCase):
         shape_key = object()
         # draft_forward hands one step at a time: one write slot per request.
         step_batch = NS(**{**vars(batch), "out_cache_loc": batch.out_cache_loc[:1]})
+        npu_binding.bridge.prepare_capture_batch.return_value = nullcontext(step_batch)
+        npu_binding.bridge.prepare_capture_batch.side_effect = None
 
         def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
             forward_fn()
@@ -689,11 +696,12 @@ class CaptureBackendTests(unittest.TestCase):
         allocator.alloc.return_value = scratch
         backend._decode_runner.model_runner.token_to_kv_pool_allocator = allocator
         bridge = Mock(
-            spec=["supports_variant", "prepare_capture_batch", "prepare_capture", "replay"]
+            spec=["supports_batch_layout", "can_use_short_context", "prepare_capture_batch", "prepare_capture", "replay"]
         )
-        bridge.supports_variant.return_value = False
+        bridge.supports_batch_layout.return_value = True
+        bridge.can_use_short_context.return_value = False
         backend.npu_binding = Binding(
-            "target", "native", 7, bridge, shape_ok=lambda *_: True, constraints=GLM52,
+            "target", "native", 7, bridge, constraints=GLM52,
         )
         backend.npu_binding.runtime = object()
         backend.npu_binding.hit = Mock()
@@ -711,7 +719,7 @@ class CaptureBackendTests(unittest.TestCase):
         order.attach_mock(allocator.free, "free")
 
         @contextmanager
-        def prepare_batch(batch, *, steps, borrow_kv):
+        def prepare_batch(batch, *, mode, steps, borrow_kv):
             with borrow_kv(batch.batch_size, 1) as pages:
                 self.assertIsNotNone(pages)
                 yield batch
@@ -840,8 +848,9 @@ class CaptureBackendTests(unittest.TestCase):
         backend._short_verify_sessions = {}
         bridge = _capture_bridge()
         bridge.short_verify = True
+        bridge.supports_batch_layout = Mock(return_value=True)
         npu_binding = backend.npu_binding = Binding(
-            "target", "native", 7, bridge, shape_ok=lambda batch, steps: True, constraints=GLM52,
+            "target", "native", 7, bridge, constraints=GLM52,
         )
         npu_binding.hit = Mock()
         npu_binding.runtime = Mock()
@@ -954,6 +963,30 @@ class CaptureBackendTests(unittest.TestCase):
             self.assertIn(piece, text)
         self.assertFalse(linear_config(cfg, constraints=GLM52))
 
+    def test_prepare_logs_and_reraises_the_original_error(self):
+        from sgl_npu_mega.models.glm52 import spec
+
+        for role, prepare in (
+            ("target", spec.prepare_target),
+            ("nextn", spec.prepare_nextn),
+        ):
+            with self.subTest(role=role):
+                error = RuntimeError("binding failed")
+                with (
+                    patch.object(spec, "open_role", side_effect=error),
+                    self.assertLogs(spec.__name__, level="ERROR") as logged,
+                    self.assertRaises(RuntimeError) as raised,
+                ):
+                    prepare(object(), object())
+
+                self.assertIs(raised.exception, error)
+                (record,) = logged.records
+                self.assertEqual(
+                    record.getMessage(), f"[sgl_npu_mega] prepare_{role} failed"
+                )
+                self.assertIs(record.exc_info[1], error)
+                self.assertIsNotNone(record.exc_info[2])
+
     def test_prepare_records_why_it_declined(self):
         from sgl_npu_mega.models.glm52.spec import prepare_target
 
@@ -982,6 +1015,43 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertFalse(declined.expected)
         self.assertNotIn("decode.backend", declined.reason)
         self.assertIn("request ids are virtual", declined.reason)
+
+    def test_memory_saver_declines_only_mk_graph_roles_before_accept(self):
+        from sglang.kernels.plugin_kernels.npu.spec import Decline
+        from sgl_npu_mega.integration import binding
+        from sgl_npu_mega.models.glm52 import spec
+
+        runner = NS(physical_slots=True, model=object(), token_to_kv_pool=object())
+        cfg = _accepted_cfg()
+        cfg.speculative_num_steps = 7
+        bridge = object()
+        for prepare, mode, memory_saver, should_decline in (
+            (spec.prepare_target, "native", True, True),
+            (spec.prepare_nextn, "decode_loop", True, True),
+            (spec.prepare_nextn, "native", True, False),
+            (spec.prepare_target, "native", False, False),
+            (spec.prepare_nextn, "decode_loop", False, False),
+        ):
+            cfg.enable_memory_saver = memory_saver
+            with (
+                self.subTest(
+                    prepare=prepare.__name__, mode=mode, memory_saver=memory_saver
+                ),
+                patch.dict(os.environ, {}, clear=True),
+                patch.object(binding, "draft_mode", return_value=mode),
+                patch.object(binding, "mk_draft_enabled", return_value=True),
+                patch.object(spec, "accept", return_value=([], bridge)) as accept,
+            ):
+                outcome = prepare(runner, cfg)
+                if should_decline:
+                    self.assertIsInstance(outcome, Decline)
+                    self.assertTrue(outcome.expected)
+                    self.assertIn("--enable-memory-saver", outcome.reason)
+                    accept.assert_not_called()
+                else:
+                    self.assertIsInstance(outcome, Binding)
+                    self.assertIs(outcome.bridge, bridge)
+                    accept.assert_called_once()
 
     def test_native_draft_decline_is_expected(self):
         from sgl_npu_mega.integration.policy import mk_draft_enabled

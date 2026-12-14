@@ -569,25 +569,24 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
-    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
+    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Lay out the Target query tokens starting at position zero."""
         width = batch.input_ids.numel() // batch.batch_size
         return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
 
-    def supports_variant(
-        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
-    ):
-        """Check the model-specific variant after the shared Target gates."""
-        if variant == TargetRoute.GENERIC:
-            return True
+    def supports_batch_layout(self, batch, mode, *, steps, capture=False):
+        """Check the target decode or verify input layout."""
+        return target_shape_ok(batch, steps)
+
+    def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
+        """Check whether target verify can use the short-context graph."""
         return (
-            variant == TargetRoute.SHORT
-            and mode == "target_verify"
+            mode == "target_verify"
             and self.short_verify
             and batch.input_ids.numel() == batch.batch_size * (steps + 1)
             and (
                 capture
-                or max(int(length) for length in batch.seq_lens_cpu) + steps + 1
+                or max(int(length) for length in seq_lens) + steps + 1
                 <= self.index_topk
             )
         )
@@ -625,7 +624,7 @@ class Glm52PackedDecodeBridge:
         return build
 
     def replay(
-        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output
     ):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
@@ -663,21 +662,20 @@ class NextNBridge(Glm52PackedDecodeBridge):
         super().__init__(model, packed_rope_split_half=packed_rope_split_half)
         self._sample_rows = {}
 
-    def supports_variant(
-        self, batch, mode, variant, *, steps, capture=False, seq_lens=None
-    ):
-        """Check the Draft input layout, or short-context eligibility after admission."""
-        if variant == TargetRoute.SHORT:
-            return (
-                mode == "draft_decode"
-                and self.short_verify
-                and (
-                    capture
-                    or max(int(length) for length in seq_lens) + steps - 1
-                    <= self.index_topk
-                )
+    def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
+        """Check whether fused draft can use the short-context graph."""
+        return (
+            mode == "draft_decode"
+            and self.short_verify
+            and (
+                capture
+                or max(int(length) for length in seq_lens) + steps - 1
+                <= self.index_topk
             )
+        )
 
+    def supports_batch_layout(self, batch, mode, *, steps, capture=False):
+        """Check the draft seed and KV slot layout for capture or replay."""
         size = getattr(batch, "batch_size", 0)
         positions = getattr(batch, "positions", None)
         seed = getattr(batch, "spec_info", None)
@@ -763,8 +761,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         ids = torch.zeros_like(seed.topk_index.reshape(-1))
         hidden = torch.zeros_like(seed.hidden_states)
         if mode == "draft_decode_step":
-            slots = batch.out_cache_loc.view(batch.batch_size, steps)[:, 0].contiguous()
-            inputs = self._draft_step_inputs(batch, ids, hidden, slots)
+            inputs = self._draft_step_inputs(batch, ids, hidden, batch.out_cache_loc)
             return partial(runtime.capture_step_graph, **inputs)
         inputs = self.draft_round_inputs(
             batch, ids, hidden, steps=steps, short=variant == TargetRoute.SHORT, bind_output=True
@@ -772,7 +769,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         return partial(runtime.capture_suffix_graph, num_spec_steps=steps - 1, **inputs)
 
     def replay(
-        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output
     ):
         seed = batch.spec_info
         if mode == "draft_decode_step":
@@ -797,19 +794,13 @@ class NextNBridge(Glm52PackedDecodeBridge):
         size = batch.batch_size
         if tokens.shape != (size, steps):
             raise RuntimeError("Invalid NextN suffix width")
-        tokens = copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
-        return (
-            worker._topk1_parents_prealloc[:size],
-            worker._topk1_score_indices_prealloc[:size],
-            tokens,
-            None,
-        )
+        return copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
 
-    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
-        """Use the same slots after a one-token prefix in both draft modes."""
+    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
+        """Borrow write slots for one draft step or a whole draft round."""
         return _prepare_capture_batch(
             batch,
-            width=steps,
+            width=1 if mode == "draft_decode_step" else steps,
             borrow_kv=borrow_kv,
             init_prefix=self.clear_warmup_prefix,
         )

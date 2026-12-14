@@ -47,7 +47,7 @@ One decode step, one `shape_key`, and a single forward replays only one kind of 
 
 | Route | Condition |
 |---|---|
-| `HOST` | Not decode / target_verify; `shape_ok` or `window_fits` not satisfied; carries `input_embeds`; non-greedy when not capturing; `out_cache_loc` width does not match `input_ids` |
+| `HOST` | Not decode / target_verify; `supports_batch_layout` or `window_fits` not satisfied; carries `input_embeds`; non-greedy when not capturing; `out_cache_loc` width does not match `input_ids` |
 | `GENERIC` | All of the above pass, and that `shape_key` already has a Session in `_sessions` |
 | `SHORT` | `GENERIC` passes, plus `is_target_verify()`, `rows == batch_size * (steps + 1)`, `bridge.short_verify`, capturing or `max(seq_lens_cpu) + steps + 1 <= bridge.index_topk`, and that key already has a Session in `_short_verify_sessions` |
 

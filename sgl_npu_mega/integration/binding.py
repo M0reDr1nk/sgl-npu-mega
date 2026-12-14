@@ -113,7 +113,6 @@ class Binding:
         bridge,
         pd_decode=False,
         *,
-        shape_ok=None,
         build_runtime=None,
         constraints: ModelConstraints,
     ):
@@ -139,7 +138,6 @@ class Binding:
             raise ValueError(
                 "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
             )
-        self.shape_ok = shape_ok
         self._build_runtime = build_runtime
         self.hits = set()
         # Debug-only route audit; never enable during timing runs.
@@ -220,12 +218,10 @@ class Binding:
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):
-        """Select a committed graph from SGLang's replicated request metadata."""
+        """Return the local candidate for capture_one() or the selected replay route."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
             return TargetRoute.HOST
-        if self.shape_ok is None:
-            raise RuntimeError("NPU megakernel binding has no shape check")
         rows = batch.input_ids.numel()
         local = TargetRoute.HOST
         if (
@@ -235,7 +231,10 @@ class Binding:
             and batch.batch_size > 0
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == rows
-            and self.shape_ok(batch, self.steps)
+            and self.bridge.supports_batch_layout(
+                batch, "target_verify" if mode.is_target_verify() else "target_decode",
+                steps=self.steps, capture=capture
+            )
             and window_fits(
                 batch,
                 rows // batch.batch_size,
@@ -245,20 +244,23 @@ class Binding:
             local = TargetRoute.GENERIC
             if (
                 short_ready
-                and self.bridge.supports_variant(
+                and self.bridge.can_use_short_context(
                     batch,
                     "target_verify" if mode.is_target_verify() else "target_decode",
-                    TargetRoute.SHORT,
                     steps=self.steps,
                     capture=capture,
+                    seq_lens=getattr(batch, "seq_lens_cpu", None),
                 )
             ):
                 local = TargetRoute.SHORT
+        if capture:
+            # capture_one() votes on this candidate across all TP ranks.
+            return local
         if (
             self.vote_mode != "always"
             and local == TargetRoute.HOST
             and replicated_target_decline(
-                batch, rows, capture, max_window=self.constraints.max_window
+                batch, rows, capture=False, max_window=self.constraints.max_window
             )
         ):
             return TargetRoute.HOST
@@ -266,9 +268,8 @@ class Binding:
             route = local
         else:
             route = agree_target_route(local)
-        if not capture:
-            stage = "verify" if mode.is_target_verify() else "decode"
-            self.hit(f"{'target' if route else 'host'}_{stage}")
+        stage = "verify" if mode.is_target_verify() else "decode"
+        self.hit(f"{'target' if route else 'host'}_{stage}")
         return route
 
 
@@ -278,7 +279,6 @@ def open_role(
     role,
     *,
     accept,
-    shape_ok,
     build_runtime,
     constraints: ModelConstraints,
 ):
@@ -305,6 +305,12 @@ def open_role(
             "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
+    uses_mk_graph = role == "target" or (role == "nextn" and mode == "decode_loop")
+    if uses_mk_graph and getattr(cfg, "enable_memory_saver", False):
+        return decline(
+            "MK graph replay is disabled with --enable-memory-saver",
+            expected=True,
+        )
     model_reasons, bridge = accept(
         runner.model, runner.token_to_kv_pool, draft=role == "nextn"
     )
@@ -317,7 +323,6 @@ def open_role(
         cfg.speculative_num_steps,
         bridge,
         pd_decode=cfg.disaggregation_mode == "decode",
-        shape_ok=shape_ok,
         build_runtime=build_runtime,
         constraints=constraints,
     )

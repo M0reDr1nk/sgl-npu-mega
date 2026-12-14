@@ -58,6 +58,7 @@ def vote(rank, path):
             backend._sessions = {"shape": previous}
             backend._short_verify_sessions = {}
             bridge = Glm52PackedDecodeBridge(SimpleNamespace(config=SimpleNamespace()))
+            bridge.replay = Mock()
             backend.npu_binding = SimpleNamespace(
                 role="target", steps=7, runtime=Mock(), hit=Mock(), bridge=bridge
             )

@@ -179,7 +179,7 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 **`prepare` 的第二个参数是 `resolved_view(runner.server_args)`**，即已解析的配置视图，不是 `ServerArgs` 本体（`srt/kernel_plugins/npu/binding.py:29`）。
 
-**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`shape_ok`、`runtime`、`hits`、`audit`、`counters`、`dispatch_counts`、`target_route()`、`record()`、`hit()`。
+**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`runtime`、`hits`、`audit`、`counters`、`dispatch_counts`、`target_route()`、`record()`、`hit()`。
 
 ### 3.3 安装与 TP 预检
 
@@ -333,13 +333,13 @@ generic_ready 且 input_embeds is None
   且 (capture 或 greedy(batch))
   且 batch_size > 0
   且 out_cache_loc.numel() == rows
-  且 shape_ok(batch, steps)
+  且 bridge.supports_batch_layout(batch, mode, steps=steps, capture=capture)
   且 window_fits(batch, rows // bs)                → GENERIC
       再满足 short 条件                            → SHORT
 否则                                                → HOST
 ```
 
-`shape_ok` 由模型交进来（GLM-5.3/5.2 是 `target_shape_ok`：decode 一行、verify 为 `steps+1` 行）。**捕获期不查 `greedy`**（capture batch 没有 `sampling_info`），回放期才查。
+模型 bridge 的 `supports_batch_layout` 检查输入布局，布局通过后由 `can_use_short_context` 判断短上下文变体。**捕获期不查 `greedy`**（capture batch 没有 `sampling_info`），回放期才查。
 
 ### 5.3 跨 rank 投票
 
@@ -758,7 +758,7 @@ grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 
 | 文件 | 职责 |
 | --- | --- |
-| `models/<arch>/spec.py` | `MegakernelSpec(role, prepare)`；`prepare` 调 `open_role(...)` 交入 `accept` / `shape_ok` / `build_runtime` / `constraints` |
+| `models/<arch>/spec.py` | `MegakernelSpec(role, prepare)`；`prepare` 调 `open_role(...)` 交入 `accept` / `build_runtime` / `constraints` |
 | `models/<arch>/sglang_bridge.py` | `accept(model, pool, *, draft)` 校验模型与 KV pool 布局；`target_shape_ok`；融合/分步 draft 的 bridge（decode 视图、suffix 输入、step 输入） |
 | `models/<arch>/build.py` | `_rank_local_weights`（零拷贝 + `host_owned` + 必要的吸收权重重建）与 `build_runtime` |
 | `models/<arch>/adapter.py` | `Target` / `NextN` 适配层：`capture_target_graph` / `capture_suffix_graph` / `capture_step_graph`，以及 sampler 边界 |

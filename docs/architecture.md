@@ -46,7 +46,7 @@ Inside this repo there are four more layers, and dependencies never go backwards
 
 `Binding.graph_backend()` installs the NextN draft runtime. `draft_step.install_forward_dispatch()` wraps `draft_forward` and `draft_runner.forward` on the current worker.
 
-The host lazily imports the spec by architecture. `spec.prepare_*` calls `integration.binding.open_role`, passing in the model's own `accept`, `shape_ok`, `build_runtime` and `ModelConstraints`. `open_role` first runs the common gates (`decode.backend == full`, `linear_config_failures`, physical request id), then calls the model's `accept`. On rejection it returns SGLang's `Decline`, and the server keeps running the host's original path.
+The host lazily imports the spec by architecture. `spec.prepare_*` calls `integration.binding.open_role`, passing in the model's own `accept`, `build_runtime` and `ModelConstraints`. `open_role` first runs the common gates (`decode.backend == full`, `linear_config_failures`, physical request id), then calls the model's `accept`. On rejection it returns SGLang's `Decline`, and the server keeps running the host's original path.
 
 ### 2.2 Runtime objects
 

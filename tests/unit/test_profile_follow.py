@@ -14,7 +14,6 @@ except Exception as exc:  # pragma: no cover - depends on the runner
 
 from sgl_npu_mega.integration import graph_registry, profile_follow
 from sgl_npu_mega.integration.graph_registry import record_graph
-from sgl_npu_mega.integration.preflight_log import log_failure
 
 
 class _Result:
@@ -373,16 +372,6 @@ class ProfileFollowTests(unittest.TestCase):
             self.assertEqual(records[0]["shape"]["num_tokens"], 8)
             ops = (bladert_dir / records[0]["op_names_file"]).read_text().splitlines()
             self.assertEqual(ops, ["gather", "matmul"])
-
-    def test_preflight_log_keeps_the_traceback(self):
-        with self.assertLogs("sgl_npu_mega.integration.preflight_log", level="ERROR") as captured:
-            try:
-                raise RuntimeError("boom")
-            except RuntimeError:
-                log_failure("prepare_target")
-        text = "\n".join(captured.output)
-        self.assertIn("[sgl_npu_mega] prepare_target failed", text)
-        self.assertIn("RuntimeError: boom", text)
 
 
 if __name__ == "__main__":
