@@ -93,7 +93,7 @@ The libraries in `blade/lib` carry the `$ORIGIN` RUNPATH and only resolve siblin
 
 ### 2.2 sgl_npu_mega
 
-The platform package with payload is built with `sgl-npu-mega/scripts/build.sh`: it runs CMake, asserts the artifacts, then builds the wheel, installs it and validates in a clean environment. A build that does not need hand-written operators can simply run `python -m pip wheel --no-deps .` (no payload, see path A in §12.3 of the unified design).
+The platform package with payload is built with `sgl-npu-mega/scripts/build.sh`: it runs CMake, asserts the artifacts, then builds the wheel, installs it and validates in a clean environment. A build that does not need hand-written operators can simply run `python -m pip wheel --no-deps .` (no payload, see path A in §10.3 of the unified design).
 
 ```bash
 cd sgl-npu-mega
