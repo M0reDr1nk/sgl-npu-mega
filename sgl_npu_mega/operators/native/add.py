@@ -20,7 +20,7 @@ Add = a5_op('Add', {  # pylint: disable=invalid-name
 
 AddIndex = {
     dtype: a5_op('Add', {
-        'dimension_maximums': {'row': 64},
+        'dimension_maximums': {'row': 96},
         'torch_optional_capture': True,
         'torch_defaults': {'alpha': 1},
         'torch_parameter_aliases': {'self': 'x1', 'other': 'x2'},

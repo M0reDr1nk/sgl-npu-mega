@@ -11,7 +11,7 @@ _ROUTE_COUNTS = a5_op('MoeInitRoutingV3', {
     'resident_vector_sync': True,
     'workspace_count': 1,
     'dimension_multiples': {'routes': ('tokens', 8)},
-    'dimension_maximums': {'tokens': 32},
+    'dimension_maximums': {'tokens': 96},
     'attribute_values': {
         'expert_capacity': (-1,), 'expert_num': (256,), 'drop_pad_mode': (0,),
         'expert_tokens_num_type': (1,), 'expert_tokens_num_flag': (True,),

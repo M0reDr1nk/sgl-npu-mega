@@ -53,8 +53,8 @@ _ND_MATMUL = a5_op('QuantBatchMatmulV3', {
     **_ND_TENSORS,
     'independent_cube': True,
 }, coarse={'cube': '*'}, torch_attributes=None, variants=(
-    ({'row': range(1, 33), 'inner': (256, 2048), 'column': 6144}, _COLUMN_MATMUL),
-    ({'row': range(1, 33), 'inner': 6144, 'column': 512}, _SHARED_GATE_UP),
+    ({'row': range(1, 97), 'inner': (256, 2048), 'column': 6144}, _COLUMN_MATMUL),
+    ({'row': range(1, 97), 'inner': 6144, 'column': 512}, _SHARED_GATE_UP),
 ))
 
 QuantBatchMatmulV3 = register(  # pylint: disable=invalid-name

@@ -1,10 +1,16 @@
+import unittest
 import json
 import os
 import sys
 import tempfile
-import unittest
 from types import ModuleType, SimpleNamespace
 from unittest import mock
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import graph_registry, profile_follow
 from sgl_npu_mega.integration.graph_registry import record_graph

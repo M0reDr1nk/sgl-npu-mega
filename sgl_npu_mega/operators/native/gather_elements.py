@@ -5,7 +5,7 @@ from ._helpers import a5_op, register
 GatherElements = register(  # pylint: disable=invalid-name
     'aten::gather',
     a5_op('GatherElements', {
-        'dimension_maximums': {'batch': 4, 'segments': 16},
+        'dimension_maximums': {'batch': 16, 'segments': 16},
         'attribute_values': {'dim': (1,)},
         'torch_optional_capture': True,
         'torch_interleaves_attributes': True,

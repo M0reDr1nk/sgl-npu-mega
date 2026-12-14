@@ -21,15 +21,14 @@ cd benchmark
 | --- | --- | --- |
 | `configs/` | 模型、栈、workload、run 组合；AISBench 的 Python 配置 | 业务流程 |
 | `benchlib/` | 配置合并、计划、执行、指标、报告、CLI | 模型路径、GSM8K 默认值 |
-| `experiments/` | 一次性验证脚本 | 被主流程依赖的代码 |
 | `docs/` | 方案、手册、产物契约 | 自动生成结果 |
 | `reports/` | 人写结论 | 原始日志 |
 | `results/` | 机器产物（gitignore） | 源码 |
 
 **四个扩展点**
 
-- `benchlib/loadgen/`：压测工具（`aiperf` / `ais_bench` / `openai`，`evalscope` 预留）；
-- `benchlib/evaluators/`：数据集评分（`ais_bench`，`evalscope` 预留）；
+- `benchlib/loadgen/`：压测工具（`aiperf` / `ais_bench` / `openai`）；
+- `benchlib/evaluators/`：数据集评分（`ais_bench`）；
 - `benchlib/stacks/`：推理栈（`sglang.py` 包装 `scripts/launch.sh`）；
 - `benchlib/suites/`：测试场景（`perf.py`、`quality.py`；capacity 由 plan 展开）。
 
@@ -69,4 +68,3 @@ defaults.yml < models/<model>.yml < stacks/<stack>.yml
 - 命令手册：`docs/runbook.zh.md`
 - 产物契约：`docs/artifacts.zh.md`
 - 性能报告模板：`docs/perf-report-template.zh.md`（`./bench table` 可直接生成表格）
-- 一次性验证脚本：`experiments/`

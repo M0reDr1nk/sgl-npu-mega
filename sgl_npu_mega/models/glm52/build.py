@@ -1,5 +1,11 @@
 """Bind the rank-local model after quantization and weight postprocessing."""
 
+import logging
+import os
+
+
+logger = logging.getLogger(__name__)
+
 
 def _rank_local_weights(model):
     """Return ``(weights, host_owned)`` for the zero-copy weight handover.
@@ -47,6 +53,36 @@ def _rank_local_weights(model):
             (k.detach(), v.detach().transpose(1, 2)), dim=1
         ).flatten(0, 1)
     return weights, host_owned
+
+
+def _offer_host_w_vc(model, runtime_model, host_owned):
+    import torch
+
+    host_buffers = {}
+    for name, attention in model.named_modules():
+        if not name.endswith(".self_attn"):
+            continue
+        weight = getattr(attention, "w_vc", None)
+        layer_id = getattr(attention, "layer_id", None)
+        if (
+            layer_id is not None
+            and isinstance(weight, torch.Tensor)
+            and weight.device.type == "npu"
+            and weight.dtype == torch.bfloat16
+            and weight.untyped_storage().nbytes()
+        ):
+            host_buffers[layer_id] = weight.detach()
+
+    offered = []
+    for name, attention in runtime_model.named_modules():
+        if not name.endswith(".self_attn"):
+            continue
+        weight = host_buffers.get(getattr(attention, "layer_id", None))
+        if weight is not None:
+            attention._host_w_vc = weight
+            host_owned.add(weight.untyped_storage().data_ptr())
+            offered.append((attention, weight))
+    return offered
 
 
 def build_runtime(model, *, draft):
@@ -100,6 +136,8 @@ def build_runtime(model, *, draft):
     # Release temporary state-dict references before finalizing the per-layer layouts.
     runtime.weight_dict = None
     del weights
+    share_w_vc = os.getenv("MK_SHARE_HOST_W_VC") == "1"
+    offered = _offer_host_w_vc(model, runtime.model, host_owned) if share_w_vc else []
     runtime.mark_host_owned_storages(host_owned)
     if draft:
         runtime.model.mtp_model.layers[0].mtp_block.self_attn.preprocess_weights(
@@ -108,4 +146,14 @@ def build_runtime(model, *, draft):
         runtime.param_dict = dict(runtime.model.named_parameters())
     else:
         runtime._prepare_runtime_weights()
+    if share_w_vc:
+        shared = {
+            weight.untyped_storage().data_ptr(): weight.untyped_storage().nbytes()
+            for attention, weight in offered
+            if attention.w_vc is not None and attention.w_vc.data_ptr() == weight.data_ptr()
+        }
+        logger.info(
+            "MK weight share w_vc role=%s rank=%d offered_layers=%d shared_storages=%d shared_bytes=%d",
+            "draft" if draft else "main", parallel.tp_rank, len(offered), len(shared), sum(shared.values()),
+        )
     return runtime

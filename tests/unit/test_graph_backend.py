@@ -1,13 +1,22 @@
 """MegaGraphBackend: capture admission, replay routing and output copies."""
 
+import unittest
 import ast
 import inspect
 import os
 import pathlib
+import sys
 import unittest
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, call, patch
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import sglang  # noqa: F401
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires sglang, blade, torch_npu: {exc}") from exc
 
 import sglang
 import torch
@@ -91,6 +100,7 @@ def _new_backend():
     backend._output_copies = {}
     backend._graphs = {}
     backend._step_sessions = {}
+    backend._workspace_arena_capacity = 0
     return backend
 
 
@@ -102,6 +112,12 @@ def _capture_bridge(bridge_type=Glm52PackedDecodeBridge):
 
 class CaptureBackendTests(unittest.TestCase):
     def setUp(self):
+        # Capture-time replay warm-up is on by default, and it replays the unit
+        # once while the scratch KV is borrowed. These tests assert the
+        # "capture never replays" contract, so they run with it disabled;
+        # tests/unit/test_session_warmup.py covers the warm-up path.
+        os.environ["SGLANG_NPU_MK_SESSION_WARMUP"] = "0"
+        self.addCleanup(os.environ.pop, "SGLANG_NPU_MK_SESSION_WARMUP", None)
         for name in ("agree_target_route", "all_admit"):
             vote = patch.object(graph, name, side_effect=lambda value: value)
             vote.start()
@@ -225,6 +241,32 @@ class CaptureBackendTests(unittest.TestCase):
             "the host's capture hook call sites changed: "
             + ", ".join(f"{path}:{kind}" for path, kind in sorted(found)),
         )
+
+    def test_workspace_scope_shares_main_and_draft_only_when_requested(self):
+        worker = Mock(return_value=NS(ordinal=1))
+        dedicated = Mock(side_effect=lambda *_: NS(ordinal=2))
+        use = Mock(side_effect=nullcontext)
+        module = NS(WorkspaceArena=dedicated, using_workspace_arena=use, worker_workspace_arena=worker)
+        options = {
+            "SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB": "176",
+            "SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB": "160",
+        }
+        with (patch.object(graph.NPUCudaGraphBackend, "__init__", return_value=None),
+              patch.dict(sys.modules, {"blade.graph.compile.workspace_arena": module})):
+            for share in ("0", "1"):
+                with patch.dict(os.environ, {**options, "SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES": share}):
+                    main = graph.MegaGraphBackend(Mock(), NS(role="target"))
+                    draft = graph.MegaGraphBackend(Mock(), NS(role="nextn"))
+                main._device_id = draft._device_id = 0
+                for backend in (main, draft, draft):
+                    with backend._workspace_scope():
+                        self.assertIsNotNone(backend._workspace_arena)
+                if share == "1":
+                    self.assertIs(main._workspace_arena, draft._workspace_arena)
+                else:
+                    self.assertIsNot(main._workspace_arena, draft._workspace_arena)
+        self.assertEqual([call.args for call in worker.call_args_list], [(0, 176 << 20)] * 2)
+        self.assertEqual([call.args for call in dedicated.call_args_list], [(0, 176 << 20), (0, 160 << 20)])
 
     def test_switch_is_independent_and_legacy_values_fail(self):
         self.addCleanup(draft_mode.cache_clear)

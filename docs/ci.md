@@ -2,7 +2,7 @@
 
 > The unified entry point is `scripts/ci/ci.sh`; see below for the orchestration details; `scripts/build.sh`, `scripts/launch.sh` and `scripts/set_env.sh` remain the build and launch entry points.
 
-Orchestration lives in `scripts/ci/`, test cases in `tests/`. This split matches SGLang: `scripts/` handles building and installing, `scripts/ci/` handles how to run, and `tests/` holds the cases. SGLang's workflow matrix and nightly evaluation are not introduced here.
+Orchestration lives in `scripts/ci/`, test cases in `tests/`. This split matches SGLang: `scripts/` handles building and installing, `scripts/ci/` handles how to run, and `tests/` holds the cases. SGLang's workflow matrix and nightly evaluation are not introduced here; `.github/workflows/` only holds this repository's own CPU gate and lint.
 
 ## Directory
 
@@ -12,8 +12,10 @@ scripts/
   launch.sh                # start the SGLang server (mode name = target/draft implementation × whether draft is fused)
   set_env.sh               # CANN / PYTHONPATH
   ci/
-    ci.sh                  # unified entry point: build / ops / forward / all
+    ci.sh                  # unified entry point: build / unit / operators / forward / all
     env.sh                 # CANN, device idle check, timeouts and process killing
+    unit_tests.py          # CPU unit gate (pytest over tests/unit and benchmark/benchlib/tests)
+    scope.py               # which stages a change needs, from its file list
     run_glm52.sh           # whole-network forward (one process per rank), then runs MTP
     run_glm52_mtp.sh       # standalone MTP entry point
 tests/
@@ -22,23 +24,30 @@ tests/
   models/
     test_glm52_forward.py  # whole-network forward and --benchmark
     test_glm52_mtp.py      # MTP recursion
+  e2e/
+    test_glm53_server.py   # server smoke: launch, one completion, MegaKernel dispatch in the log
+.github/workflows/
+  unit-test.yml            # CPU unit gate on every PR and push
+  lint.yml                 # pylint, errors only
 ```
 
 The `tools/` directory has been deleted (the old `check_operator_parity.py` and `migrate_operators.py` no longer exist).
 
 ## Unified entry point
 
-Run from the repository root. When no stage name is given, all three stages run: compile and package, unit and native operators, whole-network. If a stage fails, the following stages are stopped.
+Run from the repository root. When no stage name is given, all four stages run: compile and package, CPU unit tests, native operators, whole-network. If a stage fails, the following stages are stopped.
 
 ```bash
-bash scripts/ci/ci.sh                                   # build + ops + forward
+bash scripts/ci/ci.sh                                   # build + unit + operators + forward
 bash scripts/ci/ci.sh -c                                # clean build/output/dist and then rebuild
 bash scripts/ci/ci.sh build                             # only run scripts/build.sh
-bash scripts/ci/ci.sh ops                               # only run tests/unit + tests/operators
+bash scripts/ci/ci.sh unit                              # CPU unit gate only, no NPU needed
+bash scripts/ci/ci.sh operators                         # native operator tests only, needs cards
+bash scripts/ci/ci.sh ops                               # unit + operators
 bash scripts/ci/ci.sh forward weights=synthetic         # whole-network, weights constructed in-process
 bash scripts/ci/ci.sh forward model=/path/to/GLM 0 1    # real weights, cards 0 and 1
-bash scripts/ci/ci.sh --devices 3,4 ops forward         # pin cards, skip the free-card wait
-bash scripts/ci/ci.sh all -c                            # explicitly write all three stages
+bash scripts/ci/ci.sh --devices 3,4 operators forward   # pin cards, skip the free-card wait
+bash scripts/ci/ci.sh all -c                            # explicitly write all four stages
 bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1  # explicit stages + forward arguments
 ```
 
@@ -53,18 +62,27 @@ Argument classification (in `ci.sh`'s parsing order):
 
 `weights=real` requires `model=`, or `export MODEL=` beforehand; `MODEL_PATH` only acts as an alias when `MODEL` is unset. When there is no `MODEL` and no `weights=` was written, forward and MTP use `weights=synthetic` (no checkpoint is read, parameters are constructed in-process); when `MODEL` is given and no `weights=` was written, it is still `weights=real`.
 
-## What each of the three stages does
+## What each stage does
 
 **build**: `ci_resolve_python` finds an interpreter with `blade` installed, then runs `PYTHON=<that interpreter> bash scripts/build.sh`. `scripts/build.sh` does the CMake install, builds the wheel in a temporary directory, runs `pip install --force-reinstall`, and validates in a clean environment from the wheel directory (see "Building this repo" in `README.md`). Wheel packaging pins `BUILD_OPERATOR_EXAMPLES=OFF`.
 
-**ops**: first `ci_bootstrap_operator_test_env` (imports the CANN/NPU environment), then `ci_wait_devices_idle` checks for free cards (with `--devices` this becomes `ci_pin_devices`). Then:
+**unit**: runs [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py), which is pytest over two suites, each from its own working directory: `tests/unit` from the repository root and `benchlib/tests` from `benchmark/` (the harness imports `benchlib` as a top-level package and resolves `configs/...` relative to that directory). No CANN/NPU environment is imported and no card is waited for. With `--base <ref>` the same suites run in a worktree of `<ref>` and only failures that are new against it fail.
+
+**operators**: first `ci_bootstrap_operator_test_env` (imports the CANN/NPU environment), then `ci_wait_devices_idle` checks for free cards (with `--devices` this becomes `ci_pin_devices`). Then:
 
 ```bash
-python3 -m unittest discover -s tests/unit -p "test_*.py" -v
 python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # changed to unittest <args> when ops arguments are given
 ```
 
 **forward**: after `ci_bootstrap_wheel_test_env`, calls [scripts/ci/run_glm52.sh](../scripts/ci/run_glm52.sh). It runs `tests/models/test_glm52_forward.py` with one process per rank, and then runs `tests/models/test_glm52_mtp.py` with [run_glm52_mtp.sh](../scripts/ci/run_glm52_mtp.sh).
+
+## The CPU gate, the contract test and the e2e smoke
+
+- Modules under `tests/unit` that need `blade`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style) and `benchmark/benchlib/tests`, which `unittest discover` never collected.
+- `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side runs only with `SGLANG_NPU_MEGA_HOST_CONTRACT=1`, because the NPU hooks live in the SGLang build this plugin is served with.
+- `tests/e2e/test_glm53_server.py` launches the server through `scripts/launch.sh` (after `eval "$(python -m blade.env)"`), sends one chat completion and asserts that `Ascend MK dispatch=` appears in the server log. It needs a checkpoint (`MODEL`) and cards, so `ci.sh` does not run it.
+- `.github/workflows/unit-test.yml` runs the CPU gate on every PR and push; `lint.yml` runs pylint with errors only.
+- `scripts/ci/scope.py` maps a change's file list to the stages it needs: documentation-only changes need none, an unrecognised path asks for every stage.
 
 ## Device checks and timeouts
 
@@ -97,7 +115,10 @@ bash scripts/ci/run_glm52.sh --no-preflight 3 4      # skip the free-card wait (
 
 bash scripts/ci/run_glm52_mtp.sh 0 1
 python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --weights synthetic
-python -m unittest discover -s tests/unit -p 'test_*.py'
+python3 scripts/ci/unit_tests.py                        # CPU unit gate
+python3 scripts/ci/unit_tests.py --base origin/develop  # only failures new against the base
+SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v
+MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 ```
 
 Environment variables read by `run_glm52.sh`: `MODEL` / `MODEL_PATH`, `GLM_WEIGHTS` (`real` | `synthetic`, follows `MODEL` when unset), `NUM_LAYERS` (15), `ITERATIONS` (100), `BATCH_SIZE` (8), `MTP_TEST_ARGS` (`--iterations 100`), `OUTPUT_DIR` (default `<repo>/report`), plus the timeout variables in the table above.

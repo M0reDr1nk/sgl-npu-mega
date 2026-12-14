@@ -21,15 +21,14 @@ The goal is "one configuration describes model × stack × workload × scenario,
 | --- | --- | --- |
 | `configs/` | Model, stack, workload, and run combinations; AISBench Python configuration | Business logic |
 | `benchlib/` | Config merging, planning, execution, metrics, reporting, CLI | Model paths, GSM8K defaults |
-| `experiments/` | One-off validation scripts | Code the main flow depends on |
 | `docs/` | Design, manuals, artifact contracts | Auto-generated results |
 | `reports/` | Human-written conclusions | Raw logs |
 | `results/` | Machine artifacts (gitignored) | Source code |
 
 **Four extension points**
 
-- `benchlib/loadgen/`: load generators (`aiperf` / `ais_bench` / `openai`, `evalscope` reserved);
-- `benchlib/evaluators/`: dataset evaluation (`ais_bench`, `evalscope` reserved);
+- `benchlib/loadgen/`: load generators (`aiperf` / `ais_bench` / `openai`);
+- `benchlib/evaluators/`: dataset evaluation (`ais_bench`);
 - `benchlib/stacks/`: inference stacks (`sglang.py` wraps `scripts/launch.sh`);
 - `benchlib/suites/`: test scenarios (`perf.py`, `quality.py`; capacity is expanded by the plan).
 
@@ -69,4 +68,3 @@ Covers aiperf internal performance, AISBench external performance and GSM8K qual
 - Command manual: `docs/runbook.md`
 - Artifact contract: `docs/artifacts.md`
 - Performance report template: `docs/perf-report-template.md` (`./bench table` generates the tables directly)
-- One-off validation scripts: `experiments/`

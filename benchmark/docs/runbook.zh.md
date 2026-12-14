@@ -16,11 +16,11 @@
 ## 2. 服务生命周期
 
 ```bash
-./bench serve modes -c configs/runs/smoke.yml
-./bench serve start sglang_spec -c configs/runs/smoke.yml
-./bench serve status -c configs/runs/smoke.yml
-./bench serve stop --run-dir results/serve/sglang_spec -c configs/runs/smoke.yml
-./bench wait --check -c configs/runs/smoke.yml
+./bench serve modes -c configs/runs/quick.yml
+./bench serve start sglang_spec -c configs/runs/quick.yml
+./bench serve status -c configs/runs/quick.yml
+./bench serve stop --run-dir results/serve/sglang_spec -c configs/runs/quick.yml
+./bench wait --check -c configs/runs/quick.yml
 ```
 
 `serve start` 复用 `scripts/launch.sh`，会先清理本 workspace 的残留服务并等待空闲卡。`serve stop` 会等 HBM 真正释放后再返回。卡被别的作业占用时，`bench run` 会把该组置为 `waiting_cards` 并一直等卡：等卡**不消耗** `server.start_retries`，也不判失败；每次等卡窗口为 `server.start_retry_wait` 秒，默认无总上限（`server.card_wait_limit: 0`，设正数则超过后记 `server_down`）。`bench run --resume` 会保留已完成的分组、丢弃被中断的未完成分组，避免 `run.json` 出现重复或僵死的 `starting` 条目。`bench wait` 在卡被其他容器占用时阻塞。
@@ -64,7 +64,7 @@ run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mt
 - `report.md`：perf 表、baseline 对比、quality 表、逐题配对；
 - `compare/perf_compare.csv`、`compare/quality_compare.csv`。
 
-`bench table` 输出两段：性能表（TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept）和 ITL 分布表（p50/p90/p99/max + `ITL/token` + Δ）；历史 run 的 `metrics.json` 缺分位数时会回退到 AISBench 的 `synthetic.csv` 读取。
+`bench table` 输出两段：性能表（TTFT/TPOT/ITL p50/ITL p99/out tok/s/accept）和 ITL 分布表（p50/p90/p99/max + Δ）；历史 run 的 `metrics.json` 缺分位数时会回退到 AISBench 的 `synthetic.csv` 读取。
 
 ## 5. 单独比较两个 quality 结果
 
@@ -86,8 +86,7 @@ run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mt
 
 ## 7. Quality 数据
 
-AISBench GSM8K 需要目录下同时有 `test.jsonl` 和 `train.jsonl`。`configs/aisbench/quality_gsm8k_4shot.py`
-（以及旧口径 `quality_gsm8k.py`）固定读取 `data/gsm8k`，评测时会把 `AIS_BENCH_DATASETS_CACHE` 指向 benchmark 根目录：
+AISBench GSM8K 需要目录下同时有 `test.jsonl` 和 `train.jsonl`。`configs/aisbench/quality_gsm8k_4shot.py` 固定读取 `data/gsm8k`，评测时会把 `AIS_BENCH_DATASETS_CACHE` 指向 benchmark 根目录：
 
 ```bash
 mkdir -p data/gsm8k
@@ -101,7 +100,5 @@ cp /path/to/GSM8K.jsonl data/gsm8k/test.jsonl
 `SeededSyntheticDataset` 在生成前统一 seed。要换 seed，改 run 的
 `loadgen.ais_bench.seed`，或设置 `BENCH_SYNTHETIC_SEED`。
 
-AISBench 自带的 GSM8K 只有 0-shot 和 4-shot，没有 5-shot。默认
-`configs/aisbench/quality_gsm8k_4shot.py` 是 **AISBench 原生默认的 4-shot**；
-需要对齐历史 aiperf `QUALITY_N_SHOTS=0` 时才把 `quality.model_config` 改为
-`configs/aisbench/quality_gsm8k.py`，并重跑 baseline 和 candidate 两边。
+AISBench 自带的 GSM8K 只有 0-shot 和 4-shot，没有 5-shot。
+`configs/aisbench/quality_gsm8k_4shot.py` 是 **AISBench 原生默认的 4-shot**，也是 `quality.model_config` 的默认取值。

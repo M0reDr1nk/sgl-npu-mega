@@ -3,6 +3,7 @@
 """Capture contracts use the actual group and Torch tensor geometry."""
 
 from contextlib import nullcontext
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +11,12 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 import torch
+
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.operators import collectives
 from sgl_npu_mega.operators.collectives import provider as collectives_provider
@@ -71,6 +78,7 @@ class CollectiveCaptureTests(unittest.TestCase):
         provider = object.__new__(NativeCollectives)
         provider.world = 8
         provider.device = 0
+        provider._ccu_buffer_mib = collectives_provider._DEFAULT_CCU_BUFFER_MIB
         provider._root = root
         provider.domains = {}
         provider._aiv_group = None
@@ -94,6 +102,57 @@ class CollectiveCaptureTests(unittest.TestCase):
             aclrtFree=Mock(return_value=0),
         )
         return provider
+
+    def test_ccu_buffer_config_defaults_and_rejects_invalid_values(self):
+        with patch.dict(os.environ):
+            os.environ.pop("MK_CCU_ALLGATHER_BUFFER_MIB", None)
+            self.assertEqual(collectives_provider._ccu_buffer_mib(), 200)
+        for value in ("0", "-1", "257", "32.5", ""):
+            with (patch.dict(os.environ, {"MK_CCU_ALLGATHER_BUFFER_MIB": value}),
+                  self.assertRaisesRegex(ValueError, "integer from 1 to 256")):
+                collectives_provider._ccu_buffer_mib()
+        with patch.dict(os.environ, {"MK_CCU_ALLGATHER_BUFFER_MIB": "32"}):
+            self.assertEqual(collectives_provider._ccu_buffer_mib(), 32)
+
+    def test_all_gather_checks_custom_capacity_before_creating_group(self):
+        group = object()
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._ccu_buffer_mib = 32
+        provider._eligible = Mock(return_value=True)
+        provider._new_group = Mock(return_value=group)
+        elems = (32 << 20) // (8 * 2)
+        source = NS(dtype=torch.bfloat16, shape=(elems,), device="cpu",
+                    element_size=lambda: 2, numel=Mock(return_value=elems))
+        fake_domain = NS(entry="gather", artifact=Path("gather.bin"), facts={},
+                         context=torch.zeros(1), tiling=torch.zeros(1), owner=object(), counts={})
+        with patch.object(collectives_provider, "_Domain", return_value=fake_domain):
+            first = provider.prepare_all_gather(source, group)
+            second = provider.prepare_all_gather(source, group)
+            self.assertIs(second.domain, first.domain)
+            self.assertIs(second.inputs[3], first.inputs[3])
+            provider._new_group.assert_called_once_with(
+                group, collectives_provider._CCU_SCHED_EXPANSION, 32
+            )
+
+        provider._new_group.reset_mock()
+        provider.domains.clear()
+        source.numel.return_value += 1
+        with self.assertRaisesRegex(NotImplementedError, "configured CCU buffer"):
+            provider.prepare_all_gather(source, group)
+        provider._new_group.assert_not_called()
+
+    def test_default_buffer_preserves_existing_transfer_limit(self):
+        group = object()
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._eligible = Mock(return_value=True)
+        fake_domain = NS(entry="gather", artifact=Path("gather.bin"), facts={},
+                         context=torch.zeros(1), tiling=torch.zeros(1), owner=object(), counts={})
+        provider._domain = Mock(return_value=fake_domain)
+        elems = (224 << 20) // (8 * 2)
+        source = NS(dtype=torch.bfloat16, shape=(elems,), device="cpu",
+                    element_size=lambda: 2, numel=lambda: elems)
+        provider.prepare_all_gather(source, group)
+        provider._domain.assert_called_once_with(source.dtype, group)
 
     def test_prepare_all_reduce_queries_dedicated_aiv_group(self):
         group = object()
@@ -177,12 +236,12 @@ class CollectiveCaptureTests(unittest.TestCase):
             self.assertEqual(kernel.artifact, p2p_bin)
             self.assertEqual(kernel.input_names, ["meta", "source"])
             self.assertIs(kernel.domain, provider._p2p_domain)
-            self.assertTrue(kernel.sync_all)
+            self.assertFalse(kernel.sync_all)
 
-            # Oversized (>256 KB) skips P2P and falls back to SDK path.
+            # Oversized (>768 KB) skips P2P and falls back to SDK path.
             provider.aiv_allreduce = False
-            large = NS(dtype=torch.bfloat16, shape=(64, 6144), device=torch.device("cpu"),
-                       numel=lambda: 64 * 6144, element_size=lambda: 2)
+            large = NS(dtype=torch.bfloat16, shape=(128, 6144), device=torch.device("cpu"),
+                       numel=lambda: 128 * 6144, element_size=lambda: 2)
             with patch.object(collectives_provider, "_vector_core_count", return_value=64):
                 with self.assertRaises(NotImplementedError):
                     provider.prepare_all_reduce(large, group)

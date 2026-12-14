@@ -6,10 +6,32 @@ from unittest.mock import patch
 
 import torch
 
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+
 from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
 
 class TestWeights(unittest.TestCase):
+    def test_v_projection_borrows_only_matching_complete_storage(self):
+        from sgl_npu_mega.models.glm52.glm5_2_attention import _select_w_vc
+
+        value = torch.arange(24, dtype=torch.bfloat16).view(2, 3, 4).transpose(1, 2)
+        host = value.contiguous()
+        with patch("torch_npu.get_npu_format", return_value=2):
+            self.assertIs(_select_w_vc(value, host), host)
+            backing = torch.cat((host, host), dim=0)
+            for candidate in (host + 1, value, backing[:2], backing[2:], None):
+                chosen = _select_w_vc(value, candidate)
+                self.assertIsNot(chosen, candidate)
+                self.assertTrue(chosen.is_contiguous())
+                self.assertTrue(torch.equal(chosen, value))
+        with patch("torch_npu.get_npu_format", side_effect=(29, 2)):
+            self.assertIsNot(_select_w_vc(value, host), host)
+
     def test_target_layout_releases_old_parameters_before_next_layer(self):
         from sgl_npu_mega.models.glm52.glm5_2_kernel import Glm52MegaKernel
 

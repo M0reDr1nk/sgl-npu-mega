@@ -2,27 +2,23 @@ include:
   - configs/defaults.yml
   - configs/models/glm-5.3.yml
   - configs/stacks/sglang-megakernel.yml
-  - configs/workloads/short.yml
 
 run:
-  id: smoke_external
-  suites: [perf, quality]
+  id: mega_quality_gsm8k_mtp7
+  suites: [quality]
   perf_scope: npu_external
-  modes: [sglang_spec]
+  modes: [mega_spec_fused_draft]
   matrix:
     - {steps: 7, concurrency: 1, context_length: 16384, mem: 0.75}
-  isl: [512]
-  osl: [128]
-  requests: 2
-  warmup_requests: 1
-
+    - {steps: 7, concurrency: 2, context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 4, context_length: 16384, mem: 0.75}
 quality:
   enabled: true
   evaluator: ais_bench
   benchmark: gsm8k
   model_config: configs/aisbench/quality_gsm8k_4shot.py
-  limit: 4
-  max_out_len: 256
+  limit: 1319
+  max_out_len: 1024
   few_shot_num: 4
   generation_kwargs:
     temperature: 0

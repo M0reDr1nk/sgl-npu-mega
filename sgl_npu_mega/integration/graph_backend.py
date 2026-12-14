@@ -1,7 +1,8 @@
 """Native fallback graphs and BlockRT sessions share one NPU runner lifetime."""
 
 import logging
-from contextlib import contextmanager
+import os
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from time import perf_counter
 
@@ -20,6 +21,32 @@ from .routing import TargetRoute, agree_target_route, all_admit
 logger = logging.getLogger(__name__)
 
 
+
+def _stage_prewarm_enabled() -> bool:
+    import os
+
+    return os.environ.get("SGLANG_NPU_MK_STAGE_PREWARM", "1").strip().lower() not in (
+        "0", "off", "false", "no",
+    )
+
+
+def _session_warmup_enabled() -> bool:
+    import os
+
+    return os.environ.get("SGLANG_NPU_MK_SESSION_WARMUP", "1").strip().lower() not in (
+        "0", "off", "false", "no",
+    )
+
+
+def _session_warmup_count() -> int:
+    import os
+
+    try:
+        return max(0, int(os.environ.get("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", "1")))
+    except ValueError:
+        return 1
+
+
 class MegaGraphBackend(NPUCudaGraphBackend):
     """Own native fallback and MK Sessions; the model bridge owns their graph ABI.
 
@@ -36,6 +63,16 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self._short_verify_sessions = {}
         self._step_sessions = {}
         self._output_copies = {}
+        main = int(os.getenv("SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB", "0"))
+        draft = int(os.getenv("SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB", "0"))
+        if min(main, draft) < 0:
+            raise ValueError("MK workspace arena capacity must be non-negative")
+        self._share_workspace_roles = os.getenv("SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES") == "1"
+        capacity = max(main, draft) if self._share_workspace_roles else (
+            main if npu_binding.role == "target" else draft
+        )
+        self._workspace_arena_capacity = capacity << 20
+        self._workspace_arena = None
 
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
@@ -101,6 +138,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             self._capture_session(shape_key, batch)
         if route == TargetRoute.SHORT:
             self._capture_session(shape_key, batch, short=True)
+        if route:
+            self._prewarm_serving_staging(batch, short=route == TargetRoute.SHORT)
         memory_after = self._device_module.memory_allocated()
         allocated_delta = (
             memory_after - memory_before
@@ -149,12 +188,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 # Every rank must reach calibration for the same Session.
                 if all_admit(unit is not None):
                     try:
-                        unit.runtime.warmup_static()
+                        if getattr(unit.runtime, '_static_scheduling', True):
+                            unit.runtime.warmup_static()
                     except Exception:
                         self._device_module.synchronize()
                         self._close_unit(unit)
                         raise
                     self.npu_binding.hit("warmup_" + role)
+                    self._warm_session(unit, prepared, mode=mode, variant=variant,
+                                       shape_key=shape_key)
                 elif unit is not None:
                     self._device_module.synchronize()
                     self._close_unit(unit)
@@ -176,6 +218,86 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return
         sessions[shape_key] = unit
         self.npu_binding.hit("capture_" + role)
+
+
+    def _prewarm_serving_staging(self, batch, *, short):
+        """Compile the staging kernel for the serving variant of one captured shape."""
+        if not _stage_prewarm_enabled():
+            return
+        bridge = self.npu_binding.bridge
+        prewarm = getattr(type(bridge), "prewarm_serving_staging", None)
+        if prewarm is None:
+            return
+        try:
+            mode = self._execution_mode(batch)
+            variants = [TargetRoute.GENERIC] + ([TargetRoute.SHORT] if short else [])
+            steps = self.npu_binding.steps
+            if self.npu_binding.role != "nextn":
+                for variant in variants:
+                    prewarm(bridge, batch, mode=mode, variant=variant, steps=steps)
+                return
+            # The draft staging resolves the KV pool through the forward context, so it
+            # must run inside the same draft attention context the session builder uses.
+            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
+            attention_backends = getattr(attention_backend, "attn_backends", None)
+            if not attention_backends:
+                return
+            with forward_context(
+                ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+            ):
+                for variant in variants:
+                    prewarm(bridge, batch, mode=mode, variant=variant, steps=steps)
+        except Exception:
+            logger.warning("Ascend MK staging prewarm failed", exc_info=True)
+
+
+    def _warm_session(self, unit, batch, *, mode, variant, shape_key):
+        """Replay a freshly captured Session once while its scratch KV is still borrowed.
+
+        The first replay of a Session costs 1-4.5 s (first launch on the serving
+        path); warmup_static()'s own launches do not cover it, so the first
+        measured wave used to pay it per batch shape. Replaying here, with the
+        prepared capture batch and the scratch request table still active, moves
+        that cost ahead of "server ready". It must not run after capture: the
+        borrowed KV is released when the capture context exits.
+        """
+        if not _session_warmup_enabled():
+            return
+        count = _session_warmup_count()
+        if count <= 0:
+            return
+        bridge = self.npu_binding.bridge
+        worker = getattr(self._decode_runner, "eagle_worker", None)
+
+        def draft_context():
+            """The draft replay resolves the KV pool through the forward context, so it
+            must run inside the same draft attention context the session builder uses."""
+            if self.npu_binding.role != "nextn":
+                return nullcontext()
+            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
+            attention_backends = getattr(attention_backend, "attn_backends", None)
+            if not attention_backends:
+                return nullcontext()
+            return forward_context(
+                ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+            )
+
+        for _ in range(count):
+            try:
+                with draft_context():
+                    bridge.replay(
+                        unit, batch, mode=mode, variant=variant,
+                        steps=self.npu_binding.steps, shape_key=shape_key,
+                        copy_output=lambda key, tensor, dtype=None: tensor,
+                        worker=worker,
+                    )
+                self._device_module.synchronize()
+            except Exception:
+                logger.warning(
+                    "Ascend MK session warmup failed (mode=%s variant=%s)",
+                    mode, variant, exc_info=True,
+                )
+                return
 
     def _session_builder(self, batch, *, mode, variant):
         binding = self.npu_binding
@@ -236,11 +358,30 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # The SGLang graph is already captured and remains usable if an SDK
         # tile contract cannot describe the MK session.
         try:
-            with open_native_capture() as capture:
+            capture_context = open_native_capture()
+            with self._workspace_scope(), capture_context as capture:
                 return self._session_or_none(capture, build(), role)
         except UnsupportedNativeCapture as exc:
             logger.warning("Ascend MK %s uses the original graph: %s", role, exc)
             return None
+
+    def _workspace_scope(self):
+        if not self._workspace_arena_capacity:
+            return nullcontext()
+        from blade.graph.compile.workspace_arena import (
+            WorkspaceArena,
+            using_workspace_arena,
+            worker_workspace_arena,
+        )
+
+        if self._workspace_arena is None:
+            factory = worker_workspace_arena if self._share_workspace_roles else WorkspaceArena
+            self._workspace_arena = factory(self._device_id, self._workspace_arena_capacity)
+            logger.info(
+                "MK workspace arena roles role=%s instance=%d capacity_bytes=%d",
+                self.npu_binding.role, self._workspace_arena.ordinal, self._workspace_arena_capacity,
+            )
+        return using_workspace_arena(self._workspace_arena)
 
     def _execution_mode(self, batch):
         if self.npu_binding.role == "target":
@@ -373,5 +514,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
+        self._workspace_arena = None
         self._output_copies.clear()
         super().cleanup()

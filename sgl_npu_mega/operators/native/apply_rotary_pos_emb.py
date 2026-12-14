@@ -10,7 +10,7 @@ ApplyRotaryPosEmb = register(  # pylint: disable=invalid-name
         # TorchNPU returns the two inputs after writing them in place.
         'torch_output_aliases': {0: 0, 1: 1},
         'torch_schema_omits_aliases': True,
-        'dimension_maximums': {'token': 32},
+        'dimension_maximums': {'token': 96},
         'tiling_prefix': 'ApplyRotaryPosEmbRegbaseABTilingData',
         'tail_by_key': {'20030': 'blockTailBS'},
         'extents': {'token': 'S', 'query_heads': 'QN', 'width': 'D', 'coefficients': 'realDim'},
