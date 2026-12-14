@@ -3,16 +3,16 @@
  * PackScatterDsaC8Kv Kernel entry.
  */
 
-#include "pk_kernel_args.h"
+#include "pk_kernel.h"
 #include "pack_scatter_dsa_c8_kv.h"
 
 using namespace AscendC;
 using namespace mk::operators;
 
 extern "C" __attribute__((noinline)) __aicore__ void pack_scatter_dsa_c8_kv_impl_v2(
-    __gm__ const uint64_t *packedArgs, const pk_runtime::NativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, const PkNativeSystemArgs *sysArgs)
 {
-    auto *args = pk_runtime::OperatorTiling(sysArgs);
+    auto *args = PkOperatorTiling(sysArgs);
     if (args == nullptr) {
         return;
     }
@@ -37,6 +37,6 @@ extern "C" __attribute__((noinline)) __aicore__ void pack_scatter_dsa_c8_kv_impl
 
 extern "C" __global__ __aicore__ void pack_scatter_dsa_c8_kv()
 {
-    const pk_runtime::OperatorCall invocation(nullptr, 0, 0);
+    const PkOperatorCall invocation(nullptr, 0, 0);
     pack_scatter_dsa_c8_kv_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
 }
