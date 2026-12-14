@@ -1,0 +1,24 @@
+model:
+  name: glm-5.3
+  path: /data/x00983868/weights/GLM-5.3-W4A8C8-from-MXFP8
+  served_name: ${model.path}
+  tokenizer: ${model.path}
+  reasoning: true
+  defaults:
+    steps: 5
+    context_length: 262144
+    mem: 0.75
+
+quality:
+  evaluator: ais_bench
+  benchmark: gsm8k
+  max_out_len: 1024
+  few_shot_num: 4
+
+# Capacity table used by the capacity suite.  Keep it short.
+capacity:
+  - {context_length: 262144, mem: 0.75, concurrency: 1}
+  - {context_length: 131072, mem: 0.80, concurrency: 2}
+  - {context_length: 65536, mem: 0.80, concurrency: 4}
+  - {context_length: 32768, mem: 0.80, concurrency: 8}
+  - {context_length: 16384, mem: 0.75, concurrency: 16}

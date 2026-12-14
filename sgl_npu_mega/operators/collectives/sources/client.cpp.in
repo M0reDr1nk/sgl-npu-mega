@@ -1,0 +1,70 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+ * BladeRT is licensed under Mulan PSL v2.
+ * You can use this software according to the terms and conditions of the Mulan PSL v2.
+ * You may obtain a copy of Mulan PSL v2 at:
+ *          http://license.coscl.org.cn/MulanPSL2
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+ * EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+ * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+ * See the Mulan PSL v2 for more details.
+ */
+
+// SDK collective interface adapter only; no reduction/transport implementation.
+#include "hccl/hccl.h"
+
+struct PkNativeSystemArgs;
+
+static constexpr AscendC::HcclServerConfig mkCommConfig = {AscendC::CoreType::ON_AIV, 0};
+
+__aicore__ inline void sdkCollective(GM_ADDR source, GM_ADDR target, GM_ADDR context,
+    GM_ADDR tiling, GM_ADDR countAddress, GM_ADDR statusAddress)
+{
+    // InitV2 requires stack tiling, not a Global Memory address. Marshal only
+    // SDK ABI bytes here; all communication remains inside AscendC::Hccl.
+    struct Tiling {
+        HcclApi::Mc2InitTilingInner init;
+        HcclApi::Mc2CcTilingInner op;
+    } data{};
+    static_assert(sizeof(data) == 576);
+    auto localWords = reinterpret_cast<uint64_t *>(&data);
+    auto globalWords = reinterpret_cast<__gm__ const uint64_t *>(tiling);
+    for (uint32_t i = 0; i < sizeof(data) / sizeof(uint64_t); ++i) {
+        localWords[i] = globalWords[i];
+    }
+    AscendC::Hccl<AscendC::HCCL_SERVER_TYPE_CCU, mkCommConfig> communication;
+    auto status = reinterpret_cast<__gm__ int32_t *>(statusAddress);
+    auto count = *reinterpret_cast<__gm__ const uint64_t *>(countAddress);
+    communication.InitV2(context, &data);
+    status[0] = communication.SetCcTilingV2(offsetof(Tiling, op));
+    if (status[0] != 0) {
+        return;
+    }
+    auto handle = communication.AllGather<true>(source, target, count, SDK_DTYPE, 0);
+    status[1] = handle;
+    if (handle < 0) {
+        return;
+    }
+    status[2] = communication.Wait(handle);
+    communication.Finalize();
+    status[3] = 1;
+}
+
+extern "C" __attribute__((noinline)) __aicore__ void SDK_CHILD(
+    __gm__ const uint64_t *args, const PkNativeSystemArgs *system)
+{
+    sdkCollective(reinterpret_cast<GM_ADDR>(args[0]), reinterpret_cast<GM_ADDR>(args[4]),
+        reinterpret_cast<GM_ADDR>(*reinterpret_cast<__gm__ const uint64_t *>(args[1])),
+        reinterpret_cast<GM_ADDR>(args[2]), reinterpret_cast<GM_ADDR>(args[3]),
+        reinterpret_cast<GM_ADDR>(args[5]));
+}
+
+extern "C" __global__ __aicore__ void SDK_GLOBAL(GM_ADDR source, GM_ADDR contextWord,
+    GM_ADDR tiling, GM_ADDR count, GM_ADDR target, GM_ADDR status, GM_ADDR workspace)
+{
+    auto context = *reinterpret_cast<__gm__ const uint64_t *>(contextWord);
+    sdkCollective(source, target, reinterpret_cast<GM_ADDR>(context), tiling, count, status);
+}
+static const FunLevelKType mkType __attribute__((used, section(".ascend.meta.SDK_GLOBAL"))) = {
+    {{F_TYPE_KTYPE, sizeof(unsigned int)}, K_TYPE_AIV}};
+SK_BIND(SDK_GLOBAL, 0, SDK_CHILD, SDK_CHILD, SDK_CHILD, SDK_CHILD);

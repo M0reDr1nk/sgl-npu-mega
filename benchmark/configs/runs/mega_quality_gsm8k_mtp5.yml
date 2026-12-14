@@ -1,0 +1,32 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+run:
+  id: mega_quality_gsm8k_mtp5
+  suites: [quality]
+  perf_scope: npu_external
+  modes: [mega_spec_fused_draft]
+  # GSM8K 4-shot CoT: the prompt is a few hundred tokens and max_out_len is
+  # 1024, so a 16K ctx is enough; a small ctx also avoids KV/graph memory OOM
+  # for mega at bs8/16.
+  matrix:
+    - {steps: 5, concurrency: 1, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 2, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 4, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 8, context_length: 16384, mem: 0.75}
+    # bs16 OOMs at ctx=16384 × 16 slots + graphs 1..16 (70.54/91.75 GiB); lower mem to 0.65.
+    - {steps: 5, concurrency: 16, context_length: 16384, mem: 0.65}
+quality:
+  enabled: true
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  # Full GSM8K test split.
+  limit: 1319
+  max_out_len: 1024
+  few_shot_num: 4
+  generation_kwargs:
+    temperature: 0
+    top_k: 1

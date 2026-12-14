@@ -1,0 +1,234 @@
+"""GLM5.2 model — top-level transformer composed of decoder layers.
+
+Parameter naming follows the HuggingFace / vLLM convention exactly::
+
+    model.embed_tokens.weight
+    model.layers.{i}.self_attn.q_a_proj.weight
+    model.layers.{i}.mlp.w13_weight          # MoE routed experts (stacked)
+    model.layers.{i}.mlp.w2_weight
+    model.norm.weight
+    lm_head.weight                            # NOT under ``model.``
+
+This is achieved by wrapping the transformer body (embed / layers / norm)
+in an inner ``_Glm52ModelCore`` submodule assigned to ``self.model`` —
+mirroring vLLM's ``DeepseekV2ForCausalLM.model = DeepseekV2Model(...)``.
+
+Each leaf module accepts a ``prefix`` parameter matching its full HF
+checkpoint key path (including the ``model.`` prefix) and implements
+``load_weights(hf_dict)`` for self-contained weight loading.
+
+Usage::
+
+    model = Glm52MegaModel(model_args, weights_dict=weight_dict)
+    logits = model.forward(forward_batch_info, input_ids, positions)
+
+Reference: vLLM ``DeepseekV2ForCausalLM`` / ``DeepseekV2Model``.
+"""
+
+from typing import Dict, Optional
+
+import torch
+from torch import nn
+import torch.nn.functional as F
+from torch import Tensor
+
+from blade.graph.capture import layer_scope
+
+from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
+from sgl_npu_mega.layers.layernorm import RMSNorm
+from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
+from sgl_npu_mega.layers.linear import ParallelLinear
+from sgl_npu_mega.layers.communicator import AllReduce
+
+
+# ============================================================================
+#  Embedding
+# ============================================================================
+
+class Embedding(nn.Module):
+    """Token embedding via gather."""
+
+    def __init__(self, vocab_size: int, hidden_size: int, tp_size=1, tp_rank=0):
+        super().__init__()
+        self.tp_size = tp_size
+        self.tp_rank = tp_rank
+        self.global_vocab_size = vocab_size
+        self.local_vocab_size = vocab_size // tp_size
+
+        self.vocab_start = (
+            tp_rank * self.local_vocab_size
+        )
+
+        self.vocab_end = (
+            self.vocab_start
+            + self.local_vocab_size
+        )
+
+        self.weight = nn.Parameter(
+            torch.empty(self.local_vocab_size, hidden_size, dtype=torch.bfloat16),
+        )
+
+        if tp_size > 1:
+            self.all_reduce = AllReduce(tp_size)
+
+    def forward(self, indices: Tensor) -> Tensor:
+        """Look up embeddings, all-reducing across TF-sharded vocabularies."""
+        if self.tp_size == 1:
+            return F.embedding(indices, self.weight)
+
+        if indices.dtype != torch.int64:
+            raise ValueError("TP embedding requires int64 token IDs")
+        flat = indices.reshape(-1)
+        in_shard = (flat >= self.vocab_start) & (flat < self.vocab_end)
+        local_indices = torch.where(in_shard, flat - self.vocab_start, 0)
+        output = F.embedding(local_indices, self.weight)
+        output = torch.where(in_shard.unsqueeze(-1), output, 0)
+        return self.all_reduce(output).reshape(*indices.shape, self.weight.shape[-1])
+
+
+# ============================================================================
+#  Inner transformer body — corresponds to vLLM's DeepseekV2Model.
+#  Wrapped so that ``named_parameters()`` produces the ``model.`` prefix.
+# ============================================================================
+
+class _Glm52ModelCore(nn.Module):
+    """Inner transformer: embed_tokens → [decoder layers] → norm.
+
+    Holds the parameters that in HF / vLLM checkpoints live under the
+    ``model.`` prefix (everything except ``lm_head``).
+    """
+
+    def __init__(self, model_args: ModelArgsGLM5,
+                 tp_size: int = 1, tp_rank: int = 0,
+                 ep_size: int = 1, ep_rank: int = 0):
+        super().__init__()
+        self.tp_size = tp_size
+        self.tp_rank = tp_rank
+        self.ep_size = ep_size
+        self.ep_rank = ep_rank
+        self.embed_tokens = Embedding(
+            model_args.vocab_size, model_args.hidden_size, 1, 0,
+        )  # SGLang supplies a replicated embedding table.
+        self.norm = RMSNorm(
+            model_args.hidden_size, model_args.rms_norm_eps, dtype=torch.bfloat16,
+        )
+
+        layers = []
+        for i in range(model_args.num_hidden_layers):
+            is_moe = i >= model_args.first_k_dense_replace
+            layers.append(Glm52DecoderLayer(
+                model_args, is_moe_layer=is_moe, layer_id=i,
+                prefix=f"model.layers.{i}",
+                tp_size=self.tp_size, tp_rank=self.tp_rank,
+                ep_size=self.ep_size, ep_rank=self.ep_rank,
+            ))
+        self.layers = nn.ModuleList(layers)
+
+    def forward(
+        self,
+        forward_batch_info: ForwardBatchInfo,
+        input_ids: Optional[Tensor] = None,
+        positions: Optional[Tensor] = None,
+        intermediate_tensors: Optional[Dict[str, Tensor]] = None,
+        inputs_embeds: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Run the decoder stack and return the final-normalized hidden states."""
+        if intermediate_tensors is not None:
+            hidden_states = intermediate_tensors["hidden_states"]
+            residual = intermediate_tensors["residual"]
+        else:
+            # Tag the embedding lookup so its captured op is grouped under the
+            # "embed" stage for dumping (not a decoder layer).
+            with layer_scope("embed"):
+                hidden_states = (
+                    inputs_embeds if inputs_embeds is not None
+                    else self.embed_tokens(input_ids)
+                )
+            residual = None
+
+        topk_indices = None
+        for layer in self.layers:
+            hidden_states, residual, topk_indices = layer.forward(
+                forward_batch_info, positions, hidden_states, residual, topk_indices
+            )
+
+        # Tag the final RMSNorm under the "final_norm" stage.
+        with layer_scope("final_norm"):
+            hidden_states, _ = self.norm(hidden_states, residual)
+        return hidden_states
+
+
+# ============================================================================
+#  Top-level model — corresponds to vLLM's DeepseekV2ForCausalLM.
+# ============================================================================
+
+class Glm52MegaModel(nn.Module):
+    """GLM5.2 MegaKernel model.
+
+    Structure mirrors vLLM's ``DeepseekV2ForCausalLM``::
+
+        self.model   →  _Glm52ModelCore  (embed_tokens / layers / norm)
+        self.lm_head →  ParallelLinear
+
+    So ``named_parameters()`` yields keys like ``model.layers.0.self_attn
+    .q_a_proj.weight`` and ``lm_head.weight`` — matching HF / vLLM
+    checkpoint keys directly, no name remapping needed at load time.
+
+    Args:
+        model_args: Model configuration.
+        weights_dict: Optional ``{hf_key: tensor}`` dict from :class:`WeightLoader`.
+            If provided, ``load_weights()`` is called at the end of ``__init__``.
+
+    Module ``prefix`` convention (matching HF checkpoint keys verbatim):
+    ========================  =====================================
+    Module                    ``prefix``
+    ========================  =====================================
+    ``Glm52DecoderLayer``     ``model.layers.{i}``
+    ``Glm52Attention``        ``model.layers.{i}.self_attn``
+    ``Glm52DenseMLP``         ``model.layers.{i}.mlp``
+    ``Glm52MoE``              ``model.layers.{i}.mlp``
+    ========================  =====================================
+    """
+
+    def __init__(
+        self,
+        model_args: ModelArgsGLM5,
+        weights_dict: Optional[Dict[str, Tensor]] = None,
+        tp_size: int = 1,
+        tp_rank: int = 0,
+        ep_size: int = 1,
+        ep_rank: int = 0,
+    ):
+        super().__init__()
+        self.tp_rank = tp_rank
+        self.model_args = model_args
+
+        # Transformer body — produces the ``model.`` prefix in param names.
+        self.model = _Glm52ModelCore(
+            model_args, tp_size=tp_size, tp_rank=tp_rank,
+            ep_size=ep_size, ep_rank=ep_rank,
+        )
+        # LM head stays at top level (HF stores it as ``lm_head.weight``).
+        self.lm_head = ParallelLinear(
+            model_args.hidden_size, model_args.vocab_size, "col",
+            tp_size=tp_size, tp_rank=tp_rank,
+        )
+
+    # ── Forward ───────────────────────────────────────────────────────────
+
+    def forward(
+        self,
+        forward_batch_info: ForwardBatchInfo,
+        input_ids: Optional[Tensor] = None,
+        positions: Optional[Tensor] = None,
+        intermediate_tensors: Optional[Dict[str, Tensor]] = None,
+        inputs_embeds: Optional[Tensor] = None,
+    ) -> Tensor:
+        """Run the model and LM head to produce next-token logits."""
+        hidden_states = self.model(
+            forward_batch_info, input_ids, positions,
+            intermediate_tensors, inputs_embeds,
+        )
+        # Tag the LM head under the "lm_head" stage for dumping.
+        with layer_scope("lm_head"):
+            return self.lm_head(hidden_states)
