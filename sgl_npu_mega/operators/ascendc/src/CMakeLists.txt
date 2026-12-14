@@ -202,11 +202,9 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     -static
                     -o ${KERNEL_OBJ}
                     ${KERNEL_TMP_OBJ}
-            # The blockrt wheel's public kernel surface merges operator args /
-            # sync APIs into pk_kernel.h and PkNativeSystemArgs into pk_types.h.
+            # Device kernels depend only on the standalone pk_kernel.h ABI.
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
                 ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel.h
-                ${MK_SOURCE_DIR}/blade/runtime/include/pk_types.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
