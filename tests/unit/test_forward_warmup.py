@@ -24,7 +24,10 @@ def _backend(slots):
     return backend, allocator
 
 
-def test_draft_warmup_has_distinct_pages_and_releases_them_after_device_work():
+@pytest.mark.parametrize(
+    "mode,width", [("draft_decode_step", 1), ("draft_decode", 3)]
+)
+def test_draft_warmup_has_distinct_pages_and_releases_them_after_device_work(mode, width):
     slots = torch.arange(128, 384)
     backend, allocator = _backend(slots)
     bridge = sglang_bridge.NextNBridge(NS(config=NS()))
@@ -33,7 +36,7 @@ def test_draft_warmup_has_distinct_pages_and_releases_them_after_device_work():
         batch_size=2,
         positions=torch.tensor([200, 300]),
         req_pool_indices=torch.tensor([41, 73]),
-        out_cache_loc=torch.arange(14),
+        out_cache_loc=torch.arange(6),
     )
     order = Mock()
     order.attach_mock(backend._device_module.synchronize, "synchronize")
@@ -45,17 +48,18 @@ def test_draft_warmup_has_distinct_pages_and_releases_them_after_device_work():
         ),
     ):
         with bridge.prepare_capture_batch(
-            batch, steps=7, borrow_kv=backend._borrow_capture_kv
+            batch, mode=mode, steps=3, borrow_kv=backend._borrow_capture_kv
         ) as prepared:
             assert prepared.positions.tolist() == [1, 1]
             assert prepared.req_pool_indices.tolist() == [0, 1]
             assert prepared.out_cache_loc.tolist() == [
-                *range(129, 136),
-                *range(257, 264),
+                *range(129, 129 + width),
+                *range(257, 257 + width),
             ]
             assert sglang_bridge._request_table()[:, 0].tolist() == [128, 256]
             assert bridge.clear_warmup_prefix.call_args.args[0].tolist() == [128, 256]
             assert batch.req_pool_indices.tolist() == [41, 73]
+            assert batch.out_cache_loc.tolist() == list(range(6))
             allocator.free.assert_not_called()
         assert sglang_bridge._request_table() == "live"
     assert [call[0] for call in order.mock_calls] == ["synchronize", "free"]
@@ -76,7 +80,8 @@ def test_target_warmup_starts_each_request_at_position_zero(size, width):
     )
     with patch.object(graph_backend, "all_admit", side_effect=bool):
         with bridge.prepare_capture_batch(
-            batch, steps=7, borrow_kv=backend._borrow_capture_kv
+            batch, mode="target_verify" if width > 1 else "target_decode",
+            steps=7, borrow_kv=backend._borrow_capture_kv,
         ) as prepared:
             request_table = sglang_bridge._request_table()
             assert prepared.positions.tolist() == list(range(width)) * size

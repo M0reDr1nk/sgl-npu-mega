@@ -52,11 +52,12 @@ class SessionWarmupTests(unittest.TestCase):
                               variant=TargetRoute.SHORT, shape_key="k")
         self.assertEqual(backend.npu_binding.bridge.replay.call_count, 3)
 
-    def test_failure_is_swallowed(self):
+    def test_replay_failure_propagates(self):
         backend = self._backend()
         backend.npu_binding.bridge.replay.side_effect = RuntimeError("boom")
-        backend._warm_session(Mock(), Mock(), mode="target_verify",
-                              variant=TargetRoute.GENERIC, shape_key="k")
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            backend._warm_session(Mock(), Mock(), mode="target_verify",
+                                  variant=TargetRoute.GENERIC, shape_key="k")
         self.assertEqual(backend.npu_binding.bridge.replay.call_count, 1)
 
     def _draft_backend(self, attn_backends=(Mock(),)):
@@ -131,8 +132,10 @@ class SessionWarmupTests(unittest.TestCase):
         @contextmanager
         def prepare_capture_batch(batch, **_):
             events.append("open")
-            yield batch
-            events.append("close")
+            try:
+                yield batch
+            finally:
+                events.append("close")
 
         backend.npu_binding.bridge.prepare_capture_batch = prepare_capture_batch
         backend.npu_binding.bridge.replay.side_effect = lambda *a, **k: events.append(
@@ -141,9 +144,20 @@ class SessionWarmupTests(unittest.TestCase):
 
         with mock.patch.object(graph, "all_admit", return_value=True):
             backend._capture_session("k", Mock())
+            self.assertEqual(events, ["open", "replay", "close"])
+            self.assertIs(backend._sessions["k"], unit)
+            backend.npu_binding.hit.assert_any_call("warmup_replay_target_verify")
 
-        self.assertEqual(events, ["open", "replay", "close"])
-        self.assertIs(backend._sessions["k"], unit)
+            failed_unit = Mock()
+            backend._capture_unit.return_value = failed_unit
+            backend.npu_binding.hit.reset_mock()
+            backend.npu_binding.bridge.replay.side_effect = RuntimeError("boom")
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                backend._capture_session("failed", Mock())
+            failed_unit.runtime.close.assert_called_once()
+            self.assertNotIn("failed", backend._sessions)
+            self.assertEqual(events[-2:], ["open", "close"])
+            backend.npu_binding.hit.assert_called_once_with("warmup_target_verify")
 
 
 if __name__ == "__main__":

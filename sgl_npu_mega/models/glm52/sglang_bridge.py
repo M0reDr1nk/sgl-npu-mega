@@ -569,7 +569,7 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
-    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
+    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Lay out the Target query tokens starting at position zero."""
         width = batch.input_ids.numel() // batch.batch_size
         return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
@@ -761,8 +761,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         ids = torch.zeros_like(seed.topk_index.reshape(-1))
         hidden = torch.zeros_like(seed.hidden_states)
         if mode == "draft_decode_step":
-            slots = batch.out_cache_loc.view(batch.batch_size, steps)[:, 0].contiguous()
-            inputs = self._draft_step_inputs(batch, ids, hidden, slots)
+            inputs = self._draft_step_inputs(batch, ids, hidden, batch.out_cache_loc)
             return partial(runtime.capture_step_graph, **inputs)
         inputs = self.draft_round_inputs(
             batch, ids, hidden, steps=steps, short=variant == TargetRoute.SHORT, bind_output=True
@@ -797,11 +796,11 @@ class NextNBridge(Glm52PackedDecodeBridge):
             raise RuntimeError("Invalid NextN suffix width")
         return copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
 
-    def prepare_capture_batch(self, batch, *, steps, borrow_kv):
-        """Use the same slots after a one-token prefix in both draft modes."""
+    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
+        """Borrow write slots for one draft step or a whole draft round."""
         return _prepare_capture_batch(
             batch,
-            width=steps,
+            width=1 if mode == "draft_decode_step" else steps,
             borrow_kv=borrow_kv,
             init_prefix=self.clear_warmup_prefix,
         )

@@ -179,7 +179,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         variant = TargetRoute.SHORT if short else TargetRoute.GENERIC
         unit = None
         with self.npu_binding.bridge.prepare_capture_batch(
-            batch, steps=self.npu_binding.steps, borrow_kv=self._borrow_capture_kv
+            batch, mode=mode, steps=self.npu_binding.steps,
+            borrow_kv=self._borrow_capture_kv,
         ) as prepared:
             if prepared is not None:
                 build = self._session_builder(prepared, mode=mode, variant=variant)
@@ -190,13 +191,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     try:
                         if getattr(unit.runtime, '_static_scheduling', True):
                             unit.runtime.warmup_static()
+                            self.npu_binding.hit("warmup_" + role)
+                        if self._warm_session(
+                            unit, prepared, mode=mode, variant=variant, shape_key=shape_key
+                        ):
+                            self.npu_binding.hit("warmup_replay_" + role)
                     except Exception:
                         self._device_module.synchronize()
                         self._close_unit(unit)
                         raise
-                    self.npu_binding.hit("warmup_" + role)
-                    self._warm_session(unit, prepared, mode=mode, variant=variant,
-                                       shape_key=shape_key)
                 elif unit is not None:
                     self._device_module.synchronize()
                     self._close_unit(unit)
@@ -261,11 +264,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         that cost ahead of "server ready". It must not run after capture: the
         borrowed KV is released when the capture context exits.
         """
-        if not _session_warmup_enabled():
-            return
-        count = _session_warmup_count()
-        if count <= 0:
-            return
+        count = _session_warmup_count() if _session_warmup_enabled() else 0
+        if count == 0:
+            logger.debug("Ascend MK session replay warmup disabled (mode=%s)", mode)
+            return False
         bridge = self.npu_binding.bridge
 
         def draft_context():
@@ -282,20 +284,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             )
 
         for _ in range(count):
-            try:
-                with draft_context():
-                    bridge.replay(
-                        unit, batch, mode=mode, variant=variant,
-                        steps=self.npu_binding.steps, shape_key=shape_key,
-                        copy_output=lambda key, tensor, dtype=None: tensor,
-                    )
-                self._device_module.synchronize()
-            except Exception:
-                logger.warning(
-                    "Ascend MK session warmup failed (mode=%s variant=%s)",
-                    mode, variant, exc_info=True,
+            with draft_context():
+                bridge.replay(
+                    unit, batch, mode=mode, variant=variant,
+                    steps=self.npu_binding.steps, shape_key=shape_key,
+                    copy_output=lambda key, tensor, dtype=None: tensor,
                 )
-                return
+            self._device_module.synchronize()
+        return True
 
     def _session_builder(self, batch, *, mode, variant):
         binding = self.npu_binding

@@ -445,6 +445,8 @@ class CaptureBackendTests(unittest.TestCase):
         shape_key = object()
         # draft_forward hands one step at a time: one write slot per request.
         step_batch = NS(**{**vars(batch), "out_cache_loc": batch.out_cache_loc[:1]})
+        npu_binding.bridge.prepare_capture_batch.return_value = nullcontext(step_batch)
+        npu_binding.bridge.prepare_capture_batch.side_effect = None
 
         def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
             forward_fn()
@@ -717,7 +719,7 @@ class CaptureBackendTests(unittest.TestCase):
         order.attach_mock(allocator.free, "free")
 
         @contextmanager
-        def prepare_batch(batch, *, steps, borrow_kv):
+        def prepare_batch(batch, *, mode, steps, borrow_kv):
             with borrow_kv(batch.batch_size, 1) as pages:
                 self.assertIsNotNone(pages)
                 yield batch
