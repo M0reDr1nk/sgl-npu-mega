@@ -93,7 +93,7 @@ bash scripts/build.sh -c --install
 
 ### 2.2 sgl_npu_mega
 
-带载荷的平台包用 `sgl-npu-mega/scripts/build.sh` 构建：它跑 CMake、断言产物，再打 wheel、安装并做干净环境校验。不需要手写算子的构建可直接 `python -m pip wheel --no-deps .`（不含载荷，见统一设计 §12.3 路径 A）。
+带载荷的平台包用 `sgl-npu-mega/scripts/build.sh` 构建：它跑 CMake、断言产物，再打 wheel、安装并做干净环境校验。不需要手写算子的构建可直接 `python -m pip wheel --no-deps .`（不含载荷，见统一设计 §10.3 路径 A）。
 
 ```bash
 cd sgl-npu-mega
