@@ -1,8 +1,8 @@
 # Benchmark report: mega_perf_mtp5 (2026-12-12)
 
-- run dir: `results/20261212_mega_perf_mtp5_merged` (`20261212_010157_mega_perf_mtp5_final` BS1/2/4 + `20261212_040631_mega_perf_mtp5_bs8_16_final` BS8/16)
-- status: `ok` (**32/32 passed**)
-- stack: `sgl-npu-mega@224bcf3` (+ native op limits raised to `96` + `warmup_requests` fix + built AscendC payload `moe_init_routing` & `pack_scatter_dsa_c8_kv`) + `megakernel@0972cc44` (+ shared `Recyclable` HBM pool in `buffer_manager.h`)
+- run dir: `results/20261212_mega_perf_mtp5_merged` (`20261212_010157_mega_perf_mtp5_final` BS1/2/4 + `20261212_040631_mega_perf_mtp5_bs8_16_final` BS8 + `20261214_073341_mega_perf_mtp5_bs16_fix` BS16)
+- status: `ok` (**32/32 passed**, `uses_orig=0` across BS1–16)
+- stack: `sgl-npu-mega@codex/native-migration` (`RMSNormDynamicMxFp8` `rows > 54` guard, `p2p_allreduce` 2 MB slot stride for BS16, `_SHARED_GATE_UP` `row <= 48` guard, `warmup_requests` fix) + `megakernel@39bf4d58` (+ shared `Recyclable` HBM pool)
 - baseline: `sglang_spec`
 
 ## Performance
@@ -36,11 +36,11 @@
 | mega_spec_fused_draft | 5 | 65536 | 8 | 8192 | 1024 | 4353.50 | 14.100 | 45.200 | 41.2 | 44.1 | 397.69 | 70.92 | 3.238 | 0.405 | 0.448 | 8/0 | ok |
 | mega_spec_fused_draft | 5 | 65536 | 8 | 16384 | 1024 | 7464.00 | 16.100 | 53.000 | 41.4 | 44.0 | 317.39 | 62.11 | 3.331 | 0.404 | 0.467 | 8/0 | ok |
 | mega_spec_fused_draft | 5 | 65536 | 8 | 16384 | 4096 | 7445.20 | 10.900 | 45.500 | 43.2 | 45.6 | 556.20 | 91.74 | 4.180 | 0.655 | 0.636 | 8/0 | ok |
-| mega_spec_fused_draft | 5 | 32768 | 16 | 1024 | 1024 | 1673.70 | 21.500 | 74.300 | 53.6 | 59.7 | 575.33 | 46.51 | 3.505 | 0.262 | 0.502 | 16/0 | ok |
-| mega_spec_fused_draft | 5 | 32768 | 16 | 1024 | 4096 | 1574.00 | 13.600 | 57.000 | 60.4 | 62.4 | 1023.59 | 73.53 | 4.209 | 0.549 | 0.642 | 16/0 | ok |
-| mega_spec_fused_draft | 5 | 32768 | 16 | 4096 | 2048 | 4171.90 | 16.300 | 60.600 | 59.4 | 61.8 | 792.80 | 61.35 | 3.744 | 0.484 | 0.549 | 16/0 | ok |
-| mega_spec_fused_draft | 5 | 32768 | 16 | 8192 | 1024 | 7179.40 | 20.800 | 71.600 | 59.0 | 61.8 | 551.08 | 48.08 | 3.490 | 0.289 | 0.499 | 16/0 | ok |
-| mega_spec_fused_draft | 5 | 32768 | 16 | 16384 | 1024 | 13200.60 | 26.200 | 90.100 | 58.5 | 62.3 | 399.12 | 38.17 | 3.490 | 0.303 | 0.499 | 16/0 | ok |
+| mega_spec_fused_draft | 5 | 32768 | 16 | 1024 | 1024 | 1605.00 | 19.400 | 65.100 | 52.8 | 59.2 | 509.54 | 51.55 | 3.396 | 0.296 | 0.480 | 16/0 | ok |
+| mega_spec_fused_draft | 5 | 32768 | 16 | 1024 | 4096 | 1551.70 | 13.000 | 55.500 | 58.7 | 61.1 | 1061.47 | 76.92 | 4.283 | 0.491 | 0.657 | 16/0 | ok |
+| mega_spec_fused_draft | 5 | 32768 | 16 | 4096 | 2048 | 4147.00 | 15.300 | 59.400 | 58.5 | 61.7 | 838.18 | 65.36 | 3.921 | 0.368 | 0.585 | 16/0 | ok |
+| mega_spec_fused_draft | 5 | 32768 | 16 | 8192 | 1024 | 7207.60 | 20.700 | 70.000 | 56.8 | 60.8 | 543.35 | 48.31 | 3.432 | 0.350 | 0.488 | 16/0 | ok |
+| mega_spec_fused_draft | 5 | 32768 | 16 | 16384 | 1024 | 13227.10 | 25.700 | 87.000 | 56.4 | 60.4 | 387.95 | 38.91 | 3.435 | 0.355 | 0.487 | 16/0 | ok |
 
 ## Notes
 

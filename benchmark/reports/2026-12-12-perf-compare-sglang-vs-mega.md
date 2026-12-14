@@ -1,7 +1,7 @@
 # sglang_spec vs mega_spec_fused_draft performance comparison (2026-12-12, MTP=5)
 
 - baseline: `results/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
-- candidate: `results/20261212_mega_perf_mtp5_merged` (`sgl-npu-mega@224bcf3` with fused `(Add)RmsNorm+DynamicMxQuant`, AscendC `pack_scatter_dsa_c8_kv` + `moe_init_routing`, native op limits raised to `96`, and `warmup_requests` fix + `megakernel@0972cc44` with shared `Recyclable` HBM pool), **BS 1/2/4/8/16, 32/32 ok**
+- candidate: `results/20261212_mega_perf_mtp5_merged` + `results/20261214_073341_mega_perf_mtp5_bs16_fix` (`sgl-npu-mega@codex/native-migration` with `RMSNormDynamicMxFp8` `rows > 54` guard, `p2p_allreduce` 2 MB slots, `_SHARED_GATE_UP` `row <= 48` guard, `warmup_requests` fix + `megakernel@39bf4d58` with shared `Recyclable` HBM pool), **BS 1/2/4/8/16, 32/32 ok (`uses_orig=0`)**
 - Tool: AISBench `3.1.20261125`, `npu_external`
 - Model / shape: GLM-5.3, MTP=5, mem=0.75
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
@@ -45,11 +45,11 @@
 | 8 | 8K/1K | 4336 | 14.5 | 46.5 | 49.5 | 379.6 | 3.57 | 4354 | 14.1 | 41.2 | 44.1 | 397.7 | 3.24 |
 | 8 | 16K/1K | 7430 | 17.3 | 46.5 | 50.2 | 292.5 | 3.41 | 7464 | 16.1 | 41.4 | 44.0 | 317.4 | 3.33 |
 | 8 | 16K/4K | 7417 | 12.1 | 48.5 | 50.8 | 451.7 | 4.20 | 7445 | 10.9 | 43.2 | 45.6 | 556.2 | 4.18 |
-| 16 | 1K/1K | 1717 | 18.9 | 54.1 | 510.4 | 696.8 | 3.34 | 1674 | 21.5 | 53.6 | 59.7 | 575.3 | 3.50 |
-| 16 | 1K/4K | 1781 | 14.0 | 59.5 | 62.2 | 901.8 | 4.05 | 1574 | 13.6 | 60.4 | 62.4 | 1023.6 | 4.21 |
-| 16 | 4K/2K | 4134 | 16.6 | 58.6 | 61.0 | 706.6 | 3.62 | 4172 | 16.3 | 59.4 | 61.8 | 792.8 | 3.74 |
-| 16 | 8K/1K | 7220 | 21.7 | 58.2 | 61.2 | 517.3 | 3.39 | 7179 | 20.8 | 59.0 | 61.8 | 551.1 | 3.49 |
-| 16 | 16K/1K | 13223 | 26.3 | 57.3 | 61.4 | 378.9 | 3.37 | 13201 | 26.2 | 58.5 | 62.3 | 399.1 | 3.49 |
+| 16 | 1K/1K | 1717 | 18.9 | 54.1 | 510.4 | 696.8 | 3.34 | 1605 | 19.4 | 52.8 | 59.2 | 509.5 | 3.40 |
+| 16 | 1K/4K | 1781 | 14.0 | 59.5 | 62.2 | 901.8 | 4.05 | 1552 | 13.0 | 58.7 | 61.1 | 1061.5 | 4.28 |
+| 16 | 4K/2K | 4134 | 16.6 | 58.6 | 61.0 | 706.6 | 3.62 | 4147 | 15.3 | 58.5 | 61.7 | 838.2 | 3.92 |
+| 16 | 8K/1K | 7220 | 21.7 | 58.2 | 61.2 | 517.3 | 3.39 | 7208 | 20.7 | 56.8 | 60.8 | 543.4 | 3.43 |
+| 16 | 16K/1K | 13223 | 26.3 | 57.3 | 61.4 | 378.9 | 3.37 | 13227 | 25.7 | 56.4 | 60.4 | 388.0 | 3.44 |
 
 ### ITL distribution (chunk level)
 
@@ -82,11 +82,11 @@
 | 8 | 8K/1K | 46.5 | 48.8 | 49.5 | 4004 | 41.2 | 43.0 | 44.1 | 4019 | -11.4% | -10.9% |
 | 8 | 16K/1K | 46.5 | 48.2 | 50.2 | 8788 | 41.4 | 42.9 | 44.0 | 8841 | -11.0% | -12.4% |
 | 8 | 16K/4K | 48.5 | 49.3 | 50.8 | 8774 | 43.2 | 44.4 | 45.6 | 8798 | -10.9% | -10.2% |
-| 16 | 1K/1K | 54.1 | 58.0 | 510.4 | 1426 | 53.6 | 58.4 | 59.7 | 9758 | -0.9% | -88.3% |
-| 16 | 1K/4K | 59.5 | 60.7 | 62.2 | 942 | 60.4 | 61.3 | 62.4 | 952 | +1.5% | +0.3% |
-| 16 | 4K/2K | 58.6 | 59.6 | 61.0 | 4847 | 59.4 | 60.5 | 61.8 | 4868 | +1.4% | +1.3% |
-| 16 | 8K/1K | 58.2 | 60.1 | 61.2 | 10194 | 59.0 | 61.0 | 61.8 | 9613 | +1.4% | +1.0% |
-| 16 | 16K/1K | 57.3 | 59.7 | 61.4 | 20346 | 58.5 | 60.5 | 62.3 | 20470 | +2.1% | +1.5% |
+| 16 | 1K/1K | 54.1 | 58.0 | 510.4 | 1426 | 52.8 | 57.6 | 59.2 | 12520 | -2.4% | -88.4% |
+| 16 | 1K/4K | 59.5 | 60.7 | 62.2 | 942 | 58.7 | 59.9 | 61.1 | 941 | -1.3% | -1.8% |
+| 16 | 4K/2K | 58.6 | 59.6 | 61.0 | 4847 | 58.5 | 59.9 | 61.7 | 4857 | -0.2% | +1.1% |
+| 16 | 8K/1K | 58.2 | 60.1 | 61.2 | 10194 | 56.8 | 59.2 | 60.8 | 9680 | -2.4% | -0.7% |
+| 16 | 16K/1K | 57.3 | 59.7 | 61.4 | 20346 | 56.4 | 58.8 | 60.4 | 20489 | -1.6% | -1.6% |
 
 ## 2. Conclusions (improvements over 2026-12-11)
 
@@ -96,5 +96,5 @@
   - **BS2**: ITL p50 **`-22.1% ~ -26.4%`** below sglang (`1K/1K`: `25.0 → 24.3 ms`).
   - **BS4**: ITL p50 **`-15.4% ~ -18.1%`** below sglang (`4K/2K`: `31.4 → 30.7 ms`).
   - **BS8**: ITL p50 **`-10.9% ~ -12.4%`** below sglang (`1K/1K`: `39.5 → 38.7 ms`, `16K/4K`: `556.2 tok/s`, **`+23.1%`** vs. sglang).
-  - **BS16**: shared `Recyclable` HBM pool eliminated the `aclrtMalloc` OOM at `mem=0.75` (`avail_mem = 16.08 GB` after capturing `bs=1..16`), and `1K/4K` throughput reached **`1023.6 tok/s`** (`+13.5%` vs. sglang). Note that `bs=10..16` Target Verify currently falls back to ACLGraph because CANN's `RmsNormDynamicMxQuant` has no compiled tile contract above `bs=9` (`54` tokens).
+  - **BS16**: `RMSNormDynamicMxFp8` `rows > 54` guard + `p2p_allreduce` 2 MB slots + `_SHARED_GATE_UP` `row <= 48` guard eliminated ACLGraph fallback (`uses_orig=0`, `p2p=5248 / twoshot=0`, `0/80` corrupted outputs). All 5 BS16 points now beat `sglang_spec` on ITL p50 (**`-0.2% ~ -2.4%`**), with `1K/4K` reaching **`1061.5 tok/s` (`+17.7%`)** and `4K/2K` reaching **`838.2 tok/s` (`+18.6%`)**.
 - **Table generation command**: `./bench table results/20261212_mega_perf_mtp5_merged --baseline results/20261207_165904_sglang_perf_mtp5`.
