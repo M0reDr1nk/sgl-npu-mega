@@ -222,6 +222,8 @@ Only the switches you normally decide are listed here. The full list — with th
 - `MK_CACHE_DIR`: BladeRT's compile/operator cache root (default `${XDG_CACHE_HOME:-~/.cache}/megakernel`); point it at an existing directory to reuse build artifacts. It is read at import, so use an absolute path and set it before the process starts.
 - `SGLANG_NPU_MK_TP_VOTE`: troubleshooting only (default `replicated`; PD decode forces `always`); it does not change the recommended configuration — see [docs/debug.md](docs/debug.md).
 
+Static graph workspace/intermediate sharing (managed automatically per device by Blade), verified BF16 V-projection weight borrowing, and tiered CCU AllGather buffering are enabled automatically without environment variables (Blade's `MK_DISABLE_MEMORY_REUSE=1` disables workspace sharing for diagnostics).
+
 ## Documentation index
 
 | Topic | Document |

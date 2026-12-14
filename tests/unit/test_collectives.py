@@ -3,7 +3,6 @@
 """Capture contracts use the actual group and Torch tensor geometry."""
 
 from contextlib import nullcontext
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -78,7 +77,6 @@ class CollectiveCaptureTests(unittest.TestCase):
         provider = object.__new__(NativeCollectives)
         provider.world = 8
         provider.device = 0
-        provider._ccu_buffer_mib = collectives_provider._DEFAULT_CCU_BUFFER_MIB
         provider._root = root
         provider.domains = {}
         provider._aiv_group = None
@@ -103,56 +101,76 @@ class CollectiveCaptureTests(unittest.TestCase):
         )
         return provider
 
-    def test_ccu_buffer_config_defaults_and_rejects_invalid_values(self):
-        with patch.dict(os.environ):
-            os.environ.pop("MK_CCU_ALLGATHER_BUFFER_MIB", None)
-            self.assertEqual(collectives_provider._ccu_buffer_mib(), 200)
-        for value in ("0", "-1", "257", "32.5", ""):
-            with (patch.dict(os.environ, {"MK_CCU_ALLGATHER_BUFFER_MIB": value}),
-                  self.assertRaisesRegex(ValueError, "integer from 1 to 256")):
-                collectives_provider._ccu_buffer_mib()
-        with patch.dict(os.environ, {"MK_CCU_ALLGATHER_BUFFER_MIB": "32"}):
-            self.assertEqual(collectives_provider._ccu_buffer_mib(), 32)
+    def test_select_ccu_buffer_mib_tiers(self):
+        mib = collectives_provider._MIB
+        cases = (
+            (1, 32),
+            (32 * mib, 32),
+            (32 * mib + 1, 64),
+            (64 * mib, 64),
+            (64 * mib + 1, 128),
+            (128 * mib, 128),
+            (128 * mib + 1, 200),
+            (200 * mib, 200),
+            (200 * mib + 1, 256),
+            (256 * mib, 256),
+        )
+        for transfer_bytes, expected_mib in cases:
+            with self.subTest(transfer_bytes=transfer_bytes):
+                self.assertEqual(collectives_provider._select_ccu_buffer_mib(transfer_bytes), expected_mib)
+        with self.assertRaises(NotImplementedError):
+            collectives_provider._select_ccu_buffer_mib(256 * mib + 1)
 
-    def test_all_gather_checks_custom_capacity_before_creating_group(self):
+    def test_all_gather_sizes_domain_by_tier_and_rejects_oversized_followup(self):
         group = object()
         provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
-        provider._ccu_buffer_mib = 32
         provider._eligible = Mock(return_value=True)
         provider._new_group = Mock(return_value=group)
-        elems = (32 << 20) // (8 * 2)
-        source = NS(dtype=torch.bfloat16, shape=(elems,), device="cpu",
-                    element_size=lambda: 2, numel=Mock(return_value=elems))
-        fake_domain = NS(entry="gather", artifact=Path("gather.bin"), facts={},
-                         context=torch.zeros(1), tiling=torch.zeros(1), owner=object(), counts={})
-        with patch.object(collectives_provider, "_Domain", return_value=fake_domain):
-            first = provider.prepare_all_gather(source, group)
-            second = provider.prepare_all_gather(source, group)
+        elems_8m = (8 << 20) // (8 * 2)
+        small = NS(dtype=torch.bfloat16, shape=(elems_8m,), device="cpu",
+                   element_size=lambda: 2, numel=lambda: elems_8m)
+        elems_32m = (32 << 20) // (8 * 2)
+        fit = NS(dtype=torch.bfloat16, shape=(elems_32m,), device="cpu",
+                 element_size=lambda: 2, numel=lambda: elems_32m)
+        over = NS(dtype=torch.bfloat16, shape=(elems_32m + 1,), device="cpu",
+                  element_size=lambda: 2, numel=lambda: elems_32m + 1)
+
+        def fake_domain(_lib, _bin, _grp, _dtype, _dev, buffer_mib=32):
+            return NS(entry="gather", artifact=Path("gather.bin"), facts={},
+                      context=torch.zeros(1), tiling=torch.zeros(1), owner=object(),
+                      counts={}, buffer_mib=buffer_mib)
+
+        with patch.object(collectives_provider, "_Domain", side_effect=fake_domain):
+            first = provider.prepare_all_gather(small, group)
+            second = provider.prepare_all_gather(fit, group)
             self.assertIs(second.domain, first.domain)
-            self.assertIs(second.inputs[3], first.inputs[3])
             provider._new_group.assert_called_once_with(
                 group, collectives_provider._CCU_SCHED_EXPANSION, 32
             )
+            with self.assertRaisesRegex(NotImplementedError, "32 MiB"):
+                provider.prepare_all_gather(over, group)
+            provider._new_group.assert_called_once()
 
-        provider._new_group.reset_mock()
-        provider.domains.clear()
-        source.numel.return_value += 1
-        with self.assertRaisesRegex(NotImplementedError, "configured CCU buffer"):
-            provider.prepare_all_gather(source, group)
-        provider._new_group.assert_not_called()
-
-    def test_default_buffer_preserves_existing_transfer_limit(self):
+    def test_all_gather_large_first_call_picks_higher_tier(self):
         group = object()
         provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
         provider._eligible = Mock(return_value=True)
-        fake_domain = NS(entry="gather", artifact=Path("gather.bin"), facts={},
-                         context=torch.zeros(1), tiling=torch.zeros(1), owner=object(), counts={})
-        provider._domain = Mock(return_value=fake_domain)
-        elems = (224 << 20) // (8 * 2)
+        provider._new_group = Mock(return_value=group)
+        elems = (56 << 20) // (8 * 2)
         source = NS(dtype=torch.bfloat16, shape=(elems,), device="cpu",
                     element_size=lambda: 2, numel=lambda: elems)
-        provider.prepare_all_gather(source, group)
-        provider._domain.assert_called_once_with(source.dtype, group)
+
+        def fake_domain(_lib, _bin, _grp, _dtype, _dev, buffer_mib=32):
+            return NS(entry="gather", artifact=Path("gather.bin"), facts={},
+                      context=torch.zeros(1), tiling=torch.zeros(1), owner=object(),
+                      counts={}, buffer_mib=buffer_mib)
+
+        with patch.object(collectives_provider, "_Domain", side_effect=fake_domain):
+            kernel = provider.prepare_all_gather(source, group)
+        self.assertEqual(kernel.domain.buffer_mib, 64)
+        provider._new_group.assert_called_once_with(
+            group, collectives_provider._CCU_SCHED_EXPANSION, 64
+        )
 
     def test_prepare_all_reduce_queries_dedicated_aiv_group(self):
         group = object()

@@ -1,11 +1,9 @@
 """MegaGraphBackend: capture admission, replay routing and output copies."""
 
-import unittest
 import ast
 import inspect
 import os
 import pathlib
-import sys
 import unittest
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace as NS
@@ -100,7 +98,6 @@ def _new_backend():
     backend._output_copies = {}
     backend._graphs = {}
     backend._step_sessions = {}
-    backend._workspace_arena_capacity = 0
     return backend
 
 
@@ -241,31 +238,12 @@ class CaptureBackendTests(unittest.TestCase):
             + ", ".join(f"{path}:{kind}" for path, kind in sorted(found)),
         )
 
-    def test_workspace_scope_shares_main_and_draft_only_when_requested(self):
-        worker = Mock(return_value=NS(ordinal=1))
-        dedicated = Mock(side_effect=lambda *_: NS(ordinal=2))
-        use = Mock(side_effect=nullcontext)
-        module = NS(WorkspaceArena=dedicated, using_workspace_arena=use, worker_workspace_arena=worker)
-        options = {
-            "SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB": "176",
-            "SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB": "160",
-        }
-        with (patch.object(graph.NPUCudaGraphBackend, "__init__", return_value=None),
-              patch.dict(sys.modules, {"bladert.graph.compile.workspace_arena": module})):
-            for share in ("0", "1"):
-                with patch.dict(os.environ, {**options, "SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES": share}):
-                    main = graph.MegaGraphBackend(Mock(), NS(role="target"))
-                    draft = graph.MegaGraphBackend(Mock(), NS(role="nextn"))
-                main._device_id = draft._device_id = 0
-                for backend in (main, draft, draft):
-                    with backend._workspace_scope():
-                        self.assertIsNotNone(backend._workspace_arena)
-                if share == "1":
-                    self.assertIs(main._workspace_arena, draft._workspace_arena)
-                else:
-                    self.assertIsNot(main._workspace_arena, draft._workspace_arena)
-        self.assertEqual([call.args for call in worker.call_args_list], [(0, 176 << 20)] * 2)
-        self.assertEqual([call.args for call in dedicated.call_args_list], [(0, 176 << 20), (0, 160 << 20)])
+    def test_backend_does_not_configure_blade_workspace_arena(self):
+        source = pathlib.Path(graph.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("workspace_arena", source)
+        self.assertNotIn("SGLANG_ASCEND_MK_WORKSPACE", source)
+        backend = _new_backend()
+        self.assertFalse(hasattr(backend, "_workspace_arena"))
 
     def test_switch_is_independent_and_legacy_values_fail(self):
         self.addCleanup(draft_mode.cache_clear)
