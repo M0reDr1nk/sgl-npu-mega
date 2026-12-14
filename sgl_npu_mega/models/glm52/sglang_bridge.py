@@ -624,7 +624,7 @@ class Glm52PackedDecodeBridge:
         return build
 
     def replay(
-        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output
     ):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
@@ -770,7 +770,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         return partial(runtime.capture_suffix_graph, num_spec_steps=steps - 1, **inputs)
 
     def replay(
-        self, unit, batch, *, mode, variant, steps, shape_key, copy_output, worker=None
+        self, unit, batch, *, mode, variant, steps, shape_key, copy_output
     ):
         seed = batch.spec_info
         if mode == "draft_decode_step":
@@ -795,13 +795,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
         size = batch.batch_size
         if tokens.shape != (size, steps):
             raise RuntimeError("Invalid NextN suffix width")
-        tokens = copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
-        return (
-            worker._topk1_parents_prealloc[:size],
-            worker._topk1_score_indices_prealloc[:size],
-            tokens,
-            None,
-        )
+        return copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
 
     def prepare_capture_batch(self, batch, *, steps, borrow_kv):
         """Use the same slots after a one-token prefix in both draft modes."""

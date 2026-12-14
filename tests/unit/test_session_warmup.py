@@ -35,6 +35,7 @@ class SessionWarmupTests(unittest.TestCase):
         self.assertIs(replay.call_args.args[1], batch)
         self.assertEqual(replay.call_args.kwargs["mode"], "target_verify")
         self.assertEqual(replay.call_args.kwargs["variant"], TargetRoute.GENERIC)
+        self.assertNotIn("worker", replay.call_args.kwargs)
         backend._device_module.synchronize.assert_called_once()
 
     def test_disabled_by_env(self):
@@ -87,6 +88,7 @@ class SessionWarmupTests(unittest.TestCase):
                                   variant=TargetRoute.GENERIC, shape_key="k")
         self.assertEqual([name for name, _ in events], ["enter", "replay", "exit"])
         self.assertIs(events[0][1], batch)
+        self.assertNotIn("worker", backend.npu_binding.bridge.replay.call_args.kwargs)
 
     def test_target_replay_does_not_enter_a_forward_context(self):
         backend = self._backend()

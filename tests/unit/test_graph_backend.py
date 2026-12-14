@@ -374,6 +374,12 @@ class CaptureBackendTests(unittest.TestCase):
                 torch.testing.assert_close(
                     scores, runner.eagle_worker._topk1_score_indices_prealloc
                 )
+                self.assertEqual(
+                    parents.data_ptr(), runner.eagle_worker._topk1_parents_prealloc.data_ptr()
+                )
+                self.assertEqual(
+                    scores.data_ptr(), runner.eagle_worker._topk1_score_indices_prealloc.data_ptr()
+                )
                 torch.testing.assert_close(tokens, unit.outputs.token_ids)
                 self.assertNotEqual(tokens.data_ptr(), unit.outputs.token_ids.data_ptr())
             self.assertTrue(npu_binding.bridge.suffix.call_args.kwargs["short"])
