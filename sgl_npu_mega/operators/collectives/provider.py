@@ -210,7 +210,7 @@ class NativeCollectives:
             raise
         return group
 
-    def _domain(self, dtype, reference_group, transfer_bytes):
+    def _domain(self, dtype, reference_group, transfer_bytes, buffer_mib=None):
         with _LOCK:
             if dtype in self.domains:
                 domain = self.domains[dtype]
@@ -220,19 +220,40 @@ class NativeCollectives:
                         f"CCU buffer of {domain.buffer_mib} MiB"
                     )
                 return domain
-            buffer_mib = _select_ccu_buffer_mib(transfer_bytes)
-            group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, buffer_mib)
+            selected_mib = buffer_mib if buffer_mib is not None else _select_ccu_buffer_mib(transfer_bytes)
+            group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, selected_mib)
             try:
                 name = str(dtype).removeprefix('torch.')
                 domain = _Domain(
                     self._library, self._root / f'{name}.bin', group, dtype, self.device,
-                    buffer_mib=buffer_mib,
+                    buffer_mib=selected_mib,
                 )
             except Exception:
                 dist.destroy_process_group(group)
                 raise
             self.domains[dtype] = domain
             return domain
+
+    def _agree_domain_tier(self, group, dtype, eligible, transfer_bytes, device) -> int:
+        local_tier = 0
+        if eligible and transfer_bytes <= _MAX_TRANSFER_BYTES:
+            local_tier = _select_ccu_buffer_mib(transfer_bytes)
+        ref_fn = getattr(self, "_reference_group", None)
+        is_ref = ref_fn is None or group is ref_fn()
+        if (dtype not in self.domains and is_ref
+                and dist.is_initialized() and isinstance(group, dist.ProcessGroup)):
+            state = torch.tensor(
+                [1 if local_tier > 0 else 0, -local_tier],
+                dtype=torch.int64,
+                device=device,
+            )
+            dist.all_reduce(state, op=dist.ReduceOp.MIN, group=group)
+            if int(state[0].item()) <= 0:
+                raise NotImplementedError('Unsupported tensor for SDK AllGather')
+            return -int(state[1].item())
+        if local_tier <= 0:
+            raise NotImplementedError('Unsupported tensor for SDK AllGather')
+        return local_tier
 
     @classmethod
     def create(cls, group):
@@ -424,13 +445,14 @@ class NativeCollectives:
             )
 
     def prepare_all_gather(self, source, group):
-        if not self._eligible(source, group):
-            raise NotImplementedError('Unsupported tensor for SDK AllGather')
-        size = source.numel()
-        transfer_bytes = self.world * size * source.element_size()
-        if transfer_bytes > _MAX_TRANSFER_BYTES:
-            raise NotImplementedError('Unsupported tensor for SDK AllGather')
-        domain = self._domain(source.dtype, group, transfer_bytes)
+        eligible = self._eligible(source, group)
+        size = source.numel() if hasattr(source, "numel") else 0
+        elem_size = source.element_size() if hasattr(source, "element_size") else 0
+        transfer_bytes = self.world * size * elem_size
+        tier_mib = self._agree_domain_tier(
+            group, source.dtype, eligible, transfer_bytes, source.device,
+        )
+        domain = self._domain(source.dtype, group, transfer_bytes, buffer_mib=tier_mib)
         with _LOCK:
             if size not in domain.counts:
                 domain.counts[size] = torch.tensor([size], dtype=torch.int64, device=source.device)

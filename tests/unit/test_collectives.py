@@ -172,6 +172,38 @@ class CollectiveCaptureTests(unittest.TestCase):
             group, collectives_provider._CCU_SCHED_EXPANSION, 64
         )
 
+    def test_agree_domain_tier_coordinates_ranks_and_aborts_on_asymmetric_reject(self):
+        class _FakeGroup:
+            pass
+
+        group = _FakeGroup()
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._reference_group = lambda: group
+
+        with (
+            patch.object(collectives_provider.dist, "is_initialized", return_value=True),
+            patch.object(collectives_provider.dist, "ProcessGroup", _FakeGroup),
+        ):
+            def agree_max(tensor, op, group):
+                self.assertEqual(op, collectives_provider.dist.ReduceOp.MIN)
+                # Simulate another rank requesting 64 MiB while local only needs 32 MiB.
+                tensor[1] = -64
+
+            with patch.object(collectives_provider.dist, "all_reduce", side_effect=agree_max):
+                tier = provider._agree_domain_tier(
+                    group, torch.bfloat16, True, 8 << 20, "cpu",
+                )
+            self.assertEqual(tier, 64)
+
+            def another_rank_ineligible(tensor, op, group):
+                tensor[0] = 0
+
+            with (
+                patch.object(collectives_provider.dist, "all_reduce", side_effect=another_rank_ineligible),
+                self.assertRaises(NotImplementedError),
+            ):
+                provider._agree_domain_tier(group, torch.bfloat16, True, 8 << 20, "cpu")
+
     def test_prepare_all_reduce_queries_dedicated_aiv_group(self):
         group = object()
         aiv_group = Mock()
