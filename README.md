@@ -176,7 +176,7 @@ See [docs/ci.md](docs/ci.md) for CI and test commands, stages and environment va
 ```text
 sgl-npu-mega/
 ├── sgl_npu_mega/
-│   ├── integration/          # graph_backend, draft/draft_step, policy, binding, routing, arg_gate, env, supported_models, audit, graph_registry, profile_follow, pd_decode, tensor_bind, preflight_log
+│   ├── integration/          # graph_backend, draft, policy, binding, routing, arg_gate, env, supported_models, audit, graph_registry, profile_follow, pd_decode, tensor_bind
 │   ├── models/glm52/         # GLM-5.3/5.2 target / NextN: adapter, build, spec, weight loading, MTP graph and runtime
 │   ├── layers/               # communicator, layernorm, linear, moe, quant_linear
 │   ├── operators/

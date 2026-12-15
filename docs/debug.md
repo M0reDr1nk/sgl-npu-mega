@@ -39,20 +39,11 @@ Notes:
 - `MK_VOTE_TIMING` was renamed and demoted from `SGLANG_NPU_MK_VOTE_TIMING`; the old name is no longer read. It is read once at import time and must be set before process startup; it only prints vote durations, so do not use it for performance testing or production timing.
 - All of these variables are read at process startup, model loading/capture or binding construction, so set them before process startup.
 
-### 2.2 Numerical audit
+### 2.2 Binding audit
 
 | Variable | Default / values | Purpose | Read at |
 |---|---|---|---|
-| `MK_AUDIT_DIR` | unset = off; a non-empty directory | Writes routing metadata per TP rank to `<dir>/tp{rank}/<route>-NNNNN.pt`, including the selected rows, for offline auditing | `sgl_npu_mega/integration/binding.py:146`; writes in `integration/audit.py:13,34-37` |
-| `MK_AUDIT_ROUNDS` | `4`; non-negative integer | How many audit rounds to write at most per route; only takes effect when `MK_AUDIT_DIR` is non-empty | `sgl_npu_mega/integration/audit.py:21` |
-
-Notes:
-
-- These two variables were renamed and demoted from `SGLANG_NPU_MK_AUDIT_DIR` / `SGLANG_NPU_MK_AUDIT_ROUNDS`; the old names are no longer read.
-- These two variables are only for offline numerical auditing and are off by default; **do not use them for performance testing or production timing**, once enabled they write to disk synchronously and noticeably slow down execution.
-- Audit directories are separated by TP rank; in multi-rank scenarios each rank writes its own `tp{rank}/`.
-- Audit files are PyTorch `.pt` files containing routing step metadata and optional selected rows; they are not consumed on the normal serving path.
-- Both variables are read at runtime: `AUDIT_DIR` is read when `Binding` is constructed, and `AUDIT_ROUNDS` is read when each audit round is written.
+| `MK_AUDIT_DIR` | Unset (off) or a directory | Writes selected host and MegaKernel weight layouts and shared KV buffer layouts to `<dir>/tp{rank}/bind-<role>.json` during binding build. | `Binding.__init__()` reads the variable and `integration/audit.py` writes the file. |
 
 ### 2.3 Routing and voting
 

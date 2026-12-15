@@ -9,8 +9,11 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | Variable | Default | Read / written by | Description |
 | --- | --- | --- | --- |
 | `SGLANG_NPU_MK_DRAFT_DECODE` | Follows `SGLANG_NPU_FUSE_DRAFT_DECODE` when unset | Read by `integration/policy.py`; written by `scripts/launch.sh` | Whether MK executes the draft; only `0/1` are accepted, other values raise an error; must be `1` when `FUSE=1` |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | Read by `integration/policy.py`; written by `scripts/launch.sh` | `1` takes the `decode_loop` fused draft, `0` takes the `native` step-by-step draft; other values raise an error |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | Read by `integration/policy.py`; written by `scripts/launch.sh` | `1` takes the `fused` mode, `0` takes the `stepwise` mode; other values raise an error |
 | `SGLANG_NPU_MK_TP_VOTE` | `replicated` | Read by `integration/binding.py` | Per-step TP vote policy: `replicated` / `auto` / `always`; PD decode forces `always` and ignores the environment value; other values raise an error |
+| `SGLANG_NPU_MK_STAGE_PREWARM` | `1` | `integration/graph_backend.py` | Precompile serving staging. Disable with `0`, `off`, `false` or `no`. |
+| `SGLANG_NPU_MK_SESSION_WARMUP` | `1` | `integration/graph_backend.py` | Replay before publishing a Session. Disable with `0`, `off`, `false` or `no`. |
+| `SGLANG_NPU_MK_SESSION_WARMUP_COUNT` | `1` | `integration/graph_backend.py` | Replay count. Negative values become zero, invalid input defaults to one. |
 
 ## 2. Host contract and admission
 
@@ -19,7 +22,7 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | `SGLANG_PLUGINS` | Unrestricted | Read by SGLang `srt/plugins` | General plugin allowlist; when set it must contain `npu_megakernel`, otherwise the plugin is not loaded |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | Read by `integration/binding.py`; written by `scripts/launch.sh` | When non-zero, the MK binding refuses to install; the service launch script sets it explicitly to `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1` (written by launch) | Written by `scripts/launch.sh`; read by the sglang host `layers/vocab_parallel_embedding.py` | The embedding must be replicated; the plugin only references this variable name in its error message |
-| `SCHEDULING_MODE` | `static` | Read by `blade.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh`, `scripts/ci/env.sh` | MK native capture requires `static`; `dynamic` is a mode to be supported later and is currently not blocked — `open_native_capture()` raises `UnsupportedNativeCapture`, after which MK does not capture a graph and falls back to the host; changing the value requires restarting the process |
+| `SCHEDULING_MODE` | `static` | Read by `blade.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh`, `scripts/ci/env.sh` | Native capture supports `static` and `dynamic` on Ascend950. Restart the process after changing this setting. |
 | `MK_SOURCE_DIR` | Auto-discovered | Read by `blade.graph.paths` | blade package root override; usually no need to export it, and the deployment documentation does not recommend presetting it |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | Read by blade `graph/compile/cache_paths.py` (once at import) | L4 compile cache root; pointing it at an existing cache directory reuses compiled artifacts |
 | `MK_DISABLE_MEMORY_REUSE` | Unset | Read by the blade builder `memory_planner.cpp` | Device memory reuse is turned off only when it is set to `1` (`0`/`true`/empty string have no effect) |
@@ -77,8 +80,7 @@ For the output directory, status file and trace conversion inside the window, se
 | `MK_GLM52_WEIGHT_DEBUG` | `0` | Read by `models/glm52/weight_loader.py` | Prints weight loading debug information |
 | `MK_VOTE_TIMING` | Empty | Read by `integration/routing.py` (once at import) | Prints the `all_reduce` duration of the TP vote; used to locate vote overhead |
 | `MK_DISPATCH_LOG_EVERY` | `0` | Read by `integration/binding.py` | Logs one routing count line every N dispatches; a non-negative integer, `0` turns it off |
-| `MK_AUDIT_DIR` | Unset | Read by `integration/binding.py` | When non-empty, routing metadata is persisted to disk per TP rank |
-| `MK_AUDIT_ROUNDS` | `4` | Read by `integration/audit.py` | How many audit rounds are written per route at most; only takes effect when `MK_AUDIT_DIR` is non-empty |
+| `MK_AUDIT_DIR` | Unset | Read by `integration/binding.py` | Writes weight and KV binding layouts to one JSON file per TP rank and role during binding build. |
 
 For the build capability check of dump, see `MK_DUMP_ENABLE`; for the full operating instructions, see [debug.md](debug.md).
 

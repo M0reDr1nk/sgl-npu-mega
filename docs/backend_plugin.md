@@ -6,20 +6,14 @@ For the package structure and installation points that interface with the host, 
 
 ## 1. Design decisions
 
-The current design wants the SGLang runner shell: shapes that MK can handle use one Session from §3, shapes it cannot handle use the parent class's whole NPU graph. The plugin class is `MegaGraphBackend`, which inherits `NPUCudaGraphBackend` and overrides `capture_one`, `replay`, and `cleanup`, while `can_run` is inherited from the parent class. The backend is returned by `Binding.graph_backend()` and installed by the host's `install_npu_megakernel` (§6).
+SGLang owns the runners and native NPU graphs. `install_npu_megakernel()` installs the model binding. When SGLang resolves the graph backend, `Binding.graph_backend()` supplies `MegaGraphBackend`. This backend inherits `can_run` from `NPUCudaGraphBackend` and overrides `capture_one`, `replay` and `cleanup` (§6).
 
-There is only one path: `capture_one` first records the parent class's whole NPU graph, then decides by routing whether to record a Session (§3, §5).
-
-| ID | Decision | Landing point |
+| ID | Decision | Implementation |
 | --- | --- | --- |
-| D1 | The SGLang runner holds the buckets and `_graphs`, and the plugin's `capture_one` records the whole MK step. | `MegaGraphBackend` (§6) |
-| D2 | Do not change the source of `resolve_decode_backend`, and register no AROUND hook: return the plugin backend when on NPU and the plugin is enabled, otherwise call the original function. | `install_npu_megakernel` installs `runner.npu_binding`, and `resolve_decode_backend` calls `npu_binding.graph_backend()`; returns `None` when the memory saver is on or the runner type does not match |
-| D3 | Collect the whole step's `mk_*` and the native operators registered into `TORCH_CAPTURE` into the same Session within a single `capture_one`, with no separate device graph stored. | See §5 for how; automatic capture of arbitrary native launches is an optional extension (§7) |
-| D4 | There is no backend-name switch at this layer, and the host does not turn capture off. | The host's `init_cuda_graphs` |
-
-The plugin class is `MegaGraphBackend`. The same `shape_key` keeps both the Session and the parent class's NPU graph, for batches whose route falls to `HOST`; a single forward replays only one of them. A shape that cannot be handled has only that NPU graph.
-
-How the graph is built inside this step: the policy is in §3, the diagrams and pseudocode in §5.
+| D1 | SGLang controls graph buckets and capture. The backend stores the native graphs and MK Sessions in separate tables keyed by `ShapeKey`. | `MegaGraphBackend` (§6) |
+| D2 | SGLang selects the backend through the installed binding on an enabled NPU runner. | `Binding.graph_backend()` returns `None` for memory saver or an unsupported runner. SGLang then uses its native backend. |
+| D3 | Each Session records one model region, such as target decode or verify, a fused draft suffix, or one draft step. | The model bridge supplies the recorder. Registered native operators and `mk_*` in that region share a Session (§5). |
+| D4 | SGLang captures the native NPU graph for fallback. | The current runners call `capture_one()` without explicit capture inputs. The plugin observes the native capture batch and then decides whether to record an MK Session (§6.3). |
 
 ## 2. Layering: blade as a passive library / the engine backend holds the graphs
 
@@ -28,15 +22,16 @@ A single graph belongs to blade, multiple graphs belong to the backend, and cont
 | Layer | Responsibility | What it must not have | Current landing point |
 | --- | --- | --- | --- |
 | blade (passive library) | Graph IR, graph building, fusion, execution, replay / update of a single `GraphUnit` | Multi-graph containers, FIFO, pin, buckets, capture timing, `ShapeKey` | `blade/graph/compile/graph_unit.py`: `GraphUnit` holds only `replay` / `outputs` / `update` / `runtime` (plus `segment_runtimes` for multiple segments), and the docstring states "keeps no cache, picks no batch, evicts nothing"; `capture_units(record, build, outputs=, update=, replay=, capture_cls=)` computes no key and inserts into no table |
-| Engine backend (thin) | Graph ownership, lifecycle, shape key, batch → raw tensor translation, fallback | Any graph-building / fusion / execution logic | `MegaGraphBackend` holds the three tables `_sessions` / `_short_verify_sessions` / `_step_sessions` plus `_output_copies`, keyed by the runner's `ShapeKey`, and `cleanup` calls `_close_unit` on each |
+| Engine backend | Session ownership, lifecycle, graph selection and fallback | Model-specific tensor layout and graph recording | `MegaGraphBackend` keeps `_sessions`, `_short_sessions` and `_step_sessions` by `ShapeKey`. |
+| Model bridge | Model-specific layout checks, capture inputs and replay outputs | Scheduling and Session ownership | The backend calls `supports_batch_layout`, `can_use_short_context`, `stage_capture_batch`, `make_capture_recorder` and `replay` on the bridge. |
 
 `update` is injected by the caller: target uses `bind_captured_update` (`FieldBinder` copies this step's tensors into the buffers captured at capture time), MTP uses the staging `sync_inputs`. blade does not take batch semantics and does not decide the lifecycle itself. The docstring of `Glm52MegaKernel.build_graph_for` states "the caller owns the units; there is no shape→graph table here".
 
-The multi-graph container lives in the backend: there is no shape→graph cache on the plugin side, and `Glm52MegaKernel` holds no graph table. `blade/graph/cache/model.py` (`ModelCache` / `GraphCacheKey`) in the blade repo takes part in no graph-building path.
+`MegaGraphBackend` owns the serving Session tables. `Glm52MegaKernel` builds individual graph units and returns them to the caller.
 
 ## 3. Mixed graph policy
 
-This section is the current policy; the capture and replay diagrams and pseudocode are in §5.
+See §5 for graph construction and §6.4 for the call sequence.
 
 One decode step, one `shape_key`, and a single forward replays only one kind of graph.
 
@@ -49,9 +44,9 @@ One decode step, one `shape_key`, and a single forward replays only one kind of 
 |---|---|
 | `HOST` | Not decode / target_verify; `supports_batch_layout` or `window_fits` not satisfied; carries `input_embeds`; non-greedy when not capturing; `out_cache_loc` width does not match `input_ids` |
 | `GENERIC` | All of the above pass, and that `shape_key` already has a Session in `_sessions` |
-| `SHORT` | `GENERIC` passes, plus `is_target_verify()`, `rows == batch_size * (steps + 1)`, `bridge.short_verify`, capturing or `max(seq_lens_cpu) + steps + 1 <= bridge.index_topk`, and that key already has a Session in `_short_verify_sessions` |
+| `SHORT` | `GENERIC` passes, plus `is_target_verify()`, `rows == batch_size * (steps + 1)`, `bridge.short_verify`, capturing or `max(seq_lens_cpu) + steps + 1 <= bridge.index_topk`, and that key already has a Session in `_short_sessions` |
 
-Cross-rank consistency is guaranteed by `routing.py`: `agree_target_route` does a MIN all-reduce over the local routes (`HOST < GENERIC < SHORT`), and `all_admit` votes with the same MIN. `Binding.vote_mode` decides whether to vote: `replicated` (the default, pure TP) uses the local decision directly, because the inputs of `replicated_target_decline` / `replicated_draft_decline` are identical on every rank; `auto` skips the vote only when the local decision is HOST and the inputs are fully replicated; `always` votes every step, and PD decode forces `always`. Capture publication is likewise a collective decision: `_capture_session` uses `all_admit(unit is not None)` to decide whether to publish this Session, and if any rank declines it is dropped on all ranks (including the old cache entry), so replay needs no second vote.
+`routing.py` implements TP agreement. `agree_target_route` reduces local routes with MIN (`HOST < GENERIC < SHORT`), and `all_admit` accepts only when every rank accepts. At runtime, `replicated` is the default for pure TP and uses the local decision. `auto` can skip a target or fused-draft vote for a decline derived from replicated inputs. Stepwise draft votes in `auto` and `always`. PD Decode forces `always`. During capture, the backend agrees on the route before recording. Scratch KV allocation and Session readiness use separate votes (§6.3).
 
 `shape_key` contains neither greedy, embedding, proxy, nor the draft's scheduler batch, so after capture passes the replay may still fall to `HOST`. Therefore, whenever this capture builds a Session, the NPU graph left by the parent class's `capture_one` is kept as well and not overwritten. The Session and the NPU graph are stored separately, and a single forward replays only one of them.
 
@@ -59,12 +54,14 @@ Cross-rank consistency is guaranteed by `routing.py`: `agree_target_route` does 
 
 The `DAG` / `EAGER` members of `CaptureMode` behave identically when recording, and the enum is used to distinguish dumps. Nested capture only changes the current capture and does not open a new node list. Replay is a single `Session.run`.
 
-**Three Session tables.** `_sessions` (generic), `_short_verify_sessions` (short verify), `_step_sessions` (step-wise draft); there is also `_output_copies` for output double buffering. `cleanup` closes every unit in the three tables and clears `_output_copies`.
+**Three Session tables.** `_sessions` (generic), `_short_sessions` (short target verify and fused draft), `_step_sessions` (step-wise draft); there is also `_output_copies` for output double buffering. `cleanup` closes every unit in the three tables and clears `_output_copies`.
 
-**draft has two paths.**
+**Draft execution**
 
-- Fused (`mode == "decode_loop"`): `NpuEagleDraftRuntime.replay_draft_graph` calls `get_draft_graph` with the `ShapeKey` the runner gives (padded batch width, sampling variant, attention variant), then `execute_draft_graph` does `unit.update` → `unit.replay` and returns `unit.outputs.token_ids`. Without that key it returns empty, and the same `execute` then replays the step-wise NPU graph under that key; it does not use the one left by the last capture.
-- Step-wise (`mode == "native"`): the host drives the loop and MK only swaps in the single-step execution body. `owns_draft_round` decides whether this round is run by MK, and `run_draft_step` runs one step; `draft_step.eligible` checks shape, window, and capture mode, `recorded_step` matches the bucket exactly to fetch the Session in `_step_sessions` (returns `None` if padding is needed, and the batch stays with the host), and `run_step` calls `execute_draft_step` and then hands hidden to the host's `logits_processor` and sampler.
+- **Fused draft (`draft_mode == "fused"`).** The `can_run_graph()` wrapper saves the live `ForwardBatch` and returns the host's graph eligibility result. Before graph execution, `begin_draft_round()` checks the draft inputs and, on PD Decode, the handoff generation. It selects a Session by the exact live batch size and graph variants and applies the TP admission policy. `MegaGraphBackend.replay()` consumes the selection and checks the backend, `ShapeKey` and raw batch size. A matched selection replays the fused suffix. An absent or mismatched selection falls back to the native graph. The host keeps its native eager loop when it declines graph execution.
+- **Stepwise draft (`draft_mode == "stepwise"`).** The `can_run_graph()` wrapper checks `draft._can_run_stepwise_draft()` and looks up an exact match in `_step_sessions`. On acceptance it returns `False` so SGLang enters its Python `draft_forward()` loop. `_install_forward_dispatch()` routes the loop's model forwards through `execute_draft_step()`. The plugin passes the returned hidden states to the model's logits processor, and SGLang samples the next proposal. On decline the wrapper returns the original graph eligibility result, leaving the choice of native graph or eager execution to SGLang.
+
+On PD decode both draft modes require a matching KV handoff generation for every request. Stepwise selection happens before `begin_draft_round()`, so the worker exposes the requests only inside the current `draft()` call. Missing or stale handoffs vote against MK before any step writes KV.
 
 target and draft are separate; every `shape_key` that passes the route gets its own Session, and one is not skipped just because the same role has already been captured. `build_batch_info` before the model and the output assembly after the model are host steps that stay before and after `Session.run` and produce no OpNode. Reading a scalar back from the device ends the current node group; when `capture_units` splits one capture into multiple segments, `MegaGraphBackend._session_or_none` requires `len(capture.segments()) <= 1` and `not capture.rejected`, otherwise it closes all runtimes, writes no table, and that `shape_key` replays the whole NPU graph already left behind. blade's `capture_units` itself supports multiple segments plus host steps replayed in order (`segment_runtimes`, `replay_all`); the serving path does not use that today.
 
@@ -84,7 +81,7 @@ The dependency direction is one-way: the backend holds the graphs and manages th
 
 ## 5. Current graph building
 
-First decide, by the three-state route of §3, which graph this `shape_key` uses. When the route yields a Session, `capture_one` calls the parent class to leave a whole NPU graph and then `_capture_session` records a Session; when the route falls to `HOST`, there is only the parent class's NPU graph. Capture and publication are both collective decisions (`agree_target_route` / `all_admit`).
+The current runners pass `capture_inputs=None`. `capture_one()` records the native NPU graph through the parent backend and observes its batch. It then agrees on the MK capture route. An admitted variant goes through `_capture_session()`, including TP admission and calibration before publication (§6.3).
 
 Locating operator objects does not go through environment variables: the payload root is given by `blade.graph.constants.set_operator_home()`, and the name → absolute `.o` binding from `artifacts.declare()` is passed to the C++ planner through `SessionDesc.declaredObjects` and read on every graph build.
 
@@ -97,85 +94,68 @@ Locating operator objects does not go through environment variables: the payload
 | Assembling the batch, `mark_complete`, assembling `LogitsProcessorOutput` | Executed as usual | Produces no OpNode; at replay it is still called in the original order before and after `Session.run` |
 | `.item()` and using that value to select the following Python | Actually executed | `note_scalar_read` ends the current node group; with multiple segments this Session is not published and the NPU graph is replayed |
 
-## 6. Plugging the plugin backend into SGLang
+## 6. Backend integration with SGLang
 
-The graph-building approach is §3. This section only describes how this Session is wired into SGLang's decode graph runner. The mounting points follow [megakernel-plugin-design.md](megakernel-plugin-design.md) §2.2 / §4; whether a method can still use the parent class implementation is checked against the existing code of `NPUCudaGraphBackend`.
+The host call sites below match [SGLang PR #51708 at `5c288ead`](https://github.com/sgl-project/sglang/tree/5c288ead9a61713505afbe60ec316214dde0a062).
 
-### 6.1 Mounting points already settled on the SGLang side
+### 6.1 Installation
 
-The current design (unified design §2.2) keeps the buckets, the capture loop, and `_graphs` in `DecodeCudaGraphRunner`. The plugin does not change the source of `resolve_decode_backend`, and registers no AROUND hook:
+1. Once the weights and KV pools are ready, `ModelRunner.init_attention_backends()` calls `install_npu_megakernel()`. Only NPU runners with MegaKernel enabled enter `install_megakernels()`.
+2. `install_megakernels()` finds the architecture's spec, checks its role against the runner and calls `spec.prepare(resources, cfg)`. It gathers the preparation result and signature across TP ranks. A decline keeps the host path. Preflight errors and signature mismatches are raised. An agreed binding builds its model runtime and verifies that the host weight storages are intact.
+3. `resolve_decode_backend()` calls `Binding.graph_backend(runner, enable_memory_saver)` when the NPU runner has a binding. If the binding returns `None`, SGLang constructs `NPUCudaGraphBackend`.
+4. For NextN, `Binding.graph_backend()` installs `NpuEagleDraftRuntime` on the worker when it adopts the binding. On PD Decode, creating the runtime also installs the transfer-commit AFTER hook. The EAGLE draft runner calls `bind_draft_graphs()` before capture.
 
-1. `model_runner.py:1261` calls `install_npu_megakernel(self)` (`srt/kernel_plugins/npu/__init__.py:4`). It continues only when `runner.device == "npu"` and `enable_npu_megakernel` is true, and then does `runner.npu_binding = install_megakernels(runner)`.
-2. `install_megakernels` (`srt/kernel_plugins/npu/binding.py:14`) does `find_spec` by architecture name, validates the role and `is_draft_worker`, runs `spec.prepare(resources, cfg)`, and aggregates the signature within the TP group; if any rank declines or errors out, nothing is installed at all, and once it passes it calls `npu_binding.build(runner.model)` (builds the runtime and verifies that the host weight storages were not moved or freed).
-3. `resolve_decode_backend` at `runner_backend/utils.py:109-111` reads `model_runner.npu_binding`, and when it is not `None` uses the return value of `npu_binding.graph_backend(cuda_graph_runner, enable_memory_saver)`. When the memory saver is on, or the runner is not decode / EAGLE draft, `graph_backend` returns `None` and the host keeps using `NPUCudaGraphBackend`.
-4. On the draft side, `srt/speculative/eagle_megakernel.py:197-199` calls `npu_binding.draft_runtime(draft_worker)` and gets `NpuEagleDraftRuntime` (`replay_draft_graph` / `owns_draft_round` / `run_draft_step`).
+### 6.2 Graph selection and replay
 
-The plugin class is `sgl_npu_mega.integration.graph_backend.MegaGraphBackend`, which inherits `NPUCudaGraphBackend`. The `_native_compiler` branch in the parent class's `capture_one` has no caller, and the plugin does not hook into it.
-
-### 6.2 Which methods must be replaced
-
-The parent class's `replay` (`npu_cudagraph_backend.py:486`) calls `.replay()` on `_graphs[shape_key]`; without `_native_compiler` that object is a `torch.npu.NPUGraph`. `_graphs[shape_key]` keeps that NPU graph and the Session is stored separately. Inheriting the parent class's `replay` would only replay the NPU graph and would never run `Session.run`.
-
-On non-DSA models the parent class's `replay` calls `replay_with_input_update` (line 577 of the same file), using `NPUGraph.update(cpu_update_input=...)` to rebind `seq_lens`. MK's graph does not go through that interface: `_replay_target` first rebuilds the step from this step's batch, then `unit.update(info, ids, positions)` writes into the buffers captured at capture time, and then `unit.replay()`. The draft's arguments are the suffix or that set of single-step inputs, not `cpu_update_input`.
-
-`can_run` is inherited from the parent class and only checks `shape_key in self._graphs`. The NPU graph is under that key, so batches whose route falls to `HOST` still enter `replay`, and `replay` switches them to the NPU graph instead of exiting to eager.
-
-`capture_one` (parent class, line 418) first does two warmups and then records `forward_fn()` with `torch.npu.graph`. The plugin calls it every time, leaving the NPU graph in `_graphs[shape_key]`; when `capture_inputs` is `None` it uses `capture_head_hooks` / `capture_tail_hooks` to remember this batch. When the route yields a Session it records one more, stored separately from the NPU graph and not overwriting `_graphs[shape_key]`. What the parent class records is the SGLang model forward, which does not enter `Glm52MegaKernel.forward`.
-
-| Method | Plugin |
+| Method | Responsibility |
 | --- | --- |
-| `capture_one` | Overridden. Always calls the parent class to leave a whole NPU graph; decides whether to `_capture_session` by `target_route` / `forward_ready` and `agree_target_route`; the short verify variant records another one |
-| `replay` | Overridden, serves target only. When `target_route` yields a Session it goes through `_replay_target`: `unit.update` → `unit.replay` → `_copy_output`; otherwise it calls the parent class to replay the NPU graph. draft does not fetch a Session here |
-| `can_run` | Inherited from the parent class. As long as the key is in `_graphs` it can enter `replay`, and `replay` chooses between the Session and the NPU graph |
-| `get_draft_graph` / `execute_draft_graph` | Fused draft: fetch the Session from `_sessions` / `_short_verify_sessions` by `ShapeKey`, `unit.update` → `unit.replay`, return `unit.outputs.token_ids` |
-| `get_draft_step_graph` / `execute_draft_step` | Step-wise draft: fetch the single-step Session from `_step_sessions`, replay it and return `final_hidden_states` |
-| `cleanup` | Overridden. Closes every unit in the three tables (for multi-segment graphs, closes the remaining Sessions in `segment_runtimes`), clears `_output_copies`, then calls the parent class |
+| `capture_one()` | Preserves the native NPU graph. Uses `Binding.target_route(..., capture=True)` for target or bridge capability checks for draft. The backend agrees on the route across TP ranks, then records the applicable MK variants. |
+| `can_run()` | Inherited. Checks whether `_graphs` contains the native graph for the given `ShapeKey`. |
+| `replay()` | For target, selects a Session using the live batch and the available tables. For fused draft, consumes the selection from `begin_draft_round()`. With no match, delegates to the parent backend. |
+| `get_draft_step_graph()` and `execute_draft_step()` | Look up one step Session for the draft round and replay it for each selected model forward. The draft bridge returns the recurrent hidden states. |
+| `cleanup()` | Closes units from the three Session tables, clears the output buffers and calls the parent cleanup. |
 
-The loop in the runner that calls `capture_one` is unchanged; both `uses_capture_batch` and `capture_inputs` are kept as host contract extension points, and both runners currently pass `capture_inputs=None`. The target success path is `load_batch` and then `backend.replay(shape_key, forward_batch)`. draft does not go through this entry: the fused path has `NpuEagleDraftRuntime.replay_draft_graph` call `execute_draft_graph`, and the step-wise path has the host's `owns_draft_round` / `run_draft_step` call `execute_draft_step` (§3).
+For target and fused draft, the graph runner calls `MegaGraphBackend.replay()`. For stepwise draft, the Python loop reaches `execute_draft_step()` through the wrapped model forward. In each MK path the model bridge stages the inputs, calls `unit.update()` and `unit.replay()`, and prepares the result for SGLang. Once MK replay starts, its errors propagate.
 
-### 6.3 warmup and capture
+### 6.3 Capture and warmup
 
-`capture_one` first calls the parent class, leaving the NPU graph. The Session is recorded once more only when the route yields it; the parent class's warmup has already run, so no second pair of rounds is done. Every shape is `build()`-ed again, and the previous one's `_capture_inputs` is not reused.
+| Stage | Current behavior |
+| --- | --- |
+| Native capture | The parent backend runs two warmup forwards, calling `post_warmup_hook` after each when supplied, then records the native NPU graph. Both runners pass `capture_inputs=None`. The plugin temporarily observes the capture batch through a target head hook or a draft tail hook. |
+| MK recording | For an admitted variant, the bridge's `stage_capture_batch()` stages a separate batch using borrowed KV pages. `make_capture_recorder()` supplies the model-specific recorder, which `_capture_unit()` runs under `open_native_capture()`. A rejected or multi-segment capture is discarded. |
+| MK warmup and publication | After all ranks admit the unit, static sessions run `warmup_static()`. Optional replay warmup uses scratch KV before publication. The backend synchronizes before returning the pages. Failures close the unit and propagate. |
 
-| Stage | Number of calls | Capture mode | Output |
-| --- | --- | --- | --- |
-| warmup | Twice, done by the parent class's `capture_one` | Off. Operators really execute and record no `OpNode` | No Session. A whole NPU graph is recorded at the same time |
-| Record | The host's `forward_fn` is outside `MegaCapture`; `_capture_unit` uses `open_native_capture()` to wrap only the model build (`capture_target_graph` / `capture_suffix_graph` / `capture_step_graph`) | `DAG` / `EAGER` of `CaptureMode` record identically | `GraphUnit` and the NPU graph are stored separately. With multiple segments or `rejected`, `_close_unit` and nothing is written to the tables |
-| Publish | One `all_admit(unit is not None)` | None | Only when all ranks pass is `_sessions` / `_short_verify_sessions` / `_step_sessions` written; if any rank declines, all ranks drop it (including the old entry) |
-| replay | Does not call `run_once` | None | If the route yields a Session, `unit.update` → `unit.replay` → `_copy_output`; an address mismatch throws `AddressChangedError` and does not fall back to the NPU graph |
-
-After each execution in warmup, the `post_warmup_hook` passed in by the runner is still called, to restore the attention state that warmup changed. The recording pass no longer calls it.
-
-dump does `.item()` on `kv_seq_len`. The recording stage does not wrap that part; it stays in the real execution of warmup, and if the recording stage reads it, the current node group is ended per §5.
-
-### 6.4 Sequence
+### 6.4 Call sequence
 
 ```mermaid
 sequenceDiagram
-    participant MR as ModelRunner
-    participant H as install_npu_megakernel
-    participant R as DecodeCudaGraphRunner
+    participant R as SGLang graph runner
+    participant W as EAGLE draft worker
     participant B as MegaGraphBackend
-    participant M as model build
+    participant M as Model bridge
 
-    MR->>H: install_npu_megakernel(runner)
-    H->>H: install_megakernels: find_spec / prepare / TP aggregation / build
-    H-->>MR: runner.npu_binding
-    R->>R: resolve_decode_backend reads npu_binding
-    R->>B: npu_binding.graph_backend(runner, enable_memory_saver)
-    R->>B: capture_one(shape_key, forward_fn, capture_inputs)
-    B->>B: parent capture_one: warmup + whole NPU graph
-    B->>B: target_route / forward_ready, agree_target_route
-    alt route yields Session
-        B->>M: _capture_session: open_native_capture() records model build
-        B->>B: write _sessions / _short_verify_sessions / _step_sessions after all_admit
-        Note over B: Session and NPU graph stored separately<br/>does not overwrite the NPU graph in _graphs
+    R->>B: Binding.graph_backend supplies the backend
+    R->>B: capture_one
+    B->>B: Parent warmups and native graph capture
+    opt MK capture route accepted
+        B->>M: stage_capture_batch and make_capture_recorder
+        B->>B: Record, check TP readiness, then warm up if enabled
+        B->>B: Publish the Session
     end
-    R->>B: replay(shape_key, forward_batch)
-    alt target and route yields Session
-        B->>B: unit.update → unit.replay → _copy_output
-    else other
-        B->>B: parent replay: NPUGraph.replay
+
+    alt Target graph replay
+        R->>B: replay
+        B->>B: Select target Session or native graph
+    else Fused draft graph replay
+        W->>R: can_run_graph saves the live batch
+        W->>W: begin_draft_round selects an optional Session
+        W->>R: execute
+        R->>B: replay consumes the selection
+    else Stepwise MK draft
+        W->>R: can_run_graph selects a step Session
+        loop Host draft_forward model steps
+            W->>B: execute_draft_step
+        end
     end
 ```
 

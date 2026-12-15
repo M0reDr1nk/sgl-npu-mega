@@ -36,7 +36,7 @@ runner 反向引用**故意保持强引用**：这个环同时也是"backend 在
 
 ## 附：基准测试必须用 greedy
 
-`integration/binding.py` 的 `target_route` 用 `greedy(batch)` 做门控（`binding.py:230`；`replicated_target_decline` 另有 `:64`）。
+`integration/binding.py` 的 `target_route` 用 `is_plain_greedy(batch)` 做门控（`binding.py:230`；`replicated_target_decline` 另有 `:64`）。
 temperature > 0 时 target 直接走 HOST，**测到的不是 MK**。
 
 现行入口是 `benchmark/bench`（`benchlib.cli`），greedy 由
@@ -53,5 +53,5 @@ temperature > 0 时 target 直接走 HOST，**测到的不是 MK**。
 | CI 复验（2026-12-09，重建后的 blade 0.3.2 + 插件 0.3.2，synthetic 权重） | `ci.sh ops forward weights=synthetic` exit 0：`tests/unit` 236 passed（1 skipped）、`tests/operators` 8 tests OK（857 s）、forward PASS（TP=2 / 15 层，279.6 s） |
 | 分步 MK draft 服务路径（本机 8 卡，`mega_spec_no_fuse_draft`，MTP=5，ctx 16384） | `role=nextn mode=native` 8/8；`capture_draft_decode_step` 8/8；`replay_draft_decode_step` 8/8；`MK capture shape=… host=True generic=True short=True` 16 行；四类回退标记 0 命中 |
 | 精度与 perf（2026-12-09，bs2 / MTP=5 / GSM8K 100 题，ctx 16384，4-shot，greedy） | `sglang_spec` 99/100、`mega_spec_fused_draft` 98/100、`mega_spec_no_fuse_draft` 99/100；fused 唯一差异是第 87 题算术分歧（10080 vs 9360，McNemar p=1.0），no_fuse 与基线逐题一致。TPOT p50 依次 9.02 / 7.59 / 8.84 ms，accept length 4.39 / 4.38 / 4.39；`unparsed=0`，mega 服务日志有 `Ascend MK dispatch` 标记 |
-| 已知限制 | ① GLM-5.3 的 `SUPPORTED_MODELS` 条目要求 `tp_size=8`（约 391 GB 权重，TP<8 单卡放不下）；这是模型约束，不是插件对所有模型的硬门禁，新模型可在表里声明别的 `tp_size` ② 只有 batch size 本身等于某个 graph bucket（`_pad_to_bucket(size) == size`）时才走分步 Session，需要 padding 的 batch 回宿主 eager（`draft_step.recorded_step` 返回 `None`） ③ 宿主只在 decode runner 的释放路径调 `backend.cleanup()`，EAGLE draft runner 的 backend 未释放，step Session 生命周期等于进程（见 `known_issues.zh.md` MK-KI-011） |
+| 已知限制 | ① GLM-5.3 的 `SUPPORTED_MODELS` 条目要求 `tp_size=8`（约 391 GB 权重，TP<8 单卡放不下）；这是模型约束，不是插件对所有模型的硬门禁，新模型可在表里声明别的 `tp_size` ② 只有 batch size 本身等于某个 graph bucket（`_pad_to_bucket(size) == size`）时才走分步 Session，需要 padding 的 batch 回宿主 eager（`_prepare_stepwise` 返回 `False`） ③ 宿主只在 decode runner 的释放路径调 `backend.cleanup()`，EAGLE draft runner 的 backend 未释放，step Session 生命周期等于进程（见 `known_issues.zh.md` MK-KI-011） |
 | 未完成 | 全量 1319 题只有 `mega_spec_fused_draft` 的历史记录（已从仓库移除，见 git）；分步模式与 bs≥4 的 1319 题数字未跑。KV-B 重复占用（原 KI-010）已实测并写入统一设计 §6.1；原 MK-KI-009 已关闭（capture 阶段预热，历史见 git） |

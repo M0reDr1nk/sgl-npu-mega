@@ -64,21 +64,19 @@ sgl_npu_mega/
 │   ├── graph_backend.py   # MegaGraphBackend（NPUCudaGraphBackend 子类）
 │   ├── graph_registry.py  # record_graph / flush_graph_registry / dump_dag_nodes_to_file
 │   ├── tensor_bind.py     # 地址快照、copy_into、三态 FieldBinder
-│   ├── draft.py           # NpuEagleDraftRuntime（融合 draft 回放 + EAGLE 生命周期）
-│   ├── draft_step.py      # 分步 Draft 准入、实例级包装与单步回放
+│   ├── draft.py           # 融合与分步 draft 的准入和分派
 │   ├── arg_gate.py        # 参数解析期告警门（只 warning，不拦启动）
-│   ├── supported_models.py # 支持模型表：arch → ModelConstraints（arg-time 门查它，spec 引用同一条目）
+│   ├── supported_models.py # architecture → ModelProvider(spec_path, constraints)
 │   ├── env.py             # 插件层环境变量解析（env_flag / env_int）
 │   ├── pd_decode.py       # PD draft KV 就绪钩子
 │   ├── profile_follow.py  # 跟随 SGLang profiler 开关 MK profiling
-│   ├── audit.py           # 可选数值审计落盘
-│   └── preflight_log.py
+│   └── audit.py           # 可选的绑定布局报告
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
 │   ├── native/            # 32 个模块、46 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
 │   └── ascendc/           # moe_init_routing（BaseOp/@register）+ src/ + _payload.py
 └── models/glm52/          # L3：GLM-5.3/5.2 私有
-    ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
+    ├── spec.py            # TARGET / NEXTN + GLM52
     ├── sglang_bridge.py   # accept / target_shape_ok / Glm52PackedDecodeBridge / NextNBridge
     ├── build.py           # build_runtime（权重零拷贝 + host_owned 标记）
     ├── adapter.py         # Target = Glm52MegaKernel；NextN + SuffixProposer
@@ -122,7 +120,7 @@ sgl_npu_mega/
 
 **图的所有权。**
 
-同一个 `shape_key` 保留三份产物：父类 `_graphs` 的 NPU graph（回退用）、`_sessions` 的 target Session、`_short_verify_sessions` 的短上下文 verify Session；分步 draft 另用 `_step_sessions`。同一次 forward 只重放一种，route 为 HOST 时走父类。
+同一个 `shape_key` 保留三份产物：父类 `_graphs` 的 NPU graph（回退用）、`_sessions` 的 target Session、`_short_sessions` 的短上下文 verify Session；分步 draft 另用 `_step_sessions`。同一次 forward 只重放一种，route 为 HOST 时走父类。
 
 **KV 与权重。**
 
@@ -138,7 +136,7 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 **调度模式。**
 
-当前要求 `SCHEDULING_MODE=static`；`dynamic` 是后续要支持的模式，设计与代码都不拦截。非 `static` 时 `open_native_capture()` 抛 `UnsupportedNativeCapture`，`_capture_unit` 记 warning 后丢弃该 Session，服务回退宿主 NPU graph。
+启动脚本默认使用 `SCHEDULING_MODE=static`，动态调度跳过静态校准。
 
 **包边界。**
 
@@ -179,7 +177,9 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 **`prepare` 的第二个参数是 `resolved_view(runner.server_args)`**，即已解析的配置视图，不是 `ServerArgs` 本体（`srt/kernel_plugins/npu/binding.py:29`）。
 
-**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`runtime`、`hits`、`audit`、`counters`、`dispatch_counts`、`target_route()`、`record()`、`hit()`。
+**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`runtime`、`hits`、`audit`、`draft_mode`、`dispatch_counts`、`target_route()`、`hit()`。
+
+宿主通过 `Binding.mode` 读取 TP 签名，该属性返回 `draft_mode`（`stepwise` 或 `fused`）。是否使用 MK 执行 draft 由 `SGLANG_NPU_MK_DRAFT_DECODE` 单独控制。
 
 ### 3.3 安装与 TP 预检
 
@@ -256,7 +256,7 @@ shape key 由 `_draft_shape_key()` 使用实际 batch 大小、采样变体和 a
 1. `resolved_view(server_args)` 得到与 `prepare` 相同的已解析视图；
 2. 从宿主 memo 的 `hf_config.architectures` 取架构名；
 3. 在 `integration/supported_models.py` 的 `SUPPORTED_MODELS` 里查该架构的 `ModelConstraints`，查不到就静默返回（不是本插件的模型）；
-4. 用 `linear_config_failures` 做纯配置检查，命中只记 warning（同一组原因每进程一次），**不拦启动**。
+4. 用 `serving_config_failures` 做纯配置检查，命中只记 warning（同一组原因每进程一次），**不拦启动**。
 
 只有“异常参数”才立即失败：`MK_FUSED_DRAFT` / `SGLANG_ASCEND_DRAFT_MODE` 在 `policy.draft_mode()` 里直接 `ValueError`；`FUSE=1` 而 `DRAFT=0` 同样报错。
 
@@ -284,15 +284,15 @@ shape key 由 `_draft_shape_key()` 使用实际 batch 大小、采样变体和 a
 - `capture_inputs` 非空时直接使用（宿主契约扩展点，当前两个 runner 都传 `None`）；
 - 否则临时向宿主挂一个“记住 batch”的钩子：target 用 `ModelRunner.capture_head_hooks`（`hook(runner, forward_batch)`），nextn 用 `capture_tail_hooks`（`hook(runner, out, forward_batch, num_tokens)`），跑完宿主捕获后摘掉。
 
-路由与录图：`target_route` 先按 replicated 输入给本地结论（`forward_mode`、batch 大小、`greedy`、`window_fits`、shape），`agree_target_route` 用 TP 的 MIN `all_reduce` 收口；**始终**录宿主 NPU graph（`capture_native()`），route 非 HOST 时再录 MK Session，短上下文 verify 再录第三张。`UnsupportedNativeCapture`、`rejected` 或多段图都丢弃该 Session，保留 NPU graph。
+路由与录图：`target_route` 先按 replicated 输入给本地结论（`forward_mode`、batch 大小、`is_plain_greedy`、`window_fits`、shape），`agree_target_route` 用 TP 的 MIN `all_reduce` 收口；**始终**录宿主 NPU graph（`capture_native()`），route 非 HOST 时再录 MK Session，短上下文 verify 再录第三张。`UnsupportedNativeCapture`、`rejected` 或多段图都丢弃该 Session，保留 NPU graph。
 
 `capture_native()` 恰好执行一次且不可省：它是唯一产生 `_graphs[shape_key]` 的调用，fallback、draft 主路径与 `can_run()` 都依赖它；多出来的是 MK 侧 1–2 次 `record()` forward。同一个 shape 再次捕获时先关闭旧 Session 再写新的（`_capture_session` 的 `previous` 处理 + `_close_unit`）。每桶 capture 结束时记录耗时与已分配显存增量（`graph_backend.capture_one` 末尾）。
 
 ### 4.5 回放与 draft 入口
 
 - target：`MegaGraphBackend.replay(shape_key, batch)` 调 `target_route` 选 Session 或回父类；`unit.update(...)` / `unit.replay()` 的异常直接上抛（不做逐 rank 静默回退），输出经双缓冲拷给宿主。
-- 融合 draft（`decode_loop`）：`begin_draft_round()` 按实际 batch 选择 Session，`MegaGraphBackend.replay()` 校验形状并回放。
-- 分步 draft（`native`）：`_prepare_stepwise()` 每轮选择一次单步 Session。原生循环内由 `run_step()` 回放一步并交回 logits，找不到 Session 时沿用原生路径。
+- 融合 draft（`fused`）：`begin_draft_round()` 按实际 batch 选择 Session，`MegaGraphBackend.replay()` 校验形状并回放。
+- 分步 draft（`stepwise`）：`_prepare_stepwise()` 每轮选择一次单步 Session。原生循环内由 `_run_step()` 回放一步并交回 logits，找不到 Session 时沿用原生路径。
 
 ### 4.6 不在宿主侧 patch 平台方法
 
@@ -315,7 +315,7 @@ shape key 由 `_draft_shape_key()` 使用实际 batch 大小、采样变体和 a
 | --- | --- | --- |
 | 宿主 NPU graph | 父类 `_graphs[shape_key]` | 采样非 greedy、超窗、布局不符、未准入的 batch；**始终录制** |
 | 通用 MK Session | `self._sessions[shape_key]` | 准入的 decode / verify |
-| 短上下文 Session | `self._short_verify_sessions[shape_key]` | verify 且 `rows == bs * (steps+1)` 且 `max(seq_lens) + steps + 1 <= bridge.index_topk` |
+| 短上下文 Session | `self._short_sessions[shape_key]` | 短上下文融合 draft 或 verify 且 `rows == bs * (steps+1)` 且 `max(seq_lens) + steps + 1 <= bridge.index_topk` |
 
 `uses_capture_batch = True` 保留为宿主契约扩展点：宿主当前不读这个标志，两个 runner 都传 `capture_inputs=None`；`capture_one` 在 `capture_inputs is None` 时临时向 `runner.model_runner.capture_head_hooks`（target）或 `capture_tail_hooks`（nextn）挂一个「记住 batch」的钩子，跑完宿主捕获后摘掉，用这份真实 batch 做准入判断。
 
@@ -330,7 +330,7 @@ shape key 由 `_draft_shape_key()` 使用实际 batch 大小、采样变体和 a
 ```
 forward_mode 不是 decode / target_verify           → HOST
 generic_ready 且 input_embeds is None
-  且 (capture 或 greedy(batch))
+  且 (capture 或 is_plain_greedy(batch))
   且 batch_size > 0
   且 out_cache_loc.numel() == rows
   且 bridge.supports_batch_layout(batch, mode, steps=steps, capture=capture)
@@ -339,7 +339,7 @@ generic_ready 且 input_embeds is None
 否则                                                → HOST
 ```
 
-模型 bridge 的 `supports_batch_layout` 检查输入布局，布局通过后由 `can_use_short_context` 判断短上下文变体。**捕获期不查 `greedy`**（capture batch 没有 `sampling_info`），回放期才查。
+模型 bridge 的 `supports_batch_layout` 检查输入布局，布局通过后由 `can_use_short_context` 判断短上下文变体。**捕获期不查 `is_plain_greedy`**（capture batch 没有 `sampling_info`），回放期才查。
 
 ### 5.3 跨 rank 投票
 
@@ -350,33 +350,35 @@ generic_ready 且 input_embeds is None
 | 模式 | 行为 | 默认 |
 | --- | --- | --- |
 | `replicated` | **不逐步投票**。前提：scheduler 的 batch 与已捕获图的可用性在 TP rank 间是复制的，各 rank 本地即可得出同一结论 | 非 PD 部署的默认值 |
-| `auto` | 只在「HOST 结论仅由 replicated 输入（forward mode、batch 大小、`greedy`、`window_fits`）得出」时跳过集合通信；可能由 rank 本地条件（shape、handoff、PD readiness）产生分歧时才投票 | 需显式设置 |
+| `auto` | 只在「HOST 结论仅由 replicated 输入（forward mode、batch 大小、`is_plain_greedy`、`window_fits`）得出」时跳过集合通信；可能由 rank 本地条件（shape、handoff、PD readiness）产生分歧时才投票 | 需显式设置 |
 | `always` | 每步投票 | **PD decode 强制**，并忽略环境变量（记 warning） |
 
 **跳过投票的安全条件**由 `replicated_target_decline`（`binding.py:41-66`）与 `replicated_draft_decline`（`draft.py:11-29`）保证：每个返回 `True` 的分支都同时让 GENERIC 路由的某个条件失败，因此「True 蕴含所有 rank 的 route 都是 HOST」，全体可以一起跳过 collective 而不死锁。这条不变量是 replicated 模式能成立的全部依据，**必须写进契约**：任何新增的准入条件如果可能只在部分 rank 成立，就必须归入 `auto`/`always` 的投票路径。
 
-### 5.4 融合 draft（`decode_loop`）
+### 5.4 融合 draft（`fused`）
 
 【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=1`（后者默认 `0`）。
 
-- 录图：`NextNBridge.prepare_capture()` 准备递推输入，并提供 `adapter.capture_suffix_graph()` 录图回调。backend 保存融合 Session。
+- 录图：`NextNBridge.make_capture_recorder()` 准备递推输入，并提供 `adapter.capture_suffix_graph()` 录图回调。backend 保存融合 Session。
 - 回放：`begin_draft_round()` 用 `can_decode()` 检查 greedy、`hot_token_id`、seed、写槽和窗口，按配置做 TP 准入。命中时由 `MegaGraphBackend.replay()` 回放，返回的候选结果包含形状为 `(bs, steps)` 的 token ids。
 - 选图使用实际 batch 大小构造 shape key（§3.5）。回放还检查 `runner.raw_bs == shape_key.size`。
 - **采样在 MK 内**（`SuffixProposer.identity_recurrent_sampling = True`），因此要求 greedy batch；融合回放返回候选 token 和树结构，验收沿用原生 Verify。
 - 长上下文 Draft 复用首步 QLI 时，`NextNBridge.suffix` 用 `fixed_prefix` 保持首步 KV 的可见长度。
 
-### 5.5 分步 draft（`native`）
+### 5.5 分步 draft（`stepwise`）
 
 【码】开关：`SGLANG_NPU_MK_DRAFT_DECODE=1` 且 `SGLANG_NPU_FUSE_DRAFT_DECODE=0`。`Binding.graph_backend()` 为 NextN 创建 `MegaGraphBackend`。
 
 | 入口 | 作用 |
 | --- | --- |
 | `NpuEagleDraftRuntime._prepare_stepwise()` | 在 `can_run_graph()` 中整轮准入一次。命中单步 Session 时返回到原生 Draft 循环，缺图时使用原有 `can_run_graph()` 的判断 |
-| `draft_step.install_forward_dispatch()` | 包装当前 worker 的 `draft_forward` 和 `draft_runner.forward`。只在本轮选中 Session 的 batch 上替换单步执行 |
+| `draft._install_forward_dispatch()` | 包装当前 worker 的 `draft_forward` 和 `draft_runner.forward`。只在本轮选中 Session 的 batch 上替换单步执行 |
 
-`draft_step.eligible()` 检查 Decode 模式、捕获状态和窗口。模型 bridge 检查形状，包括 `(bs, 1)` 的 seed token、`(bs,)` 的 positions、`(bs * steps,)` 的写槽及形状匹配的 bf16 hidden。整轮还要求实际 batch 大小匹配捕获形状。TP 准入在 `replicated` 下使用本地结论，其他模式使用 `all_admit()`。
+`draft._can_run_stepwise_draft()` 检查 Decode 模式、捕获状态和窗口。模型 bridge 检查形状，包括 `(bs, 1)` 的 seed token、`(bs,)` 的 positions、`(bs * steps,)` 的写槽及形状匹配的 bf16 hidden。整轮还要求实际 batch 大小匹配捕获形状。TP 准入在 `replicated` 下使用本地结论，其他模式使用 `all_admit()`。
 
-`draft_step.run_step()` 通过 `execute_draft_step()` 回放单步 Session，将 hidden 交给 logits 处理器。原生循环负责采样，无 greedy 准入要求。
+PD decode 下，`_prepare_stepwise()` 还会检查本轮 `draft()` 中每条请求的交接代次。代次过期或缺失时，该 rank 在现有就绪投票中提交 False。
+
+`draft._run_step()` 通过 `execute_draft_step()` 回放单步 Session，将 hidden 交给 logits 处理器。原生循环负责采样，无 greedy 准入要求。
 
 单步 Session 由 `MegaGraphBackend.capture_one()` 在原生捕获之外录制，存入 `_step_sessions[shape_key]`，`cleanup()` 一并关闭；三条回放路径共用 `_replay_session()`。
 
@@ -393,7 +395,7 @@ generic_ready 且 input_embeds is None
 | replay 时非 greedy / 超窗 / shape 不符 | 该 shape 的 NPU graph | `hit("host_*")` 计数 |
 | 融合 Draft 未命中 Session | 原生 Draft 图或原生 eager | 沿用原生路径 |
 | `unit.update` / `unit.replay` 抛异常（地址漂移等） | **无回退，异常上抛给宿主** | 不做逐 rank 静默回退 |
-| 分步 Draft 整轮不满足 `eligible()` 或缺图 | 原生图或原生 eager | 由原生 `can_run_graph()` 决定 |
+| 分步 Draft 整轮不满足 `_can_run_stepwise_draft()` 或缺图 | 原生图或原生 eager | 由原生 `can_run_graph()` 决定 |
 
 ---
 
@@ -440,7 +442,7 @@ generic_ready 且 input_embeds is None
 | `operators/ascendc/` | `moe_init_routing` 一个算子，用 `blade.graph.ops` 的 `AscendCOp` + `@register`；C++ 源在 `ascendc/src/`；`_payload.py` import 时先 `ensure_operator_home()` 再加载 `ascendc_ops.so` | **在服务路径上** | 【码】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | 尚未建目录与算子；需要时按 `ascendc/` 的形态加入（这是受支持的方向，不是现状） | 无 | 【码】`sgl_npu_mega/operators/` 目前只有 `native/` 与 `ascendc/` |
 
-`open_native_capture()`（`policy.py:24-33`）是 native 录图的唯一构造点：要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`，`MegaGraphBackend._capture_unit` 丢掉这张 Session，已录好的 NPU graph 继续可用。`SCHEDULING_MODE=dynamic` 是后续要支持的模式，当前不拦截：MK 不录图，记 warning 后回退宿主 NPU graph（§10.7 D1）。`open_glm_capture` 保留为兼容别名（`tests/unit/test_policy_constraints.py` 锁定）。
+`open_native_capture()` 在 Ascend950 上接受 `static` 和 `dynamic`。不支持的配置在录图阶段抛出 `UnsupportedNativeCapture`，宿主 NPU 图仍可用。
 
 `try_direct_route` 的语义是「收窄到 direct ranking 优于通用 SDK routing 的小批量窗口，否则回退」（`moe_init_routing.py` docstring，`DIRECT_ROUTE_MAX_ROUTES = 128`）。`_payload.py` 加载失败只记 warning 并返回 `None`；命中窗口却没有 payload 时打**一次** warning 后回退（`_warn_missing_payload`），服务继续运行。所以手写算子是**按算子、按窗口的定向优化**，不是算子层整体回退到手写路线。
 
@@ -457,7 +459,7 @@ generic_ready 且 input_embeds is None
 | 参数 | 要求 | 检查位置 |
 | --- | --- | --- |
 | `--enable-npu-megakernel` | 必须为真（默认 `False`） | `srt/kernel_plugins/npu/__init__.py:5`（读 `get_exec().kernel.enable_npu_megakernel`）；字段定义 `arg_groups/fields/exec_.py:279` |
-| `device` | `npu` | `policy.linear_config_failures` |
+| `device` | `npu` | `policy.serving_config_failures` |
 | `page_size` | `128`（GLM-5.3/5.2 的 `ModelConstraints`） | 同上 |
 | `kv_cache_dtype` | `fp8_e4m3` | 同上 |
 | `tp_size` | `8` | 同上 |
@@ -465,21 +467,21 @@ generic_ready 且 input_embeds is None
 | `disable_overlap_schedule` | 必须为假 | 同上 |
 | `attn_dp_size` / `dwdp_size` / `pp_size` / `dp_size` / `ep_size` / `attn_cp_size` / `moe_dp_size` / `dcp_size` | 全部为 1 | 同上 |
 | `cuda_graph_config.decode.backend` | `full`（配置缺失时按 `full` 处理） | `binding.open_role` |
-| `enable_return_hidden_states` / `enable_return_routed_experts` / `enable_return_indexer_topk` / `enable_hisparse` / `enable_hierarchical_cache` / `enable_watermark` / `enable_lora` / `enable_two_batch_overlap` / `speculative_adaptive` / `enable_multi_layer_eagle` / `speculative_use_rejection_sampling` | 全部为假 | `policy.linear_config_failures` |
+| `enable_return_hidden_states` / `enable_return_routed_experts` / `enable_return_indexer_topk` / `enable_hisparse` / `enable_hierarchical_cache` / `enable_watermark` / `enable_lora` / `enable_two_batch_overlap` / `speculative_adaptive` / `enable_multi_layer_eagle` / `speculative_use_rejection_sampling` | 全部为假 | `policy.serving_config_failures` |
 | `return_hidden_states_mode` | 必须为 `None` | 同上 |
 | `speculative_algorithm` | `None`，或 `NEXTN`/`EAGLE` 且 `topk == 1`、`num_steps > 1`、`num_draft_tokens == num_steps + 1` | 同上 |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | 必须为假 | `binding.open_role` |
 | request id | 必须是物理槽（`physical_slots`） | `binding.open_role` |
 | embedding | 必须 replicated（否则 `SGLANG_ENABLE_EMBED_REPLICATION=1`） | `sglang_bridge.accept` |
 
-**门禁的模型相关常量已参数化**：`ModelConstraints(page_size, kv_cache_dtype, tp_size, max_window)` 由 `models/glm52/spec.py` 的 `GLM52_CONSTRAINTS` 传入 `open_role`，比较逻辑留在 `integration/policy.py`。第二个模型不会再被 GLM 常量拦截。
+**门禁的模型相关常量已参数化**：`ModelConstraints(page_size, kv_cache_dtype, tp_size, max_window)` 由 `integration/supported_models.py` 的 `GLM52` 传入 `open_role`，比较逻辑留在 `integration/policy.py`。第二个模型不会再被 GLM 常量拦截。
 
 ### 8.2 环境变量
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
 | `SGLANG_NPU_MK_DRAFT_DECODE` | MK 是否执行 draft 模型 | 未设时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE` |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | 递推步是否融合（`1` → `decode_loop`，`0` → `native`） | `0` |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | 递推步是否融合（`1` → `fused`，`0` → `stepwise`） | `0` |
 | `SGLANG_NPU_MK_TP_VOTE` | `replicated` / `auto` / `always` | `replicated`；PD decode 强制 `always` |
 | `MK_PROFILE_FOLLOW_SGLANG` | profile 跟随 SGLang profiler | 开 |
 | `SGLANG_PROFILE_V2` | profile-follow 不支持 v2 | — |
@@ -709,7 +711,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 
 | # | 项 | 证据 | 影响 | 建议 |
 | --- | --- | --- | --- | --- |
-| D1 | **`SCHEDULING_MODE` 当前只支持 `static`** | 【码】`policy.open_native_capture` 要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`；`graph_backend._capture_unit` 捕获后只记 warning 并返回 `None` | `SCHEDULING_MODE=dynamic` 下所有 MK Session 都不录，服务回退宿主 NPU graph。`dynamic` 是后续要支持的模式，设计上不拦截、不报错，按「告警 + 回退」处理 | 启动脚本用 `:-static` 兜底即可；等 `dynamic` 模式落地后再评估是否需要新的门禁 |
+| D1 | 原生录图 | Ascend950 支持 `static` 和 `dynamic` | 不支持的组合保留宿主图 | 见 `open_native_capture()` |
 | D2 | **缺 payload 只打一次 warning** | 【码】`_payload.py` 加载失败只 warning；命中窗口且 `ASCENDC_OPS is None` 时 `_warn_missing_payload` 打一次 warning 后回退 | 走路径 A 出包时 direct-route 收益会消失，但日志里有一次性提示，服务不中断 | 按「不阻断服务」处理；排查时搜这条 warning |
 | D3 | **这两个变量会让启动失败** | 【码】`policy.draft_mode()` 见到 `MK_FUSED_DRAFT` 或 `SGLANG_ASCEND_DRAFT_MODE` 即 `ValueError` | 环境里带着它们就会直接报错 | 部署前确认这两个变量不在环境里 |
 | D4 | **不要预设 `MEGA_KERNEL_HOME`** | `packaging_and_wheel_build.zh.md` §4.5 | 它只作为构建输出根，插件不把它当载荷候选 | 保持不设 |
@@ -726,9 +728,9 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | L1 capture hooks | `ModelRunner.capture_head_hooks`（target，`hook(runner, forward_batch)`）、`capture_tail_hooks`（nextn，`hook(runner, out, forward_batch, num_tokens)`）——插件用它们取真实 capture batch |
 | L1 契约文档 | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md`（声明式 draft 入口 + 两个 hook）；总表 `plugin_kernels/README.md` 的硬件表已列 `npu/` 行，「How a plugin runs」也已补上 NPU 的 warn + prepare-decline 形态 |
 | L1 server arg | `sglang/python/sglang/srt/arg_groups/fields/exec_.py:279` |
-| L2 安装与绑定 | `sgl_npu_mega/integration/binding.py`、`policy.py`、`routing.py`、`preflight_log.py` |
+| L2 安装与绑定 | `sgl_npu_mega/integration/binding.py`、`policy.py`、`routing.py` |
 | L2 图与回放 | `sgl_npu_mega/integration/graph_backend.py` |
-| L2 draft | `sgl_npu_mega/integration/draft.py`（融合）、`draft_step.py`（分步）、`pd_decode.py` |
+| L2 draft | `sgl_npu_mega/integration/draft.py`, `pd_decode.py` |
 | L2 公共设施 | `sgl_npu_mega/integration/tensor_bind.py`、`graph_registry.py`、`profile_follow.py`、`audit.py` |
 | L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 通用 | `sgl_npu_mega/layers/*.py`、`sgl_npu_mega/operators/{native,ascendc}/*`、`sgl_npu_mega/parallel.py` |
@@ -752,7 +754,7 @@ grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 
 ### C.1 支持列表与约束
 
-在 `integration/supported_models.py` 增加该模型的 architecture 键（target 与 nextn 各一条）和一份 `ModelConstraints`；模型 `spec.py` 直接引用表里的条目，不再另写一份值。`arg_gate` 只认表里的架构，表外的模型静默跳过。
+在 `integration/supported_models.py` 中为每个支持的架构登记一条 `ModelProvider(spec_path, constraints)`，仅支持 Target 的模型无需登记 NextN。模型 spec 复用同一份 `ModelConstraints`。
 
 ### C.2 文件与职责
 
@@ -766,7 +768,7 @@ grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 
 ### C.3 注册
 
-在 `__init__.py` 的 `register()` 里为 target / nextn 各加一条 `register_spec(architecture=..., path="models.<arch>.spec:...")`。`find_spec` 只做字符串 import，不预加载模型。
+`register()` 遍历 `SUPPORTED_MODELS` 发布字符串路径，参数预检从同一张表读取约束，模型仍由宿主延迟加载。实现 `integration/binding.py` 中的 `ModelBridge` 接口，可按需提供 `binding_layout(runtime)` 生成审计快照、`prewarm_serving_staging()` 预热输入准备逻辑。
 
 ### C.4 插件读取的宿主面
 
@@ -783,7 +785,7 @@ grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 ### C.5 测试与门禁
 
 - `tests/unit/test_layer_boundaries.py`：AST 锁死 `integration/` 不 import `models/`、`layers/` 与 `operators/` 不反向依赖；
-- `tests/unit/test_arg_gate.py`：`SUPPORTED_MODELS` 与 spec 的 constraints 是同一对象、注册的架构集合与表一致；
+- `tests/unit/test_arg_gate.py`：`SUPPORTED_MODELS[architecture].constraints` 与 spec 的 constraints 是同一对象、注册的架构集合与表一致；
 - 模型侧补 shape / 投票 / bridge 布局测试（参考 `test_draft_step.py`、`test_glm52_bridge.py`）；
 - `scripts/build.sh` 的干净环境校验会 import `Target` / `NextN`，新模型必须能在这步通过。
 
@@ -793,4 +795,4 @@ grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 - KV 布局的维度、scale 与页大小只在 `accept` 一处校验，换模型时先改这一处；
 - embedding 必须是 replicated（不满足时桥接层直接报错）；
 - 分步 Draft 要求实际 batch 大小和捕获大小完全一致。其余批次使用原生图或原生 eager。
-- 捕获期不能有 TP collective，投票统一由宿主 `all_gather_object` 完成。
+- 录图路由、临时 KV 分配和 Session 就绪由 backend 统一投票。模型钩子不能在局部分支额外发起集合通信。
