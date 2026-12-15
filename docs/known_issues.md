@@ -1,52 +1,39 @@
 # Known issues
 
-> **📌 Current (updated 2026-12-14).** This document keeps only **unresolved** entries; resolved and closed entries have been deleted, and the history is in git history (`git log --follow docs/known_issues.md`).
+> **📌 Current (updated 2026-12-15).** This document keeps only entries that still need attention: live defects and recorded-but-not-fixed ones. Closed entries are deleted; the history is in git history (`git log --follow docs/known_issues.md`).
 >
 > For the correspondence with the unified design, see [megakernel-plugin-design.md](megakernel-plugin-design.md) §9.2 (reserved extension points). Entries unverified on the device side are tracked only in this file; the unified design does not register them again.
 
 Aimed at the megakernel (MK) plugin for `sgl-npu-mega`. Each record contains the symptom, evidence, impact scope,
 excluded causes and follow-up handling.
 
-Status: the remaining entries in this document are all `OPEN` (unfixed).
+Status: no entry is `OPEN`. MK-KI-011 is recorded as *no observable impact in the current paths, not fixing for now*.
 
 ---
 
-## MK-KI-011 (OPEN) The host does not release the EAGLE draft runner's graph backend
+## MK-KI-011 (recorded, not fixing) The host does not release the EAGLE draft runner's graph backend
 
-`MegaGraphBackend.cleanup()` closes the three Session tables (`graph_backend.py:451-463`, including the `_step_sessions`
-of the step-by-step draft), but the host only calls it on the decode runner's release path:
+The host only calls `MegaGraphBackend.cleanup()` on the decode runner's release path
+(`release_decode_cuda_graph()`), while nextn's backend is created separately by
+`Binding.graph_backend()`, so the EAGLE draft runner's Sessions fall to the cyclic GC.
 
-- `release_decode_cuda_graph()` in `sglang/.../model_runner_components/cuda_graph_setup.py:390-398`
-  only calls `cleanup()` on `decode_runner.backend`;
-- nextn's backend is created separately by `Binding.graph_backend()`
-  (`sgl_npu_mega/integration/binding.py:205-216`, each call returning an independent
-  `MegaGraphBackend`), so decode's `cleanup()` cannot reach it;
-- The EAGLE draft runner and its backend reference each other; when the host does not clean them up explicitly, cyclic GC is the fallback,
-  and GC does not guarantee that the device memory inside is released.
+**Why it is not a live defect**: upstream captures the draft runners once at startup
+(`eagle_worker_v2.py:556-559`, upstream `cde5a6e30f` 2025-10-17) and the worker lives for the
+process lifetime. The paths this entry used to name — model reload / elastic reshard / runner
+replacement — have no implementation in this fork, and the only re-entry (adaptive state build,
+`:2121`) keeps the old runner alive on purpose (`_override_worker_state` restores it), so
+cleaning there would kill the runner that is serving.
 
-**Impact**: during normal service the number of Sessions is limited by `capture_bs` × variant and does not grow continuously;
-but on **model reload / elastic reshard / runner replacement**, the old draft runner's `_step_sessions`
-are not closed, and HBM is only returned when the process exits.
+**Measured 2026-12-15** (BS8/MTP5, 1K+16K; baseline vs a `release()` + registry + `atexit`
+build): exit code 0 in both, zero teardown markers (`Traceback`, `cannot schedule new futures
+after shutdown`, `Fatal Python error`, `PK_ASSERT`, segfault), HBM reclaimed in 594 s / 595 s,
+capture count 32, accept and TPOT identical. Process exit reclaims the device memory, so the
+missing release has **no observable effect** today.
 
-**Handling**: the host should also call `cleanup()` on the draft runner's backend in the release path (the same place as decode,
-a 2-line change in the sglang fork); or make the runner and the backend no longer hold each other. Until it is fixed, the deployment side should avoid repeatedly
-replacing the draft runner within the same process.
-
----
-
-## MK-KI-012 (OPEN) The determinism of accept length for sglang bs2 long context is yet to be verified
-
-**Symptom**: in the 2026-12-07 accept stability comparison, id0 of sglang bs2 64K/4K showed a −1.90 accept
-deviation relative to bs1, and the two runs generated the same number of tokens but different verify counts and correct drafts (the real token sequences differ).
-The mega side has no such per-id stratification; any ISL and any request may deviate by 0.3–1.3, which indicates that the fused draft is more sensitive to batch shape.
-
-**To be verified** (needs 8 free cards):
-
-1. Run sglang bs2 64K/4K twice and confirm whether id0's −1.90 reproduces bit for bit: if it reproduces → a deterministic difference caused by batch shape;
-   if it does not → there is non-determinism on the sglang side.
-2. With the same bs2 configuration, send only 2 requests (a single batch) to verify the hypothesis that "the first request pair is affected and the second request pair is the same as bs1".
-
-**Impact**: it only affects the per-request comparison of accept under long context and small samples; point-mean conclusions are still judged by 2× standard error.
+**Handling**: not merged. Branch `fix/backend-release-atexit` (`sgl-npu-mega`, `a02ca20`) keeps
+an idempotent `release()`, a `WeakSet` registry and one `atexit` callback, ready if a
+runner-replacement path is ever added. The runner back-reference stays strong on purpose: the
+cycle is also what keeps the runner alive while the backend is in use.
 
 ---
 
