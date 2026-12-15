@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import devices
-from .config import Config
+from .config import Config, results_dir
 from .schemas import ServerKey
 from .server import ServerProcess
 from .stacks import SGLangStack
@@ -16,7 +16,7 @@ def serve_start(cfg: Config, mode: str, run_dir: Path | None = None) -> Path:
     stack = SGLangStack(cfg)
     resolved = stack.resolve_mode(mode)
     log(resolved)
-    run_dir = run_dir or Path(cfg.get("results_root", "results")).resolve() / "serve" / mode
+    run_dir = run_dir or results_dir(cfg) / "serve" / mode
     key = ServerKey(
         mode=mode,
         steps=int(cfg.get("server.steps", 7)),

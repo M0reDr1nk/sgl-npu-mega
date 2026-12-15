@@ -19,7 +19,7 @@ All commands are run under `benchmark/`.
 ./bench serve modes -c configs/runs/quick.yml
 ./bench serve start sglang_spec -c configs/runs/quick.yml
 ./bench serve status -c configs/runs/quick.yml
-./bench serve stop --run-dir results/serve/sglang_spec -c configs/runs/quick.yml
+./bench serve stop --run-dir results/<model>/serve/sglang_spec -c configs/runs/quick.yml
 ./bench wait --check -c configs/runs/quick.yml
 ```
 
@@ -45,17 +45,17 @@ All commands are run under `benchmark/`.
 ./bench run -c configs/runs/sglang_perf_mtp5.yml --no-stop
 ```
 
-The run directory is printed at the end of the command, in the form `results/20261207_101500_sglang_perf_mtp5/`.
+The run directory is printed at the end of the command, in the form `results/GLM-5.3/20261207_101500_sglang_perf_mtp5/`.
 
 Performance measurement definition: `configs/runs/*_perf_*.yml` fixes `temperature: 0` and `top_k: 1` (greedy), and additionally passes `seed: 42` through `workload.extra_inputs` as a fallback; the prompt is fixed by `BENCH_SYNTHETIC_SEED`/`random_seed`. The stability of `accept_length` also depends on the number of requests per point: `requests` in the matrix defaults to 4, giving a standard error of the point mean of about 0.3; when more stable accept data is needed, raise `requests` for the corresponding entry (for example to 32). The reproducibility check uses `configs/runs/accept_stability.yml`: run the same point twice and compare the per-request accept and `input_tokens`.
 
 ## 4. Reporting
 
 ```bash
-./bench report results/<run-dir>
+./bench report results/<model>/<run-dir>
 
 # generate the performance comparison table (Markdown, per docs/perf-report-template.md)
-./bench table results/<candidate-run> --baseline results/<baseline-run>
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run>
 ```
 
 Generates:
@@ -70,15 +70,15 @@ Generates:
 
 ```bash
 ./bench compare quality \
-  --baseline results/<run>/quality/quality__sglang_spec__mtp5__ctx262144__bs1/quality.json \
-  --candidate results/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx262144__bs1/quality.json
+  --baseline results/<model>/<run>/quality/quality__sglang_spec__mtp5__ctx262144__bs1/quality.json \
+  --candidate results/<model>/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx262144__bs1/quality.json
 ```
 
 Outputs the per-question pairing, wins/losses/ties, and the exact McNemar p value.
 
 ## 6. Environment variables
 
-The commonly used legacy variables are kept as the highest-priority overrides: `MODEL`, `SERVED_MODEL_NAME`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `RESULTS_ROOT`, `ASCEND_RT_VISIBLE_DEVICES`, `EXTRA_LAUNCH_ARGS`.
+The commonly used legacy variables are kept as the highest-priority overrides: `MODEL`, `SERVED_MODEL_NAME`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `RESULTS_ROOT` (the model segment is always appended: `<RESULTS_ROOT>/<model>`), `ASCEND_RT_VISIBLE_DEVICES`, `EXTRA_LAUNCH_ARGS`.
 
 General override: `BENCH__server__port=18334` (the double underscore indicates nesting).
 

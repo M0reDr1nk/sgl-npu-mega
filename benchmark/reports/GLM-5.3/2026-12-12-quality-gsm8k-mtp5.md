@@ -1,7 +1,7 @@
 # sglang vs mega — GSM8K quality comparison (2026-12-12, MTP=5)
 
-- baseline: `results/20261208_005038_sglang_quality_gsm8k_mtp5` (`sglang_spec`)
-- candidate: `results/20261212_061054_mega_quality_gsm8k_mtp5_final` (`mega_spec_fused_draft`, `sgl-npu-mega@224bcf3` + AscendC `moe_init_routing` & `pack_scatter_dsa_c8_kv` + native op limits `96` + `megakernel@0972cc44` shared `Recyclable` HBM pool; `mem=0.65` for bs16, `0.75` for the rest)
+- baseline: `results/GLM-5.3/20261208_005038_sglang_quality_gsm8k_mtp5` (`sglang_spec`)
+- candidate: `results/GLM-5.3/20261212_061054_mega_quality_gsm8k_mtp5_final` (`mega_spec_fused_draft`, `sgl-npu-mega@224bcf3` + AscendC `moe_init_routing` & `pack_scatter_dsa_c8_kv` + native op limits `96` + `megakernel@0972cc44` shared `Recyclable` HBM pool; `mem=0.65` for bs16, `0.75` for the rest)
 - Tool: AISBench `3.1.20261125`, GSM8K **4-shot CoT, all 1,319 questions**
 - Server: GLM-5.3, MTP=5, ctx=16384, greedy (temperature=0, top_k=1), seed=42
 - Client concurrency = the BS of that group (`bs1` sequential … `bs16` with concurrency 16)

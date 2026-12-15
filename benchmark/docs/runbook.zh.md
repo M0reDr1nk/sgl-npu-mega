@@ -19,7 +19,7 @@
 ./bench serve modes -c configs/runs/quick.yml
 ./bench serve start sglang_spec -c configs/runs/quick.yml
 ./bench serve status -c configs/runs/quick.yml
-./bench serve stop --run-dir results/serve/sglang_spec -c configs/runs/quick.yml
+./bench serve stop --run-dir results/<model>/serve/sglang_spec -c configs/runs/quick.yml
 ./bench wait --check -c configs/runs/quick.yml
 ```
 
@@ -45,17 +45,17 @@
 ./bench run -c configs/runs/sglang_perf_mtp5.yml --no-stop
 ```
 
-run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mtp5/`。
+run 目录打印在命令最后，形如 `results/GLM-5.3/20261207_101500_sglang_perf_mtp5/`。
 
 性能口径：`configs/runs/*_perf_*.yml` 固定 `temperature: 0`、`top_k: 1`（greedy），并通过 `workload.extra_inputs` 额外传 `seed: 42` 兜底；prompt 由 `BENCH_SYNTHETIC_SEED`/`random_seed` 固定。`accept_length` 的稳定性还要看每点请求数：矩阵里 `requests` 默认 4，点均值标准误约 0.3，需要更稳的 accept 数据时把对应条目的 `requests` 调大（如 32）。复现性检查用 `configs/runs/accept_stability.yml`，同一点跑两次后比较逐请求 accept 和 `input_tokens`。
 
 ## 4. 报告
 
 ```bash
-./bench report results/<run-dir>
+./bench report results/<model>/<run-dir>
 
 # 生成性能对比表（Markdown，按 docs/perf-report-template.zh.md）
-./bench table results/<candidate-run> --baseline results/<baseline-run>
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run>
 ```
 
 生成：
@@ -70,15 +70,15 @@ run 目录打印在命令最后，形如 `results/20261207_101500_sglang_perf_mt
 
 ```bash
 ./bench compare quality \
-  --baseline results/<run>/quality/quality__sglang_spec__mtp5__ctx262144__bs1/quality.json \
-  --candidate results/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx262144__bs1/quality.json
+  --baseline results/<model>/<run>/quality/quality__sglang_spec__mtp5__ctx262144__bs1/quality.json \
+  --candidate results/<model>/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx262144__bs1/quality.json
 ```
 
 输出逐题配对、wins/losses/ties 和 exact McNemar p 值。
 
 ## 6. 环境变量
 
-保留常用旧变量作为最高优先级覆盖：`MODEL`、`SERVED_MODEL_NAME`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`RESULTS_ROOT`、`ASCEND_RT_VISIBLE_DEVICES`、`EXTRA_LAUNCH_ARGS`。
+保留常用旧变量作为最高优先级覆盖：`MODEL`、`SERVED_MODEL_NAME`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`RESULTS_ROOT`（始终再拼一层模型目录：`<RESULTS_ROOT>/<model>`）、`ASCEND_RT_VISIBLE_DEVICES`、`EXTRA_LAUNCH_ARGS`。
 
 通用覆盖：`BENCH__server__port=18334`（双下划线表示层级）。
 

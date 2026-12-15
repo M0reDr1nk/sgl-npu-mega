@@ -8,7 +8,7 @@ cd benchmark
 ./bench plan -c configs/runs/mega_perf_mtp5.yml
 ./bench run  -c configs/runs/sglang_perf_mtp5.yml --dry-run
 ./bench run  -c configs/runs/sglang_perf_mtp5.yml
-./bench report results/<run-dir>
+./bench report results/<model>/<run-dir>
 ```
 
 ## Design overview
@@ -22,8 +22,8 @@ The goal is "one configuration describes model × stack × workload × scenario,
 | `configs/` | Model, stack, workload, and run combinations; AISBench Python configuration | Business logic |
 | `benchlib/` | Config merging, planning, execution, metrics, reporting, CLI | Model paths, GSM8K defaults |
 | `docs/` | Design, manuals, artifact contracts | Auto-generated results |
-| `reports/` | Human-written conclusions | Raw logs |
-| `results/` | Machine artifacts (gitignored) | Source code |
+| `reports/` | Human-written conclusions, grouped per model (`<model>/<date>-<name>.md`) | Raw logs |
+| `results/` | Machine artifacts, grouped per model (`<model>/<timestamp>_<run-id>/`, gitignored) | Source code |
 
 **Four extension points**
 
@@ -57,7 +57,7 @@ Model-specific settings (paths, MTP/ctx/mem defaults, quality defaults, capacity
 - Group identity = `mode + steps + context_length + mem + concurrency + graph_bs`; the server is started only once per group;
 - perf points are expanded by `isl × osl`, quality runs once per group; points where `isl + osl + context_reserve > context_length` are skipped;
 - A single point failure writes `status.json`; if the server cannot start, the whole group is recorded as `server_down`; when NPU cards are occupied, the group is set to `waiting_cards` and waits, without consuming retries;
-- Artifacts live in `results/<run-dir>/`; the metrics contract is in `docs/artifacts.md`.
+- Artifacts live in `results/<model>/<run-dir>/`; the metrics contract is in `docs/artifacts.md`.
 
 **Scope**
 

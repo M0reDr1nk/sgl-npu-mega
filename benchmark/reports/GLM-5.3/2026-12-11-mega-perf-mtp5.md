@@ -1,6 +1,6 @@
 # mega_perf_mtp5 performance data (2026-12-11, MTP=5)
 
-- run: `results/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract to `token <= 64/96`)
+- run: `results/GLM-5.3/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/GLM-5.3/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract to `token <= 64/96`)
 - Code version: `sgl-npu-mega@7cc522e` (includes the single-node P2P symmetric-memory `BF16_seq` AllReduce) + `megakernel@09a91b27`
 - Status: **all 32/32 perf points ok** (BS1/2/4/8/16 all pass; BS16 failed on 2026-12-07 and produced 5/5 this time)
 - Tool: AISBench `3.1.20261125`, `npu_external`

@@ -3,7 +3,7 @@
 ## 1. Directory
 
 ```text
-results/<timestamp>_<run-id>/
+results/<model>/<timestamp>_<run-id>/
 ├── run.yml                 # fully resolved configuration
 ├── run.json                # run status, groups, per-point status
 ├── plan.json               # expanded plan
@@ -31,7 +31,7 @@ results/<timestamp>_<run-id>/
 └── report.md
 ```
 
-`results/` is gitignored by default; `reports/` holds human-written conclusions.
+`results/<model>/` is gitignored by default; `reports/<model>/` holds human-written conclusions.
 
 ## 2. `bench.metrics.v1`
 

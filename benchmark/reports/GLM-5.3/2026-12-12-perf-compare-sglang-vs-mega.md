@@ -1,7 +1,7 @@
 # sglang_spec vs mega_spec_fused_draft performance comparison (2026-12-12, MTP=5)
 
-- baseline: `results/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
-- candidate: `results/20261212_mega_perf_mtp5_merged` + `results/20261214_073341_mega_perf_mtp5_bs16_fix` (`sgl-npu-mega@codex/native-migration` with `RMSNormDynamicMxFp8` `rows > 54` guard, `p2p_allreduce` 2 MB slots, `_SHARED_GATE_UP` `row <= 48` guard, `warmup_requests` fix + `megakernel@39bf4d58` with shared `Recyclable` HBM pool), **BS 1/2/4/8/16, 32/32 ok (`uses_orig=0`)**
+- baseline: `results/GLM-5.3/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
+- candidate: `results/GLM-5.3/20261212_mega_perf_mtp5_merged` + `results/GLM-5.3/20261214_073341_mega_perf_mtp5_bs16_fix` (`sgl-npu-mega@codex/native-migration` with `RMSNormDynamicMxFp8` `rows > 54` guard, `p2p_allreduce` 2 MB slots, `_SHARED_GATE_UP` `row <= 48` guard, `warmup_requests` fix + `megakernel@39bf4d58` with shared `Recyclable` HBM pool), **BS 1/2/4/8/16, 32/32 ok (`uses_orig=0`)**
 - Tool: AISBench `3.1.20261125`, `npu_external`
 - Model / shape: GLM-5.3, MTP=5, mem=0.75
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
@@ -97,4 +97,4 @@
   - **BS4**: ITL p50 **`-15.4% ~ -18.1%`** below sglang (`4K/2K`: `31.4 → 30.7 ms`).
   - **BS8**: ITL p50 **`-10.9% ~ -12.4%`** below sglang (`1K/1K`: `39.5 → 38.7 ms`, `16K/4K`: `556.2 tok/s`, **`+23.1%`** vs. sglang).
   - **BS16**: `RMSNormDynamicMxFp8` `rows > 54` guard + `p2p_allreduce` 2 MB slots + `_SHARED_GATE_UP` `row <= 48` guard eliminated ACLGraph fallback (`uses_orig=0`, `p2p=5248 / twoshot=0`, `0/80` corrupted outputs). All 5 BS16 points now beat `sglang_spec` on ITL p50 (**`-0.2% ~ -2.4%`**), with `1K/4K` reaching **`1061.5 tok/s` (`+17.7%`)** and `4K/2K` reaching **`838.2 tok/s` (`+18.6%`)**.
-- **Table generation command**: `./bench table results/20261212_mega_perf_mtp5_merged --baseline results/20261207_165904_sglang_perf_mtp5`.
+- **Table generation command**: `./bench table results/GLM-5.3/20261212_mega_perf_mtp5_merged --baseline results/GLM-5.3/20261207_165904_sglang_perf_mtp5`.

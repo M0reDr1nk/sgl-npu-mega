@@ -290,3 +290,34 @@ def resolve_model_path(config: Config, path: str | os.PathLike[str]) -> Path:
         return candidate
     root = Path(config.get("paths.bench_root", str(BENCH_ROOT)))
     return (root / candidate).resolve()
+
+
+def model_slug(config: Config) -> str:
+    """Filesystem-safe model name used as the first path segment.
+
+    Run artifacts, serve directories and reports are grouped per model, so
+    ``model.name`` becomes a directory name: ``GLM-5.3`` stays as is and
+    anything unsafe is folded to ``-``. A config without a model name lands in
+    ``unknown-model``.
+    """
+    name = str(config.get("model.name", "") or "").strip()
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._")
+    return slug or "unknown-model"
+
+
+def results_dir(config: Config, override: str | os.PathLike[str] | None = None) -> Path:
+    """Per-model results root: ``<results_root>/<model-slug>``.
+
+    Every run, serve directory and report snapshot of one model stays under its
+    own directory, so several models can share one ``results_root`` without
+    mixing timestamped run dirs. ``override`` is the ``--results-root`` value:
+    it replaces the configured root but still gets the model segment.
+    """
+    bench_root = Path(config.get("paths.bench_root", str(BENCH_ROOT)))
+    if override is not None:
+        root = Path(override)
+    else:
+        root = Path(config.get("results_root", "results"))
+    if not root.is_absolute():
+        root = (bench_root / root).resolve()
+    return root / model_slug(config)
