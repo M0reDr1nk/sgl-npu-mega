@@ -66,4 +66,4 @@ ENABLE_PROFILE=ON ENABLE_PROFILE_AICORE=ON PROFILE_FILTER_LEVEL=0 \
 MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile <workload command>
 ```
 
-完整变量表、目录结构、合并 trace 的时钟对齐与校验清单见 [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) 与 [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md)；本仓的 profile/DFX 设计见 [dfx_profile_log_design.md](dfx_profile_log_design.zh.md)。
+完整变量表、目录结构、合并 trace 的时钟对齐与校验清单见 [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) 与 [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md)；本仓的 profile/DFX 设计见 [profile_and_logging_design.md](profile_and_logging_design.zh.md)。

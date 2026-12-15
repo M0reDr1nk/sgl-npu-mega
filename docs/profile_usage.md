@@ -66,4 +66,4 @@ ENABLE_PROFILE=ON ENABLE_PROFILE_AICORE=ON PROFILE_FILTER_LEVEL=0 \
 MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile <workload command>
 ```
 
-For the full variable table, directory structure, clock alignment of merged traces and the validation checklist, see [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) and [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md); for this repo's profile/DFX design, see [dfx_profile_log_design.md](dfx_profile_log_design.md).
+For the full variable table, directory structure, clock alignment of merged traces and the validation checklist, see [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) and [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md); for this repo's profile/DFX design, see [profile_and_logging_design.md](profile_and_logging_design.md).

@@ -2,7 +2,7 @@
 
 本文是 MegaKernel（`blade`）与 SGLang NPU 宿主之间的图捕获、重放与混图设计。§1–§6 是当前设计，§7 是可选扩展。
 
-与宿主对接的包结构与安装点见 [megakernel-plugin-design.md](megakernel-plugin-design.zh.md) §2 / §3；出包、环境变量与加载约定见 [packaging_and_wheel_build.md](packaging_and_wheel_build.zh.md)。
+与宿主对接的包结构与安装点见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §2 / §3。
 
 ## 1. 设计决策
 
@@ -43,15 +43,9 @@
 - 路由给出 Session：重放这张 Session。进图的是模型内的 `mk_*` 和注册进 `TORCH_CAPTURE` 的 native 算子。这次重放不调用 `torch.npu.graph`，也不把 Session 套进 NPU graph。
 - 路由给出 HOST：重放同一 `shape_key` 上留下的整张 NPU graph。不建 Session 的 shape 只有这一张。
 
-**准入是三态路由，不是布尔校验。** target 走 `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)`，返回 `TargetRoute`：
+**准入是三态路由，不是布尔校验。** `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)` 返回 `HOST` / `GENERIC` / `SHORT`，各自条件见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.2。
 
-| 路由 | 条件 |
-|---|---|
-| `HOST` | 非 decode / target_verify；`supports_batch_layout` 或 `window_fits` 不满足；带 `input_embeds`；非 capture 时非 greedy；`out_cache_loc` 宽度与 `input_ids` 不符 |
-| `GENERIC` | 上述都通过，且该 `shape_key` 在 `_sessions` 里已有 Session |
-| `SHORT` | `GENERIC` 通过，加 `is_target_verify()`、`rows == batch_size * (steps + 1)`、`bridge.short_verify`、capture 或 `max(seq_lens_cpu) + steps + 1 <= bridge.index_topk`，且该 key 在 `_short_verify_sessions` 里已有 Session |
-
-跨 rank 一致性由 `routing.py` 保证：`agree_target_route` 对本地路由做 MIN all-reduce（`HOST < GENERIC < SHORT`），`all_admit` 用同一个 MIN 投票。`Binding.vote_mode` 决定要不要投票：`replicated`（默认，纯 TP）直接用本地判定，因为 `replicated_target_decline` / `replicated_draft_decline` 的输入在所有 rank 上相同；`auto` 只在本地判 HOST 且输入全 replicated 时跳过投票；`always` 每步投票，PD decode 强制 `always`。捕获提交同样集体决策：`_capture_session` 用 `all_admit(unit is not None)` 决定是否发布这张 Session，任一 rank 拒绝就在所有 rank 上丢弃（含旧缓存项），replay 不再需要第二次投票。
+跨 rank 一致性（`agree_target_route` / `all_admit` 的 MIN 投票、`Binding.vote_mode`）见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.3。只在这里的是：捕获提交同样是集体决策——`_capture_session` 只在 `all_admit(unit is not None)` 时发布，任一 rank 拒绝就在所有 rank 上丢弃（含旧缓存项），replay 不再需要第二次投票。
 
 `shape_key` 不含 greedy、embedding、proxy，也不含 draft 的 scheduler batch，所以捕获通过之后重放仍可能落到 `HOST`。因此只要这次捕获建了 Session，就同时保留父类 `capture_one` 留下的 NPU graph，不把它盖掉。Session 与 NPU graph 分开保存，同一次 forward 只重放一种。
 
@@ -59,12 +53,9 @@
 
 `CaptureMode` 的 `DAG` / `EAGER` 两个成员记录行为完全相同，枚举用于 dump 区分。嵌套捕获只改当前捕获，不新开节点列表。重放是一次 `Session.run`。
 
-**三张 Session 表。** `_sessions`（generic）、`_short_verify_sessions`（short verify）、`_step_sessions`（分步 draft）；另有 `_output_copies` 做输出双缓冲。`cleanup` 关掉三张表里的每个 unit 并清 `_output_copies`。
+**三张 Session 表**——`_sessions` / `_short_verify_sessions` / `_step_sessions`，另有 `_output_copies` 做输出双缓冲；`cleanup` 关掉每个 unit 并清 copies。见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.1 / §6.3。
 
-**draft 有两条路。**
-
-- 融合（`mode == "decode_loop"`）：`NpuEagleDraftRuntime.replay_draft_graph` 按 runner 给的 `ShapeKey`（pad 后的 batch 宽度、sampling 变体、attention 变体）调 `get_draft_graph`，再由 `execute_draft_graph` 做 `unit.update` → `unit.replay`，返回 `unit.outputs.token_ids`。没有这个键就返回空，同一次 `execute` 再重放这个键上的逐步 NPU graph；不使用最后一次捕获留下的那张。
-- 分步（`mode == "native"`）：宿主驱动循环，MK 只换单步执行体。`owns_draft_round` 决定这一轮是否由 MK 跑，`run_draft_step` 跑一步；`draft_step.eligible` 检查形状、窗口和 capture 模式，`recorded_step` 按 bucket 精确匹配取 `_step_sessions` 里的 Session（需要 pad 就返回 `None`，batch 留在宿主），`run_step` 调 `execute_draft_step` 后把 hidden 交给宿主的 `logits_processor` 与采样器。
+**draft 有两条路**（[megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.4 / §5.5）。融合走 `get_draft_graph` → `execute_draft_graph`；没有这个键时同一次 `execute` 重放这个键上的逐步 NPU graph，不使用最后一次捕获留下的那张。分步由宿主驱动循环（`owns_draft_round` / `run_draft_step`）：`draft_step.eligible` 检查形状、窗口和 capture 模式，`recorded_step` 需要 pad 时返回 `None`，batch 留在宿主。
 
 target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session，不因为同一个 role 已经捕获过就省掉。模型前的 `build_batch_info`、模型后的组装输出是主机步骤，留在 `Session.run` 的前后，不产生 OpNode。从设备读回标量会结束当前节点组；`capture_units` 把一次捕获切成多段时，`MegaGraphBackend._session_or_none` 要求 `len(capture.segments()) <= 1` 且 `not capture.rejected`，否则关掉全部 runtime、不写表，这个 `shape_key` 重放已经留下的整张 NPU graph。blade 的 `capture_units` 本身支持多段加主机步骤按序重放（`segment_runtimes`、`replay_all`），服务路径当前不用。
 
@@ -72,15 +63,7 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 ## 4. 两个设计点的结论
 
-### 设计点：整图由 `MegaGraphBackend` 记录
-
-**整 step 图由 `MegaGraphBackend.capture_one` 记录。** 整图走 `open_native_capture()` → `capture_units` → `GraphUnit`（§3、§5）。
-
-### 设计点：图缓存只有 backend 一层
-
-**结论：唯一的图缓存是 `MegaGraphBackend` 的三张 Session 表，blade 不持有任何跨 step 的图表。** `Glm52MegaKernel` 只提供 `capture_target_graph` / `build_graph_for` / `replay_unit`（离线调用方自己持有 unit），没有 shape→图 表。`blade/graph/compile/graph_unit.py` 的 docstring 写明它「不保持缓存、不选 batch、不淘汰」。
-
-依赖方向是单向的：backend 持图、管生命周期，调 blade 构图与执行；blade 是被调用的库。跨引擎复用的是单张图的捕获、执行和 `update`，不是多图容器；各引擎的 backend 持有自己的表，用各自的键（§7）。
+两点在上文已经成立：整 step 图由 `MegaGraphBackend.capture_one` 经 `open_native_capture()` → `capture_units` → `GraphUnit` 记录（§3、§5）；唯一的图缓存是 backend 的三张 Session 表，blade 不持有跨 step 的表（§2）。依赖方向是单向的——backend 持图并管生命周期，调用 blade 构图与执行；跨引擎复用的是单张图的捕获、执行与 `update`，而不是多图容器，每个引擎的 backend 各持自己的表和自己的键（§7）。
 
 ## 5. 现行组图
 
@@ -99,16 +82,11 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 ## 6. 插件 backend 接入 SGLang
 
-组图方式是 §3。本节只写这张 Session 怎么接到 SGLang 的 decode 图 runner。挂载点以 [megakernel-plugin-design.md](megakernel-plugin-design.zh.md) §2.2 / §4 为准，方法是否还能用父类实现，按 `NPUCudaGraphBackend` 的现有代码核对。
+组图方式是 §3。本节只写这张 Session 怎么接到 SGLang 的 decode 图 runner。挂载点以 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §2.2 / §4 为准，方法是否还能用父类实现，按 `NPUCudaGraphBackend` 的现有代码核对。
 
 ### 6.1 SGLang 侧已经定下的挂载
 
-当前设计（统一设计 §2.2）把 bucket、捕获循环和 `_graphs` 留在 `DecodeCudaGraphRunner`。插件不改 `resolve_decode_backend` 的源码，也不注册 AROUND 钩子：
-
-1. `model_runner.py:1261` 调 `install_npu_megakernel(self)`（`srt/kernel_plugins/npu/__init__.py:4`）。它只在 `runner.device == "npu"` 且 `enable_npu_megakernel` 为真时继续，然后 `runner.npu_binding = install_megakernels(runner)`。
-2. `install_megakernels`（`srt/kernel_plugins/npu/binding.py:14`）按架构名 `find_spec`、校验 role 与 `is_draft_worker`、跑 `spec.prepare(resources, cfg)`、在 TP 组内汇总签名；任一 rank decline 或报错就整体不装，通过后调 `npu_binding.build(runner.model)`（构建 runtime，并校验宿主权重存储没有被搬动或释放）。
-3. `runner_backend/utils.py:109-111` 的 `resolve_decode_backend` 读 `model_runner.npu_binding`，非 `None` 时用 `npu_binding.graph_backend(cuda_graph_runner, enable_memory_saver)` 的返回值。memory saver 打开，或 runner 不是 decode / EAGLE draft 时，`graph_backend` 返回 `None`，宿主继续用 `NPUCudaGraphBackend`。
-4. draft 侧由 `srt/speculative/eagle_megakernel.py:197-199` 调 `npu_binding.draft_runtime(draft_worker)`，得到 `NpuEagleDraftRuntime`（`replay_draft_graph` / `owns_draft_round` / `run_draft_step`）。
+当前设计（统一设计 §2.2）把 bucket、捕获循环和 `_graphs` 留在 `DecodeCudaGraphRunner`。四个挂载点——`install_npu_megakernel`（`model_runner.py:1261`）、`install_megakernels`（`srt/kernel_plugins/npu/binding.py:14`）、`resolve_decode_backend`（`runner_backend/utils.py:109-111`）以及 draft 侧的 `npu_binding.draft_runtime`（`srt/speculative/eagle_megakernel.py:197-199`）——见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §3.3 / §3.4 / §4.3。插件不改 `resolve_decode_backend` 的源码、不注册 AROUND 钩子，且任一 rank decline 或报错时 `install_megakernels` 整体不装。
 
 插件类是 `sgl_npu_mega.integration.graph_backend.MegaGraphBackend`，继承 `NPUCudaGraphBackend`。父类 `capture_one` 里的 `_native_compiler` 分支没有调用方，插件不接它。
 
@@ -185,8 +163,8 @@ sequenceDiagram
 
 | 扩展 | 当前阶段 | 启用前提 | 代价 |
 |---|---|---|---|
-| 原生 launch 自动入图（§3、§5 描述的默认 wrapper） | 不做。`sgl_npu_mega/operators/native` 的 31 个算子经 `_helpers.register(...)` 注册到 `TORCH_CAPTURE`，`CaptureAux` 在 dispatch 层记节点；未注册的 launch 不进图 | 重建 launch 观察层：`libmk_capture` host hook、native function-info 表，让 `CaptureMode` 的 `DAG` / `EAGER` 重新区分「只记录」与「记录并 launch」，并移除 `Session::build()` 对 `provider == "captured"` 的守卫 | 多一层隐式依赖：未注册算子是否进图取决于观察层覆盖率，边界不再由算子清单决定；`record_captured_launch` 与 C++ `provider == "captured"` 分支会重新有生产者，本节第二条的 8 字节槽问题随之变成可达，必须先给出槽分类规则 |
-| captured launch 的参数包槽重定位（§3、layered-design §0.4.7） | 不做，**当前场景不支持**：`node.provider = "captured"` 只在 `record_captured_launch`（`dag.py:365`）里设置，而它没有任何调用方；`Session::build()` 遇到 `provider == "captured"` 直接抛错（`session.cpp:656-665`）；builder 的 captured 分支与 `bindCapturedIo` 没有测试覆盖 | 移除 `Session::build()` 的守卫，并给出槽分类规则：哪些 8 字节槽是长度 / 标志、哪些是张量指针，未匹配的指针槽要重定位还是拒绝 | `bindCapturedIo` 现在只改写 placeholder 与已匹配槽，其余 8 字节保持捕获时的字节；未认出来的指针槽会在 replay 时继续用捕获地址，KV 池换存储后静默读错 |
+| 原生 launch 自动入图（§3、§5 描述的默认 wrapper） | 不做。`sgl_npu_mega/operators/native` 的 32 个算子模块经 `_helpers.register(...)` 注册到 `TORCH_CAPTURE`，`CaptureAux` 在 dispatch 层记节点；未注册的 launch 不进图 | 重建 launch 观察层：`libmk_capture` host hook、native function-info 表，让 `CaptureMode` 的 `DAG` / `EAGER` 重新区分「只记录」与「记录并 launch」，并移除 `Session::build()` 对 `provider == "captured"` 的守卫 | 多一层隐式依赖：未注册算子是否进图取决于观察层覆盖率，边界不再由算子清单决定；`record_captured_launch` 与 C++ `provider == "captured"` 分支会重新有生产者，本节第二条的 8 字节槽问题随之变成可达，必须先给出槽分类规则 |
+| captured launch 的参数包槽重定位（§3） | 不做，**当前场景不支持**：`node.provider = "captured"` 只在 `record_captured_launch`（`dag.py:365`）里设置，而它没有任何调用方；`Session::build()` 遇到 `provider == "captured"` 直接抛错（`session.cpp:656-665`）；builder 的 captured 分支与 `bindCapturedIo` 没有测试覆盖 | 移除 `Session::build()` 的守卫，并给出槽分类规则：哪些 8 字节槽是长度 / 标志、哪些是张量指针，未匹配的指针槽要重定位还是拒绝 | `bindCapturedIo` 现在只改写 placeholder 与已匹配槽，其余 8 字节保持捕获时的字节；未认出来的指针槽会在 replay 时继续用捕获地址，KV 池换存储后静默读错 |
 
 ---
 

@@ -74,16 +74,6 @@ cd "$ROOT/sgl-npu-mega"
 - Verification: `sgl_npu_mega.__file__` should point at the repo; `load_native()` + `ensure_operator_home()` should resolve to `output/ascendc/ascendc_ops.so`; `python -m pytest tests/unit -q` should pass entirely.
 - If a wheel was installed before and the old install's `RECORD` is missing, `pip uninstall sgl-npu-mega` reports `No files were found to uninstall`, and `site-packages/sgl_npu_mega/` shadows the editable finder. First manually delete `site-packages/sgl_npu_mega/`, `sgl_npu_mega-0.3.2.dist-info/`, `__editable__.sgl_npu_mega-0.3.2.pth`, `__editable___sgl_npu_mega_0_3_2_finder.py`, then reinstall.
 
-
-### Operator payload resolution order
-
-`sgl_npu_mega.paths.resolve_operator_home()`:
-
-1. `operators/runtime` inside the wheel;
-2. otherwise fall back to `<repo>/output/ascendc`.
-
-No environment variable override is provided. At runtime initialization, `ensure_operator_home()` hands the result to blade via `blade.graph.constants.set_operator_home()`, then binds the operator names in `artifacts.json` / `kernels/*.o` to absolute `.o` paths via `blade.graph.artifacts.declare()`. To override the payload, install a different wheel rather than changing environment variables.
-
 ## Quick start
 
 ```bash
@@ -191,7 +181,7 @@ sgl-npu-mega/
 │   └── ci/                   # ci.sh, env.sh, run_glm52.sh, run_glm52_mtp.sh
 ├── tests/                    # unit (no NPU cards used), operators (test_native_*), models (GLM forward / MTP)
 ├── benchmark/                # bench CLI: perf + quality suites, configs, reports
-├── docs/                     # architecture, integration, profile/DFX, CI, known issues, etc.
+├── docs/                     # architecture, integration, profile/logging, CI, etc.
 └── report/                   # CI output directory (forward/MTP logs and JSON)
 ```
 
@@ -226,36 +216,24 @@ Run results go to `results/`; see [benchmark/docs/runbook.md](benchmark/docs/run
 
 ## Runtime environment variables
 
-### Read by this repo
+Only the switches you normally decide are listed here. The full list — with the actual reader (plugin / blade / sglang), the parsing rules and the `launch.sh` defaults — is in [docs/envs_list.md](docs/envs_list.md).
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `SGLANG_NPU_MK_DRAFT_DECODE` | follows `FUSE` | `1` means MK executes the draft model; only `0`/`1` are allowed, any other value raises an error; `FUSE=1` with this variable `0` raises an error |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` fuses the recursive N−1 steps into a single MK graph; only `0`/`1` are allowed, any other value raises an error |
-| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade's compilation/operator cache root; pointing it at an existing cache directory reuses build artifacts; use an absolute path and set it before process startup (read at import time) |
-| `SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB` | `0` | Shared workspace arena capacity for main-model MK static graphs, in MiB |
-| `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0` | Shared workspace arena capacity for MTP draft MK static graphs, in MiB |
-| `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | When `1`, main model and MTP share a single arena sized to `max(main, draft)` |
-| `MK_SHARE_HOST_W_VC` | `0` | When `1`, borrow native BF16 V-projection weights after layout and value verification; falls back to plugin copy if verification fails |
-| `MK_CCU_ALLGATHER_BUFFER_MIB` | `200` | HCCL group buffer size (1–256 MiB) for A5 SDK AllGather; must match across TP ranks. When non-default and a collective payload exceeds it, capture declines and falls back to native |
-
-Note: `scripts/launch.sh` enables the MK memory optimizations by default in all MK modes (`SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB=896`, `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB=208`, `MK_SHARE_RECYCLABLE_INTERMEDIATES=1`, `MK_CCU_ALLGATHER_BUFFER_MIB=32`, `MK_SHARE_HOST_W_VC=1`); callers can override any variable externally.
-
-The voting policy `SGLANG_NPU_MK_TP_VOTE` is a troubleshooting switch (default `replicated`; PD decode automatically forces `always`) and does not change the recommended configuration for normal deployments; see [docs/debug.md](docs/debug.md) for its semantics and use cases.
+- `SGLANG_NPU_MK_DRAFT_DECODE` / `SGLANG_NPU_FUSE_DRAFT_DECODE`: the two mode switches behind the launch-mode table above; only `0`/`1` are accepted, any other value raises an error.
+- `MK_CACHE_DIR`: blade's compile/operator cache root (default `${XDG_CACHE_HOME:-~/.cache}/megakernel`); point it at an existing directory to reuse build artifacts. It is read at import, so use an absolute path and set it before the process starts.
+- `SGLANG_NPU_MK_TP_VOTE`: troubleshooting only (default `replicated`; PD decode forces `always`); it does not change the recommended configuration — see [docs/debug.md](docs/debug.md).
 
 ## Documentation index
 
 | Topic | Document |
 | --- | --- |
 | A5 native fused architecture, layer boundaries, replay and output ownership | [docs/architecture.md](docs/architecture.md) |
-| Backend plugin and mixed graph | [docs/backend_plugin.md](docs/backend_plugin.md) |
-| Profile collection | [docs/profile.md](docs/profile.md) |
-| profile / DFX / logging design | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.md) |
+| Graph backend and mixed graph | [docs/graph_backend_mixed_graph.md](docs/graph_backend_mixed_graph.md) |
+| Plugin integration: contracts, ownership, packaging and deployment | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.md) |
+| Profile usage: follow window, outputs and offline rerun | [docs/profile_usage.md](docs/profile_usage.md) |
+| Profile and logging design | [docs/profile_and_logging_design.md](docs/profile_and_logging_design.md) |
 | dump / debug environment variables | [docs/debug.md](docs/debug.md) |
 | Environment variable list | [docs/envs_list.md](docs/envs_list.md) |
-| Dual wheel boundary, wheel packaging and runtime environment variables | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.md) |
 | CI orchestration | [docs/ci.md](docs/ci.md) |
-| Known issues | [docs/known_issues.md](docs/known_issues.md) |
 | Performance and quality benchmarks | [benchmark/README.md](benchmark/README.md), [benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 
 ## License

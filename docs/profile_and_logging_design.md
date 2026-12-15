@@ -46,17 +46,7 @@ When `SGLANG_PROFILE_V2` is non-empty and true, the hooks are not installed, an 
 
 Before opening the window an environment snapshot is taken: `ENABLE_PROFILE`, `ENABLE_PROFILE_AICORE`, `PROFILE_FILTER_LEVEL`, `MEGA_PROFILE_OUTPUT_DIR`, `MEGA_PROFILE_HOST_OUTPUT_DIR`, `MK_PROFILE_MAX_STEPS`, `MK_PROFILE_WINDOW_ID`. On close they are restored from the snapshot; variables that had never been set are deleted on close.
 
-The window writes:
-
-| Variable | Value inside the window |
-| --- | --- |
-| `ENABLE_PROFILE` | `ON` |
-| `ENABLE_PROFILE_AICORE` | `ON`, overriding the `OFF` from startup |
-| `PROFILE_FILTER_LEVEL` | `setdefault` to `0`; keeps the original value when it was already set before startup |
-| `MEGA_PROFILE_OUTPUT_DIR` | `bladert` under this SGLang capture directory |
-| `MEGA_PROFILE_HOST_OUTPUT_DIR` | `<MEGA_PROFILE_OUTPUT_DIR>/host` |
-| `MK_PROFILE_MAX_STEPS` | The validated step budget, default `2` |
-| `MK_PROFILE_WINDOW_ID` | `<pid>:<profile_id>`, unique per start |
+The window writes the seven variables listed in [profile_usage.md](profile_usage.md). Two details are only visible here: `PROFILE_FILTER_LEVEL` uses `setdefault` to `0` and keeps a value that was already set before startup, and `MK_PROFILE_WINDOW_ID` is `<pid>:<profile_id>`, unique per start.
 
 The capture directory prefers `manager.torch_profiler.prof_if.prof_path`; when missing, it takes the newest `*_<pid>_*_ascend_pt` under `torch_profiler_output_dir`; when that is also missing, it uses `<root>/bladert_<pid>_<window_token>`, so that different windows of the same PID never reuse a directory.
 
@@ -90,7 +80,7 @@ target, verify, short verify and nextn each have their own `graphId`; they share
 
 host buffer:
 
-- Default limit `1024 MiB`, adjustable via `MK_HOST_PROFILE_MAX_MB`, hard limit `16384 MiB`.
+- Limits: see the `MK_HOST_PROFILE_MAX_MB` row in [profile_usage.md](profile_usage.md).
 - Grows dynamically in chunks of about 17 MiB; once the limit is reached, host/device MK capture stops, one warning is printed, and `bladert_export_errors.jsonl` is written.
 - An invalid MB value, `0` and parse overflow fall back to the default; values above the hard limit are clamped with a warning.
 - Normally flushed by `atexit`; a change of output path or the next `host_prof_configure()` on an on-to-off transition also flushes.
@@ -106,11 +96,7 @@ graph metadata:
 
 `close_window(result, manager, stage)` runs after `_stop_profile` succeeds. When `profile_in_progress` is already false, it does the following in order:
 
-1. Call `blade_rt.dump_host_profile()` to explicitly flush the host buffer; at this point `MEGA_PROFILE_HOST_OUTPUT_DIR` still points at the window directory.
-2. Copy the compatibility DAG files and write out the graph registry.
-3. Call `blade.graph.profiling.convert_profile_dir` to convert this process's device / host raw data into `bladert/bladert_trace_view[_<stage>].json.gz`.
-4. Write `bladert_status.json`: `succeeded` when the trace is written and there are no errors; `partial` when the trace is written but host flush, device export or conversion had errors; `failed` when there is no trace.
-5. Restore every environment variable in the window-open snapshot and the `_window_open` flag.
+It flushes the host buffer, copies the compatibility DAG files, writes the graph registry, converts this process's raw data into `bladert/bladert_trace_view[_<stage>].json.gz`, writes `bladert_status.json` and restores the environment snapshot — the order [profile_usage.md](profile_usage.md) lists. The calls are `blade_rt.dump_host_profile()` (while `MEGA_PROFILE_HOST_OUTPUT_DIR` still points at the window directory) and `blade.graph.profiling.convert_profile_dir`.
 
 `stage` comes from the argument of `_stop_profile` and is used to distinguish the prefill / decode stage boundary; when there is no stage, the file name carries no suffix. A conversion failure is only logged and the raw files are kept; it does not change the successful HTTP stop return.
 
@@ -118,33 +104,7 @@ When `profile_by_stage=true`, SGLang executes stop/start at every stage boundary
 
 ### 2.5 Output and status
 
-```text
-A5-10_<pid>_<ts>_ascend_pt/
-├── ASCEND_PROFILER_OUTPUT/ ...      # SGLang / torch_npu native output
-└── bladert/
-    ├── device_*/.../raw/{aicore,aicpu}/
-    ├── host/                        # runtime host raw events and metadata
-    ├── bladert_status.json          # running / succeeded / partial / failed
-    ├── bladert_export_errors.jsonl  # device export errors in non-strict mode
-    ├── dag_nodes_target.txt / dag_nodes_draft.txt
-    ├── graph_registry_<pid>.jsonl   # + graph_ops_*.txt
-    └── bladert_trace_view[_<stage>].json.gz
-```
-
-`bladert_status.json` is written atomically with a temporary file plus `os.replace`; a failure only warns. Fields:
-
-| Field | Meaning |
-| --- | --- |
-| `schema_version` | Status file version, currently `1` |
-| `state` | `running` / `succeeded` / `partial` / `failed` |
-| `stage` | The stage name passed to stop; an empty string means no stage |
-| `pid` | scheduler process PID |
-| `capture_dir` | The `bladert/` directory of this run |
-| `started_at` / `finished_at` | Window start and end time; `finished_at` is `null` while `running` |
-| `trace_path` / `trace_size_bytes` | Trace path and size; `null` when there is no trace |
-| `error` | host flush, device export or conversion error |
-| `counts` | `captures`, `aicore_raw_files`, `host_raw_files` |
-| `graph_ids` | The graph_ids involved in this window for this process |
+The directory layout and the `bladert_status.json` field semantics are documented in [profile_usage.md](profile_usage.md); the trace lands at `bladert/bladert_trace_view[_<stage>].json.gz`. Two details are only here: the status file is written atomically with a temporary file plus `os.replace` (a failure only warns), and it carries a `schema_version` field, currently `1`.
 
 ### 2.6 trace conversion and time alignment
 
@@ -163,12 +123,7 @@ Operator names are taken first from the `static_ops_*.txt` of the current captur
 
 When `MK_PROFILE_FOLLOW_SGLANG=0` or `SGLANG_PROFILE_V2` is true, the plugin registers no hooks. Capture is determined entirely by the environment variables set before the process starts:
 
-```bash
-export ENABLE_PROFILE=ON
-export ENABLE_PROFILE_AICORE=ON
-export PROFILE_FILTER_LEVEL=0
-export MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile
-```
+The four variables are the ones [profile_usage.md](profile_usage.md) exports for a standalone workload.
 
 Every scheduler process that executes `Session.run` reads the environment variables on its own, including the non-IO TP/CP/PP ranks. target and nextn share the same process in the last PP stage. The output is split into two trees:
 
@@ -179,10 +134,8 @@ Multiple ranks can share the root directory, since the host file name already co
 
 ## 4. Error layering and strict mode
 
-Profile's own errors and service errors are handled separately:
+Profile's own errors and service errors are handled separately; the default record-only behaviour, `MK_PROFILE_STRICT=1` and `bladert_export_errors.jsonl` are described in [profile_usage.md](profile_usage.md). What is only here:
 
-- device export, validation or file errors are caught in the default mode, appended to `bladert_export_errors.jsonl`, and success is returned; completed inference is not affected.
-- With `MK_PROFILE_STRICT=1`, the original error is kept and returned along the launch, for CI fail-fast.
 - host dump returns `0` / `-1`. The Python stop reads the device error flag and the host status, and writes `partial` or `failed` accordingly.
 - A conversion failure, a host flush failure or a missing raw source never makes the HTTP stop fail; the status file and the log record the reason, and the raw files are kept.
 

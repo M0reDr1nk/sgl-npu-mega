@@ -46,17 +46,7 @@ profile 仍由 SGLang 的管理请求打开：
 
 开窗前抓取环境快照：`ENABLE_PROFILE`、`ENABLE_PROFILE_AICORE`、`PROFILE_FILTER_LEVEL`、`MEGA_PROFILE_OUTPUT_DIR`、`MEGA_PROFILE_HOST_OUTPUT_DIR`、`MK_PROFILE_MAX_STEPS`、`MK_PROFILE_WINDOW_ID`。关闭时按快照恢复；未设置过的变量在关闭时删除。
 
-窗口写入：
-
-| 变量 | 窗口内值 |
-| --- | --- |
-| `ENABLE_PROFILE` | `ON` |
-| `ENABLE_PROFILE_AICORE` | `ON`，覆盖启动时的 `OFF` |
-| `PROFILE_FILTER_LEVEL` | `setdefault` 为 `0`；启动前已设置时保留原值 |
-| `MEGA_PROFILE_OUTPUT_DIR` | 本次 SGLang capture 目录下的 `bladert` |
-| `MEGA_PROFILE_HOST_OUTPUT_DIR` | `<MEGA_PROFILE_OUTPUT_DIR>/host` |
-| `MK_PROFILE_MAX_STEPS` | 校验后的步数额度，默认 `2` |
-| `MK_PROFILE_WINDOW_ID` | `<pid>:<profile_id>`，每次 start 唯一 |
+窗口写入 [profile_usage.md](profile_usage.zh.md) 列出的那七个变量。只有两点只在这里看得到：`PROFILE_FILTER_LEVEL` 是 `setdefault` 为 `0`，启动前已设置时保留原值；`MK_PROFILE_WINDOW_ID` 为 `<pid>:<profile_id>`，每次 start 唯一。
 
 capture 目录优先取 `manager.torch_profiler.prof_if.prof_path`；缺失时取 `torch_profiler_output_dir` 下最新的 `*_<pid>_*_ascend_pt`；再缺失时用 `<root>/bladert_<pid>_<window_token>`，保证同 PID 的不同窗口不复用目录。
 
@@ -90,7 +80,7 @@ target、verify、short verify、nextn 各自有 `graphId`，共用进程环境�
 
 host buffer：
 
-- 默认上限 `1024 MiB`，`MK_HOST_PROFILE_MAX_MB` 可调，硬上限 `16384 MiB`。
+- 上限见 [profile_usage.md](profile_usage.zh.md) 里的 `MK_HOST_PROFILE_MAX_MB` 一行。
 - 按 17 MiB 左右的 chunk 动态增长；达到上限后停止 host/device MK 采集，打印一次 warning，并写 `bladert_export_errors.jsonl`。
 - 非法 MB、`0` 和解析溢出回退默认值；超过硬上限夹紧并告警。
 - 正常情况下由 `atexit` flush；输出路径变化或从开到关的下一次 `host_prof_configure()` 也会 flush。
@@ -106,11 +96,7 @@ graph 元数据：
 
 `close_window(result, manager, stage)` 在 `_stop_profile` 成功后执行。`profile_in_progress` 已为假时按顺序做：
 
-1. 调用 `blade_rt.dump_host_profile()` 显式 flush host buffer；此时 `MEGA_PROFILE_HOST_OUTPUT_DIR` 仍指向窗口目录。
-2. 拷贝兼容 DAG 文件，写出 graph registry。
-3. 调用 `blade.graph.profiling.convert_profile_dir`，把本进程的 device / host 原始数据转成 `bladert/bladert_trace_view[_<stage>].json.gz`。
-4. 写 `bladert_status.json`：trace 写出且无错误为 `succeeded`；trace 写出但 host flush、device 导出或转换有错误为 `partial`；没有 trace 为 `failed`。
-5. 恢复开窗快照里的每个环境变量和 `_window_open` 标志。
+依次 flush host buffer、拷贝兼容 DAG 文件、写出 graph registry、把本进程原始数据转成 `bladert/bladert_trace_view[_<stage>].json.gz`、写 `bladert_status.json`、恢复环境快照——顺序与 [profile_usage.md](profile_usage.zh.md) 一致。实际调用是 `blade_rt.dump_host_profile()`（此时 `MEGA_PROFILE_HOST_OUTPUT_DIR` 仍指向窗口目录）和 `blade.graph.profiling.convert_profile_dir`。
 
 `stage` 来自 `_stop_profile` 的参数，用于区分 prefill / decode 的阶段边界；没有 stage 时文件名不带后缀。转换失败只记录日志并保留原始文件，不改变 HTTP stop 的成功返回。
 
@@ -118,33 +104,7 @@ graph 元数据：
 
 ### 2.5 输出与状态
 
-```text
-A5-10_<pid>_<ts>_ascend_pt/
-├── ASCEND_PROFILER_OUTPUT/ ...      # SGLang / torch_npu 原生输出
-└── bladert/
-    ├── device_*/.../raw/{aicore,aicpu}/
-    ├── host/                        # runtime host 原始事件与 metadata
-    ├── bladert_status.json          # running / succeeded / partial / failed
-    ├── bladert_export_errors.jsonl  # 非 strict 模式的 device 导出错误
-    ├── dag_nodes_target.txt / dag_nodes_draft.txt
-    ├── graph_registry_<pid>.jsonl   # + graph_ops_*.txt
-    └── bladert_trace_view[_<stage>].json.gz
-```
-
-`bladert_status.json` 使用临时文件加 `os.replace` 原子写出，失败只告警。字段：
-
-| 字段 | 含义 |
-| --- | --- |
-| `schema_version` | 状态文件版本，当前为 `1` |
-| `state` | `running` / `succeeded` / `partial` / `failed` |
-| `stage` | stop 传入的阶段名，空串表示无阶段 |
-| `pid` | scheduler 进程 PID |
-| `capture_dir` | 本次 `bladert/` 目录 |
-| `started_at` / `finished_at` | 窗口起止时间；`running` 时 `finished_at` 为 `null` |
-| `trace_path` / `trace_size_bytes` | trace 路径与大小；没有 trace 时为 `null` |
-| `error` | host flush、device 导出或转换错误 |
-| `counts` | `captures`、`aicore_raw_files`、`host_raw_files` |
-| `graph_ids` | 本进程本次窗口涉及的 graph_id |
+目录结构与 `bladert_status.json` 的字段语义见 [profile_usage.md](profile_usage.zh.md)；trace 落在 `bladert/bladert_trace_view[_<stage>].json.gz`。只有两点只在这里：状态文件用临时文件加 `os.replace` 原子写出，失败只告警；它带一个 `schema_version` 字段，当前为 `1`。
 
 ### 2.6 trace 转换与时间对齐
 
@@ -163,12 +123,7 @@ A5-10_<pid>_<ts>_ascend_pt/
 
 `MK_PROFILE_FOLLOW_SGLANG=0` 或 `SGLANG_PROFILE_V2` 为真时，插件不注册钩子。采集完全由进程启动前的环境变量决定：
 
-```bash
-export ENABLE_PROFILE=ON
-export ENABLE_PROFILE_AICORE=ON
-export PROFILE_FILTER_LEVEL=0
-export MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile
-```
+这四个变量就是 [profile_usage.md](profile_usage.zh.md) 里独立 workload 导出的那组。
 
 每个执行 `Session.run` 的 scheduler 进程自行读取环境变量，包括非 IO 的 TP/CP/PP rank。target 与 nextn 在最后一个 PP stage 共用同一进程。输出分两棵：
 
@@ -179,10 +134,8 @@ export MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile
 
 ## 4. 错误分层与严格模式
 
-profile 自身错误和服务错误分开处理：
+profile 自身错误和服务错误分开处理；默认的「只记录」行为、`MK_PROFILE_STRICT=1` 与 `bladert_export_errors.jsonl` 见 [profile_usage.md](profile_usage.zh.md)。只在这里的是：
 
-- device 导出、校验或文件错误在默认模式下被捕获，追加到 `bladert_export_errors.jsonl`，返回成功；已完成的推理不受影响。
-- `MK_PROFILE_STRICT=1` 时保留原始错误并沿 launch 返回，供 CI fail-fast。
 - host dump 返回 `0` / `-1`。Python stop 读取 device 错误标记和 host 状态，据此写 `partial` 或 `failed`。
 - 转换失败、host flush 失败、原始来源缺失都不会让 HTTP stop 失败；状态文件和日志记录原因，原始文件保留。
 
