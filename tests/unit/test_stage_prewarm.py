@@ -6,7 +6,7 @@ import unittest
 
 import torch
 
-from sgl_npu_mega.integration.graph_backend import _stage_prewarm_enabled
+from sgl_npu_mega.integration.env import warmup_enabled
 from sgl_npu_mega.integration.routing import TargetRoute
 from sgl_npu_mega.models.glm52.sglang_bridge import (
     Glm52PackedDecodeBridge,
@@ -69,11 +69,11 @@ class EnvGateTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.pop("SGLANG_NPU_MK_STAGE_PREWARM", None))
 
     def test_default_enabled(self):
-        self.assertTrue(_stage_prewarm_enabled())
+        self.assertTrue(warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM"))
 
     def test_disabled(self):
         os.environ["SGLANG_NPU_MK_STAGE_PREWARM"] = "0"
-        self.assertFalse(_stage_prewarm_enabled())
+        self.assertFalse(warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM"))
 
 
 if __name__ == "__main__":

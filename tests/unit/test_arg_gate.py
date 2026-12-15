@@ -266,9 +266,9 @@ class ArgGateTests(unittest.TestCase):
         )
 
     def test_supported_table_entry_is_the_glm52_spec_constraints(self):
-        from sgl_npu_mega.models.glm52.spec import GLM52_CONSTRAINTS
+        from sgl_npu_mega.models.glm52.spec import GLM52
 
-        self.assertIs(GLM52_CONSTRAINTS, SUPPORTED_MODELS["GlmMoeDsaForCausalLM"])
+        self.assertIs(GLM52, SUPPORTED_MODELS["GlmMoeDsaForCausalLM"].constraints)
 
     def test_gate_imports_no_device_stack(self):
         for path in (

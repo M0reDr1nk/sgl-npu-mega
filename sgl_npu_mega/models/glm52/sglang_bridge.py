@@ -38,7 +38,7 @@ def _request_table():
 
 
 @contextmanager
-def _prepare_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
+def _stage_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
     """Give the capture batch valid GLM positions and isolated KV mappings."""
     size = batch.batch_size
     prefix = int(init_prefix is not None)
@@ -201,6 +201,34 @@ class Glm52PackedDecodeBridge:
             self.index_topk > 0 and self.index_topk & (self.index_topk - 1) == 0
             and getattr(model.config, "num_attention_heads", None) == 64
         )
+
+    def binding_layout(self, runtime):
+        """Describe the GLM cache and selected shared weights for binding audits."""
+
+        def layout(tensor):
+            return [
+                tensor.data_ptr(),
+                list(tensor.shape),
+                list(tensor.stride()),
+                str(tensor.dtype),
+            ]
+
+        cache = self._shared_cache
+        report = {
+            field: [layout(tensor) for tensor in getattr(cache, field)]
+            for field in ("k_cache", "index_k_buffer", "index_k_scale_buffer")
+        }
+        for key, obj in (("host", self.model), ("blockrt", runtime.model)):
+            report[key] = {
+                name: layout(tensor)
+                for name, tensor in obj.named_parameters()
+                if not name.startswith("_megakernel")
+                and (
+                    "q_b_proj" in name
+                    or name.endswith(("embed_tokens.weight", "lm_head.weight"))
+                )
+            }
+        return report
 
     def _get_first_attention(self):
         inner_model = self.model.model
@@ -569,10 +597,10 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
-    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
+    def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Lay out the Target query tokens starting at position zero."""
         width = batch.input_ids.numel() // batch.batch_size
-        return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
+        return _stage_capture_batch(batch, width=width, borrow_kv=borrow_kv)
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False):
         """Check the target decode or verify input layout."""
@@ -609,7 +637,7 @@ class Glm52PackedDecodeBridge:
             )
         return self.build(batch, input_ids, batch.positions)
 
-    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+    def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         """Stage Target inputs before returning its BlockRT recorder."""
         reset = getattr(runtime, "reset_capture_inputs", None)
         if reset is not None:
@@ -755,7 +783,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
             short=variant == TargetRoute.SHORT, bind_output=True,
         )
 
-    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+    def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         """Build a recorder for the selected Draft mode using staged inputs."""
         seed = batch.spec_info
         ids = torch.zeros_like(seed.topk_index.reshape(-1))
@@ -796,9 +824,9 @@ class NextNBridge(Glm52PackedDecodeBridge):
             raise RuntimeError("Invalid NextN suffix width")
         return copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
 
-    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
+    def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Borrow write slots for one draft step or a whole draft round."""
-        return _prepare_capture_batch(
+        return _stage_capture_batch(
             batch,
             width=1 if mode == "draft_decode_step" else steps,
             borrow_kv=borrow_kv,

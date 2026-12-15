@@ -1,12 +1,11 @@
-"""Local model and layout checks, evaluated before a TP admission vote."""
+"""Select a fused draft session or run MK steps inside the SGLang draft loop."""
 
 from contextvars import ContextVar
 from functools import partial, wraps
 
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
-from . import draft_step
-from .policy import greedy, window_fits
+from .policy import is_plain_greedy, window_fits
 from .routing import all_admit
 
 
@@ -21,7 +20,7 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
         return True
     if getattr(forward_batch, "batch_size", 0) < 1:
         return True
-    if not greedy(batch):
+    if not is_plain_greedy(batch):
         return True
     max_window = npu_binding.constraints.max_window
     return not window_fits(
@@ -44,12 +43,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self.worker = worker
         self.npu_binding = npu_binding
         self._prepared_batch = None
-        if npu_binding.mode == "native":
-            draft_step.install_forward_dispatch(worker)
+        if npu_binding.draft_mode == "stepwise":
+            _install_forward_dispatch(worker)
             if npu_binding.pd_decode:
-                self._pd_requests = ContextVar(
-                    "npu_mk_pd_requests", default=()
-                )
+                self._pd_requests = ContextVar("npu_mk_pd_requests", default=())
                 self._install_pd_draft_guard()
 
     def _install_pd_draft_guard(self):
@@ -61,7 +58,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
 
         @wraps(stock_draft)
         def draft(batch, *args, **kwargs):
-            token = self._pd_requests.set(batch.reqs)
+            token = self._pd_requests.set(getattr(batch, "reqs", None) or ())
             try:
                 return stock_draft(batch, *args, **kwargs)
             finally:
@@ -74,20 +71,20 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         stock_can_run = runner.can_run_graph
         binding = self.npu_binding
         backend = runner.backend
-        if binding.mode == "native":
-            draft_step.skip_native_metadata_for_mk(
+        if binding.draft_mode == "stepwise":
+            _skip_native_metadata_for_mk(
                 runner.draft_attn_backend, self.worker.draft_runner
             )
 
         @wraps(stock_can_run)
         def can_run_graph(forward_batch):
-            if binding.mode == "native" and self._prepare_stepwise(
+            if binding.draft_mode == "stepwise" and self._prepare_stepwise(
                 runner, backend, forward_batch
             ):
                 # The stock worker runs its Python loop for this round.
                 return False
             can_run = stock_can_run(forward_batch)
-            if binding.mode == "decode_loop":
+            if binding.draft_mode == "fused":
                 vars(forward_batch).pop("_npu_mk_draft_graph", None)
                 self._prepared_batch = forward_batch
             return can_run
@@ -102,7 +99,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         binding = self.npu_binding
         backend = getattr(runner, "backend", None)
         if (
-            binding.mode != "decode_loop"
+            binding.draft_mode != "fused"
             or getattr(backend, "npu_binding", None) is not binding
         ):
             return
@@ -154,7 +151,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 not binding.pd_decode
                 or _pd_draft_kv_ready(self._pd_requests.get(), forward_batch.batch_size)
             )
-            and draft_step.eligible(binding, forward_batch)
+            and _can_run_stepwise_draft(binding, forward_batch)
         ):
             unit = backend.get_draft_step_graph(_draft_shape_key(runner, forward_batch))
 
@@ -163,7 +160,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         if unit is None:
             return False
         forward_batch._npu_mk_draft_step = partial(
-            draft_step.run_step, model_runner, backend=backend, unit=unit
+            _run_step, model_runner, backend=backend, unit=unit
         )
         return True
 
@@ -184,7 +181,7 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
             forward_batch, "draft_decode", steps=npu_binding.steps
         )
         and len(batch.reqs) == forward_batch.batch_size
-        and greedy(batch)
+        and is_plain_greedy(batch)
         and hot_token_id is None
         and window_fits(
             batch,
@@ -193,3 +190,96 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
             max_window=npu_binding.constraints.max_window,
         )
     )
+
+
+def _can_run_stepwise_draft(binding, forward_batch) -> bool:
+    """Check whether the whole round can use a single-step graph."""
+    size = forward_batch.batch_size
+    if not forward_batch.forward_mode.is_decode() or size < 1:
+        return False
+
+    import torch
+    from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
+
+    # SGLang also runs warmup forwards before the native device capture starts.
+    probe = getattr(getattr(torch, "npu", None), "is_current_stream_capturing", None)
+    if get_is_capture_mode() or (probe is not None and probe()):
+        return False
+
+    return (
+        binding.bridge.supports_batch_layout(
+            forward_batch, "draft_decode_step", steps=binding.steps
+        )
+        and window_fits(
+            forward_batch,
+            binding.steps - 1,
+            positive=True,
+            max_window=binding.constraints.max_window,
+        )
+    )
+
+
+def _install_forward_dispatch(worker):
+    """Run the stock draft loop with a selected MK forward for this batch."""
+    from sglang.srt.model_executor.model_runner import ModelRunnerOutput
+
+    draft_runner = worker.draft_runner
+    stock_loop = worker.draft_forward
+    stock_forward = draft_runner.forward
+    selected_forward = ContextVar("npu_mk_draft_step_forward", default=None)
+
+    @wraps(stock_loop)
+    def draft_forward(forward_batch, *args, **kwargs):
+        step = vars(forward_batch).pop("_npu_mk_draft_step", None)
+        if step is None:
+            return stock_loop(forward_batch, *args, **kwargs)
+        token = selected_forward.set((forward_batch, step))
+        try:
+            return stock_loop(forward_batch, *args, **kwargs)
+        finally:
+            selected_forward.reset(token)
+
+    @wraps(stock_forward)
+    def forward(forward_batch, *args, **kwargs):
+        selection = selected_forward.get()
+        if selection is not None and selection[0] is forward_batch:
+            return ModelRunnerOutput(
+                logits_output=selection[1](forward_batch), can_run_graph=False
+            )
+        return stock_forward(forward_batch, *args, **kwargs)
+
+    worker.draft_forward = draft_forward
+    draft_runner.forward = forward
+
+
+def _skip_native_metadata_for_mk(attention_backend, draft_runner):
+    """The recorded MK steps stage their own attention inputs."""
+    stock_init = attention_backend.init_forward_metadata
+    if getattr(stock_init, "_npu_mk_stepwise", False) is True:
+        return
+
+    @wraps(stock_init)
+    def init_forward_metadata(forward_batch):
+        if (
+            getattr(forward_batch, "_npu_mk_draft_step", None) is not None
+            and draft_runner.canary_manager is None
+        ):
+            return
+        return stock_init(forward_batch)
+
+    init_forward_metadata._npu_mk_stepwise = True
+    attention_backend.init_forward_metadata = init_forward_metadata
+
+
+def _run_step(model_runner, forward_batch, backend, unit):
+    """Replay one MK draft step and hand logits back to SGLang's sampler."""
+    from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+    model = model_runner.model
+    hidden = backend.execute_draft_step(unit, forward_batch)
+    logits = model.logits_processor(
+        forward_batch.input_ids, hidden, model.lm_head, forward_batch, None
+    )
+    if not isinstance(logits, LogitsProcessorOutput):
+        logits = LogitsProcessorOutput(next_token_logits=logits)
+    return logits

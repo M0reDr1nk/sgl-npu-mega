@@ -22,7 +22,7 @@ class ModelConstraints:
 
 
 def open_native_capture():
-    """Create a MegaCapture for native tiles, rejecting non-static/A5 setups."""
+    """Capture native tiles with static or dynamic scheduling on Ascend950."""
     import torch
     from blade.graph.capture import MegaCapture, UnsupportedNativeCapture
     from blade.graph.compile.scheduling import SCHEDULING_MODE
@@ -39,7 +39,7 @@ open_glm_capture = open_native_capture
 
 @lru_cache(None)
 def draft_mode():
-    """Return the configured draft mode: ``decode_loop`` (fused) or ``native``."""
+    """Return the configured MK draft mode, either ``fused`` or ``stepwise``."""
     for name in ("MK_FUSED_DRAFT", "SGLANG_ASCEND_DRAFT_MODE"):
         if name in os.environ:
             raise ValueError(
@@ -48,7 +48,7 @@ def draft_mode():
     value = os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "0")
     if value not in ("0", "1"):
         raise ValueError("SGLANG_NPU_FUSE_DRAFT_DECODE must be 0 or 1")
-    return "decode_loop" if value == "1" else "native"
+    return "fused" if value == "1" else "stepwise"
 
 
 @lru_cache(None)
@@ -74,15 +74,15 @@ def mk_draft_enabled():
 
 def stepwise_mk_draft():
     """MK runs each draft step, SGLang still drives the loop and the sampler."""
-    return mk_draft_enabled() and draft_mode() == "native"
+    return mk_draft_enabled() and draft_mode() == "stepwise"
 
 
-def linear_config_failures(
+def serving_config_failures(
     args,
     *,
     constraints: ModelConstraints,
 ):
-    """Every serving gate that rejects this process, in check order."""
+    """Return configuration rejections shared by argument resolution and binding."""
     failures = []
     if args.device != "npu":
         failures.append(f"device={args.device!r}, expected 'npu'")
@@ -150,16 +150,16 @@ def linear_config_failures(
     return failures
 
 
-def linear_config(
+def supports_serving_config(
     args,
     *,
     constraints: ModelConstraints,
 ):
-    """Return ``True`` when the linear layout passes the model's admission checks."""
-    return not linear_config_failures(args, constraints=constraints)
+    """Check the serving configuration against the model constraints."""
+    return not serving_config_failures(args, constraints=constraints)
 
 
-def greedy(batch):
+def is_plain_greedy(batch):
     """Return ``True`` when the batch is greedy-only and has no logit edits."""
     sampling = batch.sampling_info
     if (
@@ -198,6 +198,7 @@ def _round_pow2(value):
 
 
 DEFAULT_PAGE_SIZE = 128
+MIN_PAGE_SLOTS = 128
 DEFAULT_CONTEXT_LENGTH = 0
 
 
@@ -206,8 +207,8 @@ def _warn_missing_server_args(reason: str) -> None:
     warnings.warn(
         "SGLang global server args are unavailable "
         f"({reason}); falling back to page_size={DEFAULT_PAGE_SIZE}, "
-        f"page_slots={DEFAULT_PAGE_SIZE}. MK coverage is limited to "
-        f"{DEFAULT_PAGE_SIZE * DEFAULT_PAGE_SIZE} tokens until server args "
+        f"page_slots={MIN_PAGE_SLOTS}. MK coverage is limited to "
+        f"{MIN_PAGE_SLOTS * DEFAULT_PAGE_SIZE} tokens until server args "
         "become available; longer requests fall back to the host.",
         RuntimeWarning,
         stacklevel=4,
@@ -222,8 +223,8 @@ _resolved_geometry: tuple[int, int] | None = None  # pylint: disable=invalid-nam
 
 def _slots_for(page: int, context: int) -> int:
     if context <= 0 or page <= 0:
-        return DEFAULT_PAGE_SIZE
-    return max(DEFAULT_PAGE_SIZE, _round_pow2(-(-context // page)))
+        return MIN_PAGE_SLOTS
+    return max(MIN_PAGE_SLOTS, _round_pow2(-(-context // page)))
 
 
 def _read_server_args():
@@ -275,7 +276,7 @@ def page_slots():
     """
     geometry = _server_geometry()
     if geometry is None:
-        return DEFAULT_PAGE_SIZE
+        return MIN_PAGE_SLOTS
     return geometry[0]
 
 

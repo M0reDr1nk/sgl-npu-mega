@@ -135,7 +135,7 @@ class TestDecode(unittest.TestCase):
         bridge = NextNBridge(SimpleNamespace(config=SimpleNamespace(hidden_size=1)))
         bridge.short_verify = short
         bridge.draft_round_inputs = Mock(return_value={})
-        npu_binding = Binding("nextn", "decode_loop", 7, bridge, constraints=GLM52)
+        npu_binding = Binding("nextn", "fused", 7, bridge, constraints=GLM52)
         npu_binding.hit = Mock()
         session = SimpleNamespace(update=Mock(), replay=execute, outputs=SimpleNamespace())
         larger_key = ShapeKey(size=4, attention_variant="dense")
@@ -151,7 +151,7 @@ class TestDecode(unittest.TestCase):
         backend._decode_runner = runner
         backend.npu_binding = npu_binding
         backend._output_copies = {}
-        backend._short_verify_sessions = {captured_key: session} if short else {}
+        backend._short_sessions = {captured_key: session} if short else {}
         backend.get_draft_graph = Mock(
             side_effect=lambda key, **kwargs: sessions.get(key)
         )

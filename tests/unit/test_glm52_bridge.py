@@ -328,28 +328,28 @@ class TestGlm52Bridge(unittest.TestCase):
     def test_sampling_admission(self):
         sampling = SimpleNamespace(is_all_greedy=True)
         batch = SimpleNamespace(sampling_info=sampling, return_logprob=False)
-        self.assertTrue(plugin.greedy(batch))
+        self.assertTrue(plugin.is_plain_greedy(batch))
         for field, value in (
             ("grammars", [object()]),
             ("logit_bias", torch.zeros(1)),
             ("return_sampling_masks", [True]),
         ):
             with patch.object(sampling, field, value, create=True):
-                self.assertFalse(plugin.greedy(batch))
+                self.assertFalse(plugin.is_plain_greedy(batch))
         batch.return_logprob = True
-        self.assertFalse(plugin.greedy(batch))
+        self.assertFalse(plugin.is_plain_greedy(batch))
 
         # New SGLang exposes immutable sampling facts instead of legacy flags;
         # the facts mark greedy sampling and logits-editing conditions.
         facts = SimpleNamespace(all_greedy=True, edits_logits=False)
         sampling = SimpleNamespace(facts=facts, sampling_mask_batch_indices=None)
         batch = SimpleNamespace(sampling_info=sampling, return_logprob=False)
-        self.assertTrue(plugin.greedy(batch))
+        self.assertTrue(plugin.is_plain_greedy(batch))
         for field, value in (("all_greedy", False), ("edits_logits", True)):
             with patch.object(facts, field, value):
-                self.assertFalse(plugin.greedy(batch))
+                self.assertFalse(plugin.is_plain_greedy(batch))
         sampling.sampling_mask_batch_indices = torch.tensor([0])
-        self.assertFalse(plugin.greedy(batch))
+        self.assertFalse(plugin.is_plain_greedy(batch))
 
     def test_multiple_requests_keep_independent_pages_and_suffix_views(self):
         from blade.graph.capture.node import _resolve_tensor
@@ -436,7 +436,7 @@ class TestGlm52Bridge(unittest.TestCase):
                     SimpleNamespace(config=SimpleNamespace(num_attention_heads=64))
                 )
                 binding = Binding(
-                    "target", "decode_loop", steps, bridge,
+                    "target", "fused", steps, bridge,
                     constraints=GLM52,
                 )
                 with patch.object(binding, "hit"):

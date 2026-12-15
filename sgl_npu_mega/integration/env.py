@@ -75,3 +75,8 @@ def env_int(
             )
         return default
     return parsed
+
+
+def warmup_enabled(name: str) -> bool:
+    """Warmup is opt-out. Preserve its historical four explicit off values."""
+    return (_value(name) or "").lower() not in ("0", "off", "false", "no")

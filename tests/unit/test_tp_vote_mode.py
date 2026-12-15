@@ -67,7 +67,7 @@ def make_binding(*, pd_decode=False, env=None):
     with patch.dict(os.environ, clean_env(env), clear=True):
         return Binding(
             "target",
-            "native",
+            "stepwise",
             7,
             bridge,
             pd_decode=pd_decode,
@@ -271,9 +271,9 @@ class DraftDecline(unittest.TestCase):
 class DraftFastPath(unittest.TestCase):
     def _prepare(self, vote_mode, batch, forward_batch):
         binding_obj = object.__new__(Binding)
-        binding_obj.role, binding_obj.mode, binding_obj.steps = (
+        binding_obj.role, binding_obj.draft_mode, binding_obj.steps = (
             "nextn",
-            "decode_loop",
+            "fused",
             7,
         )
         binding_obj.pd_decode = False

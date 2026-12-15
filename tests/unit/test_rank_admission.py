@@ -21,6 +21,42 @@ from sgl_npu_mega.integration.binding import (
 )
 
 
+def _check_pd_stepwise_admission(rank):
+    """A stale handoff on one peer declines the whole round, not the next one."""
+    from unittest.mock import Mock
+    from sgl_npu_mega.integration.draft import NpuEagleDraftRuntime
+
+    request = SimpleNamespace(retraction_count=1, npu_draft_kv_generation=rank)
+    batch = SimpleNamespace(
+        batch_size=1, seq_lens_cpu=[3], forward_mode=SimpleNamespace(is_decode=lambda: True)
+    )
+    binding = SimpleNamespace(
+        draft_mode="stepwise", pd_decode=True, vote_mode="always", steps=3,
+        constraints=SimpleNamespace(max_window=128),
+        bridge=SimpleNamespace(supports_batch_layout=lambda *a, **kw: True),
+    )
+    runner = SimpleNamespace(
+        backend=SimpleNamespace(get_draft_step_graph=Mock(return_value=object())),
+        can_run_graph=lambda _: True,
+        draft_attn_backend=Mock(),
+        capture_bs=[1],
+        _make_graph_key=lambda size, **kwargs: size,
+        _sampling_variant=lambda _: None,
+        _resolve_attention_variant=lambda *_: None,
+    )
+    worker = SimpleNamespace(
+        draft=lambda _: runner.can_run_graph(batch),
+        draft_runner=Mock(), draft_forward=Mock(),
+    )
+    NpuEagleDraftRuntime(worker, binding).bind_draft_graphs(runner)
+    scheduled = SimpleNamespace(reqs=[request])
+    assert worker.draft(scheduled)
+    assert not hasattr(batch, "_npu_mk_draft_step")
+    request.npu_draft_kv_generation = 1
+    assert not worker.draft(scheduled)
+    assert callable(batch._npu_mk_draft_step)
+
+
 def vote(rank, path):
     dist.init_process_group(
         "gloo", init_method="file://" + path, rank=rank, world_size=2
@@ -32,6 +68,7 @@ def vote(rank, path):
         ):
             assert all_admit(True)
             assert not all_admit(rank == 0)
+            _check_pd_stepwise_admission(rank)
             with torch.device("meta"):
                 assert all_admit(True)
                 assert agree_target_route(TargetRoute.SHORT) == TargetRoute.SHORT
@@ -56,7 +93,7 @@ def vote(rank, path):
             )
             previous = Mock()
             backend._sessions = {"shape": previous}
-            backend._short_verify_sessions = {}
+            backend._short_sessions = {}
             bridge = Glm52PackedDecodeBridge(SimpleNamespace(config=SimpleNamespace()))
             bridge.replay = Mock()
             backend.npu_binding = SimpleNamespace(

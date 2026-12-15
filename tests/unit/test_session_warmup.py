@@ -19,7 +19,7 @@ class SessionWarmupTests(unittest.TestCase):
 
     def _backend(self):
         backend = graph.MegaGraphBackend.__new__(graph.MegaGraphBackend)
-        backend.npu_binding = SimpleNamespace(role="target", mode="decode_loop", steps=5, bridge=Mock())
+        backend.npu_binding = SimpleNamespace(role="target", draft_mode="fused", steps=5, bridge=Mock())
         backend._decode_runner = SimpleNamespace(eagle_worker=Mock())
         backend._device_module = Mock()
         return backend
@@ -116,28 +116,28 @@ class SessionWarmupTests(unittest.TestCase):
     def test_capture_session_replays_before_the_scratch_kv_is_released(self):
         backend = graph.MegaGraphBackend.__new__(graph.MegaGraphBackend)
         backend.npu_binding = SimpleNamespace(
-            role="target", mode="decode_loop", steps=5, bridge=Mock(), hit=Mock()
+            role="target", draft_mode="fused", steps=5, bridge=Mock(), hit=Mock()
         )
         backend._decode_runner = SimpleNamespace(eagle_worker=Mock())
         backend._device_module = Mock()
         backend._borrow_capture_kv = False
-        backend._sessions, backend._short_verify_sessions, backend._step_sessions = (
+        backend._sessions, backend._short_sessions, backend._step_sessions = (
             {}, {}, {},
         )
         unit = Mock()
-        backend._session_builder = Mock(return_value="build")
+        backend._make_session_recorder = Mock(return_value="build")
         backend._capture_unit = Mock(return_value=unit)
         events = []
 
         @contextmanager
-        def prepare_capture_batch(batch, **_):
+        def stage_capture_batch(batch, **_):
             events.append("open")
             try:
                 yield batch
             finally:
                 events.append("close")
 
-        backend.npu_binding.bridge.prepare_capture_batch = prepare_capture_batch
+        backend.npu_binding.bridge.stage_capture_batch = stage_capture_batch
         backend.npu_binding.bridge.replay.side_effect = lambda *a, **k: events.append(
             "replay"
         )
