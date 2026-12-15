@@ -7,7 +7,7 @@ import torch
 from torch import nn
 import torch_npu
 
-from blade.graph.capture import current_capture
+from bladert.graph.capture import current_capture
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.layers.layernorm import RMSNorm
@@ -24,7 +24,7 @@ def _draft_argmax(logits):
     if capture is None:
         return logits.argmax(dim=-1).to(torch.int32)
 
-    from blade.graph.compile.scheduling import SCHEDULING_MODE
+    from bladert.graph.compile.scheduling import SCHEDULING_MODE
 
     segments = _DRAFT_SEGMENTS.get(logits.shape[0]) if logits.ndim == 2 else None
     if (SCHEDULING_MODE in ('static', 'dynamic') and segments is not None

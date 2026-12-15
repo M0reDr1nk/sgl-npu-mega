@@ -7,10 +7,10 @@ from unittest.mock import patch
 import torch
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
@@ -193,7 +193,7 @@ class TestWeights(unittest.TestCase):
         import os
         import tempfile
         from pathlib import Path
-        from blade.graph import constants
+        from bladert.graph import constants
         from sgl_npu_mega.integration.graph_registry import dump_dag_nodes_to_file
         from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
 

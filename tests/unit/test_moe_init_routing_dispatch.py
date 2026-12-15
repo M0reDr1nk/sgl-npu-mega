@@ -5,10 +5,10 @@ from __future__ import annotations
 import unittest
 
 try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 
 import importlib.util
@@ -86,7 +86,7 @@ def _fake_modules():
     torch.float8_e4m3fn = object()
     torch.float8_e8m0fnu = object()
     torch.Tensor = object
-    ops = types.ModuleType("blade.graph.ops")
+    ops = types.ModuleType("bladert.graph.ops")
     ops.AscendCOp = type("AscendCOp", (), {})
     ops.CaptureResult = type("CaptureResult", (), {})
     ops.KernelType = _FakeKernelType
@@ -99,17 +99,17 @@ def _fake_modules():
         return decorate
 
     ops.register = register
-    blade = types.ModuleType("blade")
-    blade.__path__ = []
-    graph = types.ModuleType("blade.graph")
+    bladert = types.ModuleType("bladert")
+    bladert.__path__ = []
+    graph = types.ModuleType("bladert.graph")
     graph.__path__ = []
     graph.ops = ops
     payload = types.ModuleType("sgl_npu_mega.operators.ascendc._payload")
     payload.ASCENDC_OPS = None
     modules = {
-        "blade": blade,
-        "blade.graph": graph,
-        "blade.graph.ops": ops,
+        "bladert": bladert,
+        "bladert.graph": graph,
+        "bladert.graph.ops": ops,
         "torch": torch,
         "sgl_npu_mega": types.ModuleType("sgl_npu_mega"),
         "sgl_npu_mega.operators": types.ModuleType("sgl_npu_mega.operators"),

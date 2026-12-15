@@ -22,7 +22,7 @@ if [[ -n "${CANN_ENV:-}" && -f "$CANN_ENV" ]]; then
     source "$CANN_ENV" >/dev/null 2>&1 || true
 fi
 cd "$SGL_NPU_MEGA" || exit 1
-eval "$("$PYTHON" -m blade.env 2>/dev/null)" || true
+eval "$("$PYTHON" -m bladert.env 2>/dev/null)" || true
 exec bash scripts/launch.sh "$@"
 """
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CPU unit gate: pytest over tests/unit and benchmark/benchlib/tests.
 
-The gate runs on a machine without an NPU. Tests that need blade, torch_npu or
+The gate runs on a machine without an NPU. Tests that need bladert, torch_npu or
 the host SGLang skip themselves with a module-level ``unittest.SkipTest``
 guard, so a missing dependency is a skip, never a failure.
 

@@ -5,10 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration.supported_models import GLM52
 
@@ -148,7 +148,7 @@ class TestGlm52Bridge(unittest.TestCase):
                     self.assertEqual(address, addresses.setdefault(rows, address))
 
     def test_stacked_layers_keep_distinct_graph_bindings(self):
-        from blade.graph.capture.node import _resolve_tensor
+        from bladert.graph.capture.node import _resolve_tensor
 
         _, pool, model = self.fixture()
         key = torch.empty(2, 1, 128, 1, 656, dtype=torch.float8_e4m3fn)
@@ -233,7 +233,7 @@ class TestGlm52Bridge(unittest.TestCase):
                     self.assertEqual(len(info.index_k_buffer), pool.layer_num)
                     self.assertIs(info.kv_pool, pool)
                     check(info, pos[step : step + 1])
-                from blade.graph.capture.node import _resolve_tensor
+                from bladert.graph.capture.node import _resolve_tensor
 
                 current = [
                     _resolve_tensor(info.block_tables).data_ptr() for info in all_steps
@@ -352,7 +352,7 @@ class TestGlm52Bridge(unittest.TestCase):
         self.assertFalse(plugin.greedy(batch))
 
     def test_multiple_requests_keep_independent_pages_and_suffix_views(self):
-        from blade.graph.capture.node import _resolve_tensor
+        from bladert.graph.capture.node import _resolve_tensor
 
         req_pool, pool, model = self.fixture()
         pages = 12

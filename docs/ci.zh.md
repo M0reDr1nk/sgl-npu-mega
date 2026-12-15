@@ -64,7 +64,7 @@ bash scripts/ci/ci.sh build ops forward model=/path tp=2 deviceid=0,1  # 显式�
 
 ## 各阶段做什么
 
-**build**：`ci_resolve_python` 找一个装了 `blade` 的解释器，再 `PYTHON=<该解释器> bash scripts/build.sh`。`scripts/build.sh` 做 CMake 安装、在临时目录打 wheel、`pip install --force-reinstall`，并从 wheel 目录做干净环境校验（见 `README.zh.md` 的「本仓构建」）。出包固定 `BUILD_OPERATOR_EXAMPLES=OFF`。
+**build**：`ci_resolve_python` 找一个装了 `bladert` 的解释器，再 `PYTHON=<该解释器> bash scripts/build.sh`。`scripts/build.sh` 做 CMake 安装、在临时目录打 wheel、`pip install --force-reinstall`，并从 wheel 目录做干净环境校验（见 `README.zh.md` 的「本仓构建」）。出包固定 `BUILD_OPERATOR_EXAMPLES=OFF`。
 
 **unit**：跑 [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py)，即用 pytest 跑两个 suite，各用各的工作目录：`tests/unit` 在仓库根，`benchlib/tests` 在 `benchmark/`（harness 把 `benchlib` 当顶层包导入，`configs/...` 也相对该目录解析）。不导入 CANN/NPU 环境，也不等卡。带 `--base <ref>` 时会在 `<ref>` 的 worktree 里再跑一遍，只判相对它的新失败。
 
@@ -78,9 +78,9 @@ python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # 有
 
 ## CPU 门禁、契约测试与 e2e 冒烟
 
-- `tests/unit` 里需要 `blade`、`torch_npu` 或宿主 SGLang 的模块，用模块级 `unittest.SkipTest` 守卫自行跳过，因此同一套用例可以在 CPU runner 上被收集。门禁还会收集 `tests/unit/test_forward_warmup.py`（pytest 风格）与 `benchmark/benchlib/tests`，这两处 `unittest discover` 收不到。
+- `tests/unit` 里需要 `bladert`、`torch_npu` 或宿主 SGLang 的模块，用模块级 `unittest.SkipTest` 守卫自行跳过，因此同一套用例可以在 CPU runner 上被收集。门禁还会收集 `tests/unit/test_forward_warmup.py`（pytest 风格）与 `benchmark/benchlib/tests`，这两处 `unittest discover` 收不到。
 - `tests/unit/test_sglang_contract.py` 用 AST 断言插件对外表面：`register` 入口、两个架构绑定、`TARGET` / `NEXTN`，以及 `MegaGraphBackend` / `Binding` 的方法面。宿主侧只在 `SGLANG_NPU_MEGA_HOST_CONTRACT=1` 时跑，因为 NPU 钩子在配套的 SGLang 构建里。
-- `tests/e2e/test_glm53_server.py` 经 `scripts/launch.sh` 起服务（先 `eval "$(python -m blade.env)"`），发一次 chat completion，并断言服务日志里出现 `Ascend MK dispatch=`。它需要 checkpoint（`MODEL`）和卡，`ci.sh` 不跑它。
+- `tests/e2e/test_glm53_server.py` 经 `scripts/launch.sh` 起服务（先 `eval "$(python -m bladert.env)"`），发一次 chat completion，并断言服务日志里出现 `Ascend MK dispatch=`。它需要 checkpoint（`MODEL`）和卡，`ci.sh` 不跑它。
 - `.github/workflows/unit-test.yml` 在每次 PR 与 push 上跑 CPU 门禁；`lint.yml` 跑 pylint（仅 error）。
 - `scripts/ci/scope.py` 按改动文件决定需要跑哪些阶段：纯文档改动不需要任何阶段，无法识别的路径按全阶段处理。
 
@@ -127,8 +127,8 @@ MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 
 ## Native A5 回归
 
-Native 用例直接调用 Torch/TorchNPU，经 Blade 录入 SDK 子函数；不编译也不加载
-`ascendc_ops.so`（旧名 `blockrt_ops.so`），不要求 Catlass 或 SHMEM。先安装 Blade 与
+Native 用例直接调用 Torch/TorchNPU，经 BladeRT 录入 SDK 子函数；不编译也不加载
+`ascendc_ops.so`（旧名 `blockrt_ops.so`），不要求 Catlass 或 SHMEM。先安装 BladeRT 与
 纯 Python 插件 wheel，在有 CANN、TorchNPU 的 A5 环境指定卡号后执行：
 
 ```bash

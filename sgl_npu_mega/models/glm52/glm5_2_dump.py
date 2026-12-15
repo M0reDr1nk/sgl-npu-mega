@@ -245,7 +245,7 @@ def dump_layer_outputs(
             "Cannot dump MegaKernel graph intermediates because this graph "
             "was built by a blade_rt library without tensor-dump "
             "support. Clean-rebuild with `./build.sh -c -t Dump`, verify "
-            "`python3 -c \"import blade; import blade_rt; print(blade_rt.__file__, "
+            "`python3 -c \"import bladert; import blade_rt; print(blade_rt.__file__, "
             "blade_rt.TENSOR_DUMP_ENABLED)\"`, and restart serving."
         )
     torch.npu.synchronize()

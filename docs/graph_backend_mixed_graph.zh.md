@@ -1,6 +1,6 @@
 # blockrt 图捕获/重放 backend 化 + 单算子混图混跑设计
 
-本文是 MegaKernel（`blade`）与 SGLang NPU 宿主之间的图捕获、重放与混图设计。§1–§6 是当前设计，§7 是可选扩展。
+本文是 MegaKernel（`bladert`）与 SGLang NPU 宿主之间的图捕获、重放与混图设计。§1–§6 是当前设计，§7 是可选扩展。
 
 与宿主对接的包结构与安装点见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §2 / §3。
 
@@ -21,18 +21,18 @@
 
 这一步内部怎么组图，策略在 §3，图示和伪代码在 §5。
 
-## 2. 分层：blade 被动库 / 引擎 backend 持图
+## 2. 分层：BladeRT 被动库 / 引擎 backend 持图
 
-单张图归 blade，多张图归 backend，控制权在推理引擎。现行代码按此实现。
+单张图归 BladeRT，多张图归 backend，控制权在推理引擎。现行代码按此实现。
 
 | 层 | 职责 | 不该有的东西 | 现行落点 |
 | --- | --- | --- | --- |
-| blade（被动库） | 图 IR、构图、融合、执行、单张 `GraphUnit` 的 replay / update | 多图容器、FIFO、pin、bucket、捕获时机、`ShapeKey` | `blade/graph/compile/graph_unit.py`：`GraphUnit` 只持 `replay` / `outputs` / `update` / `runtime`（多段时加 `segment_runtimes`），docstring 写明「不保持缓存、不选 batch、不淘汰」；`capture_units(record, build, outputs=, update=, replay=, capture_cls=)` 不算键、不插表 |
+| BladeRT（被动库） | 图 IR、构图、融合、执行、单张 `GraphUnit` 的 replay / update | 多图容器、FIFO、pin、bucket、捕获时机、`ShapeKey` | `bladert/graph/compile/graph_unit.py`：`GraphUnit` 只持 `replay` / `outputs` / `update` / `runtime`（多段时加 `segment_runtimes`），docstring 写明「不保持缓存、不选 batch、不淘汰」；`capture_units(record, build, outputs=, update=, replay=, capture_cls=)` 不算键、不插表 |
 | 引擎 backend（薄） | 图的所有权、生命周期、shape 键、batch → 裸张量翻译、fallback | 任何构图 / 融合 / 执行逻辑 | `MegaGraphBackend` 持 `_sessions` / `_short_verify_sessions` / `_step_sessions` 三张表与 `_output_copies`，键是 runner 的 `ShapeKey`，`cleanup` 逐个 `_close_unit` |
 
-`update` 由调用方注入：target 用 `bind_captured_update`（`FieldBinder` 把本步张量拷进捕获时的 buffer），MTP 用 staging 的 `sync_inputs`。blade 不接收 batch 语义，也不自己决定生命周期。`Glm52MegaKernel.build_graph_for` 的 docstring 写明「调用方持有 units，这里没有 shape→graph 表」。
+`update` 由调用方注入：target 用 `bind_captured_update`（`FieldBinder` 把本步张量拷进捕获时的 buffer），MTP 用 staging 的 `sync_inputs`。BladeRT 不接收 batch 语义，也不自己决定生命周期。`Glm52MegaKernel.build_graph_for` 的 docstring 写明「调用方持有 units，这里没有 shape→graph 表」。
 
-多图容器在 backend：插件侧没有 shape→图缓存，`Glm52MegaKernel` 不持有图表。blade 仓的 `blade/graph/cache/model.py`（`ModelCache` / `GraphCacheKey`）不参与任何构图路径。
+多图容器在 backend：插件侧没有 shape→图缓存，`Glm52MegaKernel` 不持有图表。BladeRT 仓的 `bladert/graph/cache/model.py`（`ModelCache` / `GraphCacheKey`）不参与任何构图路径。
 
 ## 3. 混图策略
 
@@ -57,19 +57,19 @@
 
 **draft 有两条路**（[megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.4 / §5.5）。融合走 `get_draft_graph` → `execute_draft_graph`；没有这个键时同一次 `execute` 重放这个键上的逐步 NPU graph，不使用最后一次捕获留下的那张。分步由宿主驱动循环（`owns_draft_round` / `run_draft_step`）：`draft_step.eligible` 检查形状、窗口和 capture 模式，`recorded_step` 需要 pad 时返回 `None`，batch 留在宿主。
 
-target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session，不因为同一个 role 已经捕获过就省掉。模型前的 `build_batch_info`、模型后的组装输出是主机步骤，留在 `Session.run` 的前后，不产生 OpNode。从设备读回标量会结束当前节点组；`capture_units` 把一次捕获切成多段时，`MegaGraphBackend._session_or_none` 要求 `len(capture.segments()) <= 1` 且 `not capture.rejected`，否则关掉全部 runtime、不写表，这个 `shape_key` 重放已经留下的整张 NPU graph。blade 的 `capture_units` 本身支持多段加主机步骤按序重放（`segment_runtimes`、`replay_all`），服务路径当前不用。
+target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session，不因为同一个 role 已经捕获过就省掉。模型前的 `build_batch_info`、模型后的组装输出是主机步骤，留在 `Session.run` 的前后，不产生 OpNode。从设备读回标量会结束当前节点组；`capture_units` 把一次捕获切成多段时，`MegaGraphBackend._session_or_none` 要求 `len(capture.segments()) <= 1` 且 `not capture.rejected`，否则关掉全部 runtime、不写表，这个 `shape_key` 重放已经留下的整张 NPU graph。BladeRT 的 `capture_units` 本身支持多段加主机步骤按序重放（`segment_runtimes`、`replay_all`），服务路径当前不用。
 
 ---
 
 ## 4. 两个设计点的结论
 
-两点在上文已经成立：整 step 图由 `MegaGraphBackend.capture_one` 经 `open_native_capture()` → `capture_units` → `GraphUnit` 记录（§3、§5）；唯一的图缓存是 backend 的三张 Session 表，blade 不持有跨 step 的表（§2）。依赖方向是单向的——backend 持图并管生命周期，调用 blade 构图与执行；跨引擎复用的是单张图的捕获、执行与 `update`，而不是多图容器，每个引擎的 backend 各持自己的表和自己的键（§7）。
+两点在上文已经成立：整 step 图由 `MegaGraphBackend.capture_one` 经 `open_native_capture()` → `capture_units` → `GraphUnit` 记录（§3、§5）；唯一的图缓存是 backend 的三张 Session 表，BladeRT 不持有跨 step 的表（§2）。依赖方向是单向的——backend 持图并管生命周期，调用 BladeRT 构图与执行；跨引擎复用的是单张图的捕获、执行与 `update`，而不是多图容器，每个引擎的 backend 各持自己的表和自己的键（§7）。
 
 ## 5. 现行组图
 
 先按 §3 的三态路由决定这一个 `shape_key` 用哪种图。路由给出 Session 时，`capture_one` 调父类留下整张 NPU graph，再由 `_capture_session` 记录一张 Session；路由落到 `HOST` 时只有父类那张 NPU graph。捕获与发布都是集体决策（`agree_target_route` / `all_admit`）。
 
-算子对象的定位不经环境变量：载荷根由 `blade.graph.constants.set_operator_home()` 给出，`artifacts.declare()` 的名字→绝对 `.o` 绑定经 `SessionDesc.declaredObjects` 传给 C++ planner，每次构图读取。
+算子对象的定位不经环境变量：载荷根由 `bladert.graph.constants.set_operator_home()` 给出，`artifacts.declare()` 的名字→绝对 `.o` 绑定经 `SessionDesc.declaredObjects` 传给 C++ planner，每次构图读取。
 
 | 调用 | 捕获时 | 进图方式 |
 | --- | --- | --- |
@@ -172,24 +172,24 @@ sequenceDiagram
 
 **结论：要再写一份 backend，但只是薄适配层（生命周期胶水，量级数百行）；捕获、构图、融合、重放核心全部复用。前提是 §2 的分层严格执行。**
 
-公共部分的实现位置归一到 blade，它是两个引擎共享代码的自然归宿；但要把两个容易混淆的维度分开：
+公共部分的实现位置归一到 BladeRT，它是两个引擎共享代码的自然归宿；但要把两个容易混淆的维度分开：
 
 | 维度 | 归属 | 说明 |
 | --- | --- | --- |
-| 实现位置（代码在哪） | blade 仓库 | 图 IR、Session、单张 `GraphUnit` 的 replay / update。不含多图容器、FIFO、pin、预热循环 |
+| 实现位置（代码在哪） | BladeRT 仓库 | 图 IR、Session、单张 `GraphUnit` 的 replay / update。不含多图容器、FIFO、pin、预热循环 |
 | 控制权（谁来驱动） | 推理引擎侧 backend | 什么时候捕获 / 重放 / 淘汰、用什么键、怎么 fallback，全由 SGLang / vLLM 的 backend 决定；状态（缓存实例）也由 backend 持有 |
 
-这与「全由 blade 管理」不矛盾，判别标准是控制流方向：全 blade 管理是主动拥有者（吸收 runner 语义、自己决定生命周期）；归一到 blade 的库是被动提供者，只暴露单张图的捕获、执行和 `update`，多图的表由各引擎 backend 自己持有，不实例化 blade 的淘汰策略。
+这与「全由 BladeRT 管理」不矛盾，判别标准是控制流方向：全 BladeRT 管理是主动拥有者（吸收 runner 语义、自己决定生命周期）；归一到 BladeRT 的库是被动提供者，只暴露单张图的捕获、执行和 `update`，多图的表由各引擎 backend 自己持有，不实例化 BladeRT 的淘汰策略。
 
 引擎无关核（一次实现、两引擎复用）：
 
 | 组件 | 位置 | 为什么引擎无关 |
 | --- | --- | --- |
-| 捕获引擎 | `blade/graph/capture/dag.py` `MegaCapture` | 只认 torch op 与 contextvars，不感知引擎 |
-| 节点 → Session 构建 | `blade/graph/compile/runtime.py` `MegakernelRuntime.build` | 输入是 OpNode 列表，与引擎无关 |
+| 捕获引擎 | `bladert/graph/capture/dag.py` `MegaCapture` | 只认 torch op 与 contextvars，不感知引擎 |
+| 节点 → Session 构建 | `bladert/graph/compile/runtime.py` `MegakernelRuntime.build` | 输入是 OpNode 列表，与引擎无关 |
 | 单算子进 Session | `mk_*` 的 `KernelBundle`，以及注册进 `TORCH_CAPTURE` 的 native 算子（§3） | 都经 `addOpWithShapeInfer` 进同一个 `GraphBuilder` |
 | 重放原语 | `run_with_static_tuning` / `run` | 裸张量 + 固定 buffer |
-| 单张图的地址更新 | `GraphUnit.update`（target 由 `bind_captured_update` 注入，MTP 由 staging 的 `sync_inputs` 注入） | 绑定表是参数，不感知 batch 语义；预热循环不在 blade |
+| 单张图的地址更新 | `GraphUnit.update`（target 由 `bind_captured_update` 注入，MTP 由 staging 的 `sync_inputs` 注入） | 绑定表是参数，不感知 batch 语义；预热循环不在 BladeRT |
 
 必须按引擎重写（薄适配层）：
 
@@ -203,6 +203,6 @@ sequenceDiagram
 
 对当前设计的反推：
 
-1. 多图容器不进 blade：多图的表和键都在引擎 backend；blade 不接收 batch / seq / mask。
+1. 多图容器不进 BladeRT：多图的表和键都在引擎 backend；BladeRT 不接收 batch / seq / mask。
 2. 模型层只暴露「裸张量 + 绑定表」：`Glm52MegaKernel` 提供 `capture_target_graph` / `build_graph_for` / `replay_unit`，batch → 裸张量的翻译由各引擎自己做。
-3. 「全由 blade 管理」不成立：那个方案把 runner 语义吸收进 blade，支持 vLLM 时要在 blade 内部平行维护两套 runner 语义；backend 方案把引擎差异留在引擎侧，多引擎成本 = 每引擎一份薄适配层。
+3. 「全由 BladeRT 管理」不成立：那个方案把 runner 语义吸收进 BladeRT，支持 vLLM 时要在 BladeRT 内部平行维护两套 runner 语义；backend 方案把引擎差异留在引擎侧，多引擎成本 = 每引擎一份薄适配层。

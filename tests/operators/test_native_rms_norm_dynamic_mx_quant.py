@@ -10,8 +10,8 @@ class NativeRmsNormDynamicMxQuantTests(unittest.TestCase):
     def test_model_outputs_and_projection_dependencies(self):
         import torch
         import torch_npu as npu
-        from blade.graph.capture import MegaCapture
-        from blade.graph.native import load_native
+        from bladert.graph.capture import MegaCapture
+        from bladert.graph.native import load_native
         from sgl_npu_mega.layers.layernorm import RMSNormDynamicMxFp8
         from sgl_npu_mega.layers.quant_linear import mxfp8_projection
         from sgl_npu_mega.operators.native import _TORCH_CAPTURE

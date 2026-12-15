@@ -34,7 +34,7 @@ Three Registration Patterns / 三种常见注册模式
    显式契约粗粒度算子（含参数别名、FRACTAL_NZ 布局或 Cube/MIX 引擎）：
    Use ``coarse={'vector': '*'}`` / ``coarse={'cube': '*', 'mix': '*'}`` so you
    never have to hardcode SDK ``tiling_key`` or ``blockDim`` whitelists. The
-   compiler in ``blade.graph.compile.cann_compiler`` still enforces all safety
+   compiler in ``bladert.graph.compile.cann_compiler`` still enforces all safety
    gates (disassembly sync checks, ``independent_cube``, ``allow_sync_all``).
 
    >>> _BASE = a5_op('MatMulV3', {
@@ -92,7 +92,7 @@ Notes / 注意事项
   通过 ``collective_op(...)``（或实现 ``capture_torch(...)``）调用 ``register(...)`` 接入。
 """
 
-from blade.graph.ops import TiledOperator
+from bladert.graph.ops import TiledOperator
 
 # Populated by each operator module via register(...).
 TORCH_CAPTURE: dict = {}

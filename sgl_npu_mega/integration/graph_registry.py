@@ -28,7 +28,7 @@ def profile_dir() -> Path:
     if configured:
         return Path(configured).expanduser()
     try:
-        from blade.graph.constants import operator_home  # pylint: disable=import-outside-toplevel
+        from bladert.graph.constants import operator_home  # pylint: disable=import-outside-toplevel
 
         return operator_home() / "tools" / "profile"
     except Exception:  # pylint: disable=broad-exception-caught

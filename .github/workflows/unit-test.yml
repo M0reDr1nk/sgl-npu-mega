@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # No NPU here: blade / torch_npu / the host SGLang stay uninstalled and
+      # No NPU here: bladert / torch_npu / the host SGLang stay uninstalled and
       # the tests that need them skip themselves.
       - name: Install CPU dependencies
         run: |

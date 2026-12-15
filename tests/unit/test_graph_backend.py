@@ -13,10 +13,10 @@ from unittest.mock import Mock, call, patch
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
     import sglang  # noqa: F401
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires sglang, blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires sglang, bladert, torch_npu: {exc}") from exc
 
 import sglang
 import torch
@@ -251,7 +251,7 @@ class CaptureBackendTests(unittest.TestCase):
             "SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB": "160",
         }
         with (patch.object(graph.NPUCudaGraphBackend, "__init__", return_value=None),
-              patch.dict(sys.modules, {"blade.graph.compile.workspace_arena": module})):
+              patch.dict(sys.modules, {"bladert.graph.compile.workspace_arena": module})):
             for share in ("0", "1"):
                 with patch.dict(os.environ, {**options, "SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES": share}):
                     main = graph.MegaGraphBackend(Mock(), NS(role="target"))
@@ -534,7 +534,7 @@ class CaptureBackendTests(unittest.TestCase):
         capture = Mock()
         runtime = Mock()
         with (
-            patch("blade.graph.capture.current_capture", return_value=capture),
+            patch("bladert.graph.capture.current_capture", return_value=capture),
             patch.object(runner, "_build_recorded", return_value=runtime),
         ):
             unit = runner.record_step(info, ids, positions, hidden)

@@ -2,7 +2,7 @@
 
 本文按用途汇总 `sgl-npu-mega` 这一层读取、写入或依赖的环境变量。插件的运行时开关、profile/dump/调试变量、脚本与 CI 变量都在这里；跨仓变量标出实际读取方。
 
-不包含 benchmark 的私有变量（见 `benchmark/docs/runbook.zh.md`）和 blade 自己的开发变量（见 `megakernel/README.md`）；只列出插件行为实际依赖的部分。
+不包含 benchmark 的私有变量（见 `benchmark/docs/runbook.zh.md`）和 BladeRT 自己的开发变量（见 `megakernel/README.md`）；只列出插件行为实际依赖的部分。
 
 ## 1. 插件模式与路由
 
@@ -19,20 +19,20 @@
 | `SGLANG_PLUGINS` | 不限制 | 读 SGLang `srt/plugins` | 通用插件白名单；设置时必须包含 `npu_megakernel`，否则插件不加载 |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | 读 `integration/binding.py`；写 `scripts/launch.sh` | 非零时 MK binding 拒绝安装；服务启动脚本显式设为 `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1`（launch 写入） | 写 `scripts/launch.sh`；读 sglang 宿主 `layers/vocab_parallel_embedding.py` | embedding 必须是 replicated；插件只在错误文案里引用该变量名 |
-| `SCHEDULING_MODE` | `static` | 读 `blade.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | MK native capture 要求 `static`；`dynamic` 是后续要支持的模式，当前不拦截，`open_native_capture()` 抛 `UnsupportedNativeCapture` 后 MK 不录图并回退宿主；改值需重启进程 |
-| `MK_SOURCE_DIR` | 自动发现 | 读 `blade.graph.paths` | blade 包根覆盖；通常不需要 export，部署文档不建议预设 |
-| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 blade `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
-| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 blade builder `memory_planner.cpp` | 只有设为 `1` 才关闭显存复用（`0`/`true`/空串都不生效） |
+| `SCHEDULING_MODE` | `static` | 读 `bladert.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | MK native capture 要求 `static`；`dynamic` 是后续要支持的模式，当前不拦截，`open_native_capture()` 抛 `UnsupportedNativeCapture` 后 MK 不录图并回退宿主；改值需重启进程 |
+| `MK_SOURCE_DIR` | 自动发现 | 读 `bladert.graph.paths` | BladeRT 包根覆盖；通常不需要 export，部署文档不建议预设 |
+| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 BladeRT `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
+| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 BladeRT builder `memory_planner.cpp` | 只有设为 `1` 才关闭显存复用（`0`/`true`/空串都不生效） |
 | `SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB` | `0`（`launch.sh` 默认 `896`） | 读 `integration/graph_backend.py`；写 `scripts/launch.sh` | 主模型 MK 静态图共享 `WorkspaceArena` 容量（MiB）；`0` 表示沿用各图独立池 |
 | `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0`（`launch.sh` 默认 `208`） | 读 `integration/graph_backend.py`；写 `scripts/launch.sh` | MTP 草稿 MK 静态图共享 `WorkspaceArena` 容量（MiB）；`0` 表示沿用各图独立池 |
 | `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | 读 `integration/graph_backend.py` | 设为 `1` 时主模型和 MTP 共用一块共享区，容量取两项中的较大值 |
-| `MK_SHARE_RECYCLABLE_INTERMEDIATES` | `0`（`launch.sh` 默认 `1`） | 读 blade `graph/compile/runtime.py`；写 `scripts/launch.sh` | 设为 `1` 时，在已绑定 `WorkspaceArena` 的静态图中额外共享合格的回放局部普通中间张量 |
+| `MK_SHARE_RECYCLABLE_INTERMEDIATES` | `0`（`launch.sh` 默认 `1`） | 读 BladeRT `graph/compile/runtime.py`；写 `scripts/launch.sh` | 设为 `1` 时，在已绑定 `WorkspaceArena` 的静态图中额外共享合格的回放局部普通中间张量 |
 | `MK_SHARE_HOST_W_VC` | `0`（`launch.sh` 默认 `1`） | 读 `models/glm52/build.py`；写 `scripts/launch.sh` | 设为 `1` 时，经形状、连续性、NPU 格式与逐值校验一致后借用原生 BF16 V 投影权重，校验失败自动回退副本 |
 | `MK_CCU_ALLGATHER_BUFFER_MIB` | `200`（`launch.sh` 默认 `32`） | 读 `operators/collectives/provider.py`；写 `scripts/launch.sh` | A5 SDK AllGather 的 HCCL 组缓冲大小（1–256 MiB），各 TP rank 需一致；偏离默认值且载荷超限时回退原生 |
-| `MK_LOG_PATH` | 未设置 | 读 blade runtime `logger.h` | `PK_ERR` 的 host 日志路径；按进程 PID 拆分，追加写入 |
-| `MK_DUMP_ENABLE` | 未设置 | 读 blade `graph/capture/dag.py` | 校验当前 `blade_rt` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
+| `MK_LOG_PATH` | 未设置 | 读 BladeRT runtime `logger.h` | `PK_ERR` 的 host 日志路径；按进程 PID 拆分，追加写入 |
+| `MK_DUMP_ENABLE` | 未设置 | 读 BladeRT `graph/capture/dag.py` | 校验当前 `blade_rt` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
 
-`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH` 的完整说明在 `megakernel/README.md`，插件只消费 blade 的约定。
+`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH` 的完整说明在 `megakernel/README.md`，插件只消费 BladeRT 的约定。
 
 ## 3. Profile 跟随窗口
 
@@ -43,12 +43,12 @@
 | `MK_PROFILE_FOLLOW_SGLANG` | 开 | 读 `integration/profile_follow.py` | `1/on/true/yes/y` 安装跟随；`0/off/false/no/n` 不安装；其他值报错且不安装 |
 | `SGLANG_PROFILE_V2` | 未设置 | 读 `integration/profile_follow.py` | 为真时不安装跟随，打印错误；插件不支持 v2 的阶段状态机 |
 | `MK_PROFILE_DIR` | `operator_home()/tools/profile`，再回退 `<cwd>/tools/profile` | 读 `integration/graph_registry.py` 的 `profile_dir()` | 旧 DAG dump 的来源/输出目录；建图 dump 与 stop 拷贝共用同一条回退链 |
-| `MK_PROFILE_MAX_STEPS` | 跟随窗口未设时写 `2` | 读 `integration/profile_follow.py`；读 blade `pk_launch.cpp` | 每图 AICore 静态 launch 采集上限；显式 `0` 不限；非法值只关闭本次 MK 窗口。C0 下 C++ 未设置时按不限 |
-| `MK_PROFILE_WINDOW_ID` | 窗口自动生成 | 写 `integration/profile_follow.py`；读 blade `pk_launch.cpp` | `/start_profile` 生成的窗口内部 ID，C++ 据此重置各图步数计数；不建议手工设置 |
-| `MK_PROFILE_STRICT` | 关 | 读 blade `runtime/src/inc/host/profile_export.h` | device profile 导出/校验失败时向上返回，供 CI fail-fast；默认只记录并继续服务 |
-| `MK_HOST_PROFILE_MAX_MB` | `1024` | 读 blade `runtime/src/inc/host/host_prof.h` | host profile buffer 上限（MiB），硬上限 `16384`；非法值回退默认 |
+| `MK_PROFILE_MAX_STEPS` | 跟随窗口未设时写 `2` | 读 `integration/profile_follow.py`；读 BladeRT `pk_launch.cpp` | 每图 AICore 静态 launch 采集上限；显式 `0` 不限；非法值只关闭本次 MK 窗口。C0 下 C++ 未设置时按不限 |
+| `MK_PROFILE_WINDOW_ID` | 窗口自动生成 | 写 `integration/profile_follow.py`；读 BladeRT `pk_launch.cpp` | `/start_profile` 生成的窗口内部 ID，C++ 据此重置各图步数计数；不建议手工设置 |
+| `MK_PROFILE_STRICT` | 关 | 读 BladeRT `runtime/src/inc/host/profile_export.h` | device profile 导出/校验失败时向上返回，供 CI fail-fast；默认只记录并继续服务 |
+| `MK_HOST_PROFILE_MAX_MB` | `1024` | 读 BladeRT `runtime/src/inc/host/host_prof.h` | host profile buffer 上限（MiB），硬上限 `16384`；非法值回退默认 |
 
-### 3.2 窗口内由插件写入、blade 读取
+### 3.2 窗口内由插件写入、BladeRT 读取
 
 这些变量在 `open_window()` 时按快照覆盖，`close_window()` 后恢复启动前值：
 
@@ -56,7 +56,7 @@
 | --- | --- | --- |
 | `ENABLE_PROFILE` | `ON` | host profiling 总开关 |
 | `ENABLE_PROFILE_AICORE` | `ON` | AICore 采集；覆盖启动时的 `OFF` |
-| `PROFILE_FILTER_LEVEL` | `setdefault 0` | 启动前已设置时保留原值；`0..5` 越界由 blade 夹紧 |
+| `PROFILE_FILTER_LEVEL` | `setdefault 0` | 启动前已设置时保留原值；`0..5` 越界由 BladeRT 夹紧 |
 | `MEGA_PROFILE_OUTPUT_DIR` | `<capture>/bladert` | 本次 SGLang capture 的输出根 |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | `<capture>/bladert/host` | host profile 文件目录 |
 | `MK_PROFILE_MAX_STEPS` | 校验后的步数 | 默认 `2`；显式 `0` 不限 |
@@ -89,7 +89,7 @@ dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md
 | 脚本 | 变量 | 说明 |
 | --- | --- | --- |
 | `scripts/launch.sh` | `MODEL`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS` | `MODEL` 必填；其余控制启动命令、batch 和端口；同时向子进程导出模式开关与 SGLang 的 embedding / overlap 设置 |
-| `scripts/set_env.sh` | `CANN_DIR`、`ASCEND_TOOLKIT_HOME`、`SG`、`ARCH_PREFIX`、`PYTHONPATH`、`SCHEDULING_MODE` | CANN 根、blade 导入、sglang 源码树、架构前缀、开发树 PYTHONPATH、调度模式 |
+| `scripts/set_env.sh` | `CANN_DIR`、`ASCEND_TOOLKIT_HOME`、`SG`、`ARCH_PREFIX`、`PYTHONPATH`、`SCHEDULING_MODE` | CANN 根、BladeRT 导入、sglang 源码树、架构前缀、开发树 PYTHONPATH、调度模式 |
 | `scripts/build.sh` | `PYTHON`、`JOBS`、`ENABLE_PRE_DISPATCH`、`ENABLE_PLATFORM_A5/A3`、`PIP_DISABLE_PIP_VERSION_CHECK` | 解释器、并行度、pre-dispatch、平台开关和 pip 版本检查 |
 | `scripts/ci/env.sh` | `DEVICE_ID`、`CI_DEVICE_IDS`、`OP_TEST_MULTI_RANK`、`ALLGATHER_STRESS_ITERS`、`OP_TEST_STALL_SEC`、`OP_TEST_WALL_SEC`、`FORWARD_STALL_SEC`、`CI_DEVICE_POLL_SEC`、`MEGA_KERNEL_HOME`、`SGL_NPU_MEGA_ROOT`、`SCHEDULING_MODE`、`PYTHON` | CI 选卡、多卡/算子测试、超时与看门狗、仓库根和构建输出根 |
 | `tests/models` | `MODEL`/`MODEL_PATH`、`ENABLE_PROFILE`、`RANK`/`WORLD_SIZE`/`TORCHELASTIC_*` | 测试模型路径、profile 开关和 torchrun 拓扑 |
@@ -116,5 +116,5 @@ dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md
 - sgl-npu-mega L3（GLM52）：`MK_DUMP_*`、`MK_GLM52_MTP_DEBUG`、`MK_GLM52_WEIGHT_DEBUG`。
 - sgl-npu-mega scripts/CI：启动、构建、测试变量。
 - sglang：`SGLANG_PLUGINS`、`SGLANG_ENABLE_*`、`SGLANG_PROFILE_V2`。
-- megakernel/blade：`SCHEDULING_MODE`、`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH`、`MK_DUMP_ENABLE`、`MK_PROFILE_STRICT`、`MK_HOST_PROFILE_MAX_MB`、profile 窗口读取变量。
+- megakernel/BladeRT：`SCHEDULING_MODE`、`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH`、`MK_DUMP_ENABLE`、`MK_PROFILE_STRICT`、`MK_HOST_PROFILE_MAX_MB`、profile 窗口读取变量。
 - benchmark：`BENCH_*`、`BENCH__<dotted>`、`AIS_BENCH_DATASETS_CACHE`，只维护在 benchmark 文档。

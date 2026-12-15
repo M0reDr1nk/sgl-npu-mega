@@ -8,7 +8,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 import torch_npu
 
-from blade.graph.capture import current_capture
+from bladert.graph.capture import current_capture
 
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.communicator import AllReduce
