@@ -650,7 +650,7 @@ class CaptureBackendTests(unittest.TestCase):
                 self.assertIs(backend.npu_binding.target_route.call_args.args[0], batch)
                 expected = [] if route == TargetRoute.HOST else [call(key, batch)]
                 if route == TargetRoute.SHORT:
-                    expected.append(call(key, batch, short=True))
+                    expected.insert(0, call(key, batch, short=True))
                 self.assertEqual(backend._capture_session.call_args_list, expected)
                 backend._capture_session.reset_mock()
 
@@ -854,7 +854,7 @@ class CaptureBackendTests(unittest.TestCase):
         bridge.build_target_verify = Mock(side_effect=prepare)
         generic = Mock(outputs=(torch.ones(8, 2), torch.ones(8, 3)))
         short = Mock(outputs=(torch.zeros(8, 2), torch.zeros(8, 3)))
-        npu_binding.runtime.capture_target_graph.side_effect = [[generic], [short]]
+        npu_binding.runtime.capture_target_graph.side_effect = [[short], [generic]]
         key = object()
         identity_vote = Mock(side_effect=lambda route: route)
 

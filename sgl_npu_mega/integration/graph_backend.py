@@ -124,10 +124,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if capture_inputs is not None:
             capture_native()
         if route:
+            # The short verification graph needs more scratch space. Build it
+            # first so the generic graph can reuse the same arena allocation.
+            short_first = route == TargetRoute.SHORT and self.npu_binding.role == "target"
+            if short_first:
+                self._capture_session(shape_key, batch, short=True)
             self._capture_session(shape_key, batch)
-        if route == TargetRoute.SHORT:
-            self._capture_session(shape_key, batch, short=True)
-        if route:
+            if route == TargetRoute.SHORT and not short_first:
+                self._capture_session(shape_key, batch, short=True)
             self._prewarm_serving_staging(batch, short=route == TargetRoute.SHORT)
         memory_after = self._device_module.memory_allocated()
         allocated_delta = (
