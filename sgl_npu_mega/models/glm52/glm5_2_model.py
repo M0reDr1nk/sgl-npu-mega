@@ -210,7 +210,7 @@ class Glm52MegaModel(nn.Module):
         )
         # LM head stays at top level (HF stores it as ``lm_head.weight``).
         self.lm_head = ParallelLinear(
-            model_args.hidden_size, model_args.vocab_size, "col",
+            model_args.hidden_size, model_args.vocab_size, weight_layout="col",
             tp_size=tp_size, tp_rank=tp_rank,
         )
 

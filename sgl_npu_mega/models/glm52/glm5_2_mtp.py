@@ -120,7 +120,7 @@ class Glm52MTPSharedHead(nn.Module):
         self.head = ParallelLinear(
             model_args.hidden_size,
             model_args.vocab_size,
-            "col",
+            weight_layout="col",
         )
 
     def normalize(self, hidden_states: torch.Tensor) -> torch.Tensor:

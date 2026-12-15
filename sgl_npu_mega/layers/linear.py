@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import torch
 import torch.distributed as dist
 from torch import nn
@@ -27,18 +29,31 @@ class Linear(nn.Module):
 
 
 class ParallelLinear(nn.Module):
-    """TP-partitioned linear; EP ranks own independent model inputs."""
+    """Shard output features over TP, independently of weight storage order.
+
+    Row layout stores [in, local_out], col layout stores [local_out, in].
+    """
 
     def __init__(
         self,
         in_dim: int,
         out_dim: int,
-        major: str = "row",
+        weight_layout: Literal["row", "col"] | None = None,
         dtype: torch.dtype = torch.bfloat16,
         tp_size: int | None = None,
         tp_rank: int | None = None,
+        *,
+        major: str | None = None,
     ):
         super().__init__()
+        if major is not None:
+            if weight_layout is not None and weight_layout != major:
+                raise ValueError("major and weight_layout disagree")
+            weight_layout = major
+        if weight_layout is None:
+            weight_layout = "row"
+        if weight_layout not in ("row", "col"):
+            raise ValueError("weight_layout must be 'row' or 'col'")
         self.tp_size = dist.get_world_size() if tp_size is None else tp_size
         self.tp_rank = dist.get_rank() if tp_rank is None else tp_rank
         if self.tp_size < 1 or not 0 <= self.tp_rank < self.tp_size:
@@ -47,15 +62,12 @@ class ParallelLinear(nn.Module):
             raise NotImplementedError("TP subgroups are not implemented")
         if out_dim % self.tp_size:
             raise ValueError("ParallelLinear output dimension must be TP divisible")
-        if major == "row":
-            out_dim = out_dim // self.tp_size
-            self.weight = nn.Parameter(torch.empty(in_dim, out_dim, dtype=dtype))
-        else:
-            out_dim = out_dim // self.tp_size
-            self.weight = nn.Parameter(torch.empty(out_dim, in_dim, dtype=dtype))
+        local_out = out_dim // self.tp_size
+        shape = (in_dim, local_out) if weight_layout == "row" else (local_out, in_dim)
+        self.weight = nn.Parameter(torch.empty(shape, dtype=dtype))
         self.rank = self.tp_rank
         self.world_size = self.tp_size
-        self.major = major
+        self.weight_layout = weight_layout
         self.dtype = dtype
 
     def forward(self, hidden_states: Tensor) -> Tensor:
@@ -63,7 +75,7 @@ class ParallelLinear(nn.Module):
         if self.dtype != torch.bfloat16:
             raise RuntimeError(f"ParallelLinear {self.dtype=} not supported")
         # Preserve the checkpoint layout; Torch handles its transpose view.
-        weight = self.weight.t() if self.major == "row" else self.weight
+        weight = self.weight.t() if self.weight_layout == "row" else self.weight
         out = F.linear(hidden_states, weight)
         if self.tp_size == 1:
             return out

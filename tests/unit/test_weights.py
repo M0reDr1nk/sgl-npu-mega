@@ -6,15 +6,78 @@ from unittest.mock import patch
 
 import torch
 
-try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
-    import torch_npu  # noqa: F401
-except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
-
 from sgl_npu_mega.models.glm52.build import _rank_local_weights
 
 
+class SharedWeightTests(unittest.TestCase):
+    def test_model_config_does_not_share_mutable_fields(self):
+        from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+
+        config = SimpleNamespace(hidden_size=256, rope_parameters={"rope_theta": 42})
+        first = ModelArgsGLM5.from_config(config)
+        second = ModelArgsGLM5.from_config(config)
+        first.architectures.clear()
+        first.rope_parameters.clear()
+        self.assertEqual(second.hidden_size, 256)
+        self.assertEqual(second.architectures, ["GlmMoeDsaForCausalLM"])
+        self.assertEqual(second.rope_parameters, {"rope_theta": 42})
+        self.assertEqual(config.rope_parameters, second.rope_parameters)
+
+    def test_parallel_linear_checks_weight_layout(self):
+        from sgl_npu_mega.layers.linear import ParallelLinear
+
+        tp = dict(tp_size=1, tp_rank=0)
+        self.assertEqual(ParallelLinear(4, 8, major="col", **tp).weight.shape, (8, 4))
+        with self.assertRaisesRegex(ValueError, "weight_layout"):
+            ParallelLinear(4, 8, weight_layout="col_typo", **tp)
+
+    def test_parallel_linear_preserves_weight_layout_and_tp_order(self):
+        from sgl_npu_mega.layers.linear import ParallelLinear
+
+        torch.manual_seed(514)
+        x = torch.randn(2, 3, 64, dtype=torch.bfloat16)
+        weight = torch.randn(128, 64, dtype=x.dtype)
+        expected = torch.nn.functional.linear(x, weight)
+        for weight_layout in ("row", "col"):
+            for tp_size in (1, 2):
+                with self.subTest(weight_layout=weight_layout, tp_size=tp_size), patch(
+                    "sgl_npu_mega.layers.linear.dist",
+                    SimpleNamespace(get_world_size=lambda: tp_size,
+                                    group=SimpleNamespace(WORLD=SimpleNamespace(group_name="test")))
+                ):
+                    model = ParallelLinear(64, 128, weight_layout, tp_size=tp_size, tp_rank=0)
+                    local = weight.chunk(tp_size)[0]
+                    with torch.no_grad():
+                        model.weight.copy_(local.t() if weight_layout == "row" else local)
+                    # Simulate the other rank's projection to check token/rank order.
+                    def gather(first, size, group):
+                        self.assertEqual(size, tp_size)
+                        second = torch.nn.functional.linear(x, weight.chunk(size)[1])
+                        return torch.cat((first, second.reshape_as(first)), dim=0)
+
+                    if tp_size == 1:
+                        result = model(x)
+                    else:
+                        with (
+                            patch("torch.ops._c10d_functional.all_gather_into_tensor", side_effect=gather),
+                            patch("torch.ops._c10d_functional.wait_tensor", side_effect=lambda value: value),
+                        ):
+                            result = model(x)
+                    torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+try:
+    import blade  # noqa: F401
+    import torch_npu  # noqa: F401
+except ModuleNotFoundError as exc:
+    if exc.name not in {"blade", "torch_npu"}:
+        raise
+    device_dependencies = False
+else:
+    device_dependencies = True
+
+
+@unittest.skipUnless(device_dependencies, "requires blade and torch_npu")
 class TestWeights(unittest.TestCase):
     def test_v_projection_borrows_only_matching_complete_storage(self):
         from sgl_npu_mega.models.glm52.glm5_2_attention import _select_w_vc
@@ -143,40 +206,6 @@ class TestWeights(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "TP divisible"):
             Glm52DenseMLP(64, 127, tp_size=2)
 
-    def test_parallel_linear_preserves_weight_layout_and_tp_order(self):
-        from sgl_npu_mega.layers.linear import ParallelLinear
-
-        torch.manual_seed(514)
-        x = torch.randn(2, 3, 64, dtype=torch.bfloat16)
-        weight = torch.randn(128, 64, dtype=x.dtype)
-        expected = torch.nn.functional.linear(x, weight)
-        for major in ("row", "col"):
-            for tp_size in (1, 2):
-                with self.subTest(major=major, tp_size=tp_size), patch(
-                    "sgl_npu_mega.layers.linear.dist",
-                    SimpleNamespace(get_world_size=lambda: tp_size,
-                                    group=SimpleNamespace(WORLD=SimpleNamespace(group_name="test")))
-                ):
-                    model = ParallelLinear(64, 128, major, tp_size=tp_size, tp_rank=0)
-                    local = weight.chunk(tp_size)[0]
-                    with torch.no_grad():
-                        model.weight.copy_(local.t() if major == "row" else local)
-                    # Simulate the other rank's projection to check token/rank order.
-                    def gather(first, size, group):
-                        self.assertEqual(size, tp_size)
-                        second = torch.nn.functional.linear(x, weight.chunk(size)[1])
-                        return torch.cat((first, second.reshape_as(first)), dim=0)
-
-                    if tp_size == 1:
-                        result = model(x)
-                    else:
-                        with (
-                            patch("torch.ops._c10d_functional.all_gather_into_tensor", side_effect=gather),
-                            patch("torch.ops._c10d_functional.wait_tensor", side_effect=lambda value: value),
-                        ):
-                            result = model(x)
-                    torch.testing.assert_close(result, expected, rtol=0, atol=0)
-
     def test_native_experts_do_not_construct_handwritten_layers(self):
         from sgl_npu_mega.models.glm52 import glm5_2_layer as layers
         from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
@@ -225,6 +254,7 @@ class TestWeights(unittest.TestCase):
                 os.chdir(previous)
 
 
+@unittest.skipUnless(device_dependencies, "requires blade and torch_npu")
 class WeightDebugTests(unittest.TestCase):
     def _emit(self, value):
         from sgl_npu_mega.models.glm52.weight_loader import _weight_debug
