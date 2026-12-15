@@ -62,7 +62,7 @@
 | `MK_PROFILE_MAX_STEPS` | 校验后的步数 | 默认 `2`；显式 `0` 不限 |
 | `MK_PROFILE_WINDOW_ID` | `<pid>:<profile_id>` | 窗口内部标识 |
 
-窗口内的输出目录、状态文件和 trace 转换见 [profile.md](profile.zh.md) 与 [dfx_profile_log_design.md](dfx_profile_log_design.zh.md)。
+窗口内的输出目录、状态文件和 trace 转换见 [profile_usage.md](profile_usage.zh.md) 与 [profile_and_logging_design.md](profile_and_logging_design.zh.md)。
 
 ## 4. Dump、调试与审计
 

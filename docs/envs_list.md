@@ -62,7 +62,7 @@ These variables are overwritten from the snapshot by `open_window()`, and restor
 | `MK_PROFILE_MAX_STEPS` | The validated step count | Default `2`; an explicit `0` is unlimited |
 | `MK_PROFILE_WINDOW_ID` | `<pid>:<profile_id>` | Internal window identifier |
 
-For the output directory, status file and trace conversion inside the window, see [profile.md](profile.md) and [dfx_profile_log_design.md](dfx_profile_log_design.md).
+For the output directory, status file and trace conversion inside the window, see [profile_usage.md](profile_usage.md) and [profile_and_logging_design.md](profile_and_logging_design.md).
 
 ## 4. Dump, debugging and audit
 

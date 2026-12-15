@@ -75,7 +75,7 @@ sgl_npu_mega/
 │   └── preflight_log.py
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
-│   ├── native/            # 32 个模块、46 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
+│   ├── native/            # 32 个模块、34 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
 │   └── ascendc/           # moe_init_routing（BaseOp/@register）+ src/ + _payload.py
 └── models/glm52/          # L3：GLM-5.3/5.2 私有
     ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
@@ -436,7 +436,7 @@ generic_ready 且 input_embeds is None
 
 | 目录 | 形态 | 服务路径 | 证据 |
 | --- | --- | --- | --- |
-| `operators/native/` | 32 个模块、46 处 `register()` 的 `TiledOperator` 契约，键是 `aten::` / `npu::` 重载；由 `TORCH_CAPTURE` 挂进 `MegaCapture(native_ops=...)` | **主路径** | 【码】`operators/native/__init__.py:35+`、`policy.open_native_capture` |
+| `operators/native/` | 32 个模块、34 处 `register()` 的 `TiledOperator` 契约，键是 `aten::` / `npu::` 重载；由 `TORCH_CAPTURE` 挂进 `MegaCapture(native_ops=...)` | **主路径** | 【码】`operators/native/__init__.py:35+`、`policy.open_native_capture` |
 | `operators/ascendc/` | `moe_init_routing` 一个算子，用 `blade.graph.ops` 的 `AscendCOp` + `@register`；C++ 源在 `ascendc/src/`；`_payload.py` import 时先 `ensure_operator_home()` 再加载 `ascendc_ops.so` | **在服务路径上** | 【码】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | 尚未建目录与算子；需要时按 `ascendc/` 的形态加入（这是受支持的方向，不是现状） | 无 | 【码】`sgl_npu_mega/operators/` 目前只有 `native/` 与 `ascendc/` |
 
@@ -506,10 +506,6 @@ generic_ready 且 input_embeds is None
 ---
 
 ## 9. 未决问题
-
-### 9.1 已知问题
-
-设备侧未验证的条目只在 [known_issues.zh.md](known_issues.zh.md) 跟踪，本文不重复登记。
 
 ### 9.2 保留的扩展点与隐患
 
@@ -615,7 +611,7 @@ eval "$(python -m blade.env)"                       # 把 blade/lib 前插进 LD
 # 然后启动服务
 ```
 
-**必须保留 `mk-env`**：`ascendc_ops.so` 的 `$ORIGIN` RPATH 找不到另一个 whl 里的 `libmk_system_builder.so`（`packaging_and_wheel_build.zh.md` P5，已验证）。
+**必须保留 `mk-env`**：`ascendc_ops.so` 的 `$ORIGIN` RPATH 找不到另一个 whl 里的 `libmk_system_builder.so`（已验证）。
 
 **不要 source** `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`；**不要预设** `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE`。
 
@@ -712,7 +708,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | D1 | **`SCHEDULING_MODE` 当前只支持 `static`** | 【码】`policy.open_native_capture` 要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`；`graph_backend._capture_unit` 捕获后只记 warning 并返回 `None` | `SCHEDULING_MODE=dynamic` 下所有 MK Session 都不录，服务回退宿主 NPU graph。`dynamic` 是后续要支持的模式，设计上不拦截、不报错，按「告警 + 回退」处理 | 启动脚本用 `:-static` 兜底即可；等 `dynamic` 模式落地后再评估是否需要新的门禁 |
 | D2 | **缺 payload 只打一次 warning** | 【码】`_payload.py` 加载失败只 warning；命中窗口且 `ASCENDC_OPS is None` 时 `_warn_missing_payload` 打一次 warning 后回退 | 走路径 A 出包时 direct-route 收益会消失，但日志里有一次性提示，服务不中断 | 按「不阻断服务」处理；排查时搜这条 warning |
 | D3 | **这两个变量会让启动失败** | 【码】`policy.draft_mode()` 见到 `MK_FUSED_DRAFT` 或 `SGLANG_ASCEND_DRAFT_MODE` 即 `ValueError` | 环境里带着它们就会直接报错 | 部署前确认这两个变量不在环境里 |
-| D4 | **不要预设 `MEGA_KERNEL_HOME`** | `packaging_and_wheel_build.zh.md` §4.5 | 它只作为构建输出根，插件不把它当载荷候选 | 保持不设 |
+| D4 | **不要预设 `MEGA_KERNEL_HOME`** | — | 它只作为构建输出根，插件不把它当载荷候选 | 保持不设 |
 
 ---
 

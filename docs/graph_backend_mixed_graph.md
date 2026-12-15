@@ -2,7 +2,7 @@
 
 This document covers graph capture, replay, and the mixed-graph design between MegaKernel (`blade`) and the SGLang NPU host. §1–§6 are the current design; §7 lists optional extensions.
 
-For the package structure and installation points that interface with the host, see [megakernel-plugin-design.md](megakernel-plugin-design.md) §2 / §3; for wheel packaging, environment variables, and loading conventions, see [packaging_and_wheel_build.md](packaging_and_wheel_build.md).
+For the package structure and installation points that interface with the host, see [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §2 / §3.
 
 ## 1. Design decisions
 
@@ -43,15 +43,9 @@ One decode step, one `shape_key`, and a single forward replays only one kind of 
 - The route yields a Session: replay that Session. What goes into the graph is the in-model `mk_*` and the native operators registered into `TORCH_CAPTURE`. This replay does not call `torch.npu.graph`, nor does it wrap the Session in an NPU graph.
 - The route yields HOST: replay the whole NPU graph kept under the same `shape_key`. A shape for which no Session is built has only this one graph.
 
-**Admission is a three-state route, not a boolean check.** target goes through `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)`, which returns a `TargetRoute`:
+**Admission is a three-state route, not a boolean check.** `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)` returns `HOST` / `GENERIC` / `SHORT`; the conditions for each are in [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.2.
 
-| Route | Condition |
-|---|---|
-| `HOST` | Not decode / target_verify; `supports_batch_layout` or `window_fits` not satisfied; carries `input_embeds`; non-greedy when not capturing; `out_cache_loc` width does not match `input_ids` |
-| `GENERIC` | All of the above pass, and that `shape_key` already has a Session in `_sessions` |
-| `SHORT` | `GENERIC` passes, plus `is_target_verify()`, `rows == batch_size * (steps + 1)`, `bridge.short_verify`, capturing or `max(seq_lens_cpu) + steps + 1 <= bridge.index_topk`, and that key already has a Session in `_short_verify_sessions` |
-
-Cross-rank consistency is guaranteed by `routing.py`: `agree_target_route` does a MIN all-reduce over the local routes (`HOST < GENERIC < SHORT`), and `all_admit` votes with the same MIN. `Binding.vote_mode` decides whether to vote: `replicated` (the default, pure TP) uses the local decision directly, because the inputs of `replicated_target_decline` / `replicated_draft_decline` are identical on every rank; `auto` skips the vote only when the local decision is HOST and the inputs are fully replicated; `always` votes every step, and PD decode forces `always`. Capture publication is likewise a collective decision: `_capture_session` uses `all_admit(unit is not None)` to decide whether to publish this Session, and if any rank declines it is dropped on all ranks (including the old cache entry), so replay needs no second vote.
+Cross-rank consistency (`agree_target_route` / `all_admit` MIN vote, `Binding.vote_mode`) is in [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.3. What matters only here: capture publication is collective too — `_capture_session` publishes only when `all_admit(unit is not None)`, so a decline on any rank drops the Session on every rank (including the old cache entry) and replay needs no second vote.
 
 `shape_key` contains neither greedy, embedding, proxy, nor the draft's scheduler batch, so after capture passes the replay may still fall to `HOST`. Therefore, whenever this capture builds a Session, the NPU graph left by the parent class's `capture_one` is kept as well and not overwritten. The Session and the NPU graph are stored separately, and a single forward replays only one of them.
 
@@ -59,12 +53,9 @@ Cross-rank consistency is guaranteed by `routing.py`: `agree_target_route` does 
 
 The `DAG` / `EAGER` members of `CaptureMode` behave identically when recording, and the enum is used to distinguish dumps. Nested capture only changes the current capture and does not open a new node list. Replay is a single `Session.run`.
 
-**Three Session tables.** `_sessions` (generic), `_short_verify_sessions` (short verify), `_step_sessions` (step-wise draft); there is also `_output_copies` for output double buffering. `cleanup` closes every unit in the three tables and clears `_output_copies`.
+**Three Session tables** — `_sessions` / `_short_verify_sessions` / `_step_sessions`, plus `_output_copies` for output double buffering; `cleanup` closes every unit and clears the copies. See [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.1 / §6.3.
 
-**draft has two paths.**
-
-- Fused (`mode == "decode_loop"`): `NpuEagleDraftRuntime.replay_draft_graph` calls `get_draft_graph` with the `ShapeKey` the runner gives (padded batch width, sampling variant, attention variant), then `execute_draft_graph` does `unit.update` → `unit.replay` and returns `unit.outputs.token_ids`. Without that key it returns empty, and the same `execute` then replays the step-wise NPU graph under that key; it does not use the one left by the last capture.
-- Step-wise (`mode == "native"`): the host drives the loop and MK only swaps in the single-step execution body. `owns_draft_round` decides whether this round is run by MK, and `run_draft_step` runs one step; `draft_step.eligible` checks shape, window, and capture mode, `recorded_step` matches the bucket exactly to fetch the Session in `_step_sessions` (returns `None` if padding is needed, and the batch stays with the host), and `run_step` calls `execute_draft_step` and then hands hidden to the host's `logits_processor` and sampler.
+**draft has two paths** ([megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.4 / §5.5). Fused replays `get_draft_graph` → `execute_draft_graph`; without that key the same `execute` replays the step-wise NPU graph under that key, not the one left by the last capture. Step-wise lets the host drive the loop (`owns_draft_round` / `run_draft_step`): `draft_step.eligible` checks shape, window and capture mode, and `recorded_step` returns `None` when padding is needed, so the batch stays with the host.
 
 target and draft are separate; every `shape_key` that passes the route gets its own Session, and one is not skipped just because the same role has already been captured. `build_batch_info` before the model and the output assembly after the model are host steps that stay before and after `Session.run` and produce no OpNode. Reading a scalar back from the device ends the current node group; when `capture_units` splits one capture into multiple segments, `MegaGraphBackend._session_or_none` requires `len(capture.segments()) <= 1` and `not capture.rejected`, otherwise it closes all runtimes, writes no table, and that `shape_key` replays the whole NPU graph already left behind. blade's `capture_units` itself supports multiple segments plus host steps replayed in order (`segment_runtimes`, `replay_all`); the serving path does not use that today.
 
@@ -72,15 +63,7 @@ target and draft are separate; every `shape_key` that passes the route gets its 
 
 ## 4. Conclusions on the two design points
 
-### Design point: the whole graph is recorded by `MegaGraphBackend`
-
-**The whole-step graph is recorded by `MegaGraphBackend.capture_one`.** The whole graph goes through `open_native_capture()` → `capture_units` → `GraphUnit` (§3, §5).
-
-### Design point: there is only one graph cache layer, the backend
-
-**Conclusion: the only graph cache is the three Session tables of `MegaGraphBackend`; blade holds no cross-step graph table.** `Glm52MegaKernel` only provides `capture_target_graph` / `build_graph_for` / `replay_unit` (offline callers hold the unit themselves), with no shape→graph table. The docstring of `blade/graph/compile/graph_unit.py` states that it "keeps no cache, picks no batch, evicts nothing".
-
-The dependency direction is one-way: the backend holds the graphs and manages the lifecycle, and calls blade to build and execute graphs; blade is the library being called. What is reused across engines is the capture, execution, and `update` of a single graph, not the multi-graph container; each engine's backend holds its own table with its own key (§7).
+Both points are already established above: the whole-step graph is recorded by `MegaGraphBackend.capture_one` through `open_native_capture()` → `capture_units` → `GraphUnit` (§3, §5), and the only graph cache is the backend's three Session tables while blade holds no cross-step table (§2). The dependency direction is one-way — the backend owns the graphs and the lifecycle and calls blade to build and execute them — and what is reused across engines is the capture, execution and `update` of a single graph, not the multi-graph container; each engine's backend keeps its own table with its own key (§7).
 
 ## 5. Current graph building
 
@@ -99,16 +82,11 @@ Locating operator objects does not go through environment variables: the payload
 
 ## 6. Plugging the plugin backend into SGLang
 
-The graph-building approach is §3. This section only describes how this Session is wired into SGLang's decode graph runner. The mounting points follow [megakernel-plugin-design.md](megakernel-plugin-design.md) §2.2 / §4; whether a method can still use the parent class implementation is checked against the existing code of `NPUCudaGraphBackend`.
+The graph-building approach is §3. This section only describes how this Session is wired into SGLang's decode graph runner. The mounting points follow [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §2.2 / §4; whether a method can still use the parent class implementation is checked against the existing code of `NPUCudaGraphBackend`.
 
 ### 6.1 Mounting points already settled on the SGLang side
 
-The current design (unified design §2.2) keeps the buckets, the capture loop, and `_graphs` in `DecodeCudaGraphRunner`. The plugin does not change the source of `resolve_decode_backend`, and registers no AROUND hook:
-
-1. `model_runner.py:1261` calls `install_npu_megakernel(self)` (`srt/kernel_plugins/npu/__init__.py:4`). It continues only when `runner.device == "npu"` and `enable_npu_megakernel` is true, and then does `runner.npu_binding = install_megakernels(runner)`.
-2. `install_megakernels` (`srt/kernel_plugins/npu/binding.py:14`) does `find_spec` by architecture name, validates the role and `is_draft_worker`, runs `spec.prepare(resources, cfg)`, and aggregates the signature within the TP group; if any rank declines or errors out, nothing is installed at all, and once it passes it calls `npu_binding.build(runner.model)` (builds the runtime and verifies that the host weight storages were not moved or freed).
-3. `resolve_decode_backend` at `runner_backend/utils.py:109-111` reads `model_runner.npu_binding`, and when it is not `None` uses the return value of `npu_binding.graph_backend(cuda_graph_runner, enable_memory_saver)`. When the memory saver is on, or the runner is not decode / EAGLE draft, `graph_backend` returns `None` and the host keeps using `NPUCudaGraphBackend`.
-4. On the draft side, `srt/speculative/eagle_megakernel.py:197-199` calls `npu_binding.draft_runtime(draft_worker)` and gets `NpuEagleDraftRuntime` (`replay_draft_graph` / `owns_draft_round` / `run_draft_step`).
+The current design (unified design §2.2) keeps the buckets, the capture loop and `_graphs` in `DecodeCudaGraphRunner`. The four mounting points — `install_npu_megakernel` (`model_runner.py:1261`), `install_megakernels` (`srt/kernel_plugins/npu/binding.py:14`), `resolve_decode_backend` (`runner_backend/utils.py:109-111`) and `npu_binding.draft_runtime` on the draft side (`srt/speculative/eagle_megakernel.py:197-199`) — are described in [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §3.3 / §3.4 / §4.3. The plugin does not change the source of `resolve_decode_backend`, registers no AROUND hook, and `install_megakernels` installs nothing at all when any rank declines or errors out.
 
 The plugin class is `sgl_npu_mega.integration.graph_backend.MegaGraphBackend`, which inherits `NPUCudaGraphBackend`. The `_native_compiler` branch in the parent class's `capture_one` has no caller, and the plugin does not hook into it.
 
@@ -185,8 +163,8 @@ The current stage follows the code: only operators registered into `TORCH_CAPTUR
 
 | Extension | Current stage | Preconditions for enabling | Cost |
 |---|---|---|---|
-| Automatic capture of native launches into the graph (the default wrapper described in §3, §5) | Not done. The 31 operators in `sgl_npu_mega/operators/native` are registered into `TORCH_CAPTURE` through `_helpers.register(...)`, and `CaptureAux` records nodes at the dispatch layer; unregistered launches do not go into the graph | Rebuild the launch observation layer: the `libmk_capture` host hook and the native function-info table, so that `DAG` / `EAGER` of `CaptureMode` again distinguish "record only" from "record and launch", and remove the guard in `Session::build()` against `provider == "captured"` | One more implicit dependency: whether an unregistered operator goes into the graph depends on the coverage of the observation layer, and the boundary is no longer decided by the operator list; `record_captured_launch` and the C++ `provider == "captured"` branch would again have producers, the 8-byte slot problem in the second row of this section would then become reachable, and a slot classification rule must be given first |
-| Relocation of the argument-pack slots of captured launches (§3, layered-design §0.4.7) | Not done, **not supported in the current scenario**: `node.provider = "captured"` is set only in `record_captured_launch` (`dag.py:365`), which has no caller at all; `Session::build()` throws directly when it meets `provider == "captured"` (`session.cpp:656-665`); the builder's captured branch and `bindCapturedIo` have no test coverage | Remove the guard in `Session::build()` and give a slot classification rule: which 8-byte slots are lengths / flags, which are tensor pointers, and whether an unmatched pointer slot should be relocated or rejected | `bindCapturedIo` currently rewrites only placeholders and matched slots, and the remaining 8 bytes keep the bytes captured at capture time; an unrecognized pointer slot would keep using the captured address at replay, and silently read wrong data after the KV pool changes storage |
+| Automatic capture of native launches into the graph (the default wrapper described in §3, §5) | Not done. The 32 operator modules in `sgl_npu_mega/operators/native` are registered into `TORCH_CAPTURE` through `_helpers.register(...)`, and `CaptureAux` records nodes at the dispatch layer; unregistered launches do not go into the graph | Rebuild the launch observation layer: the `libmk_capture` host hook and the native function-info table, so that `DAG` / `EAGER` of `CaptureMode` again distinguish "record only" from "record and launch", and remove the guard in `Session::build()` against `provider == "captured"` | One more implicit dependency: whether an unregistered operator goes into the graph depends on the coverage of the observation layer, and the boundary is no longer decided by the operator list; `record_captured_launch` and the C++ `provider == "captured"` branch would again have producers, the 8-byte slot problem in the second row of this section would then become reachable, and a slot classification rule must be given first |
+| Relocation of the argument-pack slots of captured launches (§3) | Not done, **not supported in the current scenario**: `node.provider = "captured"` is set only in `record_captured_launch` (`dag.py:365`), which has no caller at all; `Session::build()` throws directly when it meets `provider == "captured"` (`session.cpp:656-665`); the builder's captured branch and `bindCapturedIo` have no test coverage | Remove the guard in `Session::build()` and give a slot classification rule: which 8-byte slots are lengths / flags, which are tensor pointers, and whether an unmatched pointer slot should be relocated or rejected | `bindCapturedIo` currently rewrites only placeholders and matched slots, and the remaining 8 bytes keep the bytes captured at capture time; an unrecognized pointer slot would keep using the captured address at replay, and silently read wrong data after the KV pool changes storage |
 
 ---
 

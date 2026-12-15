@@ -75,7 +75,7 @@ sgl_npu_mega/
 │   └── preflight_log.py
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
-│   ├── native/            # TiledOperator contract with 32 modules and 46 register() sites (TORCH_CAPTURE)
+│   ├── native/            # TiledOperator contract with 32 modules and 34 register() sites (TORCH_CAPTURE)
 │   └── ascendc/           # moe_init_routing (BaseOp/@register) + src/ + _payload.py
 └── models/glm52/          # L3: GLM-5.3/5.2 private
     ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
@@ -436,7 +436,7 @@ What `accept` validates (`sglang_bridge.py:76-139`, `_validate_pool` 203-257):
 
 | Directory | Shape | Serving path | Evidence |
 | --- | --- | --- | --- |
-| `operators/native/` | The `TiledOperator` contract with 32 modules and 46 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE` | **Main path** | 【code】`operators/native/__init__.py:35+`, `policy.open_native_capture` |
+| `operators/native/` | The `TiledOperator` contract with 32 modules and 34 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE` | **Main path** | 【code】`operators/native/__init__.py:35+`, `policy.open_native_capture` |
 | `operators/ascendc/` | One operator, `moe_init_routing`, using `AscendCOp` + `@register` from `blade.graph.ops`; C++ sources in `ascendc/src/`; `_payload.py` calls `ensure_operator_home()` and then loads `ascendc_ops.so` at import time | **On the serving path** | 【code】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | The directory and operators do not exist yet; add them in the same shape as `ascendc/` when needed (this is a supported direction, not the current state) | None | 【code】`sgl_npu_mega/operators/` currently has only `native/` and `ascendc/` |
 
@@ -506,10 +506,6 @@ When troubleshooting "where did the DAG dump get written", you only need to look
 ---
 
 ## 9. Open Questions
-
-### 9.1 Known issues
-
-Items not verified on the device side are tracked only in [known_issues.md](known_issues.md) and are not registered again here.
 
 ### 9.2 Reserved extension points and hidden risks
 
@@ -615,7 +611,7 @@ eval "$(python -m blade.env)"                       # prepends blade/lib to LD_L
 # then start the server
 ```
 
-**`mk-env` must be kept**: the `$ORIGIN` RPATH of `ascendc_ops.so` cannot find `libmk_system_builder.so` in the other whl (`packaging_and_wheel_build.md` P5, verified).
+**`mk-env` must be kept**: the `$ORIGIN` RPATH of `ascendc_ops.so` cannot find `libmk_system_builder.so` in the other whl (verified).
 
 **Do not source** `megakernel/set_env.sh` or `sgl-npu-mega/scripts/set_env.sh`; **do not preset** `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE`.
 
@@ -712,7 +708,7 @@ For details, `docs/ci.md` and `ci.sh -h` are authoritative.
 | D1 | **`SCHEDULING_MODE` currently supports only `static`** | 【code】`policy.open_native_capture` requires `SCHEDULING_MODE == "static"` and a device name starting with `Ascend950`, otherwise it raises `UnsupportedNativeCapture`; `graph_backend._capture_unit` only logs a warning and returns `None` after capture | Under `SCHEDULING_MODE=dynamic` no MK Session is captured and serving falls back to the host NPU graph. `dynamic` is a mode to be supported later; the design neither blocks nor errors, and handles it as "warn + fall back" | The `:-static` fallback in the launch script is enough; re-evaluate whether a new gate is needed once the `dynamic` mode lands |
 | D2 | **A missing payload only logs one warning** | 【code】`_payload.py` only warns when loading fails; when the window is hit and `ASCENDC_OPS is None`, `_warn_missing_payload` logs one warning and falls back | When packaging via path A the direct-route benefit disappears, but there is a one-time hint in the log and serving is not interrupted | Handled as "do not block serving"; search for this warning when troubleshooting |
 | D3 | **These two variables make startup fail** | 【code】`policy.draft_mode()` raises `ValueError` as soon as it sees `MK_FUSED_DRAFT` or `SGLANG_ASCEND_DRAFT_MODE` | Having them in the environment errors out directly | Confirm before deployment that these two variables are not in the environment |
-| D4 | **Do not preset `MEGA_KERNEL_HOME`** | `packaging_and_wheel_build.md` §4.5 | It is only the build output root; the plugin does not treat it as a payload candidate | Keep it unset |
+| D4 | **Do not preset `MEGA_KERNEL_HOME`** | — | It is only the build output root; the plugin does not treat it as a payload candidate | Keep it unset |
 
 ---
 
