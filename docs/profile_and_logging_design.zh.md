@@ -7,10 +7,10 @@
 | 仓 | 负责 | 不负责 |
 | --- | --- | --- |
 | sglang | HTTP `/start_profile`、`/stop_profile`，`ProfileReq`，scheduler 内的 torch / torch_npu profiler，根 logger 的格式和级别 | megakernel 的环境变量名、tile 布局、`PK_*` 宏 |
-| sgl-npu-mega | 插件注册、GLM spec、把 profile 窗口翻译成 blade 的运行时配置、生成 trace 与状态文件 | 修改 `ProfileReq`、修改 `configure_logger`、在 C++ 里解析 SGLang 活动名 |
+| sgl-npu-mega | 插件注册、GLM spec、把 profile 窗口翻译成 BladeRT 的运行时配置、生成 trace 与状态文件 | 修改 `ProfileReq`、修改 `configure_logger`、在 C++ 里解析 SGLang 活动名 |
 | megakernel | host / AICore / AICPU 采集、profile 文件导出、trace 转换工具、`PK_ERR` 与 `MK_LOG_PATH` | 解析 HTTP body、安装 Python logging handler |
 
-依赖方向固定为 sglang → 插件 → blade。megakernel 不 import sglang；sgl-npu-mega 不复制 sglang 的 profiler 管理器。
+依赖方向固定为 sglang → 插件 → BladeRT。megakernel 不 import sglang；sgl-npu-mega 不复制 sglang 的 profiler 管理器。
 
 ## 2. Profile 跟随窗口
 
@@ -54,7 +54,7 @@ capture 目录优先取 `manager.torch_profiler.prof_if.prof_path`；缺失时�
 
 ### 2.3 运行期采集
 
-blade 在每次 launch 时重新读取环境变量，包括已缓存静态图的回放。采集开关编入产物，不需要单独的 profile 构建。
+BladeRT 在每次 launch 时重新读取环境变量，包括已缓存静态图的回放。采集开关编入产物，不需要单独的 profile 构建。
 
 | 变量 | 读取与作用 |
 | --- | --- |
@@ -66,7 +66,7 @@ blade 在每次 launch 时重新读取环境变量，包括已缓存静态图的
 | `MK_PROFILE_MAX_STEPS` | 每图 AICore 静态 launch 采集上限；显式 `0` 为不限；非法值关闭该窗口的 device profiling 并打印一次错误 |
 | `MK_PROFILE_WINDOW_ID` | 窗口标识；变化时清空各图的已用步数 |
 
-`SCHEDULING_MODE` 在导入 `blade.graph.compile.scheduling` 时读取一次，之后修改环境变量不生效。默认 `static`。
+`SCHEDULING_MODE` 在导入 `bladert.graph.compile.scheduling` 时读取一次，之后修改环境变量不生效。默认 `static`。
 
 静态路径与动态路径的采集差异：
 
@@ -96,7 +96,7 @@ graph 元数据：
 
 `close_window(result, manager, stage)` 在 `_stop_profile` 成功后执行。`profile_in_progress` 已为假时按顺序做：
 
-依次 flush host buffer、拷贝兼容 DAG 文件、写出 graph registry、把本进程原始数据转成 `bladert/bladert_trace_view[_<stage>].json.gz`、写 `bladert_status.json`、恢复环境快照——顺序与 [profile_usage.md](profile_usage.zh.md) 一致。实际调用是 `blade_rt.dump_host_profile()`（此时 `MEGA_PROFILE_HOST_OUTPUT_DIR` 仍指向窗口目录）和 `blade.graph.profiling.convert_profile_dir`。
+依次 flush host buffer、拷贝兼容 DAG 文件、写出 graph registry、把本进程原始数据转成 `bladert/bladert_trace_view[_<stage>].json.gz`、写 `bladert_status.json`、恢复环境快照——顺序与 [profile_usage.md](profile_usage.zh.md) 一致。实际调用是 `blade_rt.dump_host_profile()`（此时 `MEGA_PROFILE_HOST_OUTPUT_DIR` 仍指向窗口目录）和 `bladert.graph.profiling.convert_profile_dir`。
 
 `stage` 来自 `_stop_profile` 的参数，用于区分 prefill / decode 的阶段边界；没有 stage 时文件名不带后缀。转换失败只记录日志并保留原始文件，不改变 HTTP stop 的成功返回。
 
@@ -111,7 +111,7 @@ graph 元数据：
 `convert_profile_dir(dump_dir, trace_path)` 在 stop 钩子里同步执行：
 
 - 从 `host/` 下读取 `raw_host_profile*.data`，从 device 侧读取每次采集 launch 输出的 AICore / AICPU 文件。
-- 通过 `blade` 同级的 `tools/profile` 加载 `to_json.py` 与 `host_to_json.py`；找不到时抛 `ImportError`，stop 只记日志并保留原始文件。
+- 通过 `bladert` 同级的 `tools/profile` 加载 `to_json.py` 与 `host_to_json.py`；找不到时抛 `ImportError`，stop 只记日志并保留原始文件。
 - device 事件按 metadata 文件名派生 `capture_id`，`host_to_json.py` 按 `graph_id + capture 出现次序` 配对 host 同步完成点与 device capture。
 - 每个设备时钟取所有候选 `host_wait_end - device_capture_last_event_end` 的最小值作为固定偏移；host 唤醒延迟和未采集的设备尾部只会让候选偏大。
 - 同一 graph 的 host wait 数与 device capture 数不一致时，该图不参与偏移估计，并输出 `NOT aligned`；没有任何可用配对时保留原时间，不回退到 latest-launch 算法。
@@ -149,9 +149,9 @@ profile 自身错误和服务错误分开处理；默认的「只记录」行为
 
 ## 6. Python 日志
 
-- `sgl_npu_mega` 与 `blade` 使用 `logging.getLogger(__name__)`，不调用 `basicConfig`，不加自己的 handler，不修改根级别。记录冒泡到 SGLang 的根 handler。
-- `blade.init_logging` 保持不被 import 调用。
-- 本仓新增日志消息带 `[sgl_npu_mega]` 前缀；blade 侧使用 `[blade]`。已有的 `Ascend MK dispatch=` 保持原文。
+- `sgl_npu_mega` 与 `bladert` 使用 `logging.getLogger(__name__)`，不调用 `basicConfig`，不加自己的 handler，不修改根级别。记录冒泡到 SGLang 的根 handler。
+- `bladert.init_logging` 保持不被 import 调用。
+- 本仓新增日志消息带 `[sgl_npu_mega]` 前缀；BladeRT 侧使用 `[blade]`。已有的 `Ascend MK dispatch=` 保持原文。
 - `prepare_target` / `prepare_nextn` 在异常离开插件前调用 `logger.exception`，原始 traceback 留在 SGLang 日志里；宿主仍把异常收成 `类型: 消息`，不把 traceback 放进 gather 字符串。
 - 需要按 logger 名过滤时，使用已有的 `SGLANG_LOGGING_CONFIG_PATH`，由操作员在 JSON 里提供 formatter，并自行保留 `DP/TP PID` 前缀。插件不新增 handler 注册接口，也不钩 `configure_logger` 改根 formatter。
 

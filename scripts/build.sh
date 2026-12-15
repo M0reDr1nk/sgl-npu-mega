@@ -17,7 +17,7 @@ done
 
 python=${PYTHON:-python3}
 python=$("$python" -c 'import sys; print(sys.executable)')
-# set_env.sh probes `python3` for blade.env; make it see the same interpreter.
+# set_env.sh probes `python3` for bladert.env; make it see the same interpreter.
 PATH="$(dirname "$python"):$PATH"
 export PATH
 # shellcheck disable=SC1091
@@ -34,7 +34,7 @@ if [[ "$clean" -eq 1 ]]; then
     rm -rf "$root/build" "$root/output" "$root/dist"
     find "$root" -maxdepth 1 -type d -name '*.egg-info' -exec rm -rf {} +
 fi
-# The Blade runtime comes from an installed blade wheel. No third-party header
+# The BladeRT runtime comes from an installed bladert wheel. No third-party header
 # tree is needed: the remaining kernels include neither Catlass nor SHMEM.
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release -DAICORE_ARCH=c310 \
     -DBUILD_OPERATOR_EXAMPLES=OFF -DPython3_EXECUTABLE="$python"
@@ -42,7 +42,7 @@ cmake --build "$root/build" --parallel "${JOBS:-8}"
 # Refresh the installed kernel list when operators are removed between builds.
 rm -rf "$operator_home/kernels"
 cmake --install "$root/build"
-# libmega / libaicpu_manager now come from the blade wheel, not from this build.
+# libmega / libaicpu_manager now come from the bladert wheel, not from this build.
 for path in ascendc_ops.so kernels/moe_init_routing.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
@@ -60,8 +60,8 @@ env -u MEGA_KERNEL_HOME \
 (cd "$wheels" && env -u PYTHONPATH -u MEGA_KERNEL_HOME "$python" -c '
 import importlib.util
 import json
-from blade.graph.constants import operator_home
-from blade.graph.native import load_native
+from bladert.graph.constants import operator_home
+from bladert.graph.native import load_native
 load_native()
 import sgl_npu_mega.paths as paths
 payload = paths.packaged_ascendc_root()

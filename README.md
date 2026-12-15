@@ -16,11 +16,11 @@ SGLang's NPU MegaKernel plugin: it provides whole-network native graphs for the 
 
 - **Platform**: Atlas A5 (`ENABLE_PLATFORM_A5=ON`, `AICORE_ARCH=c310`); `open_native_capture()` additionally requires `SCHEDULING_MODE=static` and a device name starting with `Ascend950`.
 - **CANN**: 9.2.0 or newer; with the matching Ascend HDK 25.6.rc3.1 or newer.
-- **Python**: `>=3.10`, with `blade==0.3.2` (a `pyproject.toml` dependency), `torch`, `torch_npu`, `pybind11`, `setuptools`, `wheel` already installed. All three repos must use the same interpreter and the same CANN.
+- **Python**: `>=3.10`, with `bladert==0.3.2` (a `pyproject.toml` dependency), `torch`, `torch_npu`, `pybind11`, `setuptools`, `wheel` already installed. All three repos must use the same interpreter and the same CANN.
 
 ### Order of the three repos
 
-The order is fixed as **sglang → bladert → sgl-npu-mega**: install sglang first, because this repo's post-build validation imports the SGLang plugin path; install `bladert` first, because this repo's CMake uses `find_package(megakernel)` and `pyproject.toml` depends on `blade==0.3.2`. See [bladert/README.md] for the complete steps (including sglang wheel packaging, blade wheel packaging and AICPU registration).
+The order is fixed as **sglang → bladert → sgl-npu-mega**: install sglang first, because this repo's post-build validation imports the SGLang plugin path; install `bladert` first, because this repo's CMake uses `find_package(megakernel)` and `pyproject.toml` depends on `bladert==0.3.2`. See [bladert/README.md] for the complete steps (including sglang wheel packaging, bladert wheel packaging and AICPU registration).
 
 Common environment:
 
@@ -47,16 +47,16 @@ The AscendC payload inside the wheel lives at `sgl_npu_mega/operators/runtime` (
 ```bash
 source "$CANN_DIR/set_env.sh"
 "$PY" -m pip install --force-reinstall --no-deps \
-  sglang-*.whl blade-*.whl sgl_npu_mega-*.whl
-eval "$("$PY" -m blade.env)"
+  sglang-*.whl bladert-*.whl sgl_npu_mega-*.whl
+eval "$("$PY" -m bladert.env)"
 
 cd /tmp
 "$PY" - <<'PY'
 import importlib.metadata as m
-import sglang, blade, sgl_npu_mega
+import sglang, bladert, sgl_npu_mega
 from sgl_npu_mega import operators
 from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
-print(m.version("sglang"), m.version("blade"), m.version("sgl-npu-mega"))
+print(m.version("sglang"), m.version("bladert"), m.version("sgl-npu-mega"))
 print([e.name for e in m.entry_points(group="sglang.srt.plugins")])
 PY
 ```
@@ -115,7 +115,7 @@ The modes distinguish **two independent dimensions**: who executes the target / 
 1. **Environment variables (mode switches)**
    - `SGLANG_NPU_MK_DRAFT_DECODE` (0/1): whether MK executes the draft model; when unset it follows `SGLANG_NPU_FUSE_DRAFT_DECODE`.
    - `SGLANG_NPU_FUSE_DRAFT_DECODE` (0/1): whether the recursive steps are fused into a single MK graph; `FUSE=1` requires `DRAFT=1` as well, otherwise startup fails with an error.
-   - `SCHEDULING_MODE=static` (read by blade at import time; `static` is the default, an externally preset value overrides it).
+   - `SCHEDULING_MODE=static` (read by BladeRT at import time; `static` is the default, an externally preset value overrides it).
    - `SGLANG_ENABLE_EMBED_REPLICATION=1`, `SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`: admission conditions for the MK binding.
    - `SGLANG_PLUGINS`: only needed when using an allowlist, and it must include `npu_megakernel`.
    - Troubleshooting only: `SGLANG_NPU_MK_TP_VOTE` (`replicated` default / `auto` / `always`), see [docs/debug.md](docs/debug.md).
@@ -216,10 +216,10 @@ Run results go to `results/`; see [benchmark/docs/runbook.md](benchmark/docs/run
 
 ## Runtime environment variables
 
-Only the switches you normally decide are listed here. The full list — with the actual reader (plugin / blade / sglang), the parsing rules and the `launch.sh` defaults — is in [docs/envs_list.md](docs/envs_list.md).
+Only the switches you normally decide are listed here. The full list — with the actual reader (plugin / BladeRT / sglang), the parsing rules and the `launch.sh` defaults — is in [docs/envs_list.md](docs/envs_list.md).
 
 - `SGLANG_NPU_MK_DRAFT_DECODE` / `SGLANG_NPU_FUSE_DRAFT_DECODE`: the two mode switches behind the launch-mode table above; only `0`/`1` are accepted, any other value raises an error.
-- `MK_CACHE_DIR`: blade's compile/operator cache root (default `${XDG_CACHE_HOME:-~/.cache}/megakernel`); point it at an existing directory to reuse build artifacts. It is read at import, so use an absolute path and set it before the process starts.
+- `MK_CACHE_DIR`: BladeRT's compile/operator cache root (default `${XDG_CACHE_HOME:-~/.cache}/megakernel`); point it at an existing directory to reuse build artifacts. It is read at import, so use an absolute path and set it before the process starts.
 - `SGLANG_NPU_MK_TP_VOTE`: troubleshooting only (default `replicated`; PD decode forces `always`); it does not change the recommended configuration — see [docs/debug.md](docs/debug.md).
 
 ## Documentation index

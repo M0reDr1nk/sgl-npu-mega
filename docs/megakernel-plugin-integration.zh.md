@@ -31,12 +31,12 @@ megakernel 仓的 `docs/megakernel_oss_sync_adaptation.md` 是 L4 底座同步�
 | 仓 | 本地分支 | 关键事实 | 证据 |
 | --- | --- | --- | --- |
 | `sglang` | `sgl_mega_npu_dev` | NextN 通过已有 EAGLE 生命周期接入 Draft | 见 §3.4、§3.5 |
-| `megakernel` | `oss-sgl-npu-mega` | 顶层 Python 包是 `blade/`（不是 `python/blockrt`），`setup.py` version `0.3.2` | 【码】`megakernel/setup.py:249`、`megakernel/blade/graph/native.py` |
-| `sgl-npu-mega` | `develop` | `version = "0.3.2"`，`dependencies = ["blade==0.3.2"]`，entry point `npu_megakernel = "sgl_npu_mega:register"` | 【码】`pyproject.toml:7-13` |
+| `megakernel` | `oss-sgl-npu-mega` | 顶层 Python 包是 `bladert/`（不是 `python/blockrt`），`setup.py` version `0.3.2` | 【码】`megakernel/setup.py:249`、`megakernel/bladert/graph/native.py` |
+| `sgl-npu-mega` | `develop` | `version = "0.3.2"`，`dependencies = ["bladert==0.3.2"]`，entry point `npu_megakernel = "sgl_npu_mega:register"` | 【码】`pyproject.toml:7-13` |
 
-**L4 以 `blade` wheel 交付**：`CMakeLists.txt:8-13` 写明算子编在 blade wheel 上。
+**L4 以 `bladert` wheel 交付**：`CMakeLists.txt:8-13` 写明算子编在 bladert wheel 上。
 
-**本仓没有子模块**：`.gitmodules` 只剩一个 0 字节文件，`3rdparty/` 目录不存在；构建只需要 CANN 与已安装的 `blade`，不需要 Catlass 或 SHMEM 输入。
+**本仓没有子模块**：`.gitmodules` 只剩一个 0 字节文件，`3rdparty/` 目录不存在；构建只需要 CANN 与已安装的 `bladert`，不需要 Catlass 或 SHMEM 输入。
 
 ### 1.2 L1 契约在 fork 分支（部署基线）
 
@@ -55,7 +55,7 @@ NPU 的两个契约文件（`plugin_kernels/npu/spec.py` 64 行、`srt/kernel_pl
 sgl_npu_mega/
 ├── __init__.py            # register()：登记两条 spec 路径 + 装 profile_follow / arg_gate
 ├── _runtime_env.py
-├── paths.py               # AscendC payload 解析与 blade 配置注入
+├── paths.py               # AscendC payload 解析与 BladeRT 配置注入
 ├── parallel.py            # ParallelTopology / ExpertPartition（零上层依赖）
 ├── integration/           # L2：跨模型公共接缝（严禁 import models/）
 │   ├── binding.py         # Binding、open_role、replicated_target_decline
@@ -106,7 +106,7 @@ sgl_npu_mega/
 | **L2** 对接 | `sgl_npu_mega/integration/` | 安装门控、热路径准入、`MegaGraphBackend`、跨 rank 投票、张量绑定原语、profile / draft 钩子 | `ForwardBatchInfo` 怎么填、kernel 实现、C++ Session、某个模型的布局 | `integration/*.py` |
 | **L3** 模型 | `sgl_npu_mega/models/<arch>/` | 这个模型的融合、层、`accept`、从宿主 batch 与 KV pool 填 `ForwardBatchInfo`、单张图怎么录 | 跨模型的图登记、预热骨架、并行坐标、通用张量绑定 | `models/glm52/*.py` |
 | **L3** 通用 | `layers/`、`operators/` | 跨模型的层；按实现分开的算子契约 | 某一个 decoder / attention、SGLang 类型 | `layers/*.py`、`operators/{native,ascendc}/*` |
-| **L4** runtime | `blade` wheel（`megakernel` 仓） | `MegaCapture`、`GraphUnit`、Session、依赖图、原生子函数编译、设备静态调度、SDK 通信、`ModelCache` | 任何模型语义、任何宿主语义 | `blade/graph/{capture,compile,ops,cache,native}` |
+| **L4** runtime | `bladert` wheel（`megakernel` 仓） | `MegaCapture`、`GraphUnit`、Session、依赖图、原生子函数编译、设备静态调度、SDK 通信、`ModelCache` | 任何模型语义、任何宿主语义 | `bladert/graph/{capture,compile,ops,cache,native}` |
 
 **换框架时能搬走的是 L4。** L3 的 `models/` 与模型绑定，`layers/`/`operators/` 可外挂；L1/L2 与 SGLang 绑定，不追求复用。
 
@@ -142,7 +142,7 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 **包边界。**
 
-两个 wheel：`blade`（L4，图构建、Session、编译缓存、AICPU tar）与 `sgl-npu-mega`（插件入口、模型、算子契约；带 payload 的包另含 `ascendc_ops.so` 与 `kernels/*.o`）。交叉点只有三处：CMake 取 blade 配置、`set_operator_home()` 注入算子目录、`ascendc_ops.so` 的 `DT_NEEDED` 依赖 `blade/lib`。
+两个 wheel：`bladert`（L4，图构建、Session、编译缓存、AICPU tar）与 `sgl-npu-mega`（插件入口、模型、算子契约；带 payload 的包另含 `ascendc_ops.so` 与 `kernels/*.o`）。交叉点只有三处：CMake 取 BladeRT 配置、`set_operator_home()` 注入算子目录、`ascendc_ops.so` 的 `DT_NEEDED` 依赖 `blade/lib`。
 
 **并行与通信。**
 
@@ -437,7 +437,7 @@ generic_ready 且 input_embeds is None
 | 目录 | 形态 | 服务路径 | 证据 |
 | --- | --- | --- | --- |
 | `operators/native/` | 32 个模块、34 处 `register()` 的 `TiledOperator` 契约，键是 `aten::` / `npu::` 重载；由 `TORCH_CAPTURE` 挂进 `MegaCapture(native_ops=...)` | **主路径** | 【码】`operators/native/__init__.py:35+`、`policy.open_native_capture` |
-| `operators/ascendc/` | `moe_init_routing` 一个算子，用 `blade.graph.ops` 的 `AscendCOp` + `@register`；C++ 源在 `ascendc/src/`；`_payload.py` import 时先 `ensure_operator_home()` 再加载 `ascendc_ops.so` | **在服务路径上** | 【码】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
+| `operators/ascendc/` | `moe_init_routing` 一个算子，用 `bladert.graph.ops` 的 `AscendCOp` + `@register`；C++ 源在 `ascendc/src/`；`_payload.py` import 时先 `ensure_operator_home()` 再加载 `ascendc_ops.so` | **在服务路径上** | 【码】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | 尚未建目录与算子；需要时按 `ascendc/` 的形态加入（这是受支持的方向，不是现状） | 无 | 【码】`sgl_npu_mega/operators/` 目前只有 `native/` 与 `ascendc/` |
 
 `open_native_capture()`（`policy.py:24-33`）是 native 录图的唯一构造点：要求 `SCHEDULING_MODE == "static"` 且设备名以 `Ascend950` 开头，否则抛 `UnsupportedNativeCapture`，`MegaGraphBackend._capture_unit` 丢掉这张 Session，已录好的 NPU graph 继续可用。`SCHEDULING_MODE=dynamic` 是后续要支持的模式，当前不拦截：MK 不录图，记 warning 后回退宿主 NPU graph（§10.7 D1）。`open_glm_capture` 保留为兼容别名（`tests/unit/test_policy_constraints.py` 锁定）。
@@ -491,11 +491,11 @@ generic_ready 且 input_embeds is None
 | `SGLANG_PLUGINS` | SGLang 通用插件白名单（需含 `npu_megakernel`） | 不限制 |
 | `MK_CACHE_DIR` | L4 编译缓存根 | `${XDG_CACHE_HOME:-~/.cache}/megakernel` |
 
-算子载荷根不通过环境变量传递：`paths.ensure_operator_home()` 调用 `blade.graph.constants.set_operator_home()`，C++ 侧从 `SessionDesc.megaKernelHome` 读取。不提供 `MK_OPERATOR_HOME` 覆盖。
+算子载荷根不通过环境变量传递：`paths.ensure_operator_home()` 调用 `bladert.graph.constants.set_operator_home()`，C++ 侧从 `SessionDesc.megaKernelHome` 读取。不提供 `MK_OPERATOR_HOME` 覆盖。
 
 图内 page table 宽度由 `page_slots()` 自动推导：`context_length/page_size` 向上取 2 的幂，下限 128；不提供环境变量覆盖。dump、调试与审计变量（`MK_DUMP_*`、`MK_GLM52_MTP_DEBUG`、`MK_GLM52_WEIGHT_DEBUG`、`MK_DISPATCH_LOG_EVERY`、`MK_VOTE_TIMING`、`MK_AUDIT_*`）见 [debug](debug.zh.md)。
 
-**`MK_PROFILE_DIR` 由 `graph_registry.profile_dir()` 统一解析**：`MK_PROFILE_DIR` → `blade.graph.constants.operator_home()/tools/profile` → `<cwd>/tools/profile`。建图时的 DAG dump 和关窗时把旧 DAG dump 拷进 capture 目录共用这一条链。
+**`MK_PROFILE_DIR` 由 `graph_registry.profile_dir()` 统一解析**：`MK_PROFILE_DIR` → `bladert.graph.constants.operator_home()/tools/profile` → `<cwd>/tools/profile`。建图时的 DAG dump 和关窗时把旧 DAG dump 拷进 capture 目录共用这一条链。
 
 排查「DAG dump 写到哪里」时只需看 `MK_PROFILE_DIR` 与 `profile_dir()`。
 
@@ -527,15 +527,15 @@ generic_ready 且 input_embeds is None
 
 ### 10.1 三仓出包顺序
 
-**sglang → blade（megakernel）→ sgl-npu-mega**，三者必须用同一个 Python 解释器、同一套 CANN。
+**sglang → BladeRT（megakernel）→ sgl-npu-mega**，三者必须用同一个 Python 解释器、同一套 CANN。
 
 顺序不能换的原因：
 
 1. 先装 sglang：插件通过通用 entry point `sglang.srt.plugins` 被发现，宿主侧要有 NPU 契约（§1.2）；并且本仓 `scripts/build.sh` 的干净环境校验会 import SGLang 插件路径（装了 sglang 时才校验 `MegaGraphBackend`）。
-2. 再装 `blade`：`sgl-npu-mega/pyproject.toml` 依赖 `blade==0.3.2`；插件的 CMake 用已安装 blade 里的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。**源码树里没有这份 cmake，不能拿源码树当构建用的 blade**。
+2. 再装 `bladert`：`sgl-npu-mega/pyproject.toml` 依赖 `bladert==0.3.2`；插件的 CMake 用已安装 BladeRT 里的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。**源码树里没有这份 cmake，不能拿源码树当构建用的 BladeRT**。
 3. 最后装插件。
 
-【码】`sgl-npu-mega/README.zh.md` 的「三仓顺序」一节写的正是这个顺序，并指向 `../megakernel/README.md` 的完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）。
+【码】`sgl-npu-mega/README.zh.md` 的「三仓顺序」一节写的正是这个顺序，并指向 `../megakernel/README.md` 的完整步骤（含 sglang 出包、BladeRT 出包与 AICPU 注册）。
 
 公共环境（README 给出，部署前建议照做）：
 
@@ -550,21 +550,21 @@ unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 
 ### 10.2 包边界（双 whl）
 
-| | `blade`（PyPI 名，仓库 `megakernel`） | `sgl-npu-mega`（导入名 `sgl_npu_mega`） |
+| | `bladert`（PyPI 名，仓库 `megakernel`） | `sgl-npu-mega`（导入名 `sgl_npu_mega`） |
 | --- | --- | --- |
 | 版本 | `0.3.2` | `0.3.2` |
 | 拥有 | 图构建、`libpkruntime.so`、`libbuildGraph.so`、`libmk_system_builder.so`、`blade_rt` / `blade_schema`、callback、AICPU tar、公开头、`megakernelConfig.cmake` | 插件入口、模型、Native 算子契约；带 payload 的包另含手写 AscendC 源码、`ascendc_ops.so`、`kernels/*.o`、`artifacts.json`（含 `operator_so`） |
-| 不拥有 | 算子 `.o`、`ascendc_ops.so`、SGLang 模型 | Blade 运行库、CANN |
-| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 纯 Python 包只需 Python / setuptools；带 payload 的包另需 `blade`、CANN |
-| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前可找到 | `blade==0.3.2`；进程启动前能找到 `blade/lib` |
+| 不拥有 | 算子 `.o`、`ascendc_ops.so`、SGLang 模型 | BladeRT 运行库、CANN |
+| 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 纯 Python 包只需 Python / setuptools；带 payload 的包另需 `bladert`、CANN |
+| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前可找到 | `bladert==0.3.2`；进程启动前能找到 `blade/lib` |
 
 **交叉点只有三处**：
 
-- 插件 CMake import 已安装的 `blade` 取 cmake 配置；
-- 手写算子路径把算子目录通过 `blade.graph.constants.set_operator_home()` 交给 blade，并把每个 `.o` 的绝对路径交给 `blade.graph.artifacts.declare()`；
-- `ascendc_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`，后者在 `blade/lib` 而不在算子目录，所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`（`python -m blade.env` 负责这一段）。
+- 插件 CMake import 已安装的 `bladert` 取 cmake 配置；
+- 手写算子路径把算子目录通过 `bladert.graph.constants.set_operator_home()` 交给 BladeRT，并把每个 `.o` 的绝对路径交给 `bladert.graph.artifacts.declare()`；
+- `ascendc_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`，后者在 `blade/lib` 而不在算子目录，所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`（`python -m bladert.env` 负责这一段）。
 
-L4 的对外接口清单以 megakernel 仓的 `docs/blade算子开发指南.md` 与 `blade/graph` 为准，本文不复制。插件只依赖四类入口：`blade.graph.constants.set_operator_home()`（注入算子载荷根）、`blade.graph.artifacts.declare()`（登记 `.o`）、`blade.graph.native.load_native()`（加载原生执行层）与 `blade.graph.capture.MegaCapture`（native 算子录图）。
+L4 的对外接口清单以 megakernel 仓的 `docs/blade算子开发指南.md` 与 `bladert/graph` 为准，本文不复制。插件只依赖四类入口：`bladert.graph.constants.set_operator_home()`（注入算子载荷根）、`bladert.graph.artifacts.declare()`（登记 `.o`）、`bladert.graph.native.load_native()`（加载原生执行层）与 `bladert.graph.capture.MegaCapture`（native 算子录图）。
 
 ### 10.3 两条构建路径
 
@@ -598,7 +598,7 @@ PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c 清 build/ output/ dist/
 6. **从 wheel 目录做干净环境校验**（不用开发树 `PYTHONPATH`、不设载荷覆盖环境变量）：`load_native()` → `packaged_ascendc_root()` 非空 → `ensure_operator_home()` 通过 `set_operator_home()` 注入的值与解析一致 → `ascendc_payload_so()` 是 `ascendc_ops.so` 且属于该目录 → `artifacts.json` 的 `operator_so` 是 `ascendc_ops`、`kernels` 含 `moe_init_routing` → import `sgl_npu_mega.operators` / `MegaGraphBackend`（若装了 sglang）/ `glm52.adapter` 的 `Target` 与 `NextN`。
 7. whl 拷到 `dist/`。
 
-`libpkruntime.so`、`libbuildGraph.so` 与 AICPU tar 来自 blade wheel，**不由这次构建产出**。
+`libpkruntime.so`、`libbuildGraph.so` 与 AICPU tar 来自 bladert wheel，**不由这次构建产出**。
 
 wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`；`packaged_ascendc_root()` 依次探测 `operators/runtime`、`operators/ascendc`、`ascendc`。
 
@@ -606,8 +606,8 @@ wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`；`packaged_a
 
 ```bash
 source "$CANN_DIR/set_env.sh"                       # LD_LIBRARY_PATH / ASCEND_HOME_PATH / ASCEND_TOOLKIT_HOME
-pip install --force-reinstall --no-deps sglang-*.whl blade-*.whl sgl_npu_mega-*.whl
-eval "$(python -m blade.env)"                       # 把 blade/lib 前插进 LD_LIBRARY_PATH（必须）
+pip install --force-reinstall --no-deps sglang-*.whl bladert-*.whl sgl_npu_mega-*.whl
+eval "$(python -m bladert.env)"                     # 把 blade/lib 前插进 LD_LIBRARY_PATH（必须）
 # 然后启动服务
 ```
 
@@ -621,10 +621,10 @@ eval "$(python -m blade.env)"                       # 把 blade/lib 前插进 LD
 cd /tmp
 python - <<'PY'
 import importlib.metadata as m
-import sglang, blade, sgl_npu_mega
+import sglang, bladert, sgl_npu_mega
 from sgl_npu_mega import operators
 from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
-print(m.version("sglang"), m.version("blade"), m.version("sgl-npu-mega"))
+print(m.version("sglang"), m.version("bladert"), m.version("sgl-npu-mega"))
 print([e.name for e in m.entry_points(group="sglang.srt.plugins")])
 PY
 ```
@@ -635,7 +635,7 @@ import 期由代码写入的变量：
 
 | 变量 | 谁写 | 值 |
 | --- | --- | --- |
-| `MK_SOURCE_DIR` | `blade/__init__.py` | `setdefault` 为包根；显式 export 优先，路径不同时 `RuntimeWarning` |
+| `MK_SOURCE_DIR` | `bladert/__init__.py` | `setdefault` 为包根；显式 export 优先，路径不同时 `RuntimeWarning` |
 
 ### 10.5 启动模式（`scripts/launch.sh`）
 
@@ -728,7 +728,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | L2 公共设施 | `sgl_npu_mega/integration/tensor_bind.py`、`graph_registry.py`、`profile_follow.py`、`audit.py` |
 | L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 通用 | `sgl_npu_mega/layers/*.py`、`sgl_npu_mega/operators/{native,ascendc}/*`、`sgl_npu_mega/parallel.py` |
-| L4 runtime | `megakernel/blade/graph/{capture,compile,ops,cache,native}` |
+| L4 runtime | `megakernel/bladert/graph/{capture,compile,ops,cache,native}` |
 | L4 同步文档 | `megakernel/docs/megakernel_oss_sync_adaptation.md` |
 | 边界守卫 | `sgl-npu-mega/tests/unit/test_layer_boundaries.py` |
 

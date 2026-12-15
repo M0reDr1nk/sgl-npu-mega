@@ -10,8 +10,8 @@ import torch.distributed as dist
 # Imported for its side effect: registers torch.npu used by this module.
 import torch_npu  # pylint: disable=unused-import
 
-from blade.graph.capture import layer_scope
-from blade.graph.compile.scheduling import moe_callback_options
+from bladert.graph.capture import layer_scope
+from bladert.graph.compile.scheduling import moe_callback_options
 
 from sgl_npu_mega.integration.graph_registry import (
     dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
@@ -432,7 +432,7 @@ class Glm52MegaKernel:
         inputs_embeds=None,
     ):
         """Capture the target graph and return its graph units and cache key."""
-        from blade.graph.compile.graph_unit import capture_units
+        from bladert.graph.compile.graph_unit import capture_units
         from sgl_npu_mega.integration.policy import open_native_capture
 
         self._prepare_runtime_weights()
@@ -512,7 +512,7 @@ class Glm52MegaKernel:
         serving keeps its Sessions in ``MegaGraphBackend._sessions``; offline
         callers replay a returned unit with :meth:`replay_unit`.
         """
-        from blade.graph.compile.graph_unit import GraphUnit, noop_update
+        from bladert.graph.compile.graph_unit import GraphUnit, noop_update
 
         self._last_forward_batch_info = forward_batch_info
         captured = self.capture_target_graph(forward_batch_info, input_ids, positions,

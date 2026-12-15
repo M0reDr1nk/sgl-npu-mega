@@ -346,7 +346,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def _capture_unit(self, build, role):
         """Record the model build and keep it only if it forms one segment."""
-        from blade.graph.capture import UnsupportedNativeCapture
+        from bladert.graph.capture import UnsupportedNativeCapture
         from sgl_npu_mega.integration.policy import open_native_capture
 
         # The SGLang graph is already captured and remains usable if an SDK
@@ -362,7 +362,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def _workspace_scope(self):
         if not self._workspace_arena_capacity:
             return nullcontext()
-        from blade.graph.compile.workspace_arena import (
+        from bladert.graph.compile.workspace_arena import (
             WorkspaceArena,
             using_workspace_arena,
             worker_workspace_arena,

@@ -108,7 +108,7 @@ class BuildPyWithAscendc(build_py):
             json.dumps(
                 {
                     "version": 1,
-                    # blade resolves the library through this field, so the
+                    # BladeRT resolves the library through this field, so the
                     # payload no longer depends on its legacy default name.
                     "operator_so": PAYLOAD_SO_NAME.removesuffix(".so"),
                     "kernels": manifest,

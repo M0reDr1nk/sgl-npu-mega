@@ -87,7 +87,7 @@ def _offer_host_w_vc(model, runtime_model, host_owned):
 
 def build_runtime(model, *, draft):
     """Load native operators and build the Target or NextN runtime for ``model``."""
-    from blade.graph.native import load_native
+    from bladert.graph.native import load_native
     from sglang.srt.runtime_context import get_parallel
 
     from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5

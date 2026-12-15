@@ -1,7 +1,7 @@
 """Server-level smoke: launch SGLang with the plugin and check that the
 MegaKernel backend actually serves the request.
 
-Skipped unless a checkpoint is available and blade / torch_npu / sglang import.
+Skipped unless a checkpoint is available and bladert / torch_npu / sglang import.
 Run it on a device host with the CANN environment sourced:
 
     source /usr/local/Ascend/cann-9.2.0/set_env.sh
@@ -30,11 +30,11 @@ import urllib.request
 from pathlib import Path
 
 try:  # host + NPU-only dependencies: this test never runs on a CPU gate
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
     import sglang  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires sglang, blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires sglang, bladert, torch_npu: {exc}") from exc
 
 ROOT = Path(__file__).resolve().parents[2]
 DISPATCH_RE = re.compile(r"Ascend MK dispatch=([a-z_]+)")
@@ -69,9 +69,9 @@ class ServerSmokeTests(unittest.TestCase):
         env = dict(os.environ, MODEL=model, HOST=HOST, PORT=str(cls.port))
         mode = os.environ.get("E2E_MODE", "mega_spec_fused_draft")
         launch = ROOT / "scripts" / "launch.sh"
-        # blade must be configured before serving: eval "$(python -m blade.env)".
+        # bladert must be configured before serving: eval "$(python -m bladert.env)".
         script = (
-            f'eval "$("{sys.executable}" -m blade.env)" && '
+            f'eval "$("{sys.executable}" -m bladert.env)" && '
             f"exec bash {shlex.quote(str(launch))} {shlex.quote(mode)}"
         )
         cls.log_file = cls.log_path.open("w", encoding="utf-8")

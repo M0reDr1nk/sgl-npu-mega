@@ -1,6 +1,6 @@
 # blockrt graph capture/replay as a backend + single-operator mixed graph mixed run design
 
-This document covers graph capture, replay, and the mixed-graph design between MegaKernel (`blade`) and the SGLang NPU host. §1–§6 are the current design; §7 lists optional extensions.
+This document covers graph capture, replay, and the mixed-graph design between MegaKernel (`bladert`) and the SGLang NPU host. §1–§6 are the current design; §7 lists optional extensions.
 
 For the package structure and installation points that interface with the host, see [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §2 / §3.
 
@@ -21,18 +21,18 @@ The plugin class is `MegaGraphBackend`. The same `shape_key` keeps both the Sess
 
 How the graph is built inside this step: the policy is in §3, the diagrams and pseudocode in §5.
 
-## 2. Layering: blade as a passive library / the engine backend holds the graphs
+## 2. Layering: BladeRT as a passive library / the engine backend holds the graphs
 
-A single graph belongs to blade, multiple graphs belong to the backend, and control stays with the inference engine. The current code follows this layering.
+A single graph belongs to BladeRT, multiple graphs belong to the backend, and control stays with the inference engine. The current code follows this layering.
 
 | Layer | Responsibility | What it must not have | Current landing point |
 | --- | --- | --- | --- |
-| blade (passive library) | Graph IR, graph building, fusion, execution, replay / update of a single `GraphUnit` | Multi-graph containers, FIFO, pin, buckets, capture timing, `ShapeKey` | `blade/graph/compile/graph_unit.py`: `GraphUnit` holds only `replay` / `outputs` / `update` / `runtime` (plus `segment_runtimes` for multiple segments), and the docstring states "keeps no cache, picks no batch, evicts nothing"; `capture_units(record, build, outputs=, update=, replay=, capture_cls=)` computes no key and inserts into no table |
+| BladeRT (passive library) | Graph IR, graph building, fusion, execution, replay / update of a single `GraphUnit` | Multi-graph containers, FIFO, pin, buckets, capture timing, `ShapeKey` | `bladert/graph/compile/graph_unit.py`: `GraphUnit` holds only `replay` / `outputs` / `update` / `runtime` (plus `segment_runtimes` for multiple segments), and the docstring states "keeps no cache, picks no batch, evicts nothing"; `capture_units(record, build, outputs=, update=, replay=, capture_cls=)` computes no key and inserts into no table |
 | Engine backend (thin) | Graph ownership, lifecycle, shape key, batch → raw tensor translation, fallback | Any graph-building / fusion / execution logic | `MegaGraphBackend` holds the three tables `_sessions` / `_short_verify_sessions` / `_step_sessions` plus `_output_copies`, keyed by the runner's `ShapeKey`, and `cleanup` calls `_close_unit` on each |
 
-`update` is injected by the caller: target uses `bind_captured_update` (`FieldBinder` copies this step's tensors into the buffers captured at capture time), MTP uses the staging `sync_inputs`. blade does not take batch semantics and does not decide the lifecycle itself. The docstring of `Glm52MegaKernel.build_graph_for` states "the caller owns the units; there is no shape→graph table here".
+`update` is injected by the caller: target uses `bind_captured_update` (`FieldBinder` copies this step's tensors into the buffers captured at capture time), MTP uses the staging `sync_inputs`. BladeRT does not take batch semantics and does not decide the lifecycle itself. The docstring of `Glm52MegaKernel.build_graph_for` states "the caller owns the units; there is no shape→graph table here".
 
-The multi-graph container lives in the backend: there is no shape→graph cache on the plugin side, and `Glm52MegaKernel` holds no graph table. `blade/graph/cache/model.py` (`ModelCache` / `GraphCacheKey`) in the blade repo takes part in no graph-building path.
+The multi-graph container lives in the backend: there is no shape→graph cache on the plugin side, and `Glm52MegaKernel` holds no graph table. `bladert/graph/cache/model.py` (`ModelCache` / `GraphCacheKey`) in the BladeRT repo takes part in no graph-building path.
 
 ## 3. Mixed graph policy
 
@@ -57,19 +57,19 @@ The `DAG` / `EAGER` members of `CaptureMode` behave identically when recording, 
 
 **draft has two paths** ([megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.4 / §5.5). Fused replays `get_draft_graph` → `execute_draft_graph`; without that key the same `execute` replays the step-wise NPU graph under that key, not the one left by the last capture. Step-wise lets the host drive the loop (`owns_draft_round` / `run_draft_step`): `draft_step.eligible` checks shape, window and capture mode, and `recorded_step` returns `None` when padding is needed, so the batch stays with the host.
 
-target and draft are separate; every `shape_key` that passes the route gets its own Session, and one is not skipped just because the same role has already been captured. `build_batch_info` before the model and the output assembly after the model are host steps that stay before and after `Session.run` and produce no OpNode. Reading a scalar back from the device ends the current node group; when `capture_units` splits one capture into multiple segments, `MegaGraphBackend._session_or_none` requires `len(capture.segments()) <= 1` and `not capture.rejected`, otherwise it closes all runtimes, writes no table, and that `shape_key` replays the whole NPU graph already left behind. blade's `capture_units` itself supports multiple segments plus host steps replayed in order (`segment_runtimes`, `replay_all`); the serving path does not use that today.
+target and draft are separate; every `shape_key` that passes the route gets its own Session, and one is not skipped just because the same role has already been captured. `build_batch_info` before the model and the output assembly after the model are host steps that stay before and after `Session.run` and produce no OpNode. Reading a scalar back from the device ends the current node group; when `capture_units` splits one capture into multiple segments, `MegaGraphBackend._session_or_none` requires `len(capture.segments()) <= 1` and `not capture.rejected`, otherwise it closes all runtimes, writes no table, and that `shape_key` replays the whole NPU graph already left behind. BladeRT's `capture_units` itself supports multiple segments plus host steps replayed in order (`segment_runtimes`, `replay_all`); the serving path does not use that today.
 
 ---
 
 ## 4. Conclusions on the two design points
 
-Both points are already established above: the whole-step graph is recorded by `MegaGraphBackend.capture_one` through `open_native_capture()` → `capture_units` → `GraphUnit` (§3, §5), and the only graph cache is the backend's three Session tables while blade holds no cross-step table (§2). The dependency direction is one-way — the backend owns the graphs and the lifecycle and calls blade to build and execute them — and what is reused across engines is the capture, execution and `update` of a single graph, not the multi-graph container; each engine's backend keeps its own table with its own key (§7).
+Both points are already established above: the whole-step graph is recorded by `MegaGraphBackend.capture_one` through `open_native_capture()` → `capture_units` → `GraphUnit` (§3, §5), and the only graph cache is the backend's three Session tables while BladeRT holds no cross-step table (§2). The dependency direction is one-way — the backend owns the graphs and the lifecycle and calls BladeRT to build and execute them — and what is reused across engines is the capture, execution and `update` of a single graph, not the multi-graph container; each engine's backend keeps its own table with its own key (§7).
 
 ## 5. Current graph building
 
 First decide, by the three-state route of §3, which graph this `shape_key` uses. When the route yields a Session, `capture_one` calls the parent class to leave a whole NPU graph and then `_capture_session` records a Session; when the route falls to `HOST`, there is only the parent class's NPU graph. Capture and publication are both collective decisions (`agree_target_route` / `all_admit`).
 
-Locating operator objects does not go through environment variables: the payload root is given by `blade.graph.constants.set_operator_home()`, and the name → absolute `.o` binding from `artifacts.declare()` is passed to the C++ planner through `SessionDesc.declaredObjects` and read on every graph build.
+Locating operator objects does not go through environment variables: the payload root is given by `bladert.graph.constants.set_operator_home()`, and the name → absolute `.o` binding from `artifacts.declare()` is passed to the C++ planner through `SessionDesc.declaredObjects` and read on every graph build.
 
 | Call | During capture | How it enters the graph |
 | --- | --- | --- |
@@ -172,24 +172,24 @@ The current stage follows the code: only operators registered into `TORCH_CAPTUR
 
 **Conclusion: one more backend has to be written, but only a thin adaptation layer (lifecycle glue, a few hundred lines); capture, graph building, fusion, and the replay core are all reused. The premise is that the layering in §2 is strictly enforced.**
 
-The implementation location of the shared part is unified into blade, which is the natural home for code shared by the two engines; but two easily confused dimensions must be separated:
+The implementation location of the shared part is unified into BladeRT, which is the natural home for code shared by the two engines; but two easily confused dimensions must be separated:
 
 | Dimension | Owner | Explanation |
 | --- | --- | --- |
-| Implementation location (where the code lives) | The blade repo | Graph IR, Session, replay / update of a single `GraphUnit`. No multi-graph container, FIFO, pin, or warmup loop |
+| Implementation location (where the code lives) | The BladeRT repo | Graph IR, Session, replay / update of a single `GraphUnit`. No multi-graph container, FIFO, pin, or warmup loop |
 | Control (who drives it) | The inference-engine-side backend | When to capture / replay / evict, which key to use, and how to fall back are all decided by the SGLang / vLLM backend; the state (the cache instance) is also held by the backend |
 
-This does not contradict "managed entirely by blade"; the criterion is the direction of control flow: fully blade-managed means blade is the active owner (absorbing runner semantics and deciding the lifecycle itself); the library unified into blade is a passive provider that exposes only the capture, execution, and `update` of a single graph, while the multi-graph table is held by each engine's backend and blade's eviction policy is not instantiated.
+This does not contradict "managed entirely by BladeRT"; the criterion is the direction of control flow: fully BladeRT-managed means BladeRT is the active owner (absorbing runner semantics and deciding the lifecycle itself); the library unified into BladeRT is a passive provider that exposes only the capture, execution, and `update` of a single graph, while the multi-graph table is held by each engine's backend and BladeRT's eviction policy is not instantiated.
 
 The engine-agnostic core (implemented once, reused by both engines):
 
 | Component | Location | Why it is engine-agnostic |
 | --- | --- | --- |
-| Capture engine | `MegaCapture` in `blade/graph/capture/dag.py` | It only recognizes torch ops and contextvars, and is unaware of the engine |
-| Node → Session build | `MegakernelRuntime.build` in `blade/graph/compile/runtime.py` | The input is a list of OpNodes, which is engine-agnostic |
+| Capture engine | `MegaCapture` in `bladert/graph/capture/dag.py` | It only recognizes torch ops and contextvars, and is unaware of the engine |
+| Node → Session build | `MegakernelRuntime.build` in `bladert/graph/compile/runtime.py` | The input is a list of OpNodes, which is engine-agnostic |
 | Single operators into the Session | The `KernelBundle` of `mk_*`, plus the native operators registered into `TORCH_CAPTURE` (§3) | Both go through `addOpWithShapeInfer` into the same `GraphBuilder` |
 | Replay primitive | `run_with_static_tuning` / `run` | Raw tensors + fixed buffers |
-| Address update of a single graph | `GraphUnit.update` (target injects via `bind_captured_update`, MTP injects via the staging `sync_inputs`) | The binding table is a parameter and is unaware of batch semantics; the warmup loop is not in blade |
+| Address update of a single graph | `GraphUnit.update` (target injects via `bind_captured_update`, MTP injects via the staging `sync_inputs`) | The binding table is a parameter and is unaware of batch semantics; the warmup loop is not in BladeRT |
 
 What must be rewritten per engine (the thin adaptation layer):
 
@@ -203,6 +203,6 @@ What must be rewritten per engine (the thin adaptation layer):
 
 Working backwards from the current design:
 
-1. The multi-graph container does not go into blade: the multi-graph tables and keys are all in the engine backend; blade does not take batch / seq / mask.
+1. The multi-graph container does not go into BladeRT: the multi-graph tables and keys are all in the engine backend; BladeRT does not take batch / seq / mask.
 2. The model layer exposes only "raw tensors + binding table": `Glm52MegaKernel` provides `capture_target_graph` / `build_graph_for` / `replay_unit`, and the batch → raw tensor translation is done by each engine itself.
-3. "Managed entirely by blade" does not hold: that plan absorbs runner semantics into blade, and supporting vLLM would mean maintaining two parallel sets of runner semantics inside blade; the backend plan keeps engine differences on the engine side, so the multi-engine cost is one thin adaptation layer per engine.
+3. "Managed entirely by BladeRT" does not hold: that plan absorbs runner semantics into BladeRT, and supporting vLLM would mean maintaining two parallel sets of runner semantics inside BladeRT; the backend plan keeps engine differences on the engine side, so the multi-engine cost is one thin adaptation layer per engine.

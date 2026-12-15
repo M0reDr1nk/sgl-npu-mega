@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import ctypes
-from blade.graph.compile.cache_paths import CACHE_ROOT
+from bladert.graph.compile.cache_paths import CACHE_ROOT
 
 from functools import lru_cache
 import logging
@@ -28,9 +28,9 @@ import torch.distributed as dist
 import torch_npu
 
 from .build import build_sdk_hccl
-from blade.graph.compile.native_resources import child_vector_resources
-from blade.graph.compile.tiled_arguments import tensor_layout
-from blade.graph.ops.tiled import _toolkit
+from bladert.graph.compile.native_resources import child_vector_resources
+from bladert.graph.compile.tiled_arguments import tensor_layout
+from bladert.graph.ops.tiled import _toolkit
 
 logger = logging.getLogger(__name__)
 _LOCK = RLock()

@@ -16,7 +16,7 @@ import logging
 import torch
 from torch import Tensor
 
-from blade.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
+from bladert.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
 
 from sgl_npu_mega.operators.ascendc._payload import ASCENDC_OPS
 

@@ -16,7 +16,7 @@ These variables are only read when `Glm52MegaKernel.dump_layer_outputs()` is cal
 
 Notes:
 
-- `MK_DUMP_ENABLE` is a blade-side variable, not the dump trigger switch described here. Its only read site is `megakernel/blade/graph/capture/dag.py:86-92`, where it validates whether the current `blade_rt` has tensor-dump capability; the actual dump capability is determined by the Dump build. Not setting `MK_DUMP_ENABLE` does not affect the variables in this section: as long as `blade_rt.TENSOR_DUMP_ENABLED` is true, calling `dump_layer_outputs()` explicitly still works.
+- `MK_DUMP_ENABLE` is a BladeRT-side variable, not the dump trigger switch described here. Its only read site is `megakernel/bladert/graph/capture/dag.py:86-92`, where it validates whether the current `blade_rt` has tensor-dump capability; the actual dump capability is determined by the Dump build. Not setting `MK_DUMP_ENABLE` does not affect the variables in this section: as long as `blade_rt.TENSOR_DUMP_ENABLED` is true, calling `dump_layer_outputs()` explicitly still works.
 - Dump output is `.npy` files, and the directory is passed in by the caller; when `dump_tensor()` fails on a single tensor it only prints `[dump] skipped ...` and skips it, without aborting the whole dump.
 - If you need a complete semantic dump, first confirm that the graph was built with the Dump version; otherwise `dump_layer_outputs()` raises an error and tells you to rebuild.
 
@@ -76,7 +76,7 @@ Notes:
 
 ### 4.1 Preparing a Dump-build blade_rt
 
-Dumping depends on `blade_rt.TENSOR_DUMP_ENABLED`. An ordinary Release build does not include that capability, so you need to rebuild and install a Dump build of blade:
+Dumping depends on `blade_rt.TENSOR_DUMP_ENABLED`. An ordinary Release build does not include that capability, so you need to rebuild and install a Dump build of BladeRT:
 
 ```bash
 cd /path/to/megakernel

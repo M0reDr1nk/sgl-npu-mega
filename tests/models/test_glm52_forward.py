@@ -24,7 +24,7 @@ from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
 from sgl_npu_mega.models.glm52.weight_loader import load_glm5_2_weights
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.parallel import ParallelTopology
-from blade.graph.compile.scheduling import SCHEDULING_MODE
+from bladert.graph.compile.scheduling import SCHEDULING_MODE
 import numpy as np
 import time
 import json

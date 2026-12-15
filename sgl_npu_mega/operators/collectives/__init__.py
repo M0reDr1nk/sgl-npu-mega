@@ -2,9 +2,9 @@
 
 import torch
 
-from blade.graph.capture.node import OpNode
-from blade.graph.capture.registry import UnsupportedNativeCapture
-from blade.graph.compile.native_child import native_kernel_bundle
+from bladert.graph.capture.node import OpNode
+from bladert.graph.capture.registry import UnsupportedNativeCapture
+from bladert.graph.compile.native_child import native_kernel_bundle
 
 from ..native._helpers import register
 from .provider import CollectiveKernel, NativeCollectives

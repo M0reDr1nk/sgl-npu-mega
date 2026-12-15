@@ -141,7 +141,7 @@ rc=0
 if [[ "$run_build" -eq 1 ]]; then
     echo "=== build ==="
     build_python=$(ci_resolve_python) || {
-        echo "python3 with blade installed is required" >&2
+        echo "python3 with bladert installed is required" >&2
         rc=1
     }
     if [[ "$rc" -eq 0 ]]; then

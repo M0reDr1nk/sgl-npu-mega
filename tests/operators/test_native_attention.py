@@ -10,8 +10,8 @@ class NativeAttentionTests(unittest.TestCase):
     def test_paged_layouts_and_consecutive_mix_replay(self):
         import torch
         import torch_npu as npu
-        from blade.graph.capture import MegaCapture
-        from blade.graph.native import load_native
+        from bladert.graph.capture import MegaCapture
+        from bladert.graph.native import load_native
         from sgl_npu_mega.operators.native import _TORCH_CAPTURE
 
         if not torch.npu.is_available():

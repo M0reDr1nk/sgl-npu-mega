@@ -50,9 +50,9 @@ def resolve_operator_home() -> Path:
     """AscendC payload root selected for this process.
 
     The installed wheel payload wins; a source checkout falls back to
-    ``output/ascendc``. The result is published to blade through
-    :func:`blade.graph.constants.set_operator_home`, not through the
-    environment. A native-only install has no payload and keeps blade's own
+    ``output/ascendc``. The result is published to BladeRT through
+    :func:`bladert.graph.constants.set_operator_home`, not through the
+    environment. A native-only install has no payload and keeps BladeRT's own
     resolution untouched.
     """
     packaged = packaged_ascendc_root()
@@ -65,7 +65,7 @@ def ascendc_payload_so() -> Path:
     """Locate the AscendC payload library for this process.
 
     The selected directory must match ``resolve_operator_home()`` so the
-    Python extension cannot come from one payload while blade resolves
+    Python extension cannot come from one payload while BladeRT resolves
     kernels from another.
     """
     home = resolve_operator_home()
@@ -76,7 +76,7 @@ def ascendc_payload_so() -> Path:
         home / name for name in _PAYLOAD_SO_NAMES
     ) + tuple(home / "lib" / name for name in _PAYLOAD_SO_NAMES)
     try:
-        from blade.graph.artifacts import (  # pylint: disable=import-outside-toplevel
+        from bladert.graph.artifacts import (  # pylint: disable=import-outside-toplevel
             operator_blockrt_so,
         )
 
@@ -118,7 +118,7 @@ def declare_operator_objects(home: Path) -> None:
             objects.setdefault(obj.stem, str(obj.resolve()))
     if not objects:
         return
-    from blade.graph import artifacts  # pylint: disable=import-outside-toplevel
+    from bladert.graph import artifacts  # pylint: disable=import-outside-toplevel
 
     declare = getattr(artifacts, "declare", None)
     if declare is not None:
@@ -128,14 +128,14 @@ def declare_operator_objects(home: Path) -> None:
 def ensure_operator_home() -> Path:
     """Publish the AscendC payload, if this install carries one.
 
-    A native-only wheel has no AscendC payload; in that case leave blade's
+    A native-only wheel has no AscendC payload; in that case leave BladeRT's
     native operator resolution untouched. The selected root is passed through
-    blade's configuration API so sgl-npu-mega and blade do not coordinate
+    BladeRT's configuration API so sgl-npu-mega and BladeRT do not coordinate
     through an environment variable.
     """
     home = resolve_operator_home()
     if _has_payload_so(home) or (home / "kernels").is_dir():
-        from blade.graph.constants import (  # pylint: disable=import-outside-toplevel
+        from bladert.graph.constants import (  # pylint: disable=import-outside-toplevel
             set_operator_home,
         )
 

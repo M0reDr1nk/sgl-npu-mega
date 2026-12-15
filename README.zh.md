@@ -16,11 +16,11 @@ SGLang 的 NPU MegaKernel 插件：提供 GLM-5.3/5.2 target / NextN draft 的�
 
 - **平台**：Atlas A5（`ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`）；`open_native_capture()` 还要求 `SCHEDULING_MODE=static` 且设备名以 `Ascend950` 开头。
 - **CANN**：9.2.0 或更新；配套 Ascend HDK 25.6.rc3.1 或更新。
-- **Python**：`>=3.10`，需已安装 `blade==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
+- **Python**：`>=3.10`，需已安装 `bladert==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
 
 ### 三仓顺序
 
-固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.2`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [bladert/README.md]。
+固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `bladert==0.3.2`。完整步骤（含 sglang 出包、BladeRT 出包与 AICPU 注册）见 [bladert/README.md]。
 
 公共环境：
 
@@ -47,16 +47,16 @@ wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`（`packaged_a
 ```bash
 source "$CANN_DIR/set_env.sh"
 "$PY" -m pip install --force-reinstall --no-deps \
-  sglang-*.whl blade-*.whl sgl_npu_mega-*.whl
-eval "$("$PY" -m blade.env)"
+  sglang-*.whl bladert-*.whl sgl_npu_mega-*.whl
+eval "$("$PY" -m bladert.env)"
 
 cd /tmp
 "$PY" - <<'PY'
 import importlib.metadata as m
-import sglang, blade, sgl_npu_mega
+import sglang, bladert, sgl_npu_mega
 from sgl_npu_mega import operators
 from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
-print(m.version("sglang"), m.version("blade"), m.version("sgl-npu-mega"))
+print(m.version("sglang"), m.version("bladert"), m.version("sgl-npu-mega"))
 print([e.name for e in m.entry_points(group="sglang.srt.plugins")])
 PY
 ```
@@ -115,7 +115,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 1. **环境变量（模式开关）**
    - `SGLANG_NPU_MK_DRAFT_DECODE`（0/1）：MK 是否执行 draft 模型；未设置时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE`。
    - `SGLANG_NPU_FUSE_DRAFT_DECODE`（0/1）：递推步是否融合成一次 MK 图；`FUSE=1` 必须同时 `DRAFT=1`，否则启动报错。
-   - `SCHEDULING_MODE=static`（blade 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
+   - `SCHEDULING_MODE=static`（BladeRT 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
    - `SGLANG_ENABLE_EMBED_REPLICATION=1`、`SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`：MK binding 的准入条件。
    - `SGLANG_PLUGINS`：只有用白名单时才需要设置，且必须包含 `npu_megakernel`。
    - 仅排障用：`SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`），见 [docs/debug.md](docs/debug.zh.md)。
@@ -216,10 +216,10 @@ cd benchmark
 
 ## 运行期环境变量
 
-这里只列通常需要你自己决定的开关。完整清单（含实际读取方（插件 / blade / sglang）、解析规则与 `launch.sh` 默认值）见 [docs/envs_list.md](docs/envs_list.zh.md)。
+这里只列通常需要你自己决定的开关。完整清单（含实际读取方（插件 / BladeRT / sglang）、解析规则与 `launch.sh` 默认值）见 [docs/envs_list.md](docs/envs_list.zh.md)。
 
 - `SGLANG_NPU_MK_DRAFT_DECODE` / `SGLANG_NPU_FUSE_DRAFT_DECODE`：上面启动模式表背后的两个模式开关；只接受 `0`/`1`，其他值报错。
-- `MK_CACHE_DIR`：blade 的编译/算子缓存根（默认 `${XDG_CACHE_HOME:-~/.cache}/megakernel`）；指向已有目录可复用编译产物。它在 import 时读取，请用绝对路径并在进程启动前设置。
+- `MK_CACHE_DIR`：BladeRT 的编译/算子缓存根（默认 `${XDG_CACHE_HOME:-~/.cache}/megakernel`）；指向已有目录可复用编译产物。它在 import 时读取，请用绝对路径并在进程启动前设置。
 - `SGLANG_NPU_MK_TP_VOTE`：仅排障用（默认 `replicated`，PD decode 强制 `always`），不改变正常部署的推荐配置——语义与使用场景见 [docs/debug.md](docs/debug.zh.md)。
 
 ## 文档索引

@@ -7,10 +7,10 @@ This document describes the current profile and logging implementation across th
 | Repository | Owns | Does not own |
 | --- | --- | --- |
 | sglang | HTTP `/start_profile`, `/stop_profile`, `ProfileReq`, the torch / torch_npu profiler inside the scheduler, the root logger's format and level | megakernel's environment variable names, tile layout, `PK_*` macros |
-| sgl-npu-mega | Plugin registration, GLM spec, translating the profile window into blade's runtime configuration, generating the trace and status files | Modifying `ProfileReq`, modifying `configure_logger`, parsing SGLang activity names in C++ |
+| sgl-npu-mega | Plugin registration, GLM spec, translating the profile window into BladeRT's runtime configuration, generating the trace and status files | Modifying `ProfileReq`, modifying `configure_logger`, parsing SGLang activity names in C++ |
 | megakernel | host / AICore / AICPU capture, profile file export, trace conversion tools, `PK_ERR` and `MK_LOG_PATH` | Parsing the HTTP body, installing a Python logging handler |
 
-The dependency direction is fixed as sglang → plugin → blade. megakernel does not import sglang; sgl-npu-mega does not copy sglang's profiler manager.
+The dependency direction is fixed as sglang → plugin → BladeRT. megakernel does not import sglang; sgl-npu-mega does not copy sglang's profiler manager.
 
 ## 2. Profile follow window
 
@@ -54,7 +54,7 @@ After opening the window it writes the `running` state to `bladert_status.json`,
 
 ### 2.3 Runtime capture
 
-blade re-reads the environment variables on every launch, including the replay of already-cached static graphs. The capture switches are compiled into the artifacts; no separate profile build is needed.
+BladeRT re-reads the environment variables on every launch, including the replay of already-cached static graphs. The capture switches are compiled into the artifacts; no separate profile build is needed.
 
 | Variable | Read and effect |
 | --- | --- |
@@ -66,7 +66,7 @@ blade re-reads the environment variables on every launch, including the replay o
 | `MK_PROFILE_MAX_STEPS` | Cap on AICore static launch capture steps per graph; an explicit `0` means unlimited; an invalid value turns off device profiling for that window and prints one error |
 | `MK_PROFILE_WINDOW_ID` | Window identifier; when it changes, the used step counts of every graph are cleared |
 
-`SCHEDULING_MODE` is read once when `blade.graph.compile.scheduling` is imported; changing the environment variable afterwards has no effect. Default `static`.
+`SCHEDULING_MODE` is read once when `bladert.graph.compile.scheduling` is imported; changing the environment variable afterwards has no effect. Default `static`.
 
 Differences in capture between the static path and the dynamic path:
 
@@ -96,7 +96,7 @@ graph metadata:
 
 `close_window(result, manager, stage)` runs after `_stop_profile` succeeds. When `profile_in_progress` is already false, it does the following in order:
 
-It flushes the host buffer, copies the compatibility DAG files, writes the graph registry, converts this process's raw data into `bladert/bladert_trace_view[_<stage>].json.gz`, writes `bladert_status.json` and restores the environment snapshot — the order [profile_usage.md](profile_usage.md) lists. The calls are `blade_rt.dump_host_profile()` (while `MEGA_PROFILE_HOST_OUTPUT_DIR` still points at the window directory) and `blade.graph.profiling.convert_profile_dir`.
+It flushes the host buffer, copies the compatibility DAG files, writes the graph registry, converts this process's raw data into `bladert/bladert_trace_view[_<stage>].json.gz`, writes `bladert_status.json` and restores the environment snapshot — the order [profile_usage.md](profile_usage.md) lists. The calls are `blade_rt.dump_host_profile()` (while `MEGA_PROFILE_HOST_OUTPUT_DIR` still points at the window directory) and `bladert.graph.profiling.convert_profile_dir`.
 
 `stage` comes from the argument of `_stop_profile` and is used to distinguish the prefill / decode stage boundary; when there is no stage, the file name carries no suffix. A conversion failure is only logged and the raw files are kept; it does not change the successful HTTP stop return.
 
@@ -111,7 +111,7 @@ The directory layout and the `bladert_status.json` field semantics are documente
 `convert_profile_dir(dump_dir, trace_path)` runs synchronously inside the stop hook:
 
 - It reads `raw_host_profile*.data` under `host/`, and reads from the device side the AICore / AICPU files output by each capture launch.
-- It loads `to_json.py` and `host_to_json.py` through the `tools/profile` directory next to `blade`; when they are not found it raises `ImportError`, and stop only logs and keeps the raw files.
+- It loads `to_json.py` and `host_to_json.py` through the `tools/profile` directory next to `bladert`; when they are not found it raises `ImportError`, and stop only logs and keeps the raw files.
 - device events derive `capture_id` from the metadata file name; `host_to_json.py` pairs host synchronization completion points with device captures by `graph_id + capture order of appearance`.
 - For each device clock it takes the minimum of all candidate `host_wait_end - device_capture_last_event_end` values as the fixed offset; host wake-up latency and an uncaptured device tail can only make a candidate larger.
 - When the number of host waits and the number of device captures of the same graph disagree, that graph does not take part in offset estimation and `NOT aligned` is output; when there is no usable pairing at all, the original times are kept and it does not fall back to the latest-launch algorithm.
@@ -149,9 +149,9 @@ Profile's own errors and service errors are handled separately; the default reco
 
 ## 6. Python logging
 
-- `sgl_npu_mega` and `blade` use `logging.getLogger(__name__)`, do not call `basicConfig`, add no handler of their own, and do not change the root level. Records bubble up to SGLang's root handler.
-- `blade.init_logging` stays unimported and uncalled.
-- New log messages in this repository carry the `[sgl_npu_mega]` prefix; the blade side uses `[blade]`. The existing `Ascend MK dispatch=` is kept as is.
+- `sgl_npu_mega` and `bladert` use `logging.getLogger(__name__)`, do not call `basicConfig`, add no handler of their own, and do not change the root level. Records bubble up to SGLang's root handler.
+- `bladert.init_logging` stays unimported and uncalled.
+- New log messages in this repository carry the `[sgl_npu_mega]` prefix; the BladeRT side uses `[blade]`. The existing `Ascend MK dispatch=` is kept as is.
 - `prepare_target` / `prepare_nextn` call `logger.exception` before the exception leaves the plugin, so the original traceback stays in the SGLang log; the host still collapses the exception into `type: message` and does not put the traceback into the gather string.
 - When filtering by logger name is needed, use the existing `SGLANG_LOGGING_CONFIG_PATH`, with the operator supplying the formatter in JSON and keeping the `DP/TP PID` prefix on their own. The plugin adds no handler registration interface and does not hook `configure_logger` to change the root formatter.
 

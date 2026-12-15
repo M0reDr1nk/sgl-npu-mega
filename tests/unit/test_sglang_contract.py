@@ -1,7 +1,7 @@
 """Contract between this plugin and the SGLang host it is served with.
 
 Our side is asserted statically (AST), so the test runs on a CPU runner without
-blade, torch_npu or SGLang. The host side is asserted only when
+bladert, torch_npu or SGLang. The host side is asserted only when
 ``SGLANG_NPU_MEGA_HOST_CONTRACT=1``: the NPU hooks live in the SGLang build
 this plugin ships with, and a stock SGLang on a CPU runner does not have them.
 """

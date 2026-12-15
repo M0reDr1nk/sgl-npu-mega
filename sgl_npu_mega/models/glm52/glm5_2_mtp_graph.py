@@ -9,8 +9,8 @@ from typing import Any
 import torch
 from torch import nn
 
-from blade.graph.compile.graph_unit import GraphUnit
-from blade.graph.compile.scheduling import moe_callback_options
+from bladert.graph.compile.graph_unit import GraphUnit
+from bladert.graph.compile.scheduling import moe_callback_options
 
 from sgl_npu_mega.models.glm52.model_args import (
     ForwardBatchInfo,
@@ -309,7 +309,7 @@ class Glm52MTPGraphRunner(nn.Module):
         later_sample_indices: torch.Tensor | None,
         return_step_logits: bool,
     ) -> tuple[Any, Glm52MTPDraftOutput]:
-        from blade.graph.capture import current_capture
+        from bladert.graph.capture import current_capture
 
         position_zero = torch.tensor(0, dtype=positions.dtype, device=positions.device)
         active = current_capture()
@@ -496,7 +496,7 @@ class Glm52MTPGraphRunner(nn.Module):
         previous_hidden_states: torch.Tensor,
     ) -> GraphUnit:
         """Record one hidden-only step using the bridge's fixed staging buffers."""
-        from blade.graph.capture import current_capture
+        from bladert.graph.capture import current_capture
 
         self._validate_capture_inputs(batch_info, input_ids)
         staged = _MTPStagedFBI(batch_info, bind_direct=True)
