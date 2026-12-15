@@ -13,12 +13,10 @@
 // Invoke the SDK-supplied SuperKernel Lite object with MK's pointer slots.
 #include "kernel_operator.h"
 
-struct PkNativeSystemArgs;
-
 extern "C" __aicore__ void SDK_IMPLEMENTATION(uint64_t argsOffset);
 
 extern "C" __attribute__((noinline)) __aicore__ void SDK_CHILD(
-    __gm__ const uint64_t *args, const PkNativeSystemArgs *)
+    __gm__ const uint64_t *args)
 {
     // Lite accepts a word offset from the current launch's parameter base.
     // Lite 使用相对于当前 launch 参数基址的字偏移。
