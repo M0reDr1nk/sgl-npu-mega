@@ -185,9 +185,11 @@ class DraftSwitchTests(unittest.TestCase):
 
 
 class StepwiseDispatchTests(unittest.TestCase):
-    def _binding(self, steps=7, *, constraints=GLM52):
+    def _binding(self, steps=7, *, constraints=GLM52, pd_decode=False):
         bridge = NextNBridge(NS(config=NS(hidden_size=8)))
-        return Binding("nextn", "native", steps, bridge, constraints=constraints)
+        return Binding(
+            "nextn", "native", steps, bridge, pd_decode=pd_decode, constraints=constraints
+        )
 
     def test_layout_and_short_context_checks_are_independent(self):
         bridge = self._binding().bridge
@@ -258,7 +260,11 @@ class StepwiseDispatchTests(unittest.TestCase):
                 for _ in range(binding.steps - 1)
             ]
 
-        worker = NS(draft_runner=model_runner, draft_forward=stock_loop)
+        worker = NS(
+            draft=lambda batch: graph_runner.can_run_graph(batch.forward_batch),
+            draft_runner=model_runner,
+            draft_forward=stock_loop,
+        )
         NpuEagleDraftRuntime(worker, binding).bind_draft_graphs(graph_runner)
         return worker, model_runner, graph_runner
 
@@ -406,6 +412,43 @@ class StepwiseDispatchTests(unittest.TestCase):
                     )
                 backend.get_draft_step_graph.assert_called_once()
                 vote.assert_called_once_with(unit is not None)
+
+    def test_pd_round_votes_on_draft_kv_generation(self):
+        binding = self._binding(pd_decode=True)
+        for generation, admitted, native_graph in (
+            (None, False, True),
+            (1, False, False),
+            (2, False, True),  # A peer rejected the round.
+            (2, True, True),
+        ):
+            with self.subTest(
+                generation=generation, admitted=admitted, native_graph=native_graph
+            ):
+                backend = NS(get_draft_step_graph=Mock(return_value=object()))
+                worker, _, runner = self._runtime(binding, backend=backend)
+                stock_can_run = runner.can_run_graph.__wrapped__
+                stock_can_run.return_value = native_graph
+                forward_batch = self._round_batch(binding, size=2)
+                reqs = [
+                    NS(retraction_count=0, npu_draft_kv_generation=0),
+                    NS(retraction_count=2),
+                ]
+                if generation is not None:
+                    reqs[1].npu_draft_kv_generation = generation
+
+                with patch.object(draft, "all_admit", return_value=admitted) as vote:
+                    can_run = worker.draft(NS(reqs=reqs, forward_batch=forward_batch))
+                vote.assert_called_once_with(generation == 2)
+                self.assertEqual(backend.get_draft_step_graph.call_count, int(generation == 2))
+                self.assertEqual(can_run, not admitted and native_graph)
+                self.assertEqual(hasattr(forward_batch, "_npu_mk_draft_step"), admitted)
+                self.assertEqual(stock_can_run.call_count, int(not admitted))
+
+                if admitted:
+                    with patch.object(draft, "all_admit", side_effect=bool) as vote:
+                        self.assertTrue(runner.can_run_graph(forward_batch))
+                    vote.assert_called_once_with(False)
+                    self.assertFalse(hasattr(forward_batch, "_npu_mk_draft_step"))
 
     def test_stock_worker_samples_each_step_from_mk_logits(self):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput

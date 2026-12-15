@@ -1,5 +1,6 @@
 """Local model and layout checks, evaluated before a TP admission vote."""
 
+from contextvars import ContextVar
 from functools import partial, wraps
 
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
@@ -28,6 +29,14 @@ def replicated_draft_decline(npu_binding, batch, forward_batch):
     )
 
 
+def _pd_draft_kv_ready(requests, batch_size: int) -> bool:
+    """Require a verified handoff for every request in the current round."""
+    return len(requests) == batch_size and all(
+        getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
+        for req in requests
+    )
+
+
 class NpuEagleDraftRuntime(EagleDraftRuntime):
     """Prepare an optional MK session before the stock worker executes the round."""
 
@@ -37,6 +46,28 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self._prepared_batch = None
         if npu_binding.mode == "native":
             draft_step.install_forward_dispatch(worker)
+            if npu_binding.pd_decode:
+                self._pd_requests = ContextVar(
+                    "npu_mk_pd_requests", default=()
+                )
+                self._install_pd_draft_guard()
+
+    def _install_pd_draft_guard(self):
+        """Expose ScheduleBatch requests while prepare_for_draft selects a graph.
+
+        Stepwise selection precedes begin_draft_round and only sees ForwardBatch.
+        """
+        stock_draft = self.worker.draft
+
+        @wraps(stock_draft)
+        def draft(batch, *args, **kwargs):
+            token = self._pd_requests.set(batch.reqs)
+            try:
+                return stock_draft(batch, *args, **kwargs)
+            finally:
+                self._pd_requests.reset(token)
+
+        self.worker.draft = draft
 
     def bind_draft_graphs(self, runner):
         """Use the host's live batch before it is padded for graph replay."""
@@ -94,10 +125,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             and can_decode(binding, batch, forward_batch, self.worker.hot_token_id)
             and (
                 not binding.pd_decode
-                or all(
-                    getattr(req, "npu_draft_kv_generation", None) == req.retraction_count
-                    for req in batch.reqs
-                )
+                or _pd_draft_kv_ready(batch.reqs, forward_batch.batch_size)
             )
         ):
             shape_key = _draft_shape_key(runner, forward_batch)
@@ -122,6 +150,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         unit = None
         if (
             forward_batch.batch_size in runner.capture_bs
+            and (
+                not binding.pd_decode
+                or _pd_draft_kv_ready(self._pd_requests.get(), forward_batch.batch_size)
+            )
             and draft_step.eligible(binding, forward_batch)
         ):
             unit = backend.get_draft_step_graph(_draft_shape_key(runner, forward_batch))
