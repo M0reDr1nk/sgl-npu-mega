@@ -1,7 +1,7 @@
 # sglang_spec vs mega_spec_fused_draft performance comparison (2026-12-11, MTP=5)
 
-- baseline: `results/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
-- candidate: `results/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract limit to 96), **BS 1/2/4/8/16, 32/32 ok in total**
+- baseline: `results/GLM-5.3/20261207_165904_sglang_perf_mtp5` (sglang_spec, BS 1/2/4/8/16, 32/32 ok)
+- candidate: `results/GLM-5.3/20261211_055813_mega_perf_mtp5` (BS1/2/4/16) + `results/GLM-5.3/20261211_142633_mega_perf_mtp5` (BS8, MegaKernel Target Verify after raising the native operator contract limit to 96), **BS 1/2/4/8/16, 32/32 ok in total**
 - Tool: AISBench `3.1.20261125`, `npu_external`
 - Model / shape: GLM-5.3, MTP=5, mem=0.75
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
@@ -98,4 +98,4 @@
   - **BS4**: `-16.2% ~ -16.9%` below sglang (previous version `-14.1% ~ -16.2%`).
   - **BS8**: after raising the native operator contract to `token <= 64/96`, Target Verify runs fully through MegaKernel; the ITL p50 gap to sglang jumps from `-0.5% ~ -2.4%` to **`-10.6% ~ -13.5%`**, the `16K/4K` output throughput rises from `451.7` to **`548.3 tok/s` (`+21.4%`)**, and TTFT is on par with sglang.
   - **BS16**: keeps the stable `limit=32` data (ITL p50 `-0.9% ~ -2.7%` vs. sglang). Raising it to `96` tokens and capturing all 16 graphs (32 Target Verify graphs) triggers an `aclrtMalloc` HBM OOM at `blade/builder/include/memory/buffer_manager.h:52` under `mem=0.75` (each graph allocates its own `Recyclable` pool); BS16 can only be unlocked after the `Recyclable` pool is shared across batches on the BladeRT side or `mem` is lowered.
-- **Table generation command**: `./bench table results/20261211_055813_mega_perf_mtp5 --baseline results/20261207_165904_sglang_perf_mtp5`.
+- **Table generation command**: `./bench table results/GLM-5.3/20261211_055813_mega_perf_mtp5 --baseline results/GLM-5.3/20261207_165904_sglang_perf_mtp5`.

@@ -1,6 +1,6 @@
 # mega_spec_fused_draft — GSM8K quality report (2026-12-12, MTP=7)
 
-- run dir: `results/20261212_090747_mega_quality_gsm8k_mtp7_final`
+- run dir: `results/GLM-5.3/20261212_090747_mega_quality_gsm8k_mtp7_final`
 - stack: `mega_spec_fused_draft`, `sgl-npu-mega@224bcf3` (+ AscendC `moe_init_routing` & `pack_scatter_dsa_c8_kv` + native op limits `96`) + `megakernel@0972cc44` (+ shared `Recyclable` HBM pool)
 - Tool: AISBench `3.1.20261125`, GSM8K **4-shot CoT, all 1,319 questions**
 - Server: GLM-5.3, **MTP=7** (`speculative_num_steps=7`, `speculative_num_draft_tokens=8`), ctx=16384, mem=0.75, greedy (temperature=0, top_k=1), seed=42

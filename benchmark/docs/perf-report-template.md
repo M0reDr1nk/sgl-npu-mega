@@ -4,14 +4,14 @@ From now on, performance data is to be output according to this template. The ta
 
 ```bash
 # single run
-./bench table results/<run-dir>
+./bench table results/<model>/<run-dir>
 
 # two stacks / two versions compared (baseline on the left, candidate on the right)
-./bench table results/<candidate-run> --baseline results/<baseline-run>
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run>
 
 # only one of the tables
-./bench table results/<candidate-run> --baseline results/<baseline-run> --perf-only
-./bench table results/<candidate-run> --baseline results/<baseline-run> --itl-only
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run> --perf-only
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run> --itl-only
 ```
 
 ## 1. Report header (required)
@@ -58,7 +58,7 @@ Generated from the `### ITL distribution (chunk level)` section:
 
 ## 5. Data persistence conventions
 
-Per-point raw data (`points/`, `servers/`, `raw/`) stays only in the local `benchmark/results/` and must not be committed to the repo; `benchmark/reports/` holds only Markdown reports and the necessary summary tables.
+Per-point raw data (`points/`, `servers/`, `raw/`) stays only in the local `benchmark/results/<model>/` and must not be committed to the repo; `benchmark/reports/<model>/` holds only Markdown reports and the necessary summary tables.
 
 ## 6. Optional: capacity/stability appendix tables
 

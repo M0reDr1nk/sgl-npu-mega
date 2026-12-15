@@ -4,14 +4,14 @@
 
 ```bash
 # 单 run
-./bench table results/<run-dir>
+./bench table results/<model>/<run-dir>
 
 # 两栈/两版本对比（baseline 在左，candidate 在右）
-./bench table results/<candidate-run> --baseline results/<baseline-run>
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run>
 
 # 只要其中一张表
-./bench table results/<candidate-run> --baseline results/<baseline-run> --perf-only
-./bench table results/<candidate-run> --baseline results/<baseline-run> --itl-only
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run> --perf-only
+./bench table results/<model>/<candidate-run> --baseline results/<model>/<baseline-run> --itl-only
 ```
 
 ## 1. 报告头（必需）
@@ -58,7 +58,7 @@
 
 ## 5. 数据落盘约定
 
-逐点原始数据（`points/`、`servers/`、`raw/`）只留在本地 `benchmark/results/`，不要提交到仓；`benchmark/reports/` 只放 Markdown 报告和必要的汇总表。
+逐点原始数据（`points/`、`servers/`、`raw/`）只留在本地 `benchmark/results/<model>/`，不要提交到仓；`benchmark/reports/<model>/` 只放 Markdown 报告和必要的汇总表。
 
 ## 6. 可选：容量/稳定性附表
 

@@ -6,6 +6,7 @@
 - 口径见各节说明，每期测试完成后按 §3 追加一列；
 - 单点明细与异常分析以各份报告为准，本页只给关键数据与索引。
 - 报告只写英文一份；本页是 `README.md` 的中文对照，两份内容保持同步。
+- 报告按模型分组：`benchmark/reports/<model>/<YYYY-MM-DD>-<name>.md`。下面的索引覆盖 `GLM-5.3`；新模型的首份报告落地时再加对应小节。
 
 ## 1. 关键数据趋势
 
@@ -80,7 +81,7 @@
 
 ### 1.3 读表须知（不可比 / 异常 / 噪声）
 
-- **性能 BS8 来自另一个 run 且 ctx 不同**：放开 native 算子契约 `token <= 64/96` 后 Target Verify 完整走 MegaKernel（`results/20261211_142633_mega_perf_mtp5`），BS1/2/4 仍来自 `results/20261211_055813_mega_perf_mtp5`；mega 的 BS8 ctx=65536，BS1/2/4 与 sglang 均为 262144。因此 BS8 与其他 BS 不是同一次运行，也不是同 ctx。
+- **性能 BS8 来自另一个 run 且 ctx 不同**：放开 native 算子契约 `token <= 64/96` 后 Target Verify 完整走 MegaKernel（`results/GLM-5.3/20261211_142633_mega_perf_mtp5`），BS1/2/4 仍来自 `results/GLM-5.3/20261211_055813_mega_perf_mtp5`；mega 的 BS8 ctx=65536，BS1/2/4 与 sglang 均为 262144。因此 BS8 与其他 BS 不是同一次运行，也不是同 ctx。
 - **质量 run 与性能 run 不同口径**：ctx=16384，mem=0.75；BS8 在该质量 run 中因 `token <= 32` 契约回退原始 ACLGraph，时延不代表目标形态（质量报告未随 12-11 的 BS8 性能重测更新）。
 - **当期弱于 sglang 的点**（以下取自整份对比报告，不限于 §1.1 的两个固定点）：
   - TTFT：BS2 `128K/1K` **+22.3%**（`15158 → 18538 ms`）、BS4 `4K/2K` **+16.2%**（`1387 → 1612 ms`）、BS1 `128K/4K` +2.4%；各 BS 的 TTFT 逐点相对差中位数仍在 ±1% 内。
@@ -90,17 +91,17 @@
 
 ## 2. 测试记录索引
 
-| 日期 | 报告 | 类型 | baseline run | candidate run | 代码版本 | 工具 | 规模 | 一句话结论 |
-|---|---|---|---|---|---|---|---|---|
-| 2026-12-11 | [`2026-12-11-perf-compare-sglang-vs-mega.md`](2026-12-11-perf-compare-sglang-vs-mega.md) | 性能对比 | `results/20261207_165904_sglang_perf_mtp5` | `results/20261211_055813_mega_perf_mtp5`（BS1/2/4/16）+ `results/20261211_142633_mega_perf_mtp5`（BS8） | `sgl-npu-mega@7cc522e` + `megakernel@09a91b27` | AISBench 3.1.20261125（npu_external） | 32/32 ok | ITL p50 全档优于 sglang；BS8 走 MegaKernel 后降幅由 `-0.5% ~ -2.4%` 升至 `-10.6% ~ -13.5%` |
-| 2026-12-11 | [`2026-12-11-mega-perf-mtp5.md`](2026-12-11-mega-perf-mtp5.md) | 单栈性能 | — | 同上 | 同上 | 同上 | 32/32 ok | mega 单栈记录（保留，不参与汇总；数值与对比报告的 mega 列一致）；ctx 按 BS 递减，BS8 为放开契约后的重测 |
-| 2026-12-11 | [`2026-12-11-quality-gsm8k-mtp5.md`](2026-12-11-quality-gsm8k-mtp5.md) | 质量对比 | `results/20261208_005038_sglang_quality_gsm8k_mtp5` | `results/20261211_083815_20261211_034215_mega_quality_gsm8k_mtp5`（BS1/2/4/8）+ `results/20261211_123731_mega_quality_gsm8k_mtp5`（BS16） | 同上 | AISBench 3.1.20261125（GSM8K 4-shot） | 5 档 × 1319 题 | 准确率无退化（最大差 0.23 pp），accept 持平 |
+| 日期 | 模型 | 报告 | 类型 | baseline run | candidate run | 代码版本 | 工具 | 规模 | 一句话结论 |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-11 | GLM-5.3 | [`2026-12-11-perf-compare-sglang-vs-mega.md`](GLM-5.3/2026-12-11-perf-compare-sglang-vs-mega.md) | 性能对比 | `results/GLM-5.3/20261207_165904_sglang_perf_mtp5` | `results/GLM-5.3/20261211_055813_mega_perf_mtp5`（BS1/2/4/16）+ `results/GLM-5.3/20261211_142633_mega_perf_mtp5`（BS8） | `sgl-npu-mega@7cc522e` + `megakernel@09a91b27` | AISBench 3.1.20261125（npu_external） | 32/32 ok | ITL p50 全档优于 sglang；BS8 走 MegaKernel 后降幅由 `-0.5% ~ -2.4%` 升至 `-10.6% ~ -13.5%` |
+| 2026-12-11 | GLM-5.3 | [`2026-12-11-mega-perf-mtp5.md`](GLM-5.3/2026-12-11-mega-perf-mtp5.md) | 单栈性能 | — | 同上 | 同上 | 同上 | 32/32 ok | mega 单栈记录（保留，不参与汇总；数值与对比报告的 mega 列一致）；ctx 按 BS 递减，BS8 为放开契约后的重测 |
+| 2026-12-11 | GLM-5.3 | [`2026-12-11-quality-gsm8k-mtp5.md`](GLM-5.3/2026-12-11-quality-gsm8k-mtp5.md) | 质量对比 | `results/GLM-5.3/20261208_005038_sglang_quality_gsm8k_mtp5` | `results/GLM-5.3/20261211_083815_20261211_034215_mega_quality_gsm8k_mtp5`（BS1/2/4/8）+ `results/GLM-5.3/20261211_123731_mega_quality_gsm8k_mtp5`（BS16） | 同上 | AISBench 3.1.20261125（GSM8K 4-shot） | 5 档 × 1319 题 | 准确率无退化（最大差 0.23 pp），accept 持平 |
 
 模型与形态（各期一致才可跨期比较）：GLM-5.3，MTP=5，greedy（temperature=0，top_k=1），prompt seed=42。
 
 ## 3. 更新约定（每次测试完成后）
 
-1. 在 `benchmark/` 目录下按本次测试是否做了对比出报告：做了对比用 `./bench table results/<candidate> --baseline results/<baseline>` 出**对比报告**；只跑单栈用 `./bench table results/<run>` 出**单栈报告**。输出贴进 `benchmark/reports/<YYYY-MM-DD>-<name>.md`（报告只写英文），header 按 `benchmark/docs/perf-report-template.md` §1 写全（run 目录、代码版本、工具版本、ctx/mem/steps、每点请求数）。
+1. 在 `benchmark/` 目录下按本次测试是否做了对比出报告：做了对比用 `./bench table results/<model>/<candidate> --baseline results/<model>/<baseline>` 出**对比报告**；只跑单栈用 `./bench table results/<model>/<run>` 出**单栈报告**。输出贴进 `benchmark/reports/<model>/<YYYY-MM-DD>-<name>.md`（报告只写英文），header 按 `benchmark/docs/perf-report-template.md` §1 写全（run 目录、代码版本、工具版本、ctx/mem/steps、每点请求数）。
 2. 在 §2 索引表追加一行（日期、报告链接、类型、两个 run、代码版本、工具、规模、一句话结论）；单栈报告照常登记，并注明不参与汇总。
 3. 按固定口径重算：§1.1 取当期报告两个固定点（`4K/2K`、`16K/1K`）的两侧原值，汇总只列 BS 1/2/4/8；`sglang 基线` 列取当期（最新）对比报告的 sglang 侧；`较上一版` 填本期同点值 − 上期同点值。新增期次时追加一列值，并把基线列更新为新报告的 sglang 侧。§1.2 取质量报告表的 acc / accept / TPOT / TTFT 两侧原值。
 4. 只有单栈数据、没有对比报告的期次：`sglang 基线` 列填 `—`，日期列填单栈值，并在表下注明「本期无 baseline，仅单栈数据」。

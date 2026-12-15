@@ -15,5 +15,7 @@ optimized_tile_graph.dot
 # megakernel/CANN compile cache (generated)
 kernel_meta/
 
-# report snapshots stay local; only markdown reports are tracked
-benchmark/reports/*/
+# benchmark reports are tracked per model; raw snapshots stay local
+benchmark/reports/**/*
+!benchmark/reports/**/
+!benchmark/reports/**/*.md

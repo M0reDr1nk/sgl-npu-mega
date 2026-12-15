@@ -3,7 +3,7 @@
 ## 1. 目录
 
 ```text
-results/<timestamp>_<run-id>/
+results/<model>/<timestamp>_<run-id>/
 ├── run.yml                 # 解析后的完整配置
 ├── run.json                # 运行状态、分组、每点状态
 ├── plan.json               # 展开后的计划
@@ -31,7 +31,7 @@ results/<timestamp>_<run-id>/
 └── report.md
 ```
 
-`results/` 默认 gitignore；`reports/` 放人写结论。
+`results/<model>/` 默认 gitignore；`reports/<model>/` 放人写结论。
 
 ## 2. `bench.metrics.v1`
 
