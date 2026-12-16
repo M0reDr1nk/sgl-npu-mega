@@ -1,9 +1,9 @@
 """Serving admission policy and native-capture gating for the MegaKernel plugin."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 import os
 import warnings
-from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -19,9 +19,12 @@ class ModelConstraints:
     kv_cache_dtype: str
     tp_size: int
     max_window: int | None = None
+    tp_sizes: tuple[int, ...] | None = None
+    min_spec_steps: int = 2
+    max_spec_steps: int | None = None
 
 
-def open_native_capture():
+def open_native_capture(*, extra_native_ops=None):
     """Capture native tiles with static or dynamic scheduling on Ascend950."""
     import torch
     from bladert.graph.capture import MegaCapture, UnsupportedNativeCapture
@@ -30,7 +33,8 @@ def open_native_capture():
 
     if SCHEDULING_MODE not in ("static", "dynamic") or not torch.npu.get_device_name().startswith("Ascend950"):
         raise UnsupportedNativeCapture("Native tiles require static or dynamic scheduling on Ascend950")
-    return MegaCapture(native_ops=TORCH_CAPTURE)
+    native_ops = TORCH_CAPTURE if extra_native_ops is None else {**TORCH_CAPTURE, **extra_native_ops}
+    return MegaCapture(native_ops=native_ops)
 
 
 # Deprecated alias kept for one release cycle.
@@ -108,7 +112,12 @@ def serving_config_failures(
         value = getattr(args, name)
         if value != 1:
             failures.append(f"{name}={value}, expected 1")
-    if args.tp_size != constraints.tp_size:
+    if constraints.tp_sizes is not None:
+        if args.tp_size not in constraints.tp_sizes:
+            failures.append(
+                f"tp_size={args.tp_size}, expected one of {constraints.tp_sizes}"
+            )
+    elif args.tp_size != constraints.tp_size:
         failures.append(f"tp_size={args.tp_size}, expected {constraints.tp_size}")
     for name in (
         "enable_return_hidden_states",
@@ -130,18 +139,23 @@ def serving_config_failures(
             f"return_hidden_states_mode={args.return_hidden_states_mode!r}"
         )
     algorithm = args.speculative_algorithm
-    if algorithm is not None and not (
-        algorithm in ("NEXTN", "EAGLE")
-        and args.speculative_eagle_topk == 1
-        and (args.speculative_num_steps or 0) > 1
-        and args.speculative_num_draft_tokens == args.speculative_num_steps + 1
-    ):
-        failures.append(
-            "speculative "
-            f"algorithm={algorithm!r} topk={args.speculative_eagle_topk} "
-            f"steps={args.speculative_num_steps} "
-            f"draft_tokens={args.speculative_num_draft_tokens}"
+    if algorithm is not None:
+        steps = getattr(args, "speculative_num_steps", None) or 0
+        steps_ok = steps >= constraints.min_spec_steps and (
+            constraints.max_spec_steps is None or steps <= constraints.max_spec_steps
         )
+        if not (
+            algorithm in ("NEXTN", "EAGLE")
+            and args.speculative_eagle_topk == 1
+            and steps_ok
+            and args.speculative_num_draft_tokens == args.speculative_num_steps + 1
+        ):
+            failures.append(
+                "speculative "
+                f"algorithm={algorithm!r} topk={args.speculative_eagle_topk} "
+                f"steps={args.speculative_num_steps} "
+                f"draft_tokens={args.speculative_num_draft_tokens}"
+            )
     return failures
 
 

@@ -9,12 +9,11 @@ from sglang.srt.environ import envs
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
-from sglang.srt.runtime_context import get_parallel
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .env import env_int
+from .audit import DispatchTracker, write_binding
 from .pd_decode import install_handoff_hook
 from .policy import (
     ModelConstraints,
@@ -68,13 +67,16 @@ def replicated_target_decline(
 
 
 def _weight_storages(model):
-    """Snapshot every host parameter as ``name -> (address, bytes)``."""
+    """Include registered buffers omitted from checkpoints as well as host weights."""
+    tensors = dict(model.state_dict(keep_vars=True))
+    if callable(getattr(model, "named_buffers", None)):
+        tensors.update(model.named_buffers(remove_duplicate=False))
     return {
         name: (
             tensor.untyped_storage().data_ptr(),
             tensor.untyped_storage().nbytes(),
         )
-        for name, tensor in model.state_dict(keep_vars=True).items()
+        for name, tensor in tensors.items()
     }
 
 
@@ -170,45 +172,23 @@ class Binding:
                 "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
             )
         self._build_runtime = build_runtime
-        self.hits = set()
-        # Debug-only binding audit; never enable during timing runs.
+        # Debug-only route audit; never enable during timing runs.
         self.audit = os.getenv("MK_AUDIT_DIR")
         # Debug-only per-dispatch counter; 0 keeps hot-path work at one dict update.
-        self.dispatch_counts = {}
-        raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
-        try:
-            self.dispatch_log_every = env_int(
-                "MK_DISPATCH_LOG_EVERY", default=0, minimum=0, strict=True
-            )
-        except ValueError:
-            raise ValueError(
-                "MK_DISPATCH_LOG_EVERY must be a non-negative "
-                f"integer, got {raw_log_every!r}"
-            ) from None
+        self._dispatch_tracker = DispatchTracker()
+        self.hits = self._dispatch_tracker.hits
+        self.dispatch_counts = self._dispatch_tracker.counts
+        self.dispatch_log_every = self._dispatch_tracker.log_every
 
     @property
     def mode(self):
         """Host SGLang preflight contract alias for ``draft_mode``."""
         return self.draft_mode
 
-    def hit(self, route):
+    def hit(self, route, *, shape=None):
         """Count and log dispatches for one route."""
-        counts = self.dispatch_counts
-        counts[route] = counts.get(route, 0) + 1
-        if self.dispatch_log_every and sum(counts.values()) % self.dispatch_log_every == 0:
-            logger.info(
-                "Ascend MK dispatch counts rank=%s %s",
-                get_parallel().tp_rank,
-                dict(counts),
-            )
-        if route not in self.hits:
-            self.hits.add(route)
-            logger.info(
-                "Ascend MK dispatch=%s N=%s rank=%s",
-                route,
-                self.steps,
-                get_parallel().tp_rank,
-            )
+        self._dispatch_tracker.log_every = self.dispatch_log_every
+        self._dispatch_tracker.hit(route, shape=shape, steps=self.steps)
 
     def build(self, model):
         """Build the MegaKernel runtime and verify host weight storage stayed intact."""
@@ -218,28 +198,18 @@ class Binding:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
         before = _weight_storages(model)
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
-        _assert_host_weights_intact(model, before)
-        # In-place host updates cannot refresh the runtime's derived weights.
-        if getattr(model, "_derived_weight_cache_error", None) is None:
-            model._derived_weight_cache_error = (
-                "Online weight updates are not supported with the Ascend NPU megakernel."
-            )
-        if self.audit:
-            self._write_audit()
-
-    def _write_audit(self):
-        import json
-        from pathlib import Path
-
-        snapshot = getattr(self.bridge, "binding_layout", None)
-        if snapshot is None:
-            return
-
-        directory = Path(self.audit) / f"tp{get_parallel().tp_rank}"
-        directory.mkdir(exist_ok=True, parents=True)
-        (directory / f"bind-{self.role}.json").write_text(
-            json.dumps(snapshot(self.runtime), indent=2), encoding="utf-8"
-        )
+        try:
+            _assert_host_weights_intact(model, before)
+            # In-place host updates cannot refresh the runtime's derived weights.
+            if getattr(model, "_derived_weight_cache_error", None) is None:
+                model._derived_weight_cache_error = (
+                    "Online weight updates are not supported with the Ascend NPU megakernel."
+                )
+            if self.audit:
+                write_binding(self)
+        except Exception:
+            self.runtime = None
+            raise
 
     def draft_runtime(self, worker):
         """Create the draft runtime wrapper, installing the PD handoff hook if needed."""
@@ -250,20 +220,30 @@ class Binding:
         return NpuEagleDraftRuntime(worker, self)
 
     def graph_backend(self, runner, enable_memory_saver):
-        """Return a ``MegaGraphBackend`` when this runner and mode are eligible."""
+        """Return a graph backend when this runner and mode are eligible."""
+        if enable_memory_saver:
+            return None
         expected = (
             DecodeCudaGraphRunner
             if self.role == "target"
             else EAGLEDraftCudaGraphRunner
         )
-        if not isinstance(runner, expected) or enable_memory_saver:
+        if not isinstance(runner, expected):
             return None
         from .graph_backend import MegaGraphBackend
 
+        factory = getattr(type(self.bridge), "graph_strategy", None)
+        strategy = None
+        if factory is not None:
+            strategy = factory(self.bridge, runner, self)
+            if strategy is None:
+                return None
         if self.role == "nextn":
             worker = runner.eagle_worker
             if getattr(worker.draft_runtime, "npu_binding", None) is not self:
                 worker.draft_runtime = self.draft_runtime(worker)
+        if strategy is not None:
+            return MegaGraphBackend(runner, self, strategy=strategy)
         return MegaGraphBackend(runner, self)
 
     def target_route(self, batch, *, generic_ready, short_ready, capture=False):
@@ -369,7 +349,7 @@ def open_role(
     return Binding(
         role,
         configured_draft_mode,
-        cfg.speculative_num_steps,
+        cfg.speculative_num_steps or 0,
         bridge,
         pd_decode=cfg.disaggregation_mode == "decode",
         build_runtime=build_runtime,

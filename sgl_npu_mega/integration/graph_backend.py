@@ -27,25 +27,75 @@ def _session_warmup_count() -> int:
     return max(0, env_int("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", default=1))
 
 
+def capture_draft_batch(runner, capture_native, batch=None):
+    """Read the host Draft batch from the tail hook when it is not supplied."""
+    hooks = getattr(getattr(runner, "model_runner", None), "capture_tail_hooks", None)
+    if batch is not None or hooks is None:
+        capture_native()
+        return batch
+
+    def remember(capture_runner, _out, forward_batch, _num_tokens):
+        nonlocal batch
+        if capture_runner is runner:
+            batch = forward_batch
+
+    hooks.append(remember)
+    try:
+        capture_native()
+    finally:
+        hooks.remove(remember)
+    return batch
+
+
 class MegaGraphBackend(NPUCudaGraphBackend):
     """Own native fallback and MK Sessions; the model bridge owns their graph ABI.
 
     The bridge prepares capture inputs before recording and stages live inputs
-    only when replaying a Session selected by the dispatcher.
+    only when replaying a Session selected by the dispatcher. Models may also
+    supply an in-place graph strategy object (``strategy=...``) that delegates
+    capture, readiness, replay, and cleanup while sharing the host lifecycle.
     """
 
-    def __init__(self, runner, npu_binding):
+    def __init__(self, runner, npu_binding, *, strategy=None):
+        self._p2p_owner = None
+        if strategy is not None:
+            from sgl_npu_mega.operators.collectives.provider import P2PGraphOwner
+
+            self._p2p_owner = P2PGraphOwner()
         super().__init__(runner)
         self.npu_binding = npu_binding
+        self._strategy = strategy
         self._sessions = {}
         self._short_sessions = {}
         self._step_sessions = {}
         self._session_seed_topk = {}
         self._output_copies = {}
 
+    def capture_native(self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None):
+        """Delegate directly to the host ``NPUCudaGraphBackend.capture_one``."""
+        return super().capture_one(shape_key, forward_fn, capture_inputs, post_warmup_hook)
+
+    def can_run_native(self, forward_batch, shape_key):
+        """Delegate directly to the host ``NPUCudaGraphBackend.can_run``."""
+        return super().can_run(forward_batch, shape_key)
+
+    def replay_native(self, shape_key, static_forward_batch, **kwargs):
+        """Delegate directly to the host ``NPUCudaGraphBackend.replay``."""
+        return super().replay(shape_key, static_forward_batch, **kwargs)
+
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
     ):
+        owner = getattr(self, "_p2p_owner", None)
+        with owner.capture() if owner is not None else nullcontext():
+            return self._capture_with_strategy(shape_key, forward_fn, capture_inputs, post_warmup_hook)
+
+    def _capture_with_strategy(self, shape_key, forward_fn, capture_inputs, post_warmup_hook):
+        strategy = getattr(self, "_strategy", None)
+        if strategy is not None:
+            return strategy.capture_one(
+                self, shape_key, forward_fn, capture_inputs, post_warmup_hook
+            )
         started = perf_counter()
         memory_before = self._device_module.memory_allocated()
         capture_native = partial(
@@ -55,26 +105,20 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if capture_inputs is None:
             runner = self._decode_runner
 
-            def remember_batch(capture_runner, forward_batch):
-                nonlocal batch
-                if capture_runner is runner:
-                    batch = forward_batch
-
-            def remember_draft_batch(capture_runner, _out, forward_batch, _num_tokens):
-                remember_batch(capture_runner, forward_batch)
-
             if self.npu_binding.role == "target":
-                hooks = runner.model_runner.capture_head_hooks
-                hook = remember_batch
-            else:
-                hooks = runner.model_runner.capture_tail_hooks
-                hook = remember_draft_batch
+                def remember_batch(capture_runner, forward_batch):
+                    nonlocal batch
+                    if capture_runner is runner:
+                        batch = forward_batch
 
-            hooks.append(hook)
-            try:
-                capture_native()
-            finally:
-                hooks.remove(hook)
+                hooks = runner.model_runner.capture_head_hooks
+                hooks.append(remember_batch)
+                try:
+                    capture_native()
+                finally:
+                    hooks.remove(remember_batch)
+            else:
+                batch = capture_draft_batch(runner, capture_native)
 
         route = TargetRoute.HOST
         if batch is not None:
@@ -359,7 +403,16 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return "draft_decode"
         return "draft_decode_step"
 
+    def can_run(self, forward_batch, shape_key):
+        strategy = getattr(self, "_strategy", None)
+        if strategy is not None:
+            return strategy.can_run(self, forward_batch, shape_key)
+        return super().can_run(forward_batch, shape_key)
+
     def replay(self, shape_key, static_forward_batch, **kwargs):
+        strategy = getattr(self, "_strategy", None)
+        if strategy is not None and self.npu_binding.role == "target":
+            return strategy.replay(self, shape_key, static_forward_batch, **kwargs)
         if self.npu_binding.role == "target" and static_forward_batch is not None:
             batch = static_forward_batch
             # SGLang can pad to the capture bucket. MK stages the live batch.
@@ -384,8 +437,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 and selection[1] == shape_key
                 and runner.raw_bs == shape_key.size
             ):
-                return self._replay_fused_draft(shape_key, batch, selection[2])
-        return super().replay(shape_key, static_forward_batch, **kwargs)
+                unit = selection[2]
+                if strategy is not None:
+                    # The host fills static addresses after begin_draft_round.
+                    unit = strategy.prepare_fused(runner, shape_key, batch, unit)
+                    if unit is None:
+                        return self.replay_native(shape_key, batch, **kwargs)
+                return self._replay_fused_draft(shape_key, batch, unit)
+        return self.replay_native(shape_key, static_forward_batch, **kwargs)
 
     def _replay_fused_draft(self, shape_key, batch, unit):
         runner = self._decode_runner
@@ -438,6 +497,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             role += "_short"
         binding.hit("replay_" + role)
         return result
+
+    def copy_output(self, key, tensor, *, dtype=None):
+        """Double-buffer a Session output tensor so host consumers stay isolated from replay storage."""
+        return self._copy_output(key, tensor, dtype=dtype)
 
     def _copy_output(self, key, tensor, *, dtype=None):
         """Keep two generations per output key for overlapping decode steps.
@@ -498,7 +561,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return self._replay_session(unit, batch, mode="draft_decode_step")
 
     def cleanup(self):
-        if self._sessions or self._short_sessions or self._step_sessions:
+        strategy = getattr(self, "_strategy", None)
+        if strategy is not None:
+            strategy.cleanup(self)
+            if self.npu_binding.role == "nextn" and self.npu_binding.draft_mode == "stepwise":
+                runtime = self._decode_runner.eagle_worker.draft_runtime
+                if getattr(runtime, "npu_binding", None) is self.npu_binding:
+                    runtime.release_forward_dispatch()
+        elif self._sessions or self._short_sessions or self._step_sessions:
             self._device_module.synchronize()
             for sessions in (
                 self._sessions,
@@ -511,3 +581,5 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self._seed_topk_flags().clear()
         self._output_copies.clear()
         super().cleanup()
+        if (owner := getattr(self, "_p2p_owner", None)) is not None:
+            owner.release()

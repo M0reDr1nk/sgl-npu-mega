@@ -44,10 +44,17 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self.npu_binding = npu_binding
         self._prepared_batch = None
         if npu_binding.draft_mode == "stepwise":
-            _install_forward_dispatch(worker)
+            self._restore_forward = _install_forward_dispatch(worker)
             if npu_binding.pd_decode:
                 self._pd_requests = ContextVar("npu_mk_pd_requests", default=())
                 self._install_pd_draft_guard()
+
+    def release_forward_dispatch(self):
+        """Detach only wrappers installed by this runtime when its backend retires."""
+        restore = getattr(self, "_restore_forward", None)
+        if restore is not None:
+            restore()
+            self._restore_forward = None
 
     def _install_pd_draft_guard(self):
         """Expose ScheduleBatch requests while prepare_for_draft selects a graph.
@@ -77,6 +84,8 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             stock_can_run = stock_can_run.__wrapped__
         binding = self.npu_binding
         if binding.draft_mode == "stepwise":
+            if self._restore_forward is None:
+                self._restore_forward = _install_forward_dispatch(self.worker)
             _skip_native_metadata_for_mk(
                 runner.draft_attn_backend, self.worker.draft_runner
             )
@@ -128,7 +137,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             and can_decode(binding, batch, forward_batch, self.worker.hot_token_id)
             and (
                 not binding.pd_decode
-                or _pd_draft_kv_ready(batch.reqs, forward_batch.batch_size)
+                or _pd_draft_kv_ready(getattr(batch, "reqs", None) or (), forward_batch.batch_size)
             )
         ):
             shape_key = _draft_shape_key(runner, forward_batch)
@@ -171,7 +180,15 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             )
             and _can_run_stepwise_draft(binding, forward_batch)
         ):
-            unit = backend.get_draft_step_graph(_draft_shape_key(runner, forward_batch))
+            shape_key = _draft_shape_key(runner, forward_batch)
+            unit = backend.get_draft_step_graph(shape_key)
+            # Some models must validate additional bound inputs before voting.
+            strategy = getattr(backend, "_strategy", None)
+            prepare = getattr(type(strategy), "prepare_step", None)
+            if unit is not None and prepare is not None:
+                unit = prepare(strategy, runner, shape_key, forward_batch, unit)
+                if unit is None and binding.vote_mode == "replicated":
+                    raise RuntimeError("Draft step local inputs unavailable for a published bucket")
 
         if binding.vote_mode != "replicated" and not all_admit(unit is not None):
             return False
@@ -198,7 +215,7 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
         npu_binding.bridge.supports_batch_layout(
             forward_batch, "draft_decode", steps=npu_binding.steps
         )
-        and len(batch.reqs) == forward_batch.batch_size
+        and len(getattr(batch, "reqs", None) or ()) == forward_batch.batch_size
         and is_plain_greedy(batch)
         and hot_token_id is None
         and window_fits(
@@ -269,6 +286,14 @@ def _install_forward_dispatch(worker):
     worker.draft_forward = draft_forward
     draft_runner.forward = forward
 
+    def restore():
+        if worker.draft_forward is draft_forward:
+            worker.draft_forward = stock_loop
+        if draft_runner.forward is forward:
+            draft_runner.forward = stock_forward
+
+    return restore
+
 
 def _skip_native_metadata_for_mk(attention_backend, draft_runner):
     """The recorded MK steps stage their own attention inputs."""
@@ -291,10 +316,14 @@ def _skip_native_metadata_for_mk(attention_backend, draft_runner):
 
 def _run_step(model_runner, forward_batch, backend, unit):
     """Replay one MK draft step and hand logits back to SGLang's sampler."""
+    hidden = backend.execute_draft_step(unit, forward_batch)
+    return process_logits(model_runner.model, forward_batch, hidden)
+
+
+def process_logits(model, forward_batch, hidden):
+    """Adapt a recurrent hidden state to the host sampler's return type."""
     from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
-    model = model_runner.model
-    hidden = backend.execute_draft_step(unit, forward_batch)
     logits = model.logits_processor(
         forward_batch.input_ids, hidden, model.lm_head, forward_batch, None
     )
