@@ -40,6 +40,10 @@ class DraftHostHookTests(unittest.TestCase):
         modules = {"sglang.srt.layers.logits_processor": NS(LogitsProcessorOutput=NS)}
         modules["sglang.srt.speculative.eagle_megakernel"] = NS(EagleDraftRuntime=object)
         modules["sglang.srt.runtime_context"] = NS(get_parallel=Mock())
+        for parent in ("sglang.srt.layers", "sglang.srt.speculative", "sglang.srt"):
+            mod = sys.modules.get(parent)
+            if mod is not None and hasattr(mod, "__dict__"):
+                self.enterContext(patch.dict(vars(mod)))
         with patch.dict(sys.modules, modules), patch.dict(vars(integration)):
             draft = import_module("sgl_npu_mega.integration.draft")
             wrapped = NS(next_token_logits=object())

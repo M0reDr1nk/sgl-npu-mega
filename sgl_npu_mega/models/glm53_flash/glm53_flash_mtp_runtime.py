@@ -30,6 +30,7 @@ def _next_pow2(n: int) -> int:
     return 1 << (max(1, n) - 1).bit_length()
 
 
+_stage_draft_suffix_4step_kernel = None
 if triton is not None:
 
     @triton.jit

@@ -15,6 +15,10 @@ except ImportError:  # pragma: no cover
     triton = tl = None
 
 
+_preseed_kda_states_batched_kernel = None
+_refresh_kda_verify_kernel = None
+_refresh_kpool_write_kernel = None
+_refresh_kpool_read_kernel = None
 if triton is not None:
 
     @triton.jit

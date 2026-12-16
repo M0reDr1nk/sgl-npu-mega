@@ -11,6 +11,7 @@ from itertools import chain
 import json
 import logging
 import re
+from typing import Any
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -49,7 +50,7 @@ class StaticSession:
 
     inputs: tuple[torch.Tensor, ...]
     outputs: tuple[torch.Tensor, ...]
-    runtime: object
+    runtime: Any
     bound_inputs: frozenset[int] = frozenset()
 
     def __post_init__(self):

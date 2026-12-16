@@ -17,6 +17,10 @@ import unittest
 from unittest.mock import MagicMock, call, patch
 
 import torch
+try:
+    import triton  # noqa: F401  # Keep native Triton backend loaded outside temporary sys.modules patches.
+except ImportError:  # pragma: no cover
+    pass
 
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
 from sgl_npu_mega.models.glm53_flash import glm53_flash_compat as compat, glm53_flash_session as sess
@@ -25,6 +29,32 @@ if __package__:
     from . import glm53_flash_fixtures as fixtures
 else:
     import glm53_flash_fixtures as fixtures
+
+
+def _patch_modules(mods: dict[str, object]):
+    """Patch ``sys.modules`` and protect already-loaded parent package attributes."""
+    @contextmanager
+    def _scope():
+        with ExitStack() as stack:
+            seen: set[int] = set()
+            for name in mods:
+                parent_name = name.rpartition(".")[0]
+                while parent_name:
+                    parent = sys.modules.get(parent_name)
+                    if parent is not None and hasattr(parent, "__dict__") and id(parent) not in seen:
+                        seen.add(id(parent))
+                        stack.enter_context(patch.dict(vars(parent)))
+                    parent_name = parent_name.rpartition(".")[0]
+            stack.enter_context(patch.dict(sys.modules, mods))
+            yield
+
+    return _scope()
+
+
+def _stub_bladert_capture():
+    if find_spec("bladert") is not None:
+        return nullcontext()
+    return _patch_modules({"bladert.graph.capture": NS(UnsupportedNativeCapture=NotImplementedError)})
 
 
 class _HostBackend:
@@ -39,12 +69,11 @@ class _HostDraft:
 
 def _draft_host(case, drt):
     """Keep SGLang stand-ins local while running real plugin dispatch."""
-    stack = ExitStack()
-    case.addCleanup(stack.close)
+    enter = case.enterContext
     package = import_module("sgl_npu_mega.models.glm53_flash")
-    stack.enter_context(patch.dict(vars(package)))
-    stack.enter_context(patch.dict(vars(import_module("sgl_npu_mega.integration"))))
-    stack.enter_context(patch.dict(sys.modules, {
+    enter(patch.dict(vars(package)))
+    enter(patch.dict(vars(import_module("sgl_npu_mega.integration"))))
+    enter(_patch_modules({
         "sglang.srt.runtime_context": NS(get_parallel=MagicMock()),
         "sglang.srt.speculative.eagle_megakernel": NS(EagleDraftRuntime=_HostDraft),
         "sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend": NS(NPUCudaGraphBackend=_HostBackend),
@@ -297,7 +326,7 @@ class TestFlashP2PLanes(unittest.TestCase):
         }
         # Keep imports using a stand-in host base class local to this test.
         package = import_module("sgl_npu_mega.models.glm53_flash")
-        with patch.dict(sys.modules, mods), patch.dict(vars(package)):
+        with _patch_modules(mods), patch.dict(vars(package)):
             return import_module(f"{package.__name__}.glm53_flash_mtp_runtime")
 
     @unittest.skipUnless(find_spec("bladert") and find_spec("torch_npu"), "requires native collective dependencies")
@@ -546,8 +575,8 @@ class TestFlashP2PLanes(unittest.TestCase):
         graph.replay.assert_called_once_with()
         self.assertFalse(unit._stage_graph_disabled)
 
-    @patch.dict(sys.modules, {"bladert.graph.capture": NS(UnsupportedNativeCapture=NotImplementedError)})
     def test_draft_suffix_capture_fatal_vote_and_decline(self):
+        self.enterContext(_stub_bladert_capture())
         drt = self._draft_module()
         _draft_host(self, drt)
         worker, batch = NS(speculative_num_steps=5), NS(spec_info=NS(hidden_states=torch.zeros(2, 8)))
@@ -579,8 +608,8 @@ class TestFlashP2PLanes(unittest.TestCase):
                 self.assertEqual(candidate.close.call_count, int(failure == "peer"))
                 self.assertFalse(backend._sessions or strategy._owned_keys)
 
-    @patch.dict(sys.modules, {"bladert.graph.capture": NS(UnsupportedNativeCapture=NotImplementedError)})
     def test_suffix_tuning_failure_does_not_publish(self):
+        self.enterContext(_stub_bladert_capture())
         drt = self._draft_module()
         _draft_host(self, drt)
         strategy = drt.Glm53FlashDraftDecodeStrategy(object(), _binding())
@@ -677,9 +706,7 @@ class TestFlashP2PLanes(unittest.TestCase):
 
 class TestFlashDraftSteps(unittest.TestCase):
     def setUp(self):
-        stack = ExitStack()
-        self.addCleanup(stack.close)
-        enter = stack.enter_context
+        enter = self.enterContext
         package = import_module("sgl_npu_mega.models.glm53_flash")
         enter(patch.dict(vars(package)))
         enter(patch.dict(vars(import_module("sgl_npu_mega.integration"))))
@@ -690,7 +717,6 @@ class TestFlashDraftSteps(unittest.TestCase):
         mods = {
             "sglang.srt.model_executor.runner_utils.capture_mode": NS(get_is_capture_mode=self.capturing),
             "sglang.srt.runtime_context": NS(get_parallel=MagicMock()),
-            "bladert.graph.capture": NS(UnsupportedNativeCapture=type("UnsupportedNativeCapture", (RuntimeError,), {})),
             "sglang.srt.hardware_backend.npu.attention.ascend_dsa_backend": NS(AscendDSAAttnBackend=NS),
             "sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend": NS(NPUCudaGraphBackend=_HostBackend),
             "sglang.srt.model_executor.forward_context": NS(
@@ -702,7 +728,9 @@ class TestFlashDraftSteps(unittest.TestCase):
             f"{package.__name__}.glm53_flash_mtp_runtime": self.drt,
             f"{package.__name__}.operators.glm53_flash_native_contracts": NS(glm53_flash_default_native_ops=lambda: {}),
         }
-        enter(patch.dict(sys.modules, mods))
+        if find_spec("bladert") is None:
+            mods["bladert.graph.capture"] = NS(UnsupportedNativeCapture=type("UnsupportedNativeCapture", (RuntimeError,), {}))
+        enter(_patch_modules(mods))
         from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
 
         self.backend = bk = object.__new__(MegaGraphBackend)

@@ -147,7 +147,8 @@ class VerifyGraphBindings:
         if self.decode_mode:
             self.kpool.refresh(getattr(md, "real_page_table", None), self._runner_slot("req_pool_indices"), self._runner_slot("positions"), getattr(md, "cache_lens_int32", None), self._output_slots())
         else:
-            self.kpool.refresh(getattr(md, "kpool_write_plan", None), self._output_slots())
+            # Verify mode binds a 2-arg KPool refresher; decode mode binds a 5-arg refresher above.
+            self.kpool.refresh(getattr(md, "kpool_write_plan", None), self._output_slots())  # pylint: disable=no-value-for-parameter
         if self.kpool_read is not None:
             self.kpool_read.refresh(md, self._runner_slot("positions"))
 

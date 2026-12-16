@@ -243,6 +243,18 @@ class Glm53FlashKDA:
         _extract_linear_weights(attn.o_proj)
 
     PROJECTIONS = ("qkv", "b", "f_a", "g_a", "f_b", "g_b")
+    qkv_weight: torch.Tensor
+    qkv_scale: torch.Tensor | None
+    b_weight: torch.Tensor
+    b_scale: torch.Tensor | None
+    f_a_weight: torch.Tensor
+    f_a_scale: torch.Tensor | None
+    g_a_weight: torch.Tensor
+    g_a_scale: torch.Tensor | None
+    f_b_weight: torch.Tensor
+    f_b_scale: torch.Tensor | None
+    g_b_weight: torch.Tensor
+    g_b_scale: torch.Tensor | None
 
     def __init__(self, attn, *, layer_id: int):
         self.layer_id, self.kda_core = layer_id, attn.attn
