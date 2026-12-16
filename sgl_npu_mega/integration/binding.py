@@ -181,8 +181,8 @@ class Binding:
         self.dispatch_log_every = self._dispatch_tracker.log_every
 
     @property
-    def mode(self):
-        """Host SGLang preflight contract alias for ``draft_mode``."""
+    def mode(self) -> str:
+        """SGLang reads this field when comparing preflight signatures across TP."""
         return self.draft_mode
 
     def hit(self, route, *, shape=None):
