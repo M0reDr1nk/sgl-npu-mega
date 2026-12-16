@@ -205,12 +205,15 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         weight_dict,
         tp_size: int = 1,
         tp_rank: int = 0,
+        *,
+        share_host_q_a: bool = False,
     ) -> None:
         if int(model_args.num_nextn_predict_layers) <= 0:
             raise ValueError(
                 "Glm52MTPMegaKernel requires num_nextn_predict_layers > 0"
             )
         self.weight_dict = weight_dict
+        self._share_host_q_a = share_host_q_a
         self.device_id = torch.npu.current_device()
         self.model_args = model_args
         self.tp_size = int(tp_size)
@@ -284,9 +287,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             if fix_fused_q_b_layout else set()
         )
 
-        target_sd = self.model.state_dict()
-        glm5_2_weights.expand_sglang_fused_qkv_a_weights(mapped_weights, target_sd)
-
         q_b_hook = None
         if fix_fused_q_b_layout:
             def fix_q_b(key, source_weight, meta_t):
@@ -304,7 +304,9 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         glm5_2_state_dict.install_state_dict(
             self.model,
             mapped_weights,
-            target_sd,
+            glm5_2_weights.prepare_qkv_a_weights(
+                self.model, mapped_weights, share_host=self._share_host_q_a,
+            ),
             style="mtp",
             q_b_hook=q_b_hook,
         )

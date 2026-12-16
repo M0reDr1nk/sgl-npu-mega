@@ -1,8 +1,10 @@
 """Unit tests for the extracted GLM-5.2 weight adaptation helpers."""
 
 import unittest
+from unittest.mock import patch
 
 import torch
+from torch import nn
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
     import bladert  # noqa: F401
@@ -12,7 +14,64 @@ except Exception as exc:  # pragma: no cover - depends on the runner
 
 from sgl_npu_mega.models.glm52 import glm5_2_weights as weights
 from sgl_npu_mega.models.glm52 import glm5_2_state_dict
+from sgl_npu_mega.models.glm52.glm5_2_attention import Glm52Attention
 from sgl_npu_mega.models.glm52.glm5_2_mtp_runtime import map_sglang_mtp_weight_name
+from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+
+
+class ShareHostQA(unittest.TestCase):
+    def setUp(self):
+        args = ModelArgsGLM5()
+        args.hidden_size = 256
+        args.q_lora_rank = 128
+        args.num_attention_heads = 1
+        args.kv_lora_rank = args.qk_rope_head_dim = 32
+        self.model = nn.Module()
+        self.model.layer = nn.Module()
+        self.attention = Glm52Attention(args, 0, tp_size=1, tp_rank=0)
+        self.model.layer.self_attn = self.attention
+        self.fused_prefix = "layer.self_attn.fused_qkv_a_proj_with_mqa"
+        self.host_weight = torch.empty(192, 256, dtype=torch.float8_e4m3fn).t()
+        self.host_scale = torch.arange(192 * 8, dtype=torch.uint8).reshape(192, 4, 2).transpose(0, 1)
+        self.source = {k: v for k, v in self.model.state_dict().items()
+                       if ".q_a_proj." not in k and ".kv_a_proj_with_mqa." not in k}
+        self.source.update({
+            f"{self.fused_prefix}.weight": self.host_weight,
+            f"{self.fused_prefix}.weight_scale_inv": self.host_scale,
+        })
+
+    def test_compatible_pair_borrows_only_q_prefix(self):
+        # CPU tensors mimic the layouts. Stub the Ascend format/device query.
+        with patch.object(weights, "_is_full_transposed_nd", return_value=True):
+            target = weights.prepare_qkv_a_weights(self.model, self.source, share_host=True)
+        glm5_2_state_dict.install_state_dict(self.model, self.source, target)
+        q, kv = self.attention.q_a_proj, self.attention.kv_a_proj_with_mqa
+        self.assertTrue(q.trans_b)
+        self.assertFalse(kv.trans_b)
+        self.assertEqual(q.weight.data_ptr(), self.host_weight.data_ptr())
+        self.assertEqual(q.weight_scale.data_ptr(), self.host_scale.data_ptr())
+        self.assertNotEqual(kv.weight.untyped_storage().data_ptr(), self.host_weight.data_ptr())
+        self.assertNotEqual(kv.weight_scale.untyped_storage().data_ptr(), self.host_scale.data_ptr())
+        self.assertTrue(torch.equal(kv.weight_scale, self.host_scale.transpose(0, 1)[128:].reshape(64, 8)))
+        with patch("sgl_npu_mega.layers.quant_linear.mxfp8_projection") as project:
+            q(object(), object())
+        project.assert_called_once()
+        _, operand, _, scale, dtype = project.call_args.args
+        self.assertEqual(operand.shape, (256, 128))
+        self.assertEqual(operand.data_ptr(), self.host_weight.data_ptr())
+        self.assertEqual(scale.shape, (4, 128, 2))
+        self.assertEqual(scale.data_ptr(), self.host_scale.data_ptr())
+        self.assertEqual(dtype, torch.bfloat16)
+
+    def test_disabled_or_unsupported_pair_keeps_split_weights(self):
+        for share_host in (False, True):
+            with self.subTest(share_host=share_host):
+                source = dict(self.source)
+                target = weights.prepare_qkv_a_weights(self.model, source, share_host=share_host)
+                glm5_2_state_dict.install_state_dict(self.model, source, target)
+                self.assertFalse(self.attention.q_a_proj.trans_b)
+                self.assertEqual(self.attention.q_a_proj.weight.shape, (128, 256))
+                self.assertEqual(self.attention.kv_a_proj_with_mqa.weight.shape, (64, 256))
 
 
 class PrepareMxfp8LinearWeight(unittest.TestCase):

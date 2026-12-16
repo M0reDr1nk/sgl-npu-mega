@@ -302,7 +302,8 @@ class Glm52MegaKernel:
                  tp_size: int = 1, tp_rank: int = 0,
                  ep_size: int = 1, ep_rank: int = 0,
                  compute_lm_head: bool = True,
-                 enable_static_fusion: bool | None = None):
+                 enable_static_fusion: bool | None = None, *,
+                 share_host_q_a: bool = False):
         """Build a GLM5.2 megakernel model.
 
         Passing ``weight_dict=None`` enables the fast smoke-test path: the
@@ -329,6 +330,7 @@ class Glm52MegaKernel:
             )
         self.compute_lm_head = compute_lm_head
         self.enable_static_fusion = enable_static_fusion
+        self._share_host_q_a = share_host_q_a
         model_args.ep_size = ep_size
         self._configure_routed_expert_quantization(model_args, weight_dict, tp_size)
         self.weight_dict = weight_dict
@@ -600,7 +602,6 @@ class Glm52MegaKernel:
     def load_weights(self, weights_dict) -> None:
         """Load and normalize GLM-5.2 checkpoint weights into the native model."""
         weights_dict = dict(weights_dict)
-        target_sd = self.model.state_dict()
 
         # SGLang's ModelSlim post-load path exposes MXFP8 linear weights as
         # transposed [in, out] views and renames the checkpoint scale to
@@ -614,8 +615,6 @@ class Glm52MegaKernel:
             if key.endswith("weight_scale_inv")
         }
 
-        glm5_2_weights.expand_sglang_fused_qkv_a_weights(weights_dict, target_sd)
-
         def fix_q_b(key, source_weight, meta_t):
             return glm5_2_state_dict.fix_q_b_square_orientation(
                 key, source_weight, meta_t, sglang_postprocessed_weight_keys
@@ -624,7 +623,9 @@ class Glm52MegaKernel:
         glm5_2_state_dict.install_state_dict(
             self.model,
             weights_dict,
-            target_sd,
+            glm5_2_weights.prepare_qkv_a_weights(
+                self.model, weights_dict, share_host=self._share_host_q_a,
+            ),
             style="target",
             q_b_hook=fix_q_b,
         )

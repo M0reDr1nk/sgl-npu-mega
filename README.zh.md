@@ -222,6 +222,8 @@ cd benchmark
 - `MK_CACHE_DIR`：BladeRT 的编译/算子缓存根（默认 `${XDG_CACHE_HOME:-~/.cache}/megakernel`）；指向已有目录可复用编译产物。它在 import 时读取，请用绝对路径并在进程启动前设置。
 - `SGLANG_NPU_MK_TP_VOTE`：仅排障用（默认 `replicated`，PD decode 强制 `always`），不改变正常部署的推荐配置——语义与使用场景见 [docs/debug.md](docs/debug.zh.md)。
 
+交错 MLA 自动复用兼容的 ModelSlim MXFP8 融合权重中的 Q-A 权重和缩放因子，KV-A 保留独立 NZ 投影。MLAProlog 和不兼容布局沿用原有的拆分 NZ 投影。
+
 静态图工作区与中间张量跨图复用（由 Blade 按设备自动管理）、只读 BF16 V 投影权重复用以及按载荷分档的 CCU AllGather 缓冲均已默认内置开启，无需配置环境变量（排障时可通过 Blade 的 `MK_DISABLE_MEMORY_REUSE=1` 关闭工作区共享）。
 
 ## 文档索引
