@@ -89,9 +89,9 @@ def _assert_host_weights_intact(model, before):
     """
     after = _weight_storages(model)
     damaged = [
-        f"{name}: {before[name]} -> {state}"
-        for name, state in after.items()
-        if name in before and state != before[name]
+        f"{name}: {state} -> {after.get(name, 'missing')}"
+        for name, state in before.items()
+        if after.get(name) != state
     ]
     if damaged:
         raise RuntimeError(

@@ -169,6 +169,43 @@ class HostContractTests(unittest.TestCase):
             for symbol in symbols:
                 self.assertTrue(hasattr(module, symbol), f"{module_name}.{symbol} is missing")
 
+    def test_host_weight_guard_checks_each_original_key(self):
+        import torch
+
+        from sgl_npu_mega.integration.binding import _assert_host_weights_intact, _weight_storages
+
+        model = torch.nn.Linear(2, 2)
+        model.tied = model.weight
+        before = _weight_storages(model)
+        _assert_host_weights_intact(model, before)
+        model.register_buffer("extra", torch.zeros(1))
+        _assert_host_weights_intact(model, before)
+
+        del model.tied
+        with self.assertRaisesRegex(RuntimeError, "tied: .* -> missing"):
+            _assert_host_weights_intact(model, before)
+        model.tied = model.weight
+        model.bias = None
+        with self.assertRaisesRegex(RuntimeError, "bias: .* -> missing"):
+            _assert_host_weights_intact(model, before)
+
+    def test_host_weight_guard_checks_address_and_size(self):
+        import torch
+
+        from sgl_npu_mega.integration.binding import _assert_host_weights_intact, _weight_storages
+
+        model = torch.nn.Module()
+        data = bytearray(8)
+        model.register_buffer("buf", torch.frombuffer(data, dtype=torch.uint8))
+        before = _weight_storages(model)
+        model.buf = model.buf.clone()
+        with self.assertRaisesRegex(RuntimeError, "buf: "):
+            _assert_host_weights_intact(model, before)
+        model.buf = torch.frombuffer(data, dtype=torch.uint8, count=4)
+        self.assertEqual(model.buf.data_ptr(), before["buf"][0])
+        with self.assertRaisesRegex(RuntimeError, "buf: "):
+            _assert_host_weights_intact(model, before)
+
 
 if __name__ == "__main__":
     unittest.main()
