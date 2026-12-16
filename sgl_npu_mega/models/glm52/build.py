@@ -87,6 +87,9 @@ def _offer_host_w_vc(model, runtime_model, host_owned):
 def build_runtime(model, *, draft):
     """Load native operators and build the Target or NextN runtime for ``model``."""
     from bladert.graph.native import load_native
+    from sglang.srt.hardware_backend.npu.attention.mla_preprocess import (
+        is_mla_preprocess_enabled,
+    )
     from sglang.srt.runtime_context import get_parallel
 
     from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
@@ -108,7 +111,12 @@ def build_runtime(model, *, draft):
         weights["rot.weight"] = rotation
         if rotation.untyped_storage().nbytes():
             host_owned.add(rotation.untyped_storage().data_ptr())
-    runtime = factory(args, weights, tp_size=parallel.tp_size, tp_rank=parallel.tp_rank)
+    # MLAProlog requires the original packed NZ operands for both projections.
+    share_q_a = not is_mla_preprocess_enabled()
+    runtime = factory(
+        args, weights, tp_size=parallel.tp_size, tp_rank=parallel.tp_rank,
+        share_host_q_a=share_q_a,
+    )
     inner = runtime.model if draft else runtime.model.model
     if (
         inner.embed_tokens.weight.data_ptr()
@@ -127,6 +135,21 @@ def build_runtime(model, *, draft):
         runtime.param_dict = dict(runtime.model.named_parameters())
     else:
         runtime._prepare_runtime_weights()
+    if share_q_a:
+        shared = [
+            projection for name, projection in runtime.model.named_modules()
+            if name.endswith(".self_attn.q_a_proj") and projection.trans_b
+        ]
+        storages = {
+            param.untyped_storage().data_ptr(): param.numel() * param.element_size()
+            for projection in shared for param in projection.parameters()
+        }
+        if storages.keys() - host_owned:
+            raise RuntimeError("MK copied the host Q-A weight or scale")
+        logger.info(
+            "MK weight share q_a role=%s rank=%d shared_layers=%d shared_bytes=%d",
+            "draft" if draft else "main", parallel.tp_rank, len(shared), sum(storages.values()),
+        )
     if offered:
         shared = {
             weight.untyped_storage().data_ptr(): weight.untyped_storage().nbytes()

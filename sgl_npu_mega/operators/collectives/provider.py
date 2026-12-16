@@ -165,6 +165,21 @@ def _library(path):
     return library
 
 
+def _control_group(group):
+    """Reuse the host TP control plane only for exactly the same rank order."""
+    if group is not dist.group.WORLD:
+        return group
+    try:
+        from sglang.srt.runtime_context import get_parallel
+        cpu = get_parallel().tp_group.cpu_group
+    except (ImportError, AttributeError, RuntimeError):
+        return group
+    if (cpu is not None and dist.get_backend(cpu) == "gloo"
+            and dist.get_process_group_ranks(cpu) == dist.get_process_group_ranks(group)):
+        return cpu
+    return group
+
+
 class NativeCollectives:
     """Share SDK domains per ProcessGroup; graphs and compilers retain their owners."""
     def __init__(self, reference_group):
@@ -173,18 +188,11 @@ class NativeCollectives:
         self.device = torch.npu.current_device()
         self._root = build_sdk_hccl(CACHE_ROOT, _toolkit())
         self._library = _library(self._root / 'host.so')
-        reference = reference_group._get_backend(torch.device('npu', self.device))
-        # Initializing here keeps communicator setup outside every captured model.
-        warmup = torch.zeros(1, dtype=torch.float32, device=f'npu:{self.device}')
-        dist.all_reduce(warmup, group=reference_group)
-        torch.npu.synchronize()
-        mode = ctypes.c_int(-1)
-        self._library.mk_sdk_hccl_query_mode(reference.get_hccl_comm(self.device), ctypes.byref(mode))
-        # Dedicated _aiv_group sets _AIV_EXPANSION independently, so reference_group
-        # does not require a global HCCL_OP_EXPANSION_MODE=AIV override.
+        # P2P exchanges only host metadata. Warming WORLD or querying its
+        # communicator here would allocate an otherwise unused HCCL domain.
+        # The AIV and CCU paths initialize their own expansion-specific groups.
         self.aiv_allreduce = None
-        logger.info('MK SDK collectives: ranks=%d, reference_mode=%d, artifacts=%s',
-                    self.world, mode.value, self._root)
+        logger.info('MK SDK collectives: ranks=%d, artifacts=%s', self.world, self._root)
         self.domains = {}
         self._aiv_group = None
         self._aiv_parameters = {}
@@ -292,6 +300,7 @@ class NativeCollectives:
             self._p2p_state = False
             return None
         lib = self._library
+        group = _control_group(group)
         rank = dist.get_rank(group)
         local_ptr = ctypes.c_void_p()
         imported_keys = []

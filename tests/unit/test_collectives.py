@@ -23,6 +23,34 @@ from sgl_npu_mega.operators.collectives.provider import CollectiveKernel, Native
 
 
 class CollectiveCaptureTests(unittest.TestCase):
+    def test_control_plane_requires_identical_rank_order(self):
+        cpu, world = object(), object()
+        parallel = NS(tp_group=NS(cpu_group=cpu))
+        dist = collectives_provider.dist
+        with (patch.dict("sys.modules", {"sglang.srt.runtime_context": NS(get_parallel=lambda: parallel)}),
+              patch.object(dist, "group", NS(WORLD=world)),
+              patch.object(dist, "get_backend", return_value="gloo") as backend,
+              patch.object(dist, "get_process_group_ranks", side_effect=[[0, 1], [0, 1], [1, 0], [0, 1]])):
+            self.assertIs(collectives_provider._control_group(world), cpu)
+            self.assertIs(collectives_provider._control_group(world), world)
+            backend.return_value = "hccl"
+            self.assertIs(collectives_provider._control_group(world), world)
+            other = object()
+            self.assertIs(collectives_provider._control_group(other), other)
+
+    def test_provider_does_not_warm_reference_communicator(self):
+        reference = Mock()
+        with (patch.object(collectives_provider.dist, "get_world_size", return_value=8),
+              patch.object(collectives_provider.dist, "all_reduce") as reduce,
+              patch.object(torch.npu, "current_device", return_value=0),
+              patch.object(collectives_provider, "_library"),
+              patch.object(collectives_provider, "build_sdk_hccl"),
+              patch.object(collectives_provider, "_toolkit")):
+            provider = NativeCollectives(reference)
+        self.assertIs(provider.reference_group, reference)
+        reference._get_backend.assert_not_called()
+        reduce.assert_not_called()
+
     def test_unsupported_sdk_preparation_declines_capture(self):
         group = object()
         tensor = NS(device=NS(type="npu"), ndim=2, shape=(2, 3), dtype=torch.int64)

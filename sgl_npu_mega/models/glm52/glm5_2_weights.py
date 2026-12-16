@@ -1,14 +1,60 @@
 """Weight layout adaptation helpers for the GLM-5.2 MegaKernel runtime.
 
-Pure tensor/metadata transforms shared by the target and MTP ``load_weights``
-paths. They live outside the runtime class so the runtime module stays focused
-on capture/replay; no runtime instance state is read here.
+Shared by the target and MTP ``load_weights`` paths, including selection of
+the runtime projection layout before strict state-dict installation.
 """
 
 import torch
 import torch_npu
 
-def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd):
+from sgl_npu_mega.layers.quant_linear import MX_BLOCK_SIZE
+
+
+def _is_full_transposed_nd(tensor):
+    return (
+        tensor.device.type == "npu"
+        and torch_npu.get_npu_format(tensor) == 2  # ACL_FORMAT_ND
+        and tensor.storage_offset() == 0
+        and tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
+        and tensor.transpose(0, 1).is_contiguous()
+    )
+
+
+def prepare_qkv_a_weights(model, weights_dict, *, share_host):
+    """Borrow only the contiguous Q-A prefix. Keep KV-A on its original NZ path."""
+    target_sd = model.state_dict()
+    shared = set()
+    for name, attention in model.named_modules():
+        if not name.endswith(".self_attn"):
+            continue
+        attention.q_a_proj.trans_b = False
+        if not share_host:
+            continue
+        prefix = f"{name}.fused_qkv_a_proj_with_mqa"
+        weight = weights_dict.get(f"{prefix}.weight")
+        scale = weights_dict.get(f"{prefix}.weight_scale_inv")
+        hidden = attention.hidden_size
+        width = attention.q_lora_rank + attention.kv_a_dim
+        if (
+            weight is None or scale is None or f"{prefix}.bias" in weights_dict
+            or f"{prefix}.weight_scale" in weights_dict
+            or hidden % (2 * MX_BLOCK_SIZE)
+            or weight.shape != (hidden, width) or weight.dtype != torch.float8_e4m3fn
+            or scale.shape != (hidden // (2 * MX_BLOCK_SIZE), width, 2)
+            or scale.dtype not in (torch.uint8, torch.float8_e8m0fnu)
+            or scale.device != weight.device
+            or not _is_full_transposed_nd(weight)
+            or not _is_full_transposed_nd(scale)
+        ):
+            continue
+        attention.q_a_proj.trans_b = True
+        shared.add(name)
+
+    expand_sglang_fused_qkv_a_weights(weights_dict, target_sd, shared_q=shared)
+    return target_sd
+
+
+def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd, *, shared_q=()):
     """Split SGLang fused q_a/kv_a tensors into separate MegaKernel keys."""
     marker = ".fused_qkv_a_proj_with_mqa."
     fused_keys = [key for key in list(weights_dict) if marker in key]
@@ -59,19 +105,15 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd):
                     f"q_size={q_size}, kv_size={kv_size}"
                 )
 
-            # The post-ModelSlim fused tensor is commonly a transposed
-            # view.  A narrow of its kv tail retains a non-zero storage
-            # offset even after the following transpose appears
-            # contiguous.  npu_format_cast cannot consume that view, so
-            # materialize each split into independent storage first.
-            q_weight = qkv_a_proj_weight.narrow(
-                -1, 0, q_size
-            ).clone()
+            # Only the zero-offset Q prefix can safely alias host storage.
+            # The KV tail needs independent storage for its NZ format cast.
+            q_weight = qkv_a_proj_weight.narrow(-1, 0, q_size)
             kv_weight = qkv_a_proj_weight.narrow(
                 -1, q_size, kv_size
             ).clone()
-            weights_dict[q_key] = prepare_mxfp8_linear_weight(
-                q_weight, q_meta, q_key
+            weights_dict[q_key] = (
+                q_weight.t() if prefix in shared_q
+                else prepare_mxfp8_linear_weight(q_weight.clone(), q_meta, q_key)
             )
             weights_dict[kv_key] = prepare_mxfp8_linear_weight(
                 kv_weight, kv_meta, kv_key
@@ -91,7 +133,9 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd):
         ):
             q_scale = weight.narrow(
                 -2, 0, q_size
-            ).transpose(-3, -2).clone()
+            ).transpose(-3, -2)
+            if prefix not in shared_q:
+                q_scale = q_scale.clone()
             kv_scale = weight.narrow(
                 -2, q_size, kv_size
             ).transpose(-3, -2).clone()
