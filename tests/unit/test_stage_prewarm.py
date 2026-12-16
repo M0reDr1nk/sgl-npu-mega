@@ -6,7 +6,7 @@ import unittest
 
 import torch
 
-from sgl_npu_mega.integration.graph_backend import _stage_prewarm_enabled
+from sgl_npu_mega.integration.env import warmup_enabled
 from sgl_npu_mega.integration.routing import TargetRoute
 from sgl_npu_mega.models.glm52.sglang_bridge import (
     Glm52PackedDecodeBridge,
@@ -15,18 +15,26 @@ from sgl_npu_mega.models.glm52.sglang_bridge import (
 
 
 class TargetPrewarmTests(unittest.TestCase):
-    def test_replays_target_inputs_with_real_dtype(self):
+    def test_target_uses_serving_slot_dtype_without_changing_capture(self):
         calls = []
 
         class Fake:
             def _target_inputs(self, batch, input_ids, mode, variant):
-                calls.append((mode, variant, input_ids.dtype))
-                return None
+                calls.append((mode, variant, input_ids.dtype, batch.out_cache_loc.dtype))
 
-        batch = types.SimpleNamespace(input_ids=torch.zeros(8, dtype=torch.int64))
-        Glm52PackedDecodeBridge.prewarm_serving_staging(
-            Fake(), batch, mode="target_verify", variant=TargetRoute.SHORT, steps=5)
-        self.assertEqual(calls, [("target_verify", TargetRoute.SHORT, torch.int64)])
+        for mode, variant, dtype in (
+            ("target_verify", TargetRoute.GENERIC, torch.int64),
+            ("target_verify", TargetRoute.SHORT, torch.int64),
+            ("target_decode", TargetRoute.GENERIC, torch.int32),
+        ):
+            with self.subTest(mode=mode, variant=variant):
+                slots = torch.zeros(5 if mode == "target_verify" else 1, dtype=torch.int32)
+                batch = types.SimpleNamespace(input_ids=slots.long(), out_cache_loc=slots)
+                Glm52PackedDecodeBridge.prewarm_serving_staging(
+                    Fake(), batch, mode=mode, variant=variant, steps=4
+                )
+                self.assertEqual(calls.pop(), (mode, variant, torch.int64, dtype))
+                self.assertIs(batch.out_cache_loc, slots)
 
 
 class NextNPrewarmTests(unittest.TestCase):
@@ -38,7 +46,7 @@ class NextNPrewarmTests(unittest.TestCase):
         return types.SimpleNamespace(
             spec_info=spec,
             batch_size=4,
-            out_cache_loc=torch.zeros(4 * 5, dtype=torch.int64),
+            out_cache_loc=torch.zeros(4 * 5, dtype=torch.int32),
         )
 
     def test_fused_draft_replays_round_inputs(self):
@@ -46,22 +54,28 @@ class NextNPrewarmTests(unittest.TestCase):
 
         class Fake:
             def draft_round_inputs(self, batch, ids, hidden, *, steps, short, bind_output):
-                calls.append((steps, short, bind_output))
+                calls.append((steps, short, bind_output, batch.out_cache_loc.dtype))
 
+        batch = self._batch()
+        slots = batch.out_cache_loc
         NextNBridge.prewarm_serving_staging(
-            Fake(), self._batch(), mode="draft_decode", variant=TargetRoute.SHORT, steps=5)
-        self.assertEqual(calls, [(5, True, True)])
+            Fake(), batch, mode="draft_decode", variant=TargetRoute.SHORT, steps=5)
+        self.assertEqual(calls, [(5, True, True, torch.int64)])
+        self.assertIs(batch.out_cache_loc, slots)
 
     def test_stepwise_draft_replays_step_inputs(self):
         calls = []
 
         class Fake:
             def _draft_step_inputs(self, batch, ids, hidden, slots):
-                calls.append(tuple(slots.shape))
+                calls.append((tuple(slots.shape), slots.dtype))
 
+        batch = self._batch()
+        slots = batch.out_cache_loc
         NextNBridge.prewarm_serving_staging(
-            Fake(), self._batch(), mode="draft_decode_step", variant=TargetRoute.GENERIC, steps=5)
-        self.assertEqual(len(calls), 1)
+            Fake(), batch, mode="draft_decode_step", variant=TargetRoute.GENERIC, steps=5)
+        self.assertEqual(calls, [((4,), torch.int64)])
+        self.assertIs(batch.out_cache_loc, slots)
 
 
 class EnvGateTests(unittest.TestCase):
@@ -69,11 +83,11 @@ class EnvGateTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.pop("SGLANG_NPU_MK_STAGE_PREWARM", None))
 
     def test_default_enabled(self):
-        self.assertTrue(_stage_prewarm_enabled())
+        self.assertTrue(warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM"))
 
     def test_disabled(self):
         os.environ["SGLANG_NPU_MK_STAGE_PREWARM"] = "0"
-        self.assertFalse(_stage_prewarm_enabled())
+        self.assertFalse(warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM"))
 
 
 if __name__ == "__main__":

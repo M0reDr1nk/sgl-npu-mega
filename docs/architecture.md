@@ -9,7 +9,7 @@ Dependency declaration: `pyproject.toml` pins `bladert==0.3.2` and registers `np
 | Repo | Owns | Does not own |
 |---|---|---|
 | **SGLang** | Scheduling, buckets, warmup, sampler, KV / request pools, the NPU graph lifecycle (`_graphs`), plugin discovery and `HookRegistry` | Session internals, tile contracts, how GLM's packed batch is filled |
-| **sgl-npu-mega** | Plugin registration, admission, `MegaGraphBackend`'s three kinds of MK Session (general `_sessions` / short-context `_short_verify_sessions` / stepwise single-step `_step_sessions`) and the host NPU graph (`_graphs`), GLM weight/KV zero-copy handoff, model group graphs, `TiledOperator` contracts | Scheduler, sampling policy, graph compiler, device static scheduling, sub-function binaries |
+| **sgl-npu-mega** | Plugin registration, admission, `MegaGraphBackend`'s three kinds of MK Session (general `_sessions` / short-context `_short_sessions` / stepwise single-step `_step_sessions`) and the host NPU graph (`_graphs`), GLM weight/KV zero-copy handoff, model group graphs, `TiledOperator` contracts | Scheduler, sampling policy, graph compiler, device static scheduling, sub-function binaries |
 | **megakernel / BladeRT (bladert)** | Common graph capture, tensor and dependency graphs, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload, SDK communication, BladeRT's internal `ModelCache` (no call site in the plugin) | SGLang's batch semantics, which model should go into MK |
 
 The call direction is one-way: SGLang discovers the plugin, the plugin calls BladeRT; BladeRT does not import `sgl_npu_mega`, and does not import `sglang` either.
@@ -44,9 +44,9 @@ Inside this repo there are four more layers, and dependencies never go backwards
 2. `install_profile_follow()`: AFTER hooks on `SchedulerProfilerManager._start_profile` / `_stop_profile`.
 3. `install_arg_gate()`: uses `register_resolution_hook("handle_other_validations")` to run a pure-configuration gate at argument-parsing time (warning + fall back to native, no exception raised).
 
-`Binding.graph_backend()` installs the NextN draft runtime. `draft_step.install_forward_dispatch()` wraps `draft_forward` and `draft_runner.forward` on the current worker.
+`Binding.graph_backend()` installs the NextN draft runtime. `draft._install_forward_dispatch()` wraps `draft_forward` and `draft_runner.forward` on the current worker.
 
-The host lazily imports the spec by architecture. `spec.prepare_*` calls `integration.binding.open_role`, passing in the model's own `accept`, `build_runtime` and `ModelConstraints`. `open_role` first runs the common gates (`decode.backend == full`, `linear_config_failures`, physical request id), then calls the model's `accept`. On rejection it returns SGLang's `Decline`, and the server keeps running the host's original path.
+The host lazily imports the spec by architecture. `spec.prepare_*` calls `integration.binding.open_role`, passing in the model's own `accept`, `build_runtime` and `ModelConstraints`. `open_role` first runs the common gates (`decode.backend == full`, `serving_config_failures`, physical request id), then calls the model's `accept`. On rejection it returns SGLang's `Decline`, and the server keeps running the host's original path.
 
 ### 2.2 Runtime objects
 
@@ -63,11 +63,11 @@ The host lazily imports the spec by architecture. `spec.prepare_*` calls `integr
 
 `MegaGraphBackend.capture_one` does the following for each bucket:
 
-1. All ranks run one `MIN` vote on the route (`agree_target_route`).
-2. Always capture the host NPU graph (`_graphs[shape_key]`), which serves sampling, layout, out-of-window and non-admitted batches.
-3. For routes other than HOST, record MK Sessions by role. General Sessions are stored in `_sessions`, short-context Verify and fused Draft Sessions in `_short_verify_sessions` as applicable, and stepwise Draft Sessions (`mode=native`) in `_step_sessions`. Stepwise Draft has no short variant.
+1. Capture the host NPU graph in `_graphs[shape_key]` and obtain the batch through the capture hook.
+2. All ranks run one `MIN` vote on the route (`agree_target_route`).
+3. For routes other than HOST, record MK Sessions by role. General Sessions are stored in `_sessions`, short-context Verify and fused Draft Sessions in `_short_sessions` as applicable, and stepwise Draft Sessions (`draft_mode=stepwise`) in `_step_sessions`. Stepwise Draft has no short variant.
 
-Replay only reads the batch that the scheduler has already replicated to each rank. Ordinary decode / verify no longer votes on the CPU step by step; PD decode's KV readiness is rank-local state and still goes through `all_admit`.
+In the default `replicated` mode, ordinary decode and verify use the replicated scheduler batch without a per-step CPU vote. PD decode forces `always`, and Draft checks KV readiness with `all_admit`.
 
 The plugin copies Target and fused Draft replay outputs into its own double buffers before handing them to the host. The host consumes these tensors for the current step and must not retain them long-term. The binding rejects `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` at install time.
 
@@ -92,11 +92,11 @@ The model only queries or annotates graph capture through `bladert.graph.capture
 | `bladert.graph.capture` | `MegaCapture`, `current_capture`, `layer_scope`, `UnsupportedNativeCapture` | The model writes the computation with native `torch` / `torch_npu`; BladeRT matches contracts by overload. The plugin does not maintain an operator pointer table |
 | `bladert.graph.ops` | `TiledOperator`: `operators/native/*.py`, hooked up by `TORCH_CAPTURE` keyed by `aten::` / `npu::`; `AscendCOp` + `@register`: `operators/ascendc/moe_init_routing.py` (hand-written, regressed per window) | The contract describes tile, dtype and axes; compilation and sub-function caching live in BladeRT |
 | `bladert.graph.compile` | `capture_units`, `GraphUnit`, `moe_callback_options` | The plugin provides record / build callbacks and `GraphUnit.update`; compilation, static queues and the MoE callback live in BladeRT |
-| `bladert.graph.cache.ModelCache` | No call site in the plugin; the target / MTP side cache and the offline `forward` have both been deleted | BladeRT's own L4 cache; serving Sessions are managed per shape by `MegaGraphBackend._sessions` / `_short_verify_sessions` / `_step_sessions` |
+| `bladert.graph.cache.ModelCache` | No call site in the plugin; the target / MTP side cache and the offline `forward` have both been deleted | BladeRT's own L4 cache; serving Sessions are managed per shape by `MegaGraphBackend._sessions` / `_short_sessions` / `_step_sessions` |
 | `bladert.graph.native` | `load_native`, `load_pybind_module("ascendmk_rt")` | The plugin is responsible for `ensure_operator_home()`; the device runtime lives in BladeRT |
 | `bladert.graph.profiling` | `convert_profile_dir` at profile stop | The plugin only toggles environment variables and writes the graph registry into SGLang's capture directory |
 
-`open_native_capture()` is the only construction point of the native capture gate: it requires `SCHEDULING_MODE == "static"` and a device name starting with `Ascend950`, and then builds `MegaCapture(native_ops=TORCH_CAPTURE)`. When the requirements are not met it raises `UnsupportedNativeCapture`, `MegaGraphBackend._capture_unit` drops that Session, and the NPU graph already captured remains usable.
+`open_native_capture()` accepts `static` and `dynamic` on Ascend950. Unsupported configurations raise `UnsupportedNativeCapture` during recording, leaving the native NPU graph available.
 
 **On-demand hand-written AscendC / Triton** is a supported form: it is not "not yet added", but regressed per operator and per window. The only one landed today is `operators/ascendc/moe_init_routing`, registered with `AscendCOp` + `@register` from `bladert.graph.ops`, and called by `models/glm52/glm5_2_layer.py` inside the capture context through `try_direct_route` (window `DIRECT_ROUTE_MAX_ROUTES = 128`, outside the window it falls back to the SDK path). Therefore serving capture **also** loads `ascendc_ops.so` in addition to the contracts in `operators/native/` (the old name `blockrt_ops.so` is still accepted; `operators/ascendc/_payload.py` loads it at import time and only logs a warning on failure; when the window is hit but there is no payload, `try_direct_route` logs one warning and falls back, without blocking the server). Triton currently has no directory and no operators; when needed, add it in the same shape as `ascendc/`. Communication goes through `torch.ops._c10d_functional`, ordered by BladeRT's SDK communication according to the current ProcessGroup; the plugin does not write another set of all-reduce operators.
 
@@ -106,7 +106,7 @@ SHMEM and Catlass inputs have been removed entirely and are no longer needed for
 
 `integration/graph_backend.py` reuses the `NPUCudaGraphBackend` lifecycle. During capture, all TP ranks confirm each Session's readiness. In the default `replicated` mode, replay uses the same scheduler batch on every rank. PD Draft KV readiness is rank-local and still requires admission from all ranks.
 
-Each bucket keeps the host NPU graph and the general MK Session, and conditionally captures a short-context Session as well; stepwise draft additionally captures single-step Sessions per shape. These four kinds of graph/session carry extra startup and device memory cost; the capture log records per-bucket duration, the allocated device memory increment and whether the host / general / short-context graphs exist; the increment is an allocator statistic, not the bytes exclusively owned by graph objects. There is currently no deployment mode guaranteed never to fall back, so the native graph or the general Session cannot be removed unconditionally.
+Each bucket keeps its native NPU graph. Admitted Target and fused Draft shapes get a general Session and optionally a short-context Session. Stepwise Draft only records a single-step Session per admitted shape. The capture log reports duration, the change in allocated device memory and the presence of native, general and short-context graphs. The memory change measures allocator activity and includes more than graph storage.
 
 Short context uses a per-token sequential `position + 1` prefix, whose range is bounded by `index_topk` and the number of MTP steps; long-context Draft keeps the first step's visible KV length when reusing the first-step QLI. The two topologies and their cache keys are separate; once the threshold is crossed it switches back to the general graph, and the short graph must not keep being used for long requests.
 
@@ -119,7 +119,7 @@ Target and fused Draft hand their Session outputs to the host through preallocat
 | This step's token / position | `ForwardBatch` | `ForwardBatchInfo` + `GraphUnit.update` copy it into the capture-time buffers | The plugin owns the capture-time buffers; the host supplies new tensors every step |
 | logits / hidden | Session output | `MegaGraphBackend._copy_output` double buffer | The plugin owns the copies; the host only consumes the current step |
 | Graph metadata | `record_graph` in-process table | Written as `graph_registry_*.jsonl` at profile stop, placed alongside SGLang's `*_ascend_pt/bladert` | The plugin writes the files; SGLang only provides the directory and start/stop |
-| Admission constraints | `GLM52_CONSTRAINTS` in `models/glm52/spec.py` | `open_role(..., constraints=)` | The values belong to the model; the comparison logic is in `integration/policy.py` |
+| Admission constraints | `GLM52` from `integration/supported_models.py` | `open_role(..., constraints=)` | The values belong to the model; the comparison logic is in `integration/policy.py` |
 
 The field classification of `ForwardBatchInfo` (token / request / persistent / ignored / override) stays in `models/glm52/model_args.py`. `integration/tensor_bind.py` only does copying, address snapshots and three-state binding, and does not know the meaning of this batch's fields.
 
@@ -141,6 +141,6 @@ The hardware synchronization direction and consumer prewait must be decided by s
 
 - The plugin does not modify SGLang source, and does not wrap `resolve_decode_backend` with AROUND inside `register()`.
 - The plugin does not implement L4's `PrewarmDriver`, `GraphCache` or `capture_backend.py`. `MK_PREWARM_*` lazy prewarm and `execute_only` have been deleted from the model package.
-- The plugin no longer has `Glm52MegaKernel.model_cache` or the offline `forward`; serving Sessions are managed per shape by `MegaGraphBackend._sessions` / `_short_verify_sessions` / `_step_sessions`.
+- The plugin no longer has `Glm52MegaKernel.model_cache` or the offline `forward`; serving Sessions are managed per shape by `MegaGraphBackend._sessions` / `_short_sessions` / `_step_sessions`.
 - BladeRT does not interpret speculative verify, short-context `index_topk` or GLM's page layout; those decisions stop at `Binding.target_route` and `sglang_bridge`.
-- A second model should add `models/<arch>/{spec,sglang_bridge,build}.py` and call `register_spec`, rather than adding a model directory or GLM constants into `integration/`.
+- A second model should add `models/<arch>/{spec,sglang_bridge,build}.py` and declare each provider in `integration/supported_models.py`, rather than adding a model directory or GLM constants into `integration/`.

@@ -397,36 +397,12 @@ class WeightLoader:
                     tp_rank * _n:(tp_rank + 1) * _n, :
                 ].contiguous()
             shared_gate_up_weight = shared_gate_up_weight.npu()
-            # shared_gate_up_weight = torch_npu.npu_format_cast(
-            #     shared_gate_up_weight,
-            #     ACL_FORMAT_FRACTAL_NZ,
-            #     customize_dtype=torch.float8_e4m3fn,
-            #     input_dtype=torch_npu.float4_e2m1fn_x2,
-            # )
-            # shared_gate_up_weight = shared_gate_up_weight.reshape([
-            #     shared_gate_up_weight.shape[1] // b0,
-            #     shared_gate_up_weight.shape[0] // a0,
-            #     a0,
-            #     b0,
-            #     ])
             if tp_size > 1 and not self._experts_pre_sharded:
                 _k = shared_down_weight.shape[1] // tp_size
                 shared_down_weight = shared_down_weight[
                     :, tp_rank * _k:(tp_rank + 1) * _k
                 ].contiguous()
             shared_down_weight = shared_down_weight.npu()
-            # shared_down_weight = torch_npu.npu_format_cast(
-            #     shared_down_weight,
-            #     ACL_FORMAT_FRACTAL_NZ,
-            #     customize_dtype=torch.float8_e4m3fn,
-            #     input_dtype=torch_npu.float4_e2m1fn_x2,
-            # )
-            # shared_down_weight = shared_down_weight.reshape([
-            #     shared_down_weight.shape[1] // b0,
-            #     shared_down_weight.shape[0] // a0,
-            #     a0,
-            #     b0,
-            #     ])
             routed_n = self.model_args.moe_intermediate_size // tp_size
             expected_packed_shapes = {
                 "routed gate/up": (
@@ -477,14 +453,6 @@ class WeightLoader:
             shared_gate_up_weight_scale = torch.cat(
                 (shared_gate_weight_scale, shared_up_weight_scale), 0
             )
-            # shared_gate_up_weight_scale = shared_gate_up_weight_scale.reshape(
-            #     [shared_gate_up_weight_scale.shape[0],
-            #      shared_gate_up_weight_scale.shape[1] // 2, 2]
-            # )
-            # shared_down_weight_scale = shared_down_weight_scale.reshape(
-            #     [shared_down_weight_scale.shape[0],
-            #      shared_down_weight_scale.shape[1] // 2, 2]
-            # )
 
 
             if tp_size > 1 and not self._experts_pre_sharded:
@@ -509,8 +477,6 @@ class WeightLoader:
             final_weight_dict[fused_w13_scale_out]  = fused_w13_weight_scale.to(device)
             final_weight_dict[w2_weight_out]  = fused_w2_weight.to(device)
             final_weight_dict[w2_scale_out]   = fused_w2_weight_scale.to(device)
-            # print(f"{shared_up_weight_key=}")
-            # print(f"{shared_down_weight_key=}")
             final_weight_dict[shared_gate_up_weight_key] = shared_gate_up_weight.to(device)
             final_weight_dict[shared_down_weight_key] = shared_down_weight.to(device)
             final_weight_dict[shared_gate_up_weight_scale_key] = (
@@ -742,7 +708,6 @@ def load_glm5_2_weights(
         )
         fused[: gate_w.shape[0], :] = gate_w
         fused[gate_w.shape[0] :, :] = up_w
-        # print(f"{gate_w.shape=} {fused.shape=}", flush=True)
         wkey = f"model.layers.{layer_idx}.mlp.gate_up_proj.weight"
         weight_dict[wkey] = fused
         _weight_debug(f"[FUSED W] {wkey=} {fused.shape=}")
@@ -758,7 +723,6 @@ def load_glm5_2_weights(
             [gate_ws.shape[0] * 2, gate_ws.shape[1]],
             dtype=gate_ws.dtype, device=gate_ws.device,
         )
-        # print(f"{gate_ws.shape=} {fused.shape=}", flush=True)
         fused_s[:gate_ws.shape[0],:] = gate_ws
         fused_s[gate_ws.shape[0]:,:] = up_ws
         s_key = f"model.layers.{layer_idx}.mlp.gate_up_proj.weight_scale"

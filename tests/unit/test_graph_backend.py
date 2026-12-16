@@ -21,8 +21,8 @@ import torch
 from sglang.srt.model_executor.runner.shape_key import ShapeKey
 
 from sgl_npu_mega.integration import graph_backend as graph
-from sgl_npu_mega.integration.binding import Binding, TargetRoute
-from sgl_npu_mega.integration.policy import draft_mode, linear_config, linear_config_failures
+from sgl_npu_mega.integration.binding import Binding, ModelBridge, TargetRoute
+from sgl_npu_mega.integration.policy import draft_mode, serving_config_failures
 from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge, NextNBridge
 
@@ -103,7 +103,7 @@ def _new_backend():
 
 def _capture_bridge(bridge_type=Glm52PackedDecodeBridge):
     bridge = bridge_type(NS(config=NS()))
-    bridge.prepare_capture_batch = Mock(side_effect=lambda batch, **_: nullcontext(batch))
+    bridge.stage_capture_batch = Mock(side_effect=lambda batch, **_: nullcontext(batch))
     return bridge
 
 
@@ -139,9 +139,9 @@ class CaptureBackendTests(unittest.TestCase):
                 backend = _new_backend()
                 backend._device_module = Mock()
                 backend._sessions = {}
-                backend._short_verify_sessions = {}
+                backend._short_sessions = {}
                 backend._capture_session = Mock()
-                npu_binding = backend.npu_binding = Mock(role=role, mode="decode_loop")
+                npu_binding = backend.npu_binding = Mock(role=role, draft_mode="fused")
                 npu_binding.target_route.return_value = TargetRoute.GENERIC
                 npu_binding.bridge.supports_batch_layout.return_value = True
                 npu_binding.bridge.can_use_short_context.return_value = False
@@ -248,9 +248,9 @@ class CaptureBackendTests(unittest.TestCase):
     def test_switch_is_independent_and_legacy_values_fail(self):
         self.addCleanup(draft_mode.cache_clear)
         for env, expected in (
-            ({}, "native"),
-            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "0"}, "native"),
-            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "1"}, "decode_loop"),
+            ({}, "stepwise"),
+            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "0"}, "stepwise"),
+            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "1"}, "fused"),
             ({"MK_FUSED_DRAFT": "0"}, None),
         ):
             with patch.dict(os.environ, env, clear=True):
@@ -275,7 +275,7 @@ class CaptureBackendTests(unittest.TestCase):
             raw_bs=1,
         )
         backend._sessions = {}
-        backend._short_verify_sessions = {}
+        backend._short_sessions = {}
         backend._output_copies = {}
         backend._graphs = {}
         backend._outputs = {}
@@ -284,7 +284,7 @@ class CaptureBackendTests(unittest.TestCase):
         npu_binding = backend.npu_binding = Mock(
             role="nextn", steps=7, bridge=_capture_bridge(NextNBridge)
         )
-        npu_binding.mode = "decode_loop"
+        npu_binding.draft_mode = "fused"
         npu_binding.bridge.short_verify = False
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
         batch = NS(
@@ -389,7 +389,7 @@ class CaptureBackendTests(unittest.TestCase):
             draft_attn_backend=NS(attn_backends=[object()]),
         )
         backend._sessions = {}
-        backend._short_verify_sessions = {}
+        backend._short_sessions = {}
         backend._step_sessions = {}
         backend._output_copies = {}
         backend._graphs = {}
@@ -399,7 +399,7 @@ class CaptureBackendTests(unittest.TestCase):
         npu_binding = backend.npu_binding = Mock(
             role="nextn", steps=7, bridge=_capture_bridge(NextNBridge)
         )
-        npu_binding.mode = "native"
+        npu_binding.draft_mode = "stepwise"
         # A short variant is fused-only; the stepwise mode must not record one.
         npu_binding.bridge.short_verify = True
         seed = NS(topk_index=torch.tensor([[19]]), hidden_states=torch.ones(1, 4))
@@ -423,8 +423,8 @@ class CaptureBackendTests(unittest.TestCase):
         shape_key = object()
         # draft_forward hands one step at a time: one write slot per request.
         step_batch = NS(**{**vars(batch), "out_cache_loc": batch.out_cache_loc[:1]})
-        npu_binding.bridge.prepare_capture_batch.return_value = nullcontext(step_batch)
-        npu_binding.bridge.prepare_capture_batch.side_effect = None
+        npu_binding.bridge.stage_capture_batch.return_value = nullcontext(step_batch)
+        npu_binding.bridge.stage_capture_batch.side_effect = None
 
         def capture_native(key, forward_fn, capture_inputs, post_warmup_hook):
             forward_fn()
@@ -450,7 +450,7 @@ class CaptureBackendTests(unittest.TestCase):
         # stay empty: this mode owns one step, not the whole round.
         self.assertIn(shape_key, backend._graphs)
         self.assertEqual(backend._sessions, {})
-        self.assertEqual(backend._short_verify_sessions, {})
+        self.assertEqual(backend._short_sessions, {})
         self.assertIs(backend.get_draft_step_graph(shape_key), unit)
         self.assertIsNone(backend.get_draft_graph(shape_key))
         # One write slot per request, and SGLang keeps logits and sampling.
@@ -617,7 +617,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend.npu_binding = Mock(role="target")
         backend._device_module = Mock()
         backend._sessions = {}
-        backend._short_verify_sessions = {}
+        backend._short_sessions = {}
         def capture_mk(key, batch, *, short=False):
             self.assertIn(key, backend._graphs)
             self.assertEqual(hooks, [existing_hook])
@@ -668,18 +668,18 @@ class CaptureBackendTests(unittest.TestCase):
         self._set_target_runner(backend)
         backend._device_module = Mock()
         backend._sessions = {}
-        backend._short_verify_sessions = {}
+        backend._short_sessions = {}
         scratch = torch.arange(128, 256)
         allocator = Mock(page_size=128)
         allocator.alloc.return_value = scratch
         backend._decode_runner.model_runner.token_to_kv_pool_allocator = allocator
         bridge = Mock(
-            spec=["supports_batch_layout", "can_use_short_context", "prepare_capture_batch", "prepare_capture", "replay"]
+            spec=ModelBridge
         )
         bridge.supports_batch_layout.return_value = True
         bridge.can_use_short_context.return_value = False
         backend.npu_binding = Binding(
-            "target", "native", 7, bridge, constraints=GLM52,
+            "target", "stepwise", 7, bridge, constraints=GLM52,
         )
         backend.npu_binding.runtime = object()
         backend.npu_binding.hit = Mock()
@@ -702,9 +702,9 @@ class CaptureBackendTests(unittest.TestCase):
                 self.assertIsNotNone(pages)
                 yield batch
 
-        bridge.prepare_capture_batch.side_effect = prepare_batch
+        bridge.stage_capture_batch.side_effect = prepare_batch
         builder = Mock(return_value=unit)
-        bridge.prepare_capture.return_value = builder
+        bridge.make_capture_recorder.return_value = builder
         bridge.replay.return_value = "model output"
 
         with (
@@ -719,7 +719,7 @@ class CaptureBackendTests(unittest.TestCase):
                 order.mock_calls, [call.warmup(), call.synchronize(), call.free(scratch)]
             )
             self.assertIs(backend._sessions[shape_key], unit)
-            bridge.prepare_capture.assert_called_once()
+            bridge.make_capture_recorder.assert_called_once()
             builder.assert_called_once_with()
             self.assertEqual(backend.replay(shape_key, batch), "model output")
             self.assertEqual(backend.replay(ShapeKey(2), batch), "native")
@@ -738,7 +738,7 @@ class CaptureBackendTests(unittest.TestCase):
         backend._device_module = Mock()
         backend._tp_group = Mock()
         backend._sessions = {}
-        backend._short_verify_sessions = {}
+        backend._short_sessions = {}
         backend._graphs = {}
         backend._outputs = {}
         npu_binding = backend.npu_binding = Mock(
@@ -823,12 +823,12 @@ class CaptureBackendTests(unittest.TestCase):
         self._set_target_runner(backend)
         backend._device_module = Mock()
         backend._sessions = {}
-        backend._short_verify_sessions = {}
+        backend._short_sessions = {}
         bridge = _capture_bridge()
         bridge.short_verify = True
         bridge.supports_batch_layout = Mock(return_value=True)
         npu_binding = backend.npu_binding = Binding(
-            "target", "native", 7, bridge, constraints=GLM52,
+            "target", "stepwise", 7, bridge, constraints=GLM52,
         )
         npu_binding.hit = Mock()
         npu_binding.runtime = Mock()
@@ -905,7 +905,7 @@ class CaptureBackendTests(unittest.TestCase):
                 backend, "_capture_unit", return_value=None,
             ):
                 backend._capture_session(key, batch, short=True)
-            self.assertNotIn(key, backend._short_verify_sessions)
+            self.assertNotIn(key, backend._short_sessions)
             backend.replay(key, batch)
             identity_vote.assert_called_once()
             self.assertEqual(generic.replay.call_count, 2)
@@ -916,13 +916,12 @@ class CaptureBackendTests(unittest.TestCase):
                 backend.replay(key, batch)
             host.assert_not_called()
 
-    def test_linear_config_names_every_failed_gate(self):
+    def test_serving_config_names_every_failed_gate(self):
         cfg = _accepted_cfg()
-        self.assertEqual(linear_config_failures(cfg, constraints=GLM52), [])
-        self.assertTrue(linear_config(cfg, constraints=GLM52))
+        self.assertEqual(serving_config_failures(cfg, constraints=GLM52), [])
         for size in (1, 2, 3, 4):
             cfg.max_running_requests = size
-            self.assertEqual(linear_config_failures(cfg, constraints=GLM52), [])
+            self.assertEqual(serving_config_failures(cfg, constraints=GLM52), [])
         cfg.device = "cuda"
         cfg.max_running_requests = 4
         cfg.tp_size = 2
@@ -931,7 +930,7 @@ class CaptureBackendTests(unittest.TestCase):
         cfg.speculative_eagle_topk = 2
         cfg.speculative_num_steps = 1
         cfg.speculative_num_draft_tokens = 1
-        text = "; ".join(linear_config_failures(cfg, constraints=GLM52))
+        text = "; ".join(serving_config_failures(cfg, constraints=GLM52))
         for piece in (
             "device='cuda'",
             "tp_size=2",
@@ -939,7 +938,6 @@ class CaptureBackendTests(unittest.TestCase):
             "algorithm='EAGLE'",
         ):
             self.assertIn(piece, text)
-        self.assertFalse(linear_config(cfg, constraints=GLM52))
 
     def test_prepare_logs_and_reraises_the_original_error(self):
         from sgl_npu_mega.models.glm52 import spec
@@ -1004,11 +1002,11 @@ class CaptureBackendTests(unittest.TestCase):
         cfg.speculative_num_steps = 7
         bridge = object()
         for prepare, mode, memory_saver, should_decline in (
-            (spec.prepare_target, "native", True, True),
-            (spec.prepare_nextn, "decode_loop", True, True),
-            (spec.prepare_nextn, "native", True, False),
-            (spec.prepare_target, "native", False, False),
-            (spec.prepare_nextn, "decode_loop", False, False),
+            (spec.prepare_target, "stepwise", True, True),
+            (spec.prepare_nextn, "fused", True, True),
+            (spec.prepare_nextn, "stepwise", True, False),
+            (spec.prepare_target, "stepwise", False, False),
+            (spec.prepare_nextn, "fused", False, False),
         ):
             cfg.enable_memory_saver = memory_saver
             with (

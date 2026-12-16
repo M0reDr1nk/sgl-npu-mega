@@ -47,7 +47,7 @@ def test_draft_warmup_has_distinct_pages_and_releases_them_after_device_work(mod
             sglang_bridge, "get_req_to_token_pool", return_value=NS(req_to_token="live")
         ),
     ):
-        with bridge.prepare_capture_batch(
+        with bridge.stage_capture_batch(
             batch, mode=mode, steps=3, borrow_kv=backend._borrow_capture_kv
         ) as prepared:
             assert prepared.positions.tolist() == [1, 1]
@@ -79,7 +79,7 @@ def test_target_warmup_starts_each_request_at_position_zero(size, width):
         out_cache_loc=torch.zeros(size * width, dtype=torch.long),
     )
     with patch.object(graph_backend, "all_admit", side_effect=bool):
-        with bridge.prepare_capture_batch(
+        with bridge.stage_capture_batch(
             batch, mode="target_verify" if width > 1 else "target_decode",
             steps=7, borrow_kv=backend._borrow_capture_kv,
         ) as prepared:

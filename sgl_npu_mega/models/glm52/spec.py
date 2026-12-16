@@ -11,8 +11,6 @@ from sgl_npu_mega.models.glm52.sglang_bridge import accept
 
 logger = logging.getLogger(__name__)
 
-GLM52_CONSTRAINTS = GLM52
-
 
 def _prepare(label, runner, cfg):
     try:
@@ -22,7 +20,7 @@ def _prepare(label, runner, cfg):
             label,
             accept=accept,
             build_runtime=build_runtime,
-            constraints=GLM52_CONSTRAINTS,
+            constraints=GLM52,
         )
     except Exception:
         logger.exception("[sgl_npu_mega] prepare_%s failed", label)

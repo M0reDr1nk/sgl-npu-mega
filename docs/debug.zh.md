@@ -39,20 +39,11 @@
 - `MK_VOTE_TIMING` 由 `SGLANG_NPU_MK_VOTE_TIMING` 降级改名而来；旧名不再读取。它在 import 时读一次，必须进程启动前设置；只打印投票耗时，不要用于性能测试或生产计时。
 - 这些变量都在进程启动、模型加载/捕获或 binding 构造阶段读取，建议在进程启动前设置。
 
-### 2.2 数值审计
+### 2.2 绑定审计
 
 | 变量 | 默认 / 取值 | 作用 | 读取位置 |
 |---|---|---|---|
-| `MK_AUDIT_DIR` | 未设置=关；非空目录 | 按 TP rank 写路由元数据到 `<dir>/tp{rank}/<route>-NNNNN.pt`，含选中行，供离线审计 | `sgl_npu_mega/integration/binding.py:146`；写 `integration/audit.py:13,34-37` |
-| `MK_AUDIT_ROUNDS` | `4`；非负整数 | 每条 route 最多写多少轮审计；仅在 `MK_AUDIT_DIR` 非空时生效 | `sgl_npu_mega/integration/audit.py:21` |
-
-说明：
-
-- 这两个变量由 `SGLANG_NPU_MK_AUDIT_DIR` / `SGLANG_NPU_MK_AUDIT_ROUNDS` 降级改名而来；旧名不再读取。
-- 这两个变量只用于离线数值审计，默认关闭；**不要用于性能测试或生产计时**，开启后会同步写盘并明显降低运行速度。
-- 审计目录按 TP rank 分开；多 rank 场景下每个 rank 写自己的 `tp{rank}/`。
-- 审计文件是 PyTorch `.pt`，内容包含路由 step 元数据和可选选中行；不在正常服务路径消费。
-- 这两个变量运行期读取：`AUDIT_DIR` 在 `Binding` 构造时读，`AUDIT_ROUNDS` 在每轮审计写入时读。
+| `MK_AUDIT_DIR` | 未设置（关闭）或目录路径 | 构建 binding 时，将选定的宿主与 MegaKernel 权重布局及共享 KV 缓冲区布局写到 `<dir>/tp{rank}/bind-<role>.json`。 | `Binding.__init__()` 读取环境变量，`integration/audit.py` 写文件。 |
 
 ### 2.3 路由与投票
 

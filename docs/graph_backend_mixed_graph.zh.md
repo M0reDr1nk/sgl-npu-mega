@@ -28,7 +28,7 @@
 | 层 | 职责 | 不该有的东西 | 现行落点 |
 | --- | --- | --- | --- |
 | BladeRT（被动库） | 图 IR、构图、融合、执行、单张 `GraphUnit` 的 replay / update | 多图容器、FIFO、pin、bucket、捕获时机、`ShapeKey` | `bladert/graph/compile/graph_unit.py`：`GraphUnit` 只持 `replay` / `outputs` / `update` / `runtime`（多段时加 `segment_runtimes`），docstring 写明「不保持缓存、不选 batch、不淘汰」；`capture_units(record, build, outputs=, update=, replay=, capture_cls=)` 不算键、不插表 |
-| 引擎 backend（薄） | 图的所有权、生命周期、shape 键、batch → 裸张量翻译、fallback | 任何构图 / 融合 / 执行逻辑 | `MegaGraphBackend` 持 `_sessions` / `_short_verify_sessions` / `_step_sessions` 三张表与 `_output_copies`，键是 runner 的 `ShapeKey`，`cleanup` 逐个 `_close_unit` |
+| 引擎 backend（薄） | 图的所有权、生命周期、shape 键、通过模型 bridge 转换 batch、fallback | 任何构图 / 融合 / 执行逻辑 | `MegaGraphBackend` 持 `_sessions` / `_short_sessions` / `_step_sessions` 三张表与 `_output_copies`，键是 runner 的 `ShapeKey`，`cleanup` 逐个 `_close_unit` |
 
 `update` 由调用方注入：target 用 `bind_captured_update`（`FieldBinder` 把本步张量拷进捕获时的 buffer），MTP 用 staging 的 `sync_inputs`。BladeRT 不接收 batch 语义，也不自己决定生命周期。`Glm52MegaKernel.build_graph_for` 的 docstring 写明「调用方持有 units，这里没有 shape→graph 表」。
 
@@ -45,7 +45,7 @@
 
 **准入是三态路由，不是布尔校验。** `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)` 返回 `HOST` / `GENERIC` / `SHORT`，各自条件见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.2。
 
-跨 rank 一致性（`agree_target_route` / `all_admit` 的 MIN 投票、`Binding.vote_mode`）见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.3。只在这里的是：捕获提交同样是集体决策——`_capture_session` 只在 `all_admit(unit is not None)` 时发布，任一 rank 拒绝就在所有 rank 上丢弃（含旧缓存项），replay 不再需要第二次投票。
+跨 rank 一致性（`agree_target_route` / `all_admit` 的 MIN 投票、`Binding.vote_mode`）见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.3。只在这里的是：捕获提交同样是集体决策——`_capture_session` 只在 `all_admit(unit is not None)` 时发布，任一 rank 拒绝就在所有 rank 上丢弃（含旧缓存项），回放准入遵循 `Binding.vote_mode`。
 
 `shape_key` 不含 greedy、embedding、proxy，也不含 draft 的 scheduler batch，所以捕获通过之后重放仍可能落到 `HOST`。因此只要这次捕获建了 Session，就同时保留父类 `capture_one` 留下的 NPU graph，不把它盖掉。Session 与 NPU graph 分开保存，同一次 forward 只重放一种。
 
@@ -53,9 +53,9 @@
 
 `CaptureMode` 的 `DAG` / `EAGER` 两个成员记录行为完全相同，枚举用于 dump 区分。嵌套捕获只改当前捕获，不新开节点列表。重放是一次 `Session.run`。
 
-**三张 Session 表**——`_sessions` / `_short_verify_sessions` / `_step_sessions`，另有 `_output_copies` 做输出双缓冲；`cleanup` 关掉每个 unit 并清 copies。见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.1 / §6.3。
+**三张 Session 表**——`_sessions` / `_short_sessions` / `_step_sessions`，另有 `_output_copies` 做输出双缓冲；`cleanup` 关掉每个 unit 并清 copies。见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.1 / §6.3。
 
-**draft 有两条路**（[megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.4 / §5.5）。融合走 `get_draft_graph` → `execute_draft_graph`；没有这个键时同一次 `execute` 重放这个键上的逐步 NPU graph，不使用最后一次捕获留下的那张。分步由宿主驱动循环（`owns_draft_round` / `run_draft_step`）：`draft_step.eligible` 检查形状、窗口和 capture 模式，`recorded_step` 需要 pad 时返回 `None`，batch 留在宿主。
+**Draft 有两条路径**（[megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.4 / §5.5）。融合 Draft 在 `begin_draft_round()` 中选择 Session，由 `MegaGraphBackend.replay()` 回放。分步 Draft 在 `_prepare_stepwise()` 中每轮选择一次 Session，由宿主驱动循环和采样。实际 batch 大小没有匹配的 Session 时，两条路径均沿用原生执行。
 
 target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session，不因为同一个 role 已经捕获过就省掉。模型前的 `build_batch_info`、模型后的组装输出是主机步骤，留在 `Session.run` 的前后，不产生 OpNode。从设备读回标量会结束当前节点组；`capture_units` 把一次捕获切成多段时，`MegaGraphBackend._session_or_none` 要求 `len(capture.segments()) <= 1` 且 `not capture.rejected`，否则关掉全部 runtime、不写表，这个 `shape_key` 重放已经留下的整张 NPU graph。BladeRT 的 `capture_units` 本身支持多段加主机步骤按序重放（`segment_runtimes`、`replay_all`），服务路径当前不用。
 
@@ -67,7 +67,7 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 ## 5. 现行组图
 
-先按 §3 的三态路由决定这一个 `shape_key` 用哪种图。路由给出 Session 时，`capture_one` 调父类留下整张 NPU graph，再由 `_capture_session` 记录一张 Session；路由落到 `HOST` 时只有父类那张 NPU graph。捕获与发布都是集体决策（`agree_target_route` / `all_admit`）。
+当 `capture_inputs=None` 时，`capture_one` 先捕获原生图，通过钩子取得 batch。各 rank 通过 `agree_target_route` 确定路由。对准入的 shape，`_capture_session` 逐个录制变体，在预热和发布前检查 `all_admit`。路由为 `HOST` 时只保留原生图。
 
 算子对象的定位不经环境变量：载荷根由 `bladert.graph.constants.set_operator_home()` 给出，`artifacts.declare()` 的名字→绝对 `.o` 绑定经 `SessionDesc.declaredObjects` 传给 C++ planner，每次构图读取。
 
@@ -86,7 +86,7 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 ### 6.1 SGLang 侧已经定下的挂载
 
-当前设计（统一设计 §2.2）把 bucket、捕获循环和 `_graphs` 留在 `DecodeCudaGraphRunner`。四个挂载点——`install_npu_megakernel`（`model_runner.py:1261`）、`install_megakernels`（`srt/kernel_plugins/npu/binding.py:14`）、`resolve_decode_backend`（`runner_backend/utils.py:109-111`）以及 draft 侧的 `npu_binding.draft_runtime`（`srt/speculative/eagle_megakernel.py:197-199`）——见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §3.3 / §3.4 / §4.3。插件不改 `resolve_decode_backend` 的源码、不注册 AROUND 钩子，且任一 rank decline 或报错时 `install_megakernels` 整体不装。
+宿主管理 bucket 和捕获循环，原生图保存在 `_graphs` 中。`install_npu_megakernel` 调用 `install_megakernels` 安装 binding。任一 rank 拒绝或报错时不安装。`resolve_decode_backend` 调用 `Binding.graph_backend()`，后者还会为 NextN 安装 `NpuEagleDraftRuntime`。见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §3.3 / §3.4 / §4.3。
 
 插件类是 `sgl_npu_mega.integration.graph_backend.MegaGraphBackend`，继承 `NPUCudaGraphBackend`。父类 `capture_one` 里的 `_native_compiler` 分支没有调用方，插件不接它。
 
@@ -102,24 +102,24 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 | 方法 | 插件 |
 | --- | --- |
-| `capture_one` | 重写。总是调用父类留下整张 NPU graph；按 `target_route` / `forward_ready` 与 `agree_target_route` 决定是否 `_capture_session`；short verify 变体另记一张 |
-| `replay` | 重写，只服务 target。`target_route` 给出 Session 时走 `_replay_target`：`unit.update` → `unit.replay` → `_copy_output`；否则调用父类重放 NPU graph。draft 不在这里取 Session |
+| `capture_one` | 保留原生图。Target 调用 `target_route`，Draft 检查 `supports_batch_layout`，再通过 `agree_target_route` 决定是否录制 Session。Verify 和融合 Draft 可另录短上下文变体。 |
+| `replay` | Target 调用 `target_route` 选择 Session。融合 Draft 核对已选 backend、shape key 和实际 batch 大小。两者在没有匹配 Session 时调用父类回放。 |
 | `can_run` | 沿用父类。键在 `_graphs` 里就可以进 `replay`，由 `replay` 在 Session 和 NPU graph 之间选 |
-| `get_draft_graph` / `execute_draft_graph` | 融合 draft：按 `ShapeKey` 从 `_sessions` / `_short_verify_sessions` 取 Session，`unit.update` → `unit.replay`，返回 `unit.outputs.token_ids` |
+| `get_draft_graph` / `_replay_fused_draft` | 按 `ShapeKey` 从 `_sessions` 或 `_short_sessions` 取 Session，融合回放整轮并返回 draft token。 |
 | `get_draft_step_graph` / `execute_draft_step` | 分步 draft：从 `_step_sessions` 取单步 Session，重放后返回 `final_hidden_states` |
 | `cleanup` | 重写。关掉三张表里的每个 unit（多段图关掉 `segment_runtimes` 里的其余 Session），清 `_output_copies`，再调父类 |
 
-runner 里调用 `capture_one` 的循环不改；`uses_capture_batch` 与 `capture_inputs` 都保留为宿主契约扩展点，当前两个 runner 都传 `capture_inputs=None`。target 的成功路径是 `load_batch` 然后 `backend.replay(shape_key, forward_batch)`。draft 不走这个入口：融合路径由 `NpuEagleDraftRuntime.replay_draft_graph` 调 `execute_draft_graph`，分步路径由宿主的 `owns_draft_round` / `run_draft_step` 调 `execute_draft_step`（§3）。
+两个 runner 都向 `capture_one` 传入 `capture_inputs=None`。Target 和融合 Draft 通过 `backend.replay(shape_key, forward_batch)` 进入。分步 Draft 在宿主循环中由 `draft._run_step()` 调用 `execute_draft_step()`。三条路径共用 `_replay_session()`，由 `ModelBridge.replay()` 负责输入准备和输出处理（§3）。
 
 ### 6.3 warmup 与 capture
 
-`capture_one` 先调用父类，留下 NPU graph。Session 只在路由给出时再记录一次，父类 warmup 已经跑过，不再另做两轮。每个 shape 都重新 `build()`，不复用上一张的 `_capture_inputs`。
+父类 `capture_one` 预热并捕获原生图。对每个准入的 shape，`_capture_session` 在静态调度下调用 `warmup_static()`，默认在发布前用临时 KV 页回放一次 Session。随后 `_prewarm_serving_staging` 预热服务阶段的输入准备逻辑。
 
 | 阶段 | 调用次数 | 捕获模式 | 产出 |
 | --- | --- | --- | --- |
 | warmup | 两次，由父类 `capture_one` 做 | 关闭。算子真实执行，不记 `OpNode` | 无 Session。同时录下一张 NPU graph |
 | 记录 | 宿主 `forward_fn` 在 `MegaCapture` 外；`_capture_unit` 用 `open_native_capture()` 只包住模型 build（`capture_target_graph` / `capture_suffix_graph` / `capture_step_graph`） | `CaptureMode` 的 `DAG` / `EAGER` 记录行为相同 | `GraphUnit` 与 NPU graph 分开保存。多段或 `rejected` 则 `_close_unit`，不写表 |
-| 发布 | 一次 `all_admit(unit is not None)` | 无 | 全部 rank 通过才写 `_sessions` / `_short_verify_sessions` / `_step_sessions`；任一 rank 拒绝则所有 rank 丢弃（含旧 entry） |
+| 发布 | 一次 `all_admit(unit is not None)` | 无 | 全部 rank 通过才写 `_sessions` / `_short_sessions` / `_step_sessions`；任一 rank 拒绝则所有 rank 丢弃（含旧 entry） |
 | replay | 不调用 `run_once` | 无 | 路由给出 Session 则 `unit.update` → `unit.replay` → `_copy_output`；地址失配抛 `AddressChangedError`，不回退 NPU graph |
 
 warmup 里每次执行后仍调用 runner 传入的 `post_warmup_hook`，用来恢复 attention 被 warmup 改过的状态。记录那一次不再调它。
@@ -143,14 +143,14 @@ sequenceDiagram
     R->>B: npu_binding.graph_backend(runner, enable_memory_saver)
     R->>B: capture_one(shape_key, forward_fn, capture_inputs)
     B->>B: 父类 capture_one：warmup + 整张 NPU graph
-    B->>B: target_route / forward_ready，agree_target_route
+    B->>B: target_route / supports_batch_layout，agree_target_route
     alt 路由给出 Session
         B->>M: _capture_session：open_native_capture() 记录模型 build
-        B->>B: all_admit 后写 _sessions / _short_verify_sessions / _step_sessions
+        B->>B: all_admit 和预热完成后写 _sessions / _short_sessions / _step_sessions
         Note over B: Session 与 NPU graph 分开保存<br/>不覆盖 _graphs 里的 NPU graph
     end
     R->>B: replay(shape_key, forward_batch)
-    alt target 且路由给出 Session
+    alt Target 或融合 Draft 命中 Session
         B->>B: unit.update → unit.replay → _copy_output
     else 其它
         B->>B: 父类 replay：NPUGraph.replay

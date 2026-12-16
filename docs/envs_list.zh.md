@@ -9,8 +9,11 @@
 | 变量 | 默认 | 读取 / 写入 | 说明 |
 | --- | --- | --- | --- |
 | `SGLANG_NPU_MK_DRAFT_DECODE` | 未设时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE` | 读 `integration/policy.py`；写 `scripts/launch.sh` | MK 是否执行 draft；只接受 `0/1`，其他值报错；`FUSE=1` 时必须为 `1` |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | 读 `integration/policy.py`；写 `scripts/launch.sh` | `1` 走 `decode_loop` 融合 draft，`0` 走 `native` 分步 draft；其他值报错 |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | 读 `integration/policy.py`；写 `scripts/launch.sh` | `1` 走 `fused` 融合 draft，`0` 走 `stepwise` 分步 draft；其他值报错 |
 | `SGLANG_NPU_MK_TP_VOTE` | `replicated` | 读 `integration/binding.py` | TP 逐 step 投票策略：`replicated` / `auto` / `always`；PD decode 强制 `always` 并忽略环境值；其他值报错 |
+| `SGLANG_NPU_MK_STAGE_PREWARM` | `1` | `integration/graph_backend.py` | 预编译服务阶段的输入准备内核。`0`、`off`、`false`、`no` 表示关闭。 |
+| `SGLANG_NPU_MK_SESSION_WARMUP` | `1` | `integration/graph_backend.py` | 发布 Session 前预热回放。`0`、`off`、`false`、`no` 表示关闭。 |
+| `SGLANG_NPU_MK_SESSION_WARMUP_COUNT` | `1` | `integration/graph_backend.py` | 预热回放次数。负数取 0，非法输入取 1。 |
 
 ## 2. 宿主契约与准入
 
@@ -19,7 +22,7 @@
 | `SGLANG_PLUGINS` | 不限制 | 读 SGLang `srt/plugins` | 通用插件白名单；设置时必须包含 `npu_megakernel`，否则插件不加载 |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | 读 `integration/binding.py`；写 `scripts/launch.sh` | 非零时 MK binding 拒绝安装；服务启动脚本显式设为 `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1`（launch 写入） | 写 `scripts/launch.sh`；读 sglang 宿主 `layers/vocab_parallel_embedding.py` | embedding 必须是 replicated；插件只在错误文案里引用该变量名 |
-| `SCHEDULING_MODE` | `static` | 读 `bladert.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | MK native capture 要求 `static`；`dynamic` 是后续要支持的模式，当前不拦截，`open_native_capture()` 抛 `UnsupportedNativeCapture` 后 MK 不录图并回退宿主；改值需重启进程 |
+| `SCHEDULING_MODE` | `static` | 读 `bladert.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | Ascend950 上的原生录图支持 `static` 和 `dynamic`，修改后需重启进程。 |
 | `MK_SOURCE_DIR` | 自动发现 | 读 `bladert.graph.paths` | BladeRT 包根覆盖；通常不需要 export，部署文档不建议预设 |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 BladeRT `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
 | `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 BladeRT `memory_planner.cpp`、`buffer_manager.h` 与 `runtime.py` | 只有设为 `1` 才关闭显存复用（含图内复用与跨静态图工作区共享，`0`/`true`/空串都不生效） |
@@ -71,8 +74,7 @@
 | `MK_GLM52_WEIGHT_DEBUG` | `0` | 读 `models/glm52/weight_loader.py` | 打印权重加载调试信息 |
 | `MK_VOTE_TIMING` | 空 | 读 `integration/routing.py`（import 时一次） | 打印 TP 投票的 `all_reduce` 耗时；用于定位投票开销 |
 | `MK_DISPATCH_LOG_EVERY` | `0` | 读 `integration/binding.py` | 每 N 次 dispatch 打一条路由计数日志；非负整数，`0` 关闭 |
-| `MK_AUDIT_DIR` | 未设置 | 读 `integration/binding.py` | 非空时按 TP rank 落盘路由元数据 |
-| `MK_AUDIT_ROUNDS` | `4` | 读 `integration/audit.py` | 每条 route 最多写多少轮审计；仅 `MK_AUDIT_DIR` 非空时生效 |
+| `MK_AUDIT_DIR` | 未设置 | 读 `integration/binding.py` | 构建 binding 时按 TP rank 和 role 写出权重与 KV 绑定布局的 JSON 文件。 |
 
 dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md](debug.zh.md)。
 

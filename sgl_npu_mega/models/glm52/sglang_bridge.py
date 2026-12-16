@@ -37,8 +37,16 @@ def _request_table():
     return get_req_to_token_pool().req_to_token if table is None else table
 
 
+def _spec_prewarm_batch(batch):
+    # EAGLE shares int64 slots across draft and verify. Native NPU graph
+    # buffers use int32, which selects a different Triton specialization.
+    prepared = copy(batch)
+    prepared.out_cache_loc = batch.out_cache_loc.long()
+    return prepared
+
+
 @contextmanager
-def _prepare_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
+def _stage_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
     """Give the capture batch valid GLM positions and isolated KV mappings."""
     size = batch.batch_size
     prefix = int(init_prefix is not None)
@@ -201,6 +209,34 @@ class Glm52PackedDecodeBridge:
             self.index_topk > 0 and self.index_topk & (self.index_topk - 1) == 0
             and getattr(model.config, "num_attention_heads", None) == 64
         )
+
+    def binding_layout(self, runtime):
+        """Describe the GLM cache and selected shared weights for binding audits."""
+
+        def layout(tensor):
+            return [
+                tensor.data_ptr(),
+                list(tensor.shape),
+                list(tensor.stride()),
+                str(tensor.dtype),
+            ]
+
+        cache = self._shared_cache
+        report = {
+            field: [layout(tensor) for tensor in getattr(cache, field)]
+            for field in ("k_cache", "index_k_buffer", "index_k_scale_buffer")
+        }
+        for key, obj in (("host", self.model), ("blockrt", runtime.model)):
+            report[key] = {
+                name: layout(tensor)
+                for name, tensor in obj.named_parameters()
+                if not name.startswith("_megakernel")
+                and (
+                    "q_b_proj" in name
+                    or name.endswith(("embed_tokens.weight", "lm_head.weight"))
+                )
+            }
+        return report
 
     def _get_first_attention(self):
         inner_model = self.model.model
@@ -569,10 +605,10 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
-    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
+    def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Lay out the Target query tokens starting at position zero."""
         width = batch.input_ids.numel() // batch.batch_size
-        return _prepare_capture_batch(batch, width=width, borrow_kv=borrow_kv)
+        return _stage_capture_batch(batch, width=width, borrow_kv=borrow_kv)
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False):
         """Check the target decode or verify input layout."""
@@ -591,15 +627,10 @@ class Glm52PackedDecodeBridge:
             )
         )
 
-
     def prewarm_serving_staging(self, batch, *, mode, variant, steps):
-        """Re-run the capture-time staging with the live request table.
-
-        Capture stages with a borrowed scratch table, so the Triton specializations
-        it compiles (notably ``TABLE_WIDTH``) are unusable at serving time.  Replaying
-        the very same staging call outside the override compiles the serving variant
-        with real dtypes, strides and pointer alignment, and allocates no new buffers.
-        """
+        """Stage with the live request table width and serving slot dtype."""
+        if mode == "target_verify":
+            batch = _spec_prewarm_batch(batch)
         self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
 
     def _target_inputs(self, batch, input_ids, mode, variant):
@@ -609,7 +640,7 @@ class Glm52PackedDecodeBridge:
             )
         return self.build(batch, input_ids, batch.positions)
 
-    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+    def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         """Stage Target inputs before returning its BlockRT recorder."""
         reset = getattr(runtime, "reset_capture_inputs", None)
         if reset is not None:
@@ -740,9 +771,9 @@ class NextNBridge(Glm52PackedDecodeBridge):
             "previous_hidden_states": first.hidden,
         }
 
-
     def prewarm_serving_staging(self, batch, *, mode, variant, steps):
-        """Re-run the capture-time draft staging with the live request table."""
+        """Stage with the live request table width and serving slot dtype."""
+        batch = _spec_prewarm_batch(batch)
         seed = batch.spec_info
         ids = torch.zeros_like(seed.topk_index.reshape(-1))
         hidden = torch.zeros_like(seed.hidden_states)
@@ -755,7 +786,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
             short=variant == TargetRoute.SHORT, bind_output=True,
         )
 
-    def prepare_capture(self, runtime, batch, *, mode, variant, steps):
+    def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         """Build a recorder for the selected Draft mode using staged inputs."""
         seed = batch.spec_info
         ids = torch.zeros_like(seed.topk_index.reshape(-1))
@@ -796,9 +827,9 @@ class NextNBridge(Glm52PackedDecodeBridge):
             raise RuntimeError("Invalid NextN suffix width")
         return copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
 
-    def prepare_capture_batch(self, batch, *, mode, steps, borrow_kv):
+    def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Borrow write slots for one draft step or a whole draft round."""
-        return _prepare_capture_batch(
+        return _stage_capture_batch(
             batch,
             width=1 if mode == "draft_decode_step" else steps,
             borrow_kv=borrow_kv,

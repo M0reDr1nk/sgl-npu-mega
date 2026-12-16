@@ -15,35 +15,16 @@ from sglang.srt.model_executor.forward_context import (
     get_forward_context,
 )
 
+from .env import env_int, warmup_enabled
 from .routing import TargetRoute, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
 
 
-
-def _stage_prewarm_enabled() -> bool:
-    import os
-
-    return os.environ.get("SGLANG_NPU_MK_STAGE_PREWARM", "1").strip().lower() not in (
-        "0", "off", "false", "no",
-    )
-
-
-def _session_warmup_enabled() -> bool:
-    import os
-
-    return os.environ.get("SGLANG_NPU_MK_SESSION_WARMUP", "1").strip().lower() not in (
-        "0", "off", "false", "no",
-    )
-
-
 def _session_warmup_count() -> int:
-    import os
-
-    try:
-        return max(0, int(os.environ.get("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", "1")))
-    except ValueError:
-        return 1
+    if not warmup_enabled("SGLANG_NPU_MK_SESSION_WARMUP"):
+        return 0
+    return max(0, env_int("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", default=1))
 
 
 class MegaGraphBackend(NPUCudaGraphBackend):
@@ -59,7 +40,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         super().__init__(runner)
         self.npu_binding = npu_binding
         self._sessions = {}
-        self._short_verify_sessions = {}
+        self._short_sessions = {}
         self._step_sessions = {}
         self._output_copies = {}
 
@@ -143,7 +124,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             "MK capture shape=%s: %.3fs, allocated_delta_bytes=%s, host=%s generic=%s short=%s",
             shape_key, perf_counter() - started, allocated_delta,
             shape_key in self._graphs, shape_key in self._sessions,
-            shape_key in self._short_verify_sessions,
+            shape_key in self._short_sessions,
         )
 
     @contextmanager
@@ -171,14 +152,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         role = mode + ("_short" if short else "")
         variant = TargetRoute.SHORT if short else TargetRoute.GENERIC
         unit = None
-        with self.npu_binding.bridge.prepare_capture_batch(
+        with self.npu_binding.bridge.stage_capture_batch(
             batch, mode=mode, steps=self.npu_binding.steps,
             borrow_kv=self._borrow_capture_kv,
         ) as prepared:
             if prepared is not None:
-                build = self._session_builder(prepared, mode=mode, variant=variant)
-                if build is not None:
-                    unit = self._capture_unit(build, role)
+                record = self._make_session_recorder(prepared, mode=mode, variant=variant)
+                if record is not None:
+                    unit = self._capture_unit(record, role)
                 # Every rank must reach calibration for the same Session.
                 if all_admit(unit is not None):
                     try:
@@ -204,7 +185,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if mode == "draft_decode_step":
             sessions = self._step_sessions
         else:
-            sessions = self._short_verify_sessions if short else self._sessions
+            sessions = self._short_sessions if short else self._sessions
         previous = sessions.get(shape_key)
         if previous is not None and previous is not unit:
             self._device_module.synchronize()
@@ -215,10 +196,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         sessions[shape_key] = unit
         self.npu_binding.hit("capture_" + role)
 
+    def _draft_attention(self):
+        """Resolve the first draft attention backend when one is available."""
+        backend = getattr(self._decode_runner, "draft_attn_backend", None)
+        layers = getattr(backend, "attn_backends", None)
+        return layers[0] if layers else None
 
     def _prewarm_serving_staging(self, batch, *, short):
         """Compile the staging kernel for the serving variant of one captured shape."""
-        if not _stage_prewarm_enabled():
+        if not warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM"):
             return
         bridge = self.npu_binding.bridge
         prewarm = getattr(type(bridge), "prewarm_serving_staging", None)
@@ -234,18 +220,16 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 return
             # The draft staging resolves the KV pool through the forward context, so it
             # must run inside the same draft attention context the session builder uses.
-            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
-            attention_backends = getattr(attention_backend, "attn_backends", None)
-            if not attention_backends:
+            attention = self._draft_attention()
+            if attention is None:
                 return
             with forward_context(
-                ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+                ForwardContext(attn_backend=attention), forward_batch=batch
             ):
                 for variant in variants:
                     prewarm(bridge, batch, mode=mode, variant=variant, steps=steps)
         except Exception:
             logger.warning("Ascend MK staging prewarm failed", exc_info=True)
-
 
     def _warm_session(self, unit, batch, *, mode, variant, shape_key):
         """Replay a freshly captured Session once while its scratch KV is still borrowed.
@@ -257,7 +241,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         that cost ahead of "server ready". It must not run after capture: the
         borrowed KV is released when the capture context exits.
         """
-        count = _session_warmup_count() if _session_warmup_enabled() else 0
+        count = _session_warmup_count()
         if count == 0:
             logger.debug("Ascend MK session replay warmup disabled (mode=%s)", mode)
             return False
@@ -268,12 +252,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             must run inside the same draft attention context the session builder uses."""
             if self.npu_binding.role != "nextn":
                 return nullcontext()
-            attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
-            attention_backends = getattr(attention_backend, "attn_backends", None)
-            if not attention_backends:
+            attention = self._draft_attention()
+            if attention is None:
                 return nullcontext()
             return forward_context(
-                ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+                ForwardContext(attn_backend=attention), forward_batch=batch
             )
 
         for _ in range(count):
@@ -286,10 +269,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             self._device_module.synchronize()
         return True
 
-    def _session_builder(self, batch, *, mode, variant):
+    def _make_session_recorder(self, batch, *, mode, variant):
         binding = self.npu_binding
-        prepare = partial(
-            binding.bridge.prepare_capture,
+        make_recorder = partial(
+            binding.bridge.make_capture_recorder,
             binding.runtime,
             batch,
             mode=mode,
@@ -297,16 +280,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             steps=binding.steps,
         )
         if binding.role == "target":
-            return prepare()
+            return make_recorder()
 
-        attention_backend = getattr(self._decode_runner, "draft_attn_backend", None)
-        attention_backends = getattr(attention_backend, "attn_backends", None)
-        if not attention_backends:
+        attention = self._draft_attention()
+        if attention is None:
             return None
         with forward_context(
-            ForwardContext(attn_backend=attention_backends[0]), forward_batch=batch
+            ForwardContext(attn_backend=attention), forward_batch=batch
         ):
-            return prepare()
+            return make_recorder()
 
     @staticmethod
     def _close_unit(unit):
@@ -337,7 +319,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         )
         return None
 
-    def _capture_unit(self, build, role):
+    def _capture_unit(self, record, role):
         """Record the model build and keep it only if it forms one segment."""
         from bladert.graph.capture import UnsupportedNativeCapture
         from sgl_npu_mega.integration.policy import open_native_capture
@@ -346,7 +328,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # tile contract cannot describe the MK session.
         try:
             with open_native_capture() as capture:
-                return self._session_or_none(capture, build(), role)
+                return self._session_or_none(capture, record(), role)
         except UnsupportedNativeCapture as exc:
             logger.warning("Ascend MK %s uses the original graph: %s", role, exc)
             return None
@@ -356,7 +338,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             if batch.forward_mode.is_target_verify():
                 return "target_verify"
             return "target_decode"
-        return "draft_decode" if self.npu_binding.mode == "decode_loop" else "draft_decode_step"
+        if self.npu_binding.draft_mode == "fused":
+            return "draft_decode"
+        return "draft_decode_step"
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
         if self.npu_binding.role == "target" and static_forward_batch is not None:
@@ -364,7 +348,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             # SGLang can pad to the capture bucket. MK stages the live batch.
             exact_bs = batch.batch_size == self._decode_runner.bs
             generic = self._sessions.get(shape_key) if exact_bs else None
-            short = self._short_verify_sessions.get(shape_key) if exact_bs else None
+            short = self._short_sessions.get(shape_key) if exact_bs else None
             route = self.npu_binding.target_route(
                 batch,
                 generic_ready=generic is not None,
@@ -391,7 +375,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         attention = runner.draft_attn_backend.attn_backends[0]
         variant = (
             TargetRoute.SHORT
-            if unit is self._short_verify_sessions.get(shape_key)
+            if unit is self._short_sessions.get(shape_key)
             else TargetRoute.GENERIC
         )
         with forward_context(
@@ -439,7 +423,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return result
 
     def _copy_output(self, key, tensor, *, dtype=None):
-        """Two output generations cover the admitted non-overlap runner lifetime.
+        """Keep two generations per output key for overlapping decode steps.
 
         Replay outputs stay isolated from the Session. Each key alternates
         between two buffers: a returned tensor survives the next replay and is
@@ -461,7 +445,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def get_draft_graph(self, shape_key, *, short=False):
         """Return the recorded draft session for ``shape_key``, preferring the short variant."""
         if short:
-            unit = self._short_verify_sessions.get(shape_key)
+            unit = self._short_sessions.get(shape_key)
             if unit is not None:
                 return unit
         return self._sessions.get(shape_key)
@@ -479,11 +463,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return self._replay_session(unit, batch, mode="draft_decode_step")
 
     def cleanup(self):
-        if self._sessions or self._short_verify_sessions or self._step_sessions:
+        if self._sessions or self._short_sessions or self._step_sessions:
             self._device_module.synchronize()
             for sessions in (
                 self._sessions,
-                self._short_verify_sessions,
+                self._short_sessions,
                 self._step_sessions,
             ):
                 for unit in sessions.values():

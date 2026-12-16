@@ -1,6 +1,6 @@
 """Contract between this plugin and the SGLang host it is served with.
 
-Our side is asserted statically (AST), so the test runs on a CPU runner without
+Static checks and lightweight fakes exercise the plugin on CPU without
 bladert, torch_npu or SGLang. The host side is probed instead of gated: it runs
 wherever the three host modules that carry the NPU hooks import, which is the
 case with the SGLang build this plugin is served with, and it skips itself,
@@ -12,9 +12,14 @@ of skipping it.
 
 import ast
 import importlib
+import json
 import os
+import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -54,14 +59,66 @@ class PluginSurfaceTests(unittest.TestCase):
         source = (ROOT / "sgl_npu_mega/__init__.py").read_text(encoding="utf-8")
         self.assertIn("sglang.kernels.plugin_kernels.npu.spec", source)
 
-    def test_register_binds_both_architectures(self):
-        source = (ROOT / "sgl_npu_mega/__init__.py").read_text(encoding="utf-8")
-        for architecture, path in (
-            ("GlmMoeDsaForCausalLM", "sgl_npu_mega.models.glm52.spec:TARGET"),
-            ("GlmMoeDsaForCausalLMNextN", "sgl_npu_mega.models.glm52.spec:NEXTN"),
+    def test_registration_uses_lazy_model_descriptors(self):
+        from sgl_npu_mega import register
+        from sgl_npu_mega.integration.policy import ModelConstraints
+        from sgl_npu_mega.integration.supported_models import ModelProvider, SUPPORTED_MODELS
+
+        provider = ModelProvider("example.spec:TARGET", ModelConstraints(64, "bf16", 4))
+        registry = Mock()
+        with (
+            patch.dict(SUPPORTED_MODELS, ExampleTarget=provider),
+            patch.dict(sys.modules, {
+                "sglang.kernels.plugin_kernels.npu.spec": SimpleNamespace(register=registry)
+            }),
+            patch("sgl_npu_mega.integration.arg_gate.install_arg_gate"),
+            patch("sgl_npu_mega.integration.profile_follow.install_profile_follow"),
         ):
-            self.assertIn(architecture, source)
-            self.assertIn(path, source)
+            register()
+        self.assertEqual(
+            {c.kwargs["architecture"]: c.kwargs["path"] for c in registry.call_args_list},
+            {
+                "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
+                "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
+                "ExampleTarget": "example.spec:TARGET",
+            },
+        )
+
+    def test_target_only_model_uses_its_own_constraints(self):
+        from sgl_npu_mega.integration import arg_gate
+        from sgl_npu_mega.integration.policy import ModelConstraints
+        from sgl_npu_mega.integration.supported_models import ModelProvider, SUPPORTED_MODELS
+
+        provider = ModelProvider("example.spec:TARGET", ModelConstraints(64, "bf16", 4))
+        config = SimpleNamespace(device="npu", enable_npu_megakernel=True)
+        host = SimpleNamespace(resolved_view=lambda _: config)
+        with (
+            patch.dict(SUPPORTED_MODELS, ExampleTarget=provider),
+            patch.dict(sys.modules, {"sglang.srt.arg_groups.model_override_base": host}),
+            patch.object(arg_gate, "_architectures", return_value=("ExampleTarget",)),
+            patch("sgl_npu_mega.integration.policy.serving_config_failures") as check,
+        ):
+            arg_gate._failures(config)
+        check.assert_called_once_with(config, constraints=provider.constraints)
+
+    def test_binding_audit_is_optional(self):
+        from sgl_npu_mega.integration.audit import write_binding
+
+        write_binding(SimpleNamespace(bridge=object()))
+        runtime = object()
+        bridge = SimpleNamespace(binding_layout=Mock(return_value={"model": "example"}))
+        context = SimpleNamespace(get_parallel=lambda: SimpleNamespace(tp_rank=2))
+        with TemporaryDirectory() as directory, patch.dict(
+            sys.modules, {"sglang.srt.runtime_context": context}
+        ):
+            write_binding(SimpleNamespace(
+                bridge=bridge, runtime=runtime, audit=directory, role="target"
+            ))
+            bridge.binding_layout.assert_called_once_with(runtime)
+            self.assertEqual(
+                json.loads((Path(directory) / "tp2/bind-target.json").read_text()),
+                {"model": "example"},
+            )
 
     def test_spec_module_exposes_target_and_nextn(self):
         names = top_level_names(parse("sgl_npu_mega/models/glm52/spec.py"))
@@ -111,6 +168,43 @@ class HostContractTests(unittest.TestCase):
             module = importlib.import_module(module_name)
             for symbol in symbols:
                 self.assertTrue(hasattr(module, symbol), f"{module_name}.{symbol} is missing")
+
+    def test_host_weight_guard_checks_each_original_key(self):
+        import torch
+
+        from sgl_npu_mega.integration.binding import _assert_host_weights_intact, _weight_storages
+
+        model = torch.nn.Linear(2, 2)
+        model.tied = model.weight
+        before = _weight_storages(model)
+        _assert_host_weights_intact(model, before)
+        model.register_buffer("extra", torch.zeros(1))
+        _assert_host_weights_intact(model, before)
+
+        del model.tied
+        with self.assertRaisesRegex(RuntimeError, "tied: .* -> missing"):
+            _assert_host_weights_intact(model, before)
+        model.tied = model.weight
+        model.bias = None
+        with self.assertRaisesRegex(RuntimeError, "bias: .* -> missing"):
+            _assert_host_weights_intact(model, before)
+
+    def test_host_weight_guard_checks_address_and_size(self):
+        import torch
+
+        from sgl_npu_mega.integration.binding import _assert_host_weights_intact, _weight_storages
+
+        model = torch.nn.Module()
+        data = bytearray(8)
+        model.register_buffer("buf", torch.frombuffer(data, dtype=torch.uint8))
+        before = _weight_storages(model)
+        model.buf = model.buf.clone()
+        with self.assertRaisesRegex(RuntimeError, "buf: "):
+            _assert_host_weights_intact(model, before)
+        model.buf = torch.frombuffer(data, dtype=torch.uint8, count=4)
+        self.assertEqual(model.buf.data_ptr(), before["buf"][0])
+        with self.assertRaisesRegex(RuntimeError, "buf: "):
+            _assert_host_weights_intact(model, before)
 
 
 if __name__ == "__main__":

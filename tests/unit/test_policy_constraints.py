@@ -5,17 +5,10 @@ import warnings
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
-try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import bladert  # noqa: F401
-    import torch_npu  # noqa: F401
-except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
-
 from sgl_npu_mega.integration import policy
 from sgl_npu_mega.integration.policy import (
     ModelConstraints,
-    linear_config,
-    linear_config_failures,
+    serving_config_failures,
     open_glm_capture,
     open_native_capture,
     window_fits,
@@ -66,8 +59,7 @@ class PolicyConstraintTests(unittest.TestCase):
         self.assertEqual(GLM52.kv_cache_dtype, "fp8_e4m3")
         self.assertEqual(GLM52.tp_size, 8)
         self.assertIsNone(GLM52.max_window)
-        self.assertEqual(linear_config_failures(_cfg(), constraints=GLM52), [])
-        self.assertTrue(linear_config(_cfg(), constraints=GLM52))
+        self.assertEqual(serving_config_failures(_cfg(), constraints=GLM52), [])
 
     def test_custom_model_constraints_admit_non_glm_configs(self):
         custom = ModelConstraints(
@@ -77,10 +69,9 @@ class PolicyConstraintTests(unittest.TestCase):
             max_window=4096,
         )
         cfg = _cfg(page_size=64, kv_cache_dtype="bf16", tp_size=4)
-        self.assertEqual(linear_config_failures(cfg, constraints=custom), [])
-        self.assertTrue(linear_config(cfg, constraints=custom))
+        self.assertEqual(serving_config_failures(cfg, constraints=custom), [])
 
-        default_failures = "; ".join(linear_config_failures(cfg, constraints=GLM52))
+        default_failures = "; ".join(serving_config_failures(cfg, constraints=GLM52))
         self.assertIn("page_size=64, expected 128", default_failures)
         self.assertIn("kv_cache_dtype='bf16', expected 'fp8_e4m3'", default_failures)
         self.assertIn("tp_size=4, expected 8", default_failures)
@@ -113,7 +104,7 @@ class PageSlotsFallbackTests(unittest.TestCase):
         ):
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                self.assertEqual(policy.page_slots(), policy.DEFAULT_PAGE_SIZE)
+                self.assertEqual(policy.page_slots(), policy.MIN_PAGE_SLOTS)
                 self.assertEqual(policy._page_size(), policy.DEFAULT_PAGE_SIZE)
         self.assertTrue(
             any(issubclass(w.category, RuntimeWarning) for w in caught),
@@ -131,13 +122,13 @@ class PageSlotsFallbackTests(unittest.TestCase):
                 "sgl_npu_mega.integration.policy._read_server_args",
                 side_effect=unavailable,
             ):
-                self.assertEqual(policy.page_slots(), policy.DEFAULT_PAGE_SIZE)
+                self.assertEqual(policy.page_slots(), policy.MIN_PAGE_SLOTS)
                 self.assertEqual(policy._page_size(), policy.DEFAULT_PAGE_SIZE)
             with patch(
                 "sgl_npu_mega.integration.policy._read_server_args",
                 return_value=None,
             ):
-                self.assertEqual(policy.page_slots(), policy.DEFAULT_PAGE_SIZE)
+                self.assertEqual(policy.page_slots(), policy.MIN_PAGE_SLOTS)
                 self.assertEqual(policy._page_size(), policy.DEFAULT_PAGE_SIZE)
             with patch(
                 "sgl_npu_mega.integration.policy._read_server_args",

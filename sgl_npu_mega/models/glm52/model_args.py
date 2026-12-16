@@ -1,5 +1,5 @@
 """Model arguments and hyperparameters."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from typing import Dict, Literal, Optional
 
 import torch
@@ -10,14 +10,15 @@ __all__ = [
 ]
 
 
-class ModelArgsGLM5():
+@dataclass(eq=False)
+class ModelArgsGLM5:
     """GLM-5.2 model hyperparameters and architecture defaults."""
 
-    architectures: list[str] = ["GlmMoeDsaForCausalLM"]
+    architectures: list[str] = field(default_factory=lambda: ["GlmMoeDsaForCausalLM"])
     attention_bias: bool = False
     attention_dropout: float = 0.0
     dtype: str = "bfloat16"
-    eos_token_id: list[int] = [154820, 154827, 154829]
+    eos_token_id: list[int] = field(default_factory=lambda: [154820, 154827, 154829])
     ep_size: int = 1
     first_k_dense_replace: int = 3
     hidden_act: str = "silu"
@@ -54,7 +55,9 @@ class ModelArgsGLM5():
     qk_rope_head_dim: int = 64
     rms_norm_eps: float = 1e-05
     rope_interleave: bool = True
-    rope_parameters: dict = {"rope_theta": 1000000, "rope_type": "default"}
+    rope_parameters: dict = field(
+        default_factory=lambda: {"rope_theta": 1000000, "rope_type": "default"}
+    )
     routed_scaling_factor: float = 2.5
     scoring_func: str = "sigmoid"
     tie_word_embeddings: bool = False
@@ -66,6 +69,18 @@ class ModelArgsGLM5():
     vocab_size: int = 154880
     quantized: bool = True
     routed_expert_quantization: Literal["auto", "w4a8_mxfp", "w8a8_mxfp8"] = "auto"
+
+    @classmethod
+    def from_config(cls, config):
+        """Apply non-null host values and keep independent mutable defaults."""
+        args = cls()
+        for item in fields(cls):
+            value = getattr(config, item.name, None)
+            if value is not None:
+                if isinstance(value, (list, dict)):
+                    value = value.copy()
+                setattr(args, item.name, value)
+        return args
 
 
 @dataclass

@@ -2,7 +2,7 @@
 
 ``prepare`` (see :mod:`sgl_npu_mega.integration.binding`) still owns every
 check that needs the model instance or the KV pool. The pure-configuration half
-of it, :func:`sgl_npu_mega.integration.policy.linear_config_failures`, needs
+of it, :func:`sgl_npu_mega.integration.policy.serving_config_failures`, needs
 neither, so the same reasons can be listed at argument resolution instead of
 minutes later after the weights are loaded.
 
@@ -34,11 +34,6 @@ logger = logging.getLogger(__name__)
 # `handle_speculative_decoding`.
 STEP = "handle_other_validations"
 
-# The architectures `sgl_npu_mega.register()` provides a spec for. A record
-# resolving any other model is not this plugin's business: `find_spec` declines
-# it and the host keeps serving, so the gate must not fail its startup. The
-# table lives in ``supported_models`` and is the single place to add a model.
-
 _installed = False  # pylint: disable=invalid-name
 # Reason sets already warned about in this process. Resolution runs once per
 # record and a process resolves several, so without this the same warning would
@@ -62,7 +57,7 @@ def _failures(server_args) -> list:
     """Every pure-configuration reason this record cannot run the megakernel."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
 
-    from .policy import linear_config_failures
+    from .policy import serving_config_failures
     from .supported_models import SUPPORTED_MODELS
 
     # `resolved_view` layers the resolution declarations over the raw record,
@@ -83,12 +78,16 @@ def _failures(server_args) -> list:
         )
         return []
     constraints = next(
-        (SUPPORTED_MODELS[name] for name in architectures if name in SUPPORTED_MODELS),
+        (
+            SUPPORTED_MODELS[name].constraints
+            for name in architectures
+            if name in SUPPORTED_MODELS
+        ),
         None,
     )
     if constraints is None:
         return []
-    return linear_config_failures(cfg, constraints=constraints)
+    return serving_config_failures(cfg, constraints=constraints)
 
 
 def _message(failures) -> str:

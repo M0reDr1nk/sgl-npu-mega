@@ -1,7 +1,8 @@
-"""Host binding. A model supplies its own accept, shape check, and runtime builder."""
+"""Host binding, serving admission and the model bridge contract."""
 
 import logging
 import os
+from typing import Callable, ContextManager, Protocol
 
 from sglang.kernels.plugin_kernels.npu.spec import Decline
 from sglang.srt.environ import envs
@@ -13,15 +14,15 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .audit import write_binding, write_metadata
-from .pd_decode import install_handoff_hook
+from .audit import write_binding
 from .env import env_int
+from .pd_decode import install_handoff_hook
 from .policy import (
     ModelConstraints,
     draft_mode,
-    greedy,
-    linear_config_failures,
+    is_plain_greedy,
     mk_draft_enabled,
+    serving_config_failures,
     window_fits,
 )
 from .routing import TargetRoute, agree_target_route, all_admit
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "Binding",
+    "ModelBridge",
     "TargetRoute",
     "agree_target_route",
     "all_admit",
@@ -61,7 +63,7 @@ def replicated_target_decline(
         return True
     if batch.batch_size < 1:
         return True
-    if not capture and not greedy(batch):
+    if not capture and not is_plain_greedy(batch):
         return True
     return not window_fits(batch, rows // batch.batch_size, max_window=max_window)
 
@@ -87,9 +89,9 @@ def _assert_host_weights_intact(model, before):
     """
     after = _weight_storages(model)
     damaged = [
-        f"{name}: {before[name]} -> {state}"
-        for name, state in after.items()
-        if name in before and state != before[name]
+        f"{name}: {state} -> {after.get(name, 'missing')}"
+        for name, state in before.items()
+        if after.get(name) != state
     ]
     if damaged:
         raise RuntimeError(
@@ -98,25 +100,55 @@ def _assert_host_weights_intact(model, before):
         )
 
 
+class ModelBridge(Protocol):
+    """Required model operations. Layout checks must not write to the KV pool."""
+
+    def supports_batch_layout(self, batch, mode, *, steps, capture=False) -> bool: ...
+
+    def can_use_short_context(
+        self, batch, mode, *, steps, capture=False, seq_lens=None
+    ) -> bool:
+        """Return False for models without a short-context variant."""
+        ...
+
+    def stage_capture_batch(
+        self, batch, *, mode, steps, borrow_kv
+    ) -> ContextManager[object | None]:
+        """Keep scratch KV alive through recording and warmup."""
+        ...
+
+    def make_capture_recorder(
+        self, runtime, batch, *, mode, variant, steps
+    ) -> Callable[[], object] | None:
+        """Stage model inputs and return a zero-argument recorder."""
+        ...
+
+    def replay(self, unit, batch, *, mode, variant, steps, shape_key, copy_output):
+        """Return target logits output, fused draft tokens, or one step's hidden states."""
+        ...
+
+
 class Binding:
     """MegaKernel binding shared by Target and NextN roles.
 
     Holds admission constraints, TP vote mode, runtime construction and
-    route/dispatch counters for one installed provider.
+    dispatch counters for one installed provider.
     """
 
     def __init__(
         self,
         role,
-        mode,
+        draft_mode,
         steps,
-        bridge,
+        bridge: ModelBridge,
         pd_decode=False,
         *,
         build_runtime=None,
         constraints: ModelConstraints,
     ):
-        self.role, self.mode, self.steps = role, mode, steps
+        self.role = role
+        self.draft_mode = draft_mode
+        self.steps = steps
         self.bridge = bridge
         self.pd_decode = pd_decode
         self.constraints = constraints
@@ -140,9 +172,8 @@ class Binding:
             )
         self._build_runtime = build_runtime
         self.hits = set()
-        # Debug-only route audit; never enable during timing runs.
+        # Debug-only binding audit; never enable during timing runs.
         self.audit = os.getenv("MK_AUDIT_DIR")
-        self.counters = {}
         # Debug-only per-dispatch counter; 0 keeps hot-path work at one dict update.
         self.dispatch_counts = {}
         raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
@@ -155,11 +186,6 @@ class Binding:
                 "MK_DISPATCH_LOG_EVERY must be a non-negative "
                 f"integer, got {raw_log_every!r}"
             ) from None
-
-    def record(self, route, infos, select=None):
-        """Record routed step metadata when audit output is enabled."""
-        if self.audit:
-            write_metadata(self, route, infos, select)
 
     def hit(self, route):
         """Count and log dispatches for one route."""
@@ -188,11 +214,10 @@ class Binding:
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         _assert_host_weights_intact(model, before)
         if self.audit:
-            write_binding(self, model)
+            write_binding(self)
 
     def draft_runtime(self, worker):
         """Create the draft runtime wrapper, installing the PD handoff hook if needed."""
-        # .draft imports this module at top level, so this cannot move up.
         from .draft import NpuEagleDraftRuntime
 
         if self.pd_decode:
@@ -208,7 +233,6 @@ class Binding:
         )
         if not isinstance(runner, expected) or enable_memory_saver:
             return None
-        # .graph_backend imports this module at top level, so this cannot move up.
         from .graph_backend import MegaGraphBackend
 
         if self.role == "nextn":
@@ -227,7 +251,7 @@ class Binding:
         if (
             generic_ready
             and getattr(batch, "input_embeds", None) is None
-            and (capture or greedy(batch))
+            and (capture or is_plain_greedy(batch))
             and batch.batch_size > 0
             and batch.out_cache_loc is not None
             and batch.out_cache_loc.numel() == rows
@@ -286,14 +310,14 @@ def open_role(
     def decline(reason, *, expected=False):
         return Decline(f"{role}: {reason}", expected=expected)
 
-    mode = draft_mode()
+    configured_draft_mode = draft_mode()
     reasons = []
     # The host treats a missing graph config as the full backend.
     graph_config = getattr(cfg, "cuda_graph_config", None)
     backend = "full" if graph_config is None else graph_config.decode.backend
     if backend != "full":
         reasons.append(f"decode.backend={backend!r}, expected 'full'")
-    reasons.extend(linear_config_failures(cfg, constraints=constraints))
+    reasons.extend(serving_config_failures(cfg, constraints=constraints))
     if not runner.physical_slots:
         reasons.append("request ids are virtual")
     if envs.SGLANG_ENABLE_OVERLAP_PLAN_STREAM.get():
@@ -305,7 +329,9 @@ def open_role(
             "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
-    uses_mk_graph = role == "target" or (role == "nextn" and mode == "decode_loop")
+    uses_mk_graph = role == "target" or (
+        role == "nextn" and configured_draft_mode == "fused"
+    )
     if uses_mk_graph and getattr(cfg, "enable_memory_saver", False):
         return decline(
             "MK graph replay is disabled with --enable-memory-saver",
@@ -319,7 +345,7 @@ def open_role(
 
     return Binding(
         role,
-        mode,
+        configured_draft_mode,
         cfg.speculative_num_steps,
         bridge,
         pd_decode=cfg.disaggregation_mode == "decode",

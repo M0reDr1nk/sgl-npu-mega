@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import torch
 import torch.distributed as dist
 from torch import nn
@@ -27,18 +29,23 @@ class Linear(nn.Module):
 
 
 class ParallelLinear(nn.Module):
-    """TP-partitioned linear; EP ranks own independent model inputs."""
+    """Shard output features over TP, independently of weight storage order.
+
+    Row layout stores [in, local_out], col layout stores [local_out, in].
+    """
 
     def __init__(
         self,
         in_dim: int,
         out_dim: int,
-        major: str = "row",
+        major: Literal["row", "col"] = "row",
         dtype: torch.dtype = torch.bfloat16,
         tp_size: int | None = None,
         tp_rank: int | None = None,
     ):
         super().__init__()
+        if major not in ("row", "col"):
+            raise ValueError("major must be 'row' or 'col'")
         self.tp_size = dist.get_world_size() if tp_size is None else tp_size
         self.tp_rank = dist.get_rank() if tp_rank is None else tp_rank
         if self.tp_size < 1 or not 0 <= self.tp_rank < self.tp_size:
@@ -47,12 +54,9 @@ class ParallelLinear(nn.Module):
             raise NotImplementedError("TP subgroups are not implemented")
         if out_dim % self.tp_size:
             raise ValueError("ParallelLinear output dimension must be TP divisible")
-        if major == "row":
-            out_dim = out_dim // self.tp_size
-            self.weight = nn.Parameter(torch.empty(in_dim, out_dim, dtype=dtype))
-        else:
-            out_dim = out_dim // self.tp_size
-            self.weight = nn.Parameter(torch.empty(out_dim, in_dim, dtype=dtype))
+        local_out = out_dim // self.tp_size
+        shape = (in_dim, local_out) if major == "row" else (local_out, in_dim)
+        self.weight = nn.Parameter(torch.empty(shape, dtype=dtype))
         self.rank = self.tp_rank
         self.world_size = self.tp_size
         self.major = major

@@ -64,21 +64,19 @@ sgl_npu_mega/
 │   ├── graph_backend.py   # MegaGraphBackend (subclass of NPUCudaGraphBackend)
 │   ├── graph_registry.py  # record_graph / flush_graph_registry / dump_dag_nodes_to_file
 │   ├── tensor_bind.py     # address snapshot, copy_into, three-state FieldBinder
-│   ├── draft.py           # NpuEagleDraftRuntime (fused draft replay + EAGLE lifecycle)
-│   ├── draft_step.py      # Stepwise Draft admission, instance wrappers, and step replay
+│   ├── draft.py           # Fused and stepwise draft selection and dispatch
 │   ├── arg_gate.py        # argument-parsing-time warning gate (warn only, does not block startup)
-│   ├── supported_models.py # supported model table: arch → ModelConstraints (the arg-time gate consults it; specs reference the same entry)
+│   ├── supported_models.py # architecture → ModelProvider(spec_path, constraints)
 │   ├── env.py             # plugin-layer environment variable parsing (env_flag / env_int)
 │   ├── pd_decode.py       # PD draft KV readiness hook
 │   ├── profile_follow.py  # follow the SGLang profiler switch for MK profiling
-│   ├── audit.py           # optional numeric audit persisted to disk
-│   └── preflight_log.py
+│   └── audit.py           # Optional binding layout reports
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
 │   ├── native/            # TiledOperator contract with 32 modules and 34 register() sites (TORCH_CAPTURE)
 │   └── ascendc/           # moe_init_routing (BaseOp/@register) + src/ + _payload.py
 └── models/glm52/          # L3: GLM-5.3/5.2 private
-    ├── spec.py            # TARGET / NEXTN + GLM52_CONSTRAINTS
+    ├── spec.py            # TARGET / NEXTN + GLM52
     ├── sglang_bridge.py   # accept / target_shape_ok / Glm52PackedDecodeBridge / NextNBridge
     ├── build.py           # build_runtime (zero-copy weights + host_owned marking)
     ├── adapter.py         # Target = Glm52MegaKernel; NextN + SuffixProposer
@@ -122,7 +120,7 @@ Adopt "explicit host call + `MegaGraphBackend` holding both the NPU graph and th
 
 **Graph ownership.**
 
-The same `shape_key` keeps three artifacts: the parent class's NPU graph in `_graphs` (for fallback), the target Session in `_sessions`, and the short-context verify Session in `_short_verify_sessions`; stepwise draft additionally uses `_step_sessions`. Only one of them is replayed per forward, and when the route is HOST the parent class is used.
+Each `shape_key` keeps the native graph in `_graphs` for fallback. Target and fused Draft use `_sessions` and, for eligible short contexts, `_short_sessions`. Stepwise Draft uses `_step_sessions`. Each forward replays only one graph.
 
 **KV and weights.**
 
@@ -138,7 +136,7 @@ Expected unsupported cases: warn during argument parsing, `prepare` returns `Dec
 
 **Scheduling mode.**
 
-Currently `SCHEDULING_MODE=static` is required; `dynamic` is a mode to be supported later, and neither the design nor the code blocks it. When it is not `static`, `open_native_capture()` raises `UnsupportedNativeCapture`, `_capture_unit` logs a warning and discards that Session, and serving falls back to the host NPU graph.
+`SCHEDULING_MODE` defaults to `static` in the launcher. Dynamic scheduling skips static calibration.
 
 **Package boundary.**
 
@@ -174,12 +172,14 @@ The first version supports TP only; cross-rank routing and voting use MIN `all_r
 | --- | --- | --- |
 | `PreparationView` (frozen dataclass) | `model`, `token_to_kv_pool`, `physical_slots: bool` | The first argument of `prepare`. `physical_slots = not runner.runner_ids.is_translating and not allocator.hands_out_virtual_ids` |
 | `Decline` (frozen dataclass) | `reason: str`, `expected: bool = False` | A refusal from `prepare`. `expected=True` means a deliberate close, which the host logs at info level; everything else is logged as a warning |
-| `NpuBinding` (Protocol) | `role: str`, `mode: str`, `build(model) -> None`, `graph_backend(runner, enable_memory_saver) -> Any`, `draft_runtime(worker) -> Any` | The object returned when `prepare` succeeds |
+| `NpuBinding` (Protocol) | `role: str`, `draft_mode: str`, `build(model) -> None`, `graph_backend(runner, enable_memory_saver) -> Any`, `draft_runtime(worker) -> Any` | The object returned when `prepare` succeeds |
 | `MegakernelSpec` (frozen dataclass) | `role: Literal["target","nextn"]`, `prepare: Callable[[PreparationView, Any], Union[NpuBinding, Decline, None]]` | The registry stores only the `module:attr` string and imports at lookup time |
 
 **The second argument of `prepare` is `resolved_view(runner.server_args)`**, i.e. the resolved configuration view, not `ServerArgs` itself (`srt/kernel_plugins/npu/binding.py:29`).
 
-**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `runtime`, `hits`, `audit`, `counters`, `dispatch_counts`, `target_route()`, `record()`, `hit()`.
+**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `runtime`, `hits`, `audit`, `dispatch_counts`, `target_route()`, `hit()`.
+
+The host includes `Binding.draft_mode` (`stepwise` or `fused`) in the TP signature. Whether MK runs draft at all is controlled separately by `SGLANG_NPU_MK_DRAFT_DECODE`.
 
 ### 3.3 Install and TP pre-check
 
@@ -194,7 +194,7 @@ try:
     cfg = resolved_view(runner.server_args)
     outcome = spec.prepare(PreparationView(...), cfg)
     Decline → decline; otherwise npu_binding = outcome
-    signature = (architecture, role, mode, speculative_num_steps, speculative_num_draft_tokens)
+    signature = (architecture, role, draft_mode, speculative_num_steps, speculative_num_draft_tokens)
 except Exception as exc:
     error = f"{type(exc).__name__}: {exc}"
 
@@ -210,7 +210,7 @@ otherwise                        → npu_binding.build(runner.model)
 1. **There must be no TP collective during `prepare`** — voting is done uniformly by the host's `all_gather_object`.
 2. A refusal must go through the `Decline` return value, not through raising or a message substring (the host decides `expected` with `isinstance`).
 3. A bare `None` is treated as an "unexpected refusal" and logged as a warning.
-4. Inconsistent signatures (ranks choosing different role/mode/step counts) fail startup outright, with no silence.
+4. Inconsistent signatures (ranks choosing different role/draft_mode/step counts) fail startup outright, with no silence.
 
 ### 3.4 The three consumption points
 
@@ -237,7 +237,7 @@ otherwise                        → npu_binding.build(runner.model)
 | **T0 process start** | SGLang `load_plugins()` → entry point | `register()`: register two string paths; install the profile follow hook; install the argument-parsing-time warning gate (`arg_gate`). The stepwise draft slots are called by the host on the runtime and need no installation | Hook installation failure is only logged and does not affect startup |
 | **T1 after attention is ready** | `ModelRunner.init_attention_backends` → `install_npu_megakernel` → `install_megakernels` | `spec.prepare`: `open_role` runs the common gating + the model `accept` (validating weight and KV pool layout) | `Decline` → everyone falls back to native; exception → startup fails |
 | **T2 build** | End of `install_megakernels` | `Binding.build(model)`: snapshot weight storage → `build_runtime` → assert that host weights were not moved/released | Assertion failure → `RuntimeError` |
-| **T3 graph capture** | The bucket loop of the decode / draft graph runner → `MegaGraphBackend.capture_one` | First obtain the capture batch: use `capture_inputs` directly if non-empty; otherwise temporarily attach a hook to the host's `ModelRunner.capture_head_hooks` (target) or `capture_tail_hooks` (nextn) to remember the real batch. All ranks do one MIN vote on the route; the host NPU graph is **always** captured; when the route is not HOST an MK Session is captured as well; short-context verify captures a third one | `UnsupportedNativeCapture` / `rejected` / multi-segment → drop that Session, the NPU graph is still usable |
+| **T3 graph capture** | The bucket loop of the decode / draft graph runner → `MegaGraphBackend.capture_one` | First obtain the capture batch: use `capture_inputs` directly if non-empty; otherwise temporarily attach a hook to the host's `ModelRunner.capture_head_hooks` (target) or `capture_tail_hooks` (nextn) to remember the real batch. All ranks do one MIN vote on the route; the host NPU graph is **always** captured; when the route is not HOST an MK Session is captured as well; Verify and fused Draft can also capture a short-context Session | `UnsupportedNativeCapture` / `rejected` / multi-segment → drop that Session, the NPU graph is still usable |
 | **T4 replay** | graph runner → `MegaGraphBackend.replay` | `target_route()` selects the Session; `unit.update(info, ids, positions)` → `unit.replay()`; the output is copied into the plugin's double buffer | Route is HOST → `super().replay()` |
 | **T5 Draft replay** | `NpuEagleDraftRuntime` selects a Session once per round | The backend replays the whole round in fused mode, or one step at a time from the native loop in stepwise mode | Use native Draft if no Session is selected |
 
@@ -256,7 +256,7 @@ The host-side contract is only two files: `python/sglang/kernels/plugin_kernels/
 1. `resolved_view(server_args)` yields the same resolved view as `prepare`;
 2. the architecture name is taken from the host memo's `hf_config.architectures`;
 3. look up that architecture's `ModelConstraints` in `SUPPORTED_MODELS` in `integration/supported_models.py`; if not found, return silently (not this plugin's model);
-4. run pure configuration checks with `linear_config_failures`; a hit only logs a warning (once per process per set of reasons) and **does not block startup**.
+4. run pure configuration checks with `serving_config_failures`; a hit only logs a warning (once per process per set of reasons) and **does not block startup**.
 
 Only "abnormal arguments" fail immediately: `MK_FUSED_DRAFT` / `SGLANG_ASCEND_DRAFT_MODE` raise `ValueError` directly in `policy.draft_mode()`; `FUSE=1` with `DRAFT=0` likewise raises.
 
@@ -284,15 +284,15 @@ The build stage also completes three things: zero-copy weights (`state_dict(keep
 - When `capture_inputs` is non-empty, use it directly (a host contract extension point; both runners currently pass `None`);
 - otherwise temporarily attach a "remember the batch" hook to the host: target uses `ModelRunner.capture_head_hooks` (`hook(runner, forward_batch)`), nextn uses `capture_tail_hooks` (`hook(runner, out, forward_batch, num_tokens)`), and it is removed after the host capture finishes.
 
-Routing and capture: `target_route` first gives a local conclusion from replicated inputs (`forward_mode`, batch size, `greedy`, `window_fits`, shape), and `agree_target_route` closes it with a TP MIN `all_reduce`; the host NPU graph is **always** captured (`capture_native()`), an MK Session is captured when the route is not HOST, and short-context verify captures a third one. `UnsupportedNativeCapture`, `rejected` or a multi-segment graph all discard that Session and keep the NPU graph.
+During capture, Target calls `target_route` with `capture=True` and skips the greedy check. Draft uses the model bridge to check the layout and short-context eligibility. All ranks agree on the route via `agree_target_route`. The host NPU graph is always retained. Verify and fused Draft may record a short-context Session alongside the generic one. `UnsupportedNativeCapture`, rejected captures and multi-segment graphs leave the native graph available.
 
 `capture_native()` runs exactly once and cannot be skipped: it is the only call that produces `_graphs[shape_key]`, which the fallback, the draft main path and `can_run()` all depend on; what is extra are 1–2 MK-side `record()` forwards. When the same shape is captured again, the previous Session is closed before the new one is written (`_capture_session`'s `previous` handling + `_close_unit`). At the end of each bucket capture, the elapsed time and the allocated-memory delta are logged (`graph_backend.capture_one`).
 
 ### 4.5 Replay and the draft entry points
 
 - target: `MegaGraphBackend.replay(shape_key, batch)` calls `target_route` to pick a Session or fall back to the parent class; exceptions from `unit.update(...)` / `unit.replay()` propagate directly (no silent per-rank fallback), and the output is copied to the host via the double buffer.
-- Fused Draft (`decode_loop`). `begin_draft_round()` selects a Session by actual batch size, and `MegaGraphBackend.replay()` checks the shape before replay.
-- Stepwise Draft (`native`). `_prepare_stepwise()` selects one single-step Session per round. `run_step()` replays each step from the native loop and returns logits. A round without a matching Session uses the native path.
+- Fused Draft (`fused`). `begin_draft_round()` selects a Session by actual batch size, and `MegaGraphBackend.replay()` checks the shape before replay.
+- Stepwise Draft (`stepwise`). `_prepare_stepwise()` selects one single-step Session per round. `_run_step()` replays each step from the native loop and returns logits. A round without a matching Session uses the native path.
 
 ### 4.6 No patching of platform methods on the host side
 
@@ -315,7 +315,7 @@ This does not affect other NPU models and does not rely on `_propagate_patch` to
 | --- | --- | --- |
 | Host NPU graph | Parent class `_graphs[shape_key]` | Batches with non-greedy sampling, out-of-window, layout mismatch or no admission; **always captured** |
 | Generic MK Session | `self._sessions[shape_key]` | Admitted decode / verify |
-| Short-context Session | `self._short_verify_sessions[shape_key]` | verify with `rows == bs * (steps+1)` and `max(seq_lens) + steps + 1 <= bridge.index_topk` |
+| Short-context Session | `self._short_sessions[shape_key]` | Verify with `rows == bs * (steps+1)` and `max(seq_lens) + steps + 1 <= bridge.index_topk` |
 
 `uses_capture_batch = True` is kept as a host contract extension point: the host does not currently read this flag, and both runners pass `capture_inputs=None`; when `capture_inputs is None`, `capture_one` temporarily attaches a "remember the batch" hook to `runner.model_runner.capture_head_hooks` (target) or `capture_tail_hooks` (nextn), removes it after the host capture finishes, and uses that real batch for the admission decision.
 
@@ -330,7 +330,7 @@ Host call signatures (the plugin hooks must match): head is `hook(runner, forwar
 ```
 forward_mode is not decode / target_verify           → HOST
 generic_ready and input_embeds is None
-  and (capture or greedy(batch))
+  and (capture or is_plain_greedy(batch))
   and batch_size > 0
   and out_cache_loc.numel() == rows
   and bridge.supports_batch_layout(batch, mode, steps=steps, capture=capture)
@@ -339,7 +339,7 @@ generic_ready and input_embeds is None
 otherwise                                            → HOST
 ```
 
-The model bridge's `supports_batch_layout` checks the input layout. `can_use_short_context` checks the short-context variant after layout admission. **`greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
+The model bridge's `supports_batch_layout` checks the input layout. `can_use_short_context` checks the short-context variant after layout admission. **`is_plain_greedy` is not checked during capture** (the capture batch has no `sampling_info`); it is only checked at replay time.
 
 ### 5.3 Cross-rank voting
 
@@ -350,33 +350,35 @@ The model bridge's `supports_batch_layout` checks the input layout. `can_use_sho
 | Mode | Behavior | Default |
 | --- | --- | --- |
 | `replicated` | **No per-step voting.** Premise: the scheduler's batch and the availability of captured graphs are replicated across TP ranks, so each rank reaches the same conclusion locally | Default for non-PD deployments |
-| `auto` | Skips the collective only when "the HOST conclusion follows solely from replicated inputs (forward mode, batch size, `greedy`, `window_fits`)"; votes only when divergence could arise from rank-local conditions (shape, handoff, PD readiness) | Must be set explicitly |
+| `auto` | Skips the collective only when "the HOST conclusion follows solely from replicated inputs (forward mode, batch size, `is_plain_greedy`, `window_fits`)"; votes only when divergence could arise from rank-local conditions (shape, handoff, PD readiness) | Must be set explicitly |
 | `always` | Votes every step | **Forced for PD decode**, and the environment variable is ignored (with a warning) |
 
 **The safety condition for skipping the vote** is guaranteed by `replicated_target_decline` (`binding.py:41-66`) and `replicated_draft_decline` (`draft.py:11-29`): every branch that returns `True` also makes some condition of the GENERIC route fail, so "True implies every rank's route is HOST" and all ranks can skip the collective together without deadlocking. This invariant is the entire basis on which the replicated mode holds and **must be written into the contract**: any newly added admission condition that might hold on only some ranks must go through the `auto`/`always` voting path.
 
-### 5.4 Fused draft (`decode_loop`)
+### 5.4 Fused draft (`fused`)
 
 【code】Switches: `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=1` (the latter defaults to `0`).
 
-- Capture. `NextNBridge.prepare_capture()` prepares the recursive inputs and provides the `adapter.capture_suffix_graph()` callback. The backend stores the fused Session.
+- Capture. `NextNBridge.make_capture_recorder()` prepares the recursive inputs and provides the `adapter.capture_suffix_graph()` callback. The backend stores the fused Session.
 - Replay. `begin_draft_round()` uses `can_decode()` to check greedy sampling, `hot_token_id`, seed, KV write slots, and the window. TP admission follows the configured mode. On a hit, `MegaGraphBackend.replay()` replays the Session and returns a proposal containing token IDs shaped `(bs, steps)`.
 - Selection builds the shape key from the actual batch size (§3.5). Replay also checks `runner.raw_bs == shape_key.size`.
 - **MK handles sampling** (`SuffixProposer.identity_recurrent_sampling = True`), so the batch must be greedy. Fused replay returns the candidate tokens and tree structure. Native Verify still handles acceptance.
 - When the long-context Draft reuses the first-step QLI, `NextNBridge.suffix` keeps the visible length of the first-step KV through `fixed_prefix`.
 
-### 5.5 Stepwise Draft (`native`)
+### 5.5 Stepwise Draft (`stepwise`)
 
 【code】Stepwise Draft uses `SGLANG_NPU_MK_DRAFT_DECODE=1` and `SGLANG_NPU_FUSE_DRAFT_DECODE=0`. `Binding.graph_backend()` creates a `MegaGraphBackend` for NextN.
 
 | Entry point | Purpose |
 | --- | --- |
 | `NpuEagleDraftRuntime._prepare_stepwise()` | Checks admission once per round inside `can_run_graph()`. A selected step Session sends execution through the native Draft loop. Without a matching Session, the original `can_run_graph()` decides. |
-| `draft_step.install_forward_dispatch()` | Wraps `draft_forward` and `draft_runner.forward` on the current worker. The replacement runs only for the batch that selected a Session for the round. |
+| `draft._install_forward_dispatch()` | Wraps `draft_forward` and `draft_runner.forward` on the current worker. The replacement runs only for the batch that selected a Session for the round. |
 
-`draft_step.eligible()` checks Decode mode, capture state, and the window. The model bridge checks the seed tokens `(bs, 1)`, positions `(bs,)`, write slots `(bs * steps,)`, and compatible bf16 hidden-state shape. The actual batch size must match the capture shape. TP admission uses the local result in `replicated` mode and `all_admit()` in the other modes.
+`draft._can_run_stepwise_draft()` checks Decode mode, capture state, and the window. The model bridge checks the seed tokens `(bs, 1)`, positions `(bs,)`, write slots `(bs * steps,)`, and compatible bf16 hidden-state shape. The actual batch size must match the capture shape. TP admission uses the local result in `replicated` mode and `all_admit()` in the other modes.
 
-`draft_step.run_step()` uses `execute_draft_step()` to replay the single-step Session and passes the hidden states to the logits processor. The native loop handles sampling, including non-greedy batches.
+For PD decode, `_prepare_stepwise()` also checks the generation of each request within the current `draft()` call. A stale or missing generation makes this rank vote False in the existing readiness vote.
+
+`draft._run_step()` uses `execute_draft_step()` to replay the single-step Session and passes the hidden states to the logits processor. The native loop handles sampling, including non-greedy batches.
 
 The single-step Session is recorded by `MegaGraphBackend.capture_one()` alongside the native capture and stored in `_step_sessions[shape_key]`; `cleanup()` closes it as well, and the three replay paths share `_replay_session()`.
 
@@ -393,7 +395,7 @@ The single-step Session is recorded by `MegaGraphBackend.capture_one()` alongsid
 | Non-greedy / out-of-window / shape mismatch at replay | That shape's NPU graph | `hit("host_*")` counter |
 | No matching fused Draft Session | Native Draft graph or native eager execution | Use the native path |
 | `unit.update` / `unit.replay` raises (address drift, etc.) | **No fallback, the exception propagates to the host** | No silent per-rank fallback |
-| Stepwise Draft round fails `eligible()` or has no matching Session | Native graph or native eager execution | The original `can_run_graph()` decides |
+| Stepwise Draft round fails `_can_run_stepwise_draft()` or has no matching Session | Native graph or native eager execution | The original `can_run_graph()` decides |
 
 ---
 
@@ -440,7 +442,7 @@ What `accept` validates (`sglang_bridge.py:76-139`, `_validate_pool` 203-257):
 | `operators/ascendc/` | One operator, `moe_init_routing`, using `AscendCOp` + `@register` from `bladert.graph.ops`; C++ sources in `ascendc/src/`; `_payload.py` calls `ensure_operator_home()` and then loads `ascendc_ops.so` at import time | **On the serving path** | 【code】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | The directory and operators do not exist yet; add them in the same shape as `ascendc/` when needed (this is a supported direction, not the current state) | None | 【code】`sgl_npu_mega/operators/` currently has only `native/` and `ascendc/` |
 
-`open_native_capture()` (`policy.py:24-33`) is the only construction point for native graph capture: it requires `SCHEDULING_MODE == "static"` and a device name starting with `Ascend950`, otherwise it raises `UnsupportedNativeCapture`, `MegaGraphBackend._capture_unit` drops that Session, and the already captured NPU graph stays usable. `SCHEDULING_MODE=dynamic` is a mode to be supported later and is not blocked today: MK does not capture, logs a warning and falls back to the host NPU graph (§10.7 D1). `open_glm_capture` is kept as a compatibility alias (locked by `tests/unit/test_policy_constraints.py`).
+`open_native_capture()` accepts `static` and `dynamic` on Ascend950. Unsupported configurations raise `UnsupportedNativeCapture` during recording, leaving the native NPU graph available.
 
 The semantics of `try_direct_route` are "narrow to the small-batch window where direct ranking beats the generic SDK routing, otherwise fall back" (`moe_init_routing.py` docstring, `DIRECT_ROUTE_MAX_ROUTES = 128`). A failed `_payload.py` load only logs a warning and returns `None`; hitting the window without a payload logs **one** warning and falls back (`_warn_missing_payload`), and the server keeps running. A hand-written operator is therefore a **per-operator, per-window targeted optimization**, not a wholesale fallback of the operator layer to the hand-written route.
 
@@ -457,7 +459,7 @@ Division of labor in the operator layer: `operators/native/` is the operator con
 | Argument | Requirement | Where it is checked |
 | --- | --- | --- |
 | `--enable-npu-megakernel` | Must be true (default `False`) | `srt/kernel_plugins/npu/__init__.py:5` (reads `get_exec().kernel.enable_npu_megakernel`); field definition `arg_groups/fields/exec_.py:279` |
-| `device` | `npu` | `policy.linear_config_failures` |
+| `device` | `npu` | `policy.serving_config_failures` |
 | `page_size` | `128` (GLM-5.3/5.2's `ModelConstraints`) | Same as above |
 | `kv_cache_dtype` | `fp8_e4m3` | Same as above |
 | `tp_size` | `8` | Same as above |
@@ -465,21 +467,21 @@ Division of labor in the operator layer: `operators/native/` is the operator con
 | `disable_overlap_schedule` | Must be false | Same as above |
 | `attn_dp_size` / `dwdp_size` / `pp_size` / `dp_size` / `ep_size` / `attn_cp_size` / `moe_dp_size` / `dcp_size` | All 1 | Same as above |
 | `cuda_graph_config.decode.backend` | `full` (treated as `full` when the config is missing) | `binding.open_role` |
-| `enable_return_hidden_states` / `enable_return_routed_experts` / `enable_return_indexer_topk` / `enable_hisparse` / `enable_hierarchical_cache` / `enable_watermark` / `enable_lora` / `enable_two_batch_overlap` / `speculative_adaptive` / `enable_multi_layer_eagle` / `speculative_use_rejection_sampling` | All false | `policy.linear_config_failures` |
+| `enable_return_hidden_states` / `enable_return_routed_experts` / `enable_return_indexer_topk` / `enable_hisparse` / `enable_hierarchical_cache` / `enable_watermark` / `enable_lora` / `enable_two_batch_overlap` / `speculative_adaptive` / `enable_multi_layer_eagle` / `speculative_use_rejection_sampling` | All false | `policy.serving_config_failures` |
 | `return_hidden_states_mode` | Must be `None` | Same as above |
 | `speculative_algorithm` | `None`, or `NEXTN`/`EAGLE` with `topk == 1`, `num_steps > 1`, `num_draft_tokens == num_steps + 1` | Same as above |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | Must be false | `binding.open_role` |
 | request id | Must be a physical slot (`physical_slots`) | `binding.open_role` |
 | embedding | Must be replicated (otherwise `SGLANG_ENABLE_EMBED_REPLICATION=1`) | `sglang_bridge.accept` |
 
-**The model-dependent constants of the gates have been parameterized**: `ModelConstraints(page_size, kv_cache_dtype, tp_size, max_window)` is passed into `open_role` by `GLM52_CONSTRAINTS` in `models/glm52/spec.py`, and the comparison logic stays in `integration/policy.py`. A second model will no longer be blocked by GLM constants.
+**The model-dependent constants of the gates have been parameterized**: `ModelConstraints(page_size, kv_cache_dtype, tp_size, max_window)` is passed into `open_role` by `GLM52` from `integration/supported_models.py`, and the comparison logic stays in `integration/policy.py`. A second model will no longer be blocked by GLM constants.
 
 ### 8.2 Environment variables
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `SGLANG_NPU_MK_DRAFT_DECODE` | Whether MK executes the draft model | Follows `SGLANG_NPU_FUSE_DRAFT_DECODE` when unset |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | Whether the recurrence steps are fused (`1` → `decode_loop`, `0` → `native`) | `0` |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | Whether the recurrence steps are fused (`1` → `fused`, `0` → `stepwise`) | `0` |
 | `SGLANG_NPU_MK_TP_VOTE` | `replicated` / `auto` / `always` | `replicated`; PD decode forces `always` |
 | `MK_PROFILE_FOLLOW_SGLANG` | profile follows the SGLang profiler | On |
 | `SGLANG_PROFILE_V2` | profile-follow does not support v2 | — |
@@ -705,7 +707,7 @@ For details, `docs/ci.md` and `ci.sh -h` are authoritative.
 
 | # | Item | Evidence | Impact | Recommendation |
 | --- | --- | --- | --- | --- |
-| D1 | **`SCHEDULING_MODE` currently supports only `static`** | 【code】`policy.open_native_capture` requires `SCHEDULING_MODE == "static"` and a device name starting with `Ascend950`, otherwise it raises `UnsupportedNativeCapture`; `graph_backend._capture_unit` only logs a warning and returns `None` after capture | Under `SCHEDULING_MODE=dynamic` no MK Session is captured and serving falls back to the host NPU graph. `dynamic` is a mode to be supported later; the design neither blocks nor errors, and handles it as "warn + fall back" | The `:-static` fallback in the launch script is enough; re-evaluate whether a new gate is needed once the `dynamic` mode lands |
+| D1 | Native capture | `static` and `dynamic` on Ascend950 | Unsupported combinations retain the native graph | Check `open_native_capture()` |
 | D2 | **A missing payload only logs one warning** | 【code】`_payload.py` only warns when loading fails; when the window is hit and `ASCENDC_OPS is None`, `_warn_missing_payload` logs one warning and falls back | When packaging via path A the direct-route benefit disappears, but there is a one-time hint in the log and serving is not interrupted | Handled as "do not block serving"; search for this warning when troubleshooting |
 | D3 | **These two variables make startup fail** | 【code】`policy.draft_mode()` raises `ValueError` as soon as it sees `MK_FUSED_DRAFT` or `SGLANG_ASCEND_DRAFT_MODE` | Having them in the environment errors out directly | Confirm before deployment that these two variables are not in the environment |
 | D4 | **Do not preset `MEGA_KERNEL_HOME`** | — | It is only the build output root; the plugin does not treat it as a payload candidate | Keep it unset |
@@ -722,9 +724,9 @@ For details, `docs/ci.md` and `ci.sh -h` are authoritative.
 | L1 capture hooks | `ModelRunner.capture_head_hooks` (target, `hook(runner, forward_batch)`), `capture_tail_hooks` (nextn, `hook(runner, out, forward_batch, num_tokens)`) — the plugin uses them to get the real capture batch |
 | L1 contract documentation | `sglang/python/sglang/kernels/plugin_kernels/npu/README.md` (declarative draft entry point + two hooks); the hardware table in `plugin_kernels/README.md` already lists the `npu/` row, and "How a plugin runs" has also been extended with NPU's warn + prepare-decline form |
 | L1 server arg | `sglang/python/sglang/srt/arg_groups/fields/exec_.py:279` |
-| L2 install and binding | `sgl_npu_mega/integration/binding.py`, `policy.py`, `routing.py`, `preflight_log.py` |
+| L2 install and binding | `sgl_npu_mega/integration/binding.py`, `policy.py`, `routing.py` |
 | L2 graphs and replay | `sgl_npu_mega/integration/graph_backend.py` |
-| L2 draft | `sgl_npu_mega/integration/draft.py` (fused), `draft_step.py` (stepwise), `pd_decode.py` |
+| L2 draft | `sgl_npu_mega/integration/draft.py`, `pd_decode.py` |
 | L2 shared facilities | `sgl_npu_mega/integration/tensor_bind.py`, `graph_registry.py`, `profile_follow.py`, `audit.py` |
 | L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 generic | `sgl_npu_mega/layers/*.py`, `sgl_npu_mega/operators/{native,ascendc}/*`, `sgl_npu_mega/parallel.py` |
@@ -748,7 +750,7 @@ grep -rn "operators.ascendc" --include="*.py" sgl-npu-mega/sgl_npu_mega
 
 ### C.1 Support list and constraints
 
-Add the model's architecture key (one entry each for target and nextn) and a `ModelConstraints` to `integration/supported_models.py`; the model's `spec.py` references the entry in the table directly and does not write its own copy of the values. `arg_gate` only recognizes the architectures in the table, and models outside it are silently skipped.
+Add one `ModelProvider(spec_path, constraints)` per supported architecture to `integration/supported_models.py`. Target-only models need no NextN entry. Share the same `ModelConstraints` with the model spec.
 
 ### C.2 Files and responsibilities
 
@@ -762,7 +764,7 @@ Add the model's architecture key (one entry each for target and nextn) and a `Mo
 
 ### C.3 Registration
 
-In `register()` of `__init__.py`, add one `register_spec(architecture=..., path="models.<arch>.spec:...")` each for target and nextn. `find_spec` only does a string import and does not preload the model.
+`register()` publishes the string paths from `SUPPORTED_MODELS`. The argument gate reads the same entries before the host lazily loads a model. Implement `ModelBridge` from `integration/binding.py`. Models can optionally provide `binding_layout(runtime)` for audit JSON and `prewarm_serving_staging()` for staging prewarm.
 
 ### C.4 The host surface the plugin reads
 
@@ -779,7 +781,7 @@ Before integrating, list clearly which host objects the plugin will read; a chan
 ### C.5 Tests and gates
 
 - `tests/unit/test_layer_boundaries.py`: AST locks that `integration/` does not import `models/`, and that `layers/` and `operators/` have no reverse dependency;
-- `tests/unit/test_arg_gate.py`: `SUPPORTED_MODELS` and the spec's constraints are the same object, and the set of registered architectures matches the table;
+- `tests/unit/test_arg_gate.py`: `SUPPORTED_MODELS[architecture].constraints` and the spec's constraints are the same object, and the set of registered architectures matches the table;
 - on the model side, add shape / voting / bridge layout tests (see `test_draft_step.py` and `test_glm52_bridge.py`);
 - the clean-environment check in `scripts/build.sh` imports `Target` / `NextN`, and a new model must pass at that step.
 
@@ -789,4 +791,4 @@ Before integrating, list clearly which host objects the plugin will read; a chan
 - the KV layout's dimensions, scale and page size are validated only in `accept`, so change that place first when switching models;
 - the embedding must be replicated (the bridge layer raises outright when it is not);
 - Stepwise Draft requires an exact captured batch size. Other batches use the native graph or native eager execution.
-- there must be no TP collective during capture; voting is done uniformly by the host's `all_gather_object`.
+- Keep TP agreement on the capture route, scratch allocation and Session readiness in the backend. Model hooks must not add rank-local collectives.

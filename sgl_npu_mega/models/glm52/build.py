@@ -99,24 +99,7 @@ def build_runtime(model, *, draft):
 
     factory = NextN if draft else Target
     parallel = get_parallel()
-    aliases = {
-        "ffn_hidden_size": "intermediate_size",
-        "max_seq_len": "max_position_embeddings",
-        "moe_ffn_hidden_size": "moe_intermediate_size",
-        "n_layers": "num_hidden_layers",
-        "num_experts": "n_routed_experts",
-        "num_heads": "num_attention_heads",
-        "num_kv_heads": "num_key_value_heads",
-        "num_layers": "num_hidden_layers",
-        "top_k": "num_experts_per_tok",
-    }
-    args = ModelArgsGLM5()
-    for name in type(args).__annotations__:
-        if name == "index_share_for_mtp_iteration":
-            continue
-        value = getattr(model.config, aliases.get(name, name), None)
-        if value is not None:
-            setattr(args, name, value)
+    args = ModelArgsGLM5.from_config(model.config)
     if not draft:
         args.num_nextn_predict_layers = 0
     weights, host_owned = _rank_local_weights(model)

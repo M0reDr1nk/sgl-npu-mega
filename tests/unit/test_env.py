@@ -4,10 +4,15 @@ import os
 import unittest
 from unittest.mock import patch
 
-from sgl_npu_mega.integration.env import env_flag, env_int
+from sgl_npu_mega.integration.env import env_flag, env_int, warmup_enabled
 
 
 class EnvFlagTests(unittest.TestCase):
+    def test_warmup_preserves_legacy_opt_out_values(self):
+        for value in ("0", " Off ", "FALSE", "no", "n", "", "invalid"):
+            with self.subTest(value=value), patch.dict(os.environ, TEST_FLAG=value):
+                self.assertEqual(warmup_enabled("TEST_FLAG"), value in ("n", "", "invalid"))
+
     def test_defaults_when_unset_or_empty(self):
         for env in ({}, {"TEST_FLAG": ""}, {"TEST_FLAG": "   "}):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
