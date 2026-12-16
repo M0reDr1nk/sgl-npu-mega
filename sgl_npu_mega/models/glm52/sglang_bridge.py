@@ -37,6 +37,14 @@ def _request_table():
     return get_req_to_token_pool().req_to_token if table is None else table
 
 
+def _spec_prewarm_batch(batch):
+    # EAGLE shares int64 slots across draft and verify. Native NPU graph
+    # buffers use int32, which selects a different Triton specialization.
+    prepared = copy(batch)
+    prepared.out_cache_loc = batch.out_cache_loc.long()
+    return prepared
+
+
 @contextmanager
 def _stage_capture_batch(batch, *, width, borrow_kv, init_prefix=None):
     """Give the capture batch valid GLM positions and isolated KV mappings."""
@@ -619,15 +627,10 @@ class Glm52PackedDecodeBridge:
             )
         )
 
-
     def prewarm_serving_staging(self, batch, *, mode, variant, steps):
-        """Re-run the capture-time staging with the live request table.
-
-        Capture stages with a borrowed scratch table, so the Triton specializations
-        it compiles (notably ``TABLE_WIDTH``) are unusable at serving time.  Replaying
-        the very same staging call outside the override compiles the serving variant
-        with real dtypes, strides and pointer alignment, and allocates no new buffers.
-        """
+        """Stage with the live request table width and serving slot dtype."""
+        if mode == "target_verify":
+            batch = _spec_prewarm_batch(batch)
         self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
 
     def _target_inputs(self, batch, input_ids, mode, variant):
@@ -768,9 +771,9 @@ class NextNBridge(Glm52PackedDecodeBridge):
             "previous_hidden_states": first.hidden,
         }
 
-
     def prewarm_serving_staging(self, batch, *, mode, variant, steps):
-        """Re-run the capture-time draft staging with the live request table."""
+        """Stage with the live request table width and serving slot dtype."""
+        batch = _spec_prewarm_batch(batch)
         seed = batch.spec_info
         ids = torch.zeros_like(seed.topk_index.reshape(-1))
         hidden = torch.zeros_like(seed.hidden_states)
