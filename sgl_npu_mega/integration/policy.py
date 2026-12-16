@@ -72,11 +72,6 @@ def mk_draft_enabled():
     return value == "1"
 
 
-def stepwise_mk_draft():
-    """MK runs each draft step, SGLang still drives the loop and the sampler."""
-    return mk_draft_enabled() and draft_mode() == "stepwise"
-
-
 def serving_config_failures(
     args,
     *,
@@ -148,15 +143,6 @@ def serving_config_failures(
             f"draft_tokens={args.speculative_num_draft_tokens}"
         )
     return failures
-
-
-def supports_serving_config(
-    args,
-    *,
-    constraints: ModelConstraints,
-):
-    """Check the serving configuration against the model constraints."""
-    return not serving_config_failures(args, constraints=constraints)
 
 
 def is_plain_greedy(batch):

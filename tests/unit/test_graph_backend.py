@@ -23,7 +23,7 @@ from sglang.srt.model_executor.runner.shape_key import ShapeKey
 
 from sgl_npu_mega.integration import graph_backend as graph
 from sgl_npu_mega.integration.binding import Binding, ModelBridge, TargetRoute
-from sgl_npu_mega.integration.policy import draft_mode, supports_serving_config, serving_config_failures
+from sgl_npu_mega.integration.policy import draft_mode, serving_config_failures
 from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge, NextNBridge
 
@@ -940,7 +940,6 @@ class CaptureBackendTests(unittest.TestCase):
     def test_serving_config_names_every_failed_gate(self):
         cfg = _accepted_cfg()
         self.assertEqual(serving_config_failures(cfg, constraints=GLM52), [])
-        self.assertTrue(supports_serving_config(cfg, constraints=GLM52))
         for size in (1, 2, 3, 4):
             cfg.max_running_requests = size
             self.assertEqual(serving_config_failures(cfg, constraints=GLM52), [])
@@ -960,7 +959,6 @@ class CaptureBackendTests(unittest.TestCase):
             "algorithm='EAGLE'",
         ):
             self.assertIn(piece, text)
-        self.assertFalse(supports_serving_config(cfg, constraints=GLM52))
 
     def test_prepare_logs_and_reraises_the_original_error(self):
         from sgl_npu_mega.models.glm52 import spec

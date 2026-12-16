@@ -172,14 +172,14 @@ The first version supports TP only; cross-rank routing and voting use MIN `all_r
 | --- | --- | --- |
 | `PreparationView` (frozen dataclass) | `model`, `token_to_kv_pool`, `physical_slots: bool` | The first argument of `prepare`. `physical_slots = not runner.runner_ids.is_translating and not allocator.hands_out_virtual_ids` |
 | `Decline` (frozen dataclass) | `reason: str`, `expected: bool = False` | A refusal from `prepare`. `expected=True` means a deliberate close, which the host logs at info level; everything else is logged as a warning |
-| `NpuBinding` (Protocol) | `role: str`, `mode: str`, `build(model) -> None`, `graph_backend(runner, enable_memory_saver) -> Any`, `draft_runtime(worker) -> Any` | The object returned when `prepare` succeeds |
+| `NpuBinding` (Protocol) | `role: str`, `draft_mode: str`, `build(model) -> None`, `graph_backend(runner, enable_memory_saver) -> Any`, `draft_runtime(worker) -> Any` | The object returned when `prepare` succeeds |
 | `MegakernelSpec` (frozen dataclass) | `role: Literal["target","nextn"]`, `prepare: Callable[[PreparationView, Any], Union[NpuBinding, Decline, None]]` | The registry stores only the `module:attr` string and imports at lookup time |
 
 **The second argument of `prepare` is `resolved_view(runner.server_args)`**, i.e. the resolved configuration view, not `ServerArgs` itself (`srt/kernel_plugins/npu/binding.py:29`).
 
-**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `runtime`, `hits`, `audit`, `draft_mode`, `dispatch_counts`, `target_route()`, `hit()`.
+**Members the plugin-side `Binding` has beyond the Protocol** (not read by the host, internal to the plugin): `steps`, `bridge`, `pd_decode`, `constraints`, `vote_mode`, `runtime`, `hits`, `audit`, `dispatch_counts`, `target_route()`, `hit()`.
 
-The host reads `Binding.mode` for the TP signature. It exposes `draft_mode` (`stepwise` or `fused`). Whether MK runs draft at all is controlled separately by `SGLANG_NPU_MK_DRAFT_DECODE`.
+The host includes `Binding.draft_mode` (`stepwise` or `fused`) in the TP signature. Whether MK runs draft at all is controlled separately by `SGLANG_NPU_MK_DRAFT_DECODE`.
 
 ### 3.3 Install and TP pre-check
 
@@ -194,7 +194,7 @@ try:
     cfg = resolved_view(runner.server_args)
     outcome = spec.prepare(PreparationView(...), cfg)
     Decline → decline; otherwise npu_binding = outcome
-    signature = (architecture, role, mode, speculative_num_steps, speculative_num_draft_tokens)
+    signature = (architecture, role, draft_mode, speculative_num_steps, speculative_num_draft_tokens)
 except Exception as exc:
     error = f"{type(exc).__name__}: {exc}"
 
@@ -210,7 +210,7 @@ otherwise                        → npu_binding.build(runner.model)
 1. **There must be no TP collective during `prepare`** — voting is done uniformly by the host's `all_gather_object`.
 2. A refusal must go through the `Decline` return value, not through raising or a message substring (the host decides `expected` with `isinstance`).
 3. A bare `None` is treated as an "unexpected refusal" and logged as a warning.
-4. Inconsistent signatures (ranks choosing different role/mode/step counts) fail startup outright, with no silence.
+4. Inconsistent signatures (ranks choosing different role/draft_mode/step counts) fail startup outright, with no silence.
 
 ### 3.4 The three consumption points
 

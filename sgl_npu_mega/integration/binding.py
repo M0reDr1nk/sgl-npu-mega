@@ -187,11 +187,6 @@ class Binding:
                 f"integer, got {raw_log_every!r}"
             ) from None
 
-    @property
-    def mode(self) -> str:
-        """SGLang reads this field when comparing preflight signatures across TP."""
-        return self.draft_mode
-
     def hit(self, route):
         """Count and log dispatches for one route."""
         counts = self.dispatch_counts

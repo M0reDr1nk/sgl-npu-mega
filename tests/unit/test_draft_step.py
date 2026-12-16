@@ -21,21 +21,14 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
 from sgl_npu_mega.integration import draft
 from sgl_npu_mega.integration.binding import Binding, open_role
 from sgl_npu_mega.integration.draft import NpuEagleDraftRuntime
-from sgl_npu_mega.integration.policy import (
-    draft_mode,
-    mk_draft_enabled,
-    stepwise_mk_draft,
-)
-
+from sgl_npu_mega.integration.policy import draft_mode, mk_draft_enabled
 from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
 
 
 def _clear_caches():
-    for fn in (draft_mode, mk_draft_enabled, stepwise_mk_draft):
-        cache_clear = getattr(fn, "cache_clear", None)
-        if cache_clear is not None:
-            cache_clear()
+    draft_mode.cache_clear()
+    mk_draft_enabled.cache_clear()
 
 
 def _cfg():
@@ -97,6 +90,11 @@ class DraftSwitchTests(unittest.TestCase):
             ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "1"}, True, "fused"),
             ({"SGLANG_NPU_MK_DRAFT_DECODE": "1"}, True, "stepwise"),
             (
+                {"SGLANG_NPU_MK_DRAFT_DECODE": "1", "SGLANG_NPU_FUSE_DRAFT_DECODE": "0"},
+                True,
+                "stepwise",
+            ),
+            (
                 {"SGLANG_NPU_MK_DRAFT_DECODE": "1", "SGLANG_NPU_FUSE_DRAFT_DECODE": "1"},
                 True,
                 "fused",
@@ -123,22 +121,6 @@ class DraftSwitchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mk_draft_enabled()
 
-    def test_stepwise_is_mk_draft_without_fusion(self):
-        with patch.dict(
-            os.environ,
-            {"SGLANG_NPU_MK_DRAFT_DECODE": "1", "SGLANG_NPU_FUSE_DRAFT_DECODE": "0"},
-            clear=True,
-        ):
-            _clear_caches()
-            self.assertTrue(stepwise_mk_draft())
-        with patch.dict(
-            os.environ,
-            {"SGLANG_NPU_MK_DRAFT_DECODE": "1", "SGLANG_NPU_FUSE_DRAFT_DECODE": "1"},
-            clear=True,
-        ):
-            _clear_caches()
-            self.assertFalse(stepwise_mk_draft())
-
     def test_nextn_binds_for_stepwise_but_not_for_sglang_draft(self):
         with patch.dict(os.environ, {"SGLANG_NPU_MK_DRAFT_DECODE": "1"}, clear=True):
             _clear_caches()
@@ -146,7 +128,6 @@ class DraftSwitchTests(unittest.TestCase):
             self.assertIsInstance(binding, Binding)
             self.assertEqual(binding.role, "nextn")
             self.assertEqual(binding.draft_mode, "stepwise")
-            self.assertEqual(binding.mode, binding.draft_mode)
         with patch.dict(os.environ, {}, clear=True):
             _clear_caches()
             declined = _open_nextn()

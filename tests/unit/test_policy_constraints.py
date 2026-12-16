@@ -8,7 +8,6 @@ from unittest.mock import patch
 from sgl_npu_mega.integration import policy
 from sgl_npu_mega.integration.policy import (
     ModelConstraints,
-    supports_serving_config,
     serving_config_failures,
     open_glm_capture,
     open_native_capture,
@@ -61,7 +60,6 @@ class PolicyConstraintTests(unittest.TestCase):
         self.assertEqual(GLM52.tp_size, 8)
         self.assertIsNone(GLM52.max_window)
         self.assertEqual(serving_config_failures(_cfg(), constraints=GLM52), [])
-        self.assertTrue(supports_serving_config(_cfg(), constraints=GLM52))
 
     def test_custom_model_constraints_admit_non_glm_configs(self):
         custom = ModelConstraints(
@@ -72,7 +70,6 @@ class PolicyConstraintTests(unittest.TestCase):
         )
         cfg = _cfg(page_size=64, kv_cache_dtype="bf16", tp_size=4)
         self.assertEqual(serving_config_failures(cfg, constraints=custom), [])
-        self.assertTrue(supports_serving_config(cfg, constraints=custom))
 
         default_failures = "; ".join(serving_config_failures(cfg, constraints=GLM52))
         self.assertIn("page_size=64, expected 128", default_failures)

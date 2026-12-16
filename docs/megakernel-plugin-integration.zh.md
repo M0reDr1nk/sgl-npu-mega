@@ -172,14 +172,14 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 | --- | --- | --- |
 | `PreparationView`（frozen dataclass） | `model`、`token_to_kv_pool`、`physical_slots: bool` | `prepare` 的第一个参数。`physical_slots = not runner.runner_ids.is_translating and not allocator.hands_out_virtual_ids` |
 | `Decline`（frozen dataclass） | `reason: str`、`expected: bool = False` | `prepare` 的拒绝。`expected=True` 表示主动关闭，宿主记 info；其余记 warning |
-| `NpuBinding`（Protocol） | `role: str`、`mode: str`、`build(model) -> None`、`graph_backend(runner, enable_memory_saver) -> Any`、`draft_runtime(worker) -> Any` | `prepare` 成功时返回的对象 |
+| `NpuBinding`（Protocol） | `role: str`、`draft_mode: str`、`build(model) -> None`、`graph_backend(runner, enable_memory_saver) -> Any`、`draft_runtime(worker) -> Any` | `prepare` 成功时返回的对象 |
 | `MegakernelSpec`（frozen dataclass） | `role: Literal["target","nextn"]`、`prepare: Callable[[PreparationView, Any], Union[NpuBinding, Decline, None]]` | 注册表里只存 `module:attr` 字符串，查找时才 import |
 
 **`prepare` 的第二个参数是 `resolved_view(runner.server_args)`**，即已解析的配置视图，不是 `ServerArgs` 本体（`srt/kernel_plugins/npu/binding.py:29`）。
 
-**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`runtime`、`hits`、`audit`、`draft_mode`、`dispatch_counts`、`target_route()`、`hit()`。
+**插件侧 `Binding` 比 Protocol 多出的成员**（宿主不读，属于插件内部）：`steps`、`bridge`、`pd_decode`、`constraints`、`vote_mode`、`runtime`、`hits`、`audit`、`dispatch_counts`、`target_route()`、`hit()`。
 
-宿主通过 `Binding.mode` 读取 TP 签名，该属性返回 `draft_mode`（`stepwise` 或 `fused`）。是否使用 MK 执行 draft 由 `SGLANG_NPU_MK_DRAFT_DECODE` 单独控制。
+宿主将 `Binding.draft_mode`（`stepwise` 或 `fused`）纳入 TP 签名。是否使用 MK 执行 draft 由 `SGLANG_NPU_MK_DRAFT_DECODE` 单独控制。
 
 ### 3.3 安装与 TP 预检
 
@@ -194,7 +194,7 @@ try:
     cfg = resolved_view(runner.server_args)
     outcome = spec.prepare(PreparationView(...), cfg)
     Decline → decline；否则 npu_binding = outcome
-    signature = (architecture, role, mode, speculative_num_steps, speculative_num_draft_tokens)
+    signature = (architecture, role, draft_mode, speculative_num_steps, speculative_num_draft_tokens)
 except Exception as exc:
     error = f"{type(exc).__name__}: {exc}"
 
@@ -210,7 +210,7 @@ signature 不一致            → RuntimeError
 1. `prepare` 阶段**不能有 TP collective**——投票由宿主的 `all_gather_object` 统一做。
 2. 拒绝必须走 `Decline` 返回值，不能靠抛异常或文案子串（宿主靠 `isinstance` 判定 `expected`）。
 3. 裸 `None` 被当作「意外拒绝」，记 warning。
-4. 签名不一致（各 rank 选了不同 role/mode/步数）直接启动失败，不静默。
+4. 签名不一致（各 rank 选了不同 role/draft_mode/步数）直接启动失败，不静默。
 
 ### 3.4 三个消费点
 
