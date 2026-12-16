@@ -27,7 +27,7 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | Read by BladeRT `graph/compile/cache_paths.py` (once at import) | L4 compile cache root; pointing it at an existing cache directory reuses compiled artifacts |
 | `MK_DISABLE_MEMORY_REUSE` | Unset | Read by the BladeRT builder `memory_planner.cpp`, `buffer_manager.h`, and `runtime.py` | Only turns off memory reuse (intra-graph reuse and cross-graph workspace sharing) when set to `1` (`0`/`true`/empty string have no effect) |
 | `MK_LOG_PATH` | Unset | Read by BladeRT runtime `logger.h` | host log path of `PK_ERR`; split by process PID, written in append mode |
-| `MK_DUMP_ENABLE` | Unset | Read by BladeRT `graph/capture/dag.py` | Checks whether the current `blade_rt` has tensor-dump capability; it is not the trigger switch of `MK_DUMP_*` |
+| `MK_DUMP_ENABLE` | Unset | Read by BladeRT `graph/capture/dag.py` | Checks whether the current `_bladert` has tensor-dump capability; it is not the trigger switch of `MK_DUMP_*` |
 
 The full descriptions of `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE` and `MK_LOG_PATH` are in `megakernel/README.md`; the plugin only consumes BladeRT's conventions.
 

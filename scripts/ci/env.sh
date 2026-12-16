@@ -326,7 +326,7 @@ ci_link_callback_libs() {
     lib_dir=$("$PYTHON" -c 'import bladert.graph.paths as p; print(p.blade_lib_dir())' 2>/dev/null) || return 0
     mkdir -p "$mega"
     local name
-    for name in libprint_callback.so libdefault_callback.so libskip_inactive_callback.so; do
+    for name in libbladert_print_callback.so libbladert_default_callback.so libbladert_skip_inactive_callback.so; do
         if [[ -f "${lib_dir}/${name}" && ! -e "${mega}/${name}" ]]; then
             ln -sfn "${lib_dir}/${name}" "${mega}/${name}"
         fi

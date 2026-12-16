@@ -154,10 +154,10 @@ def open_window(result, manager) -> bool:
 def _dump_host_profile() -> int:
     from bladert.graph.native import load_pybind_module
 
-    load_pybind_module("blade_rt")
-    import blade_rt
+    load_pybind_module("_bladert")
+    import _bladert
 
-    return int(blade_rt.dump_host_profile())
+    return int(_bladert.dump_host_profile())
 
 
 def _convert_profile(output: str, destination: str) -> str:

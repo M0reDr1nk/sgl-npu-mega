@@ -85,7 +85,7 @@ int main() {
     bufferManager.bindOpHandles();
 
     aclrtLaunchMega(plan.opHandles.data(), plan.opHandles.size(), 24, 1, stream,
-        compileOpts.mega_kernel_home + "/libprint_callback.so",
+        compileOpts.mega_kernel_home + "/libbladert_print_callback.so",
         plan.serializedCbCtx.data(), plan.serializedCbCtx.size());
     aclrtSynchronizeStream(stream);
 

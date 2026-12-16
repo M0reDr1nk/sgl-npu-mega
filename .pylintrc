@@ -1,6 +1,6 @@
 [MAIN]
-# blade_rt is a compiled extension; introspect it instead of reporting I1101.
-extension-pkg-allow-list=blade_rt
+# _bladert is a compiled extension; introspect it instead of reporting I1101.
+extension-pkg-allow-list=_bladert
 
 [TYPECHECK]
 # torch_npu registers operators and dtypes at import time; pylint cannot infer them.
