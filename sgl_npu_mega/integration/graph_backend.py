@@ -1,7 +1,6 @@
 """Native fallback graphs and BlockRT sessions share one NPU runner lifetime."""
 
 import logging
-import os
 from contextlib import contextmanager, nullcontext
 from functools import partial
 from time import perf_counter
@@ -63,16 +62,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self._short_verify_sessions = {}
         self._step_sessions = {}
         self._output_copies = {}
-        main = int(os.getenv("SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB", "0"))
-        draft = int(os.getenv("SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB", "0"))
-        if min(main, draft) < 0:
-            raise ValueError("MK workspace arena capacity must be non-negative")
-        self._share_workspace_roles = os.getenv("SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES") == "1"
-        capacity = max(main, draft) if self._share_workspace_roles else (
-            main if npu_binding.role == "target" else draft
-        )
-        self._workspace_arena_capacity = capacity << 20
-        self._workspace_arena = None
 
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
@@ -135,10 +124,14 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         if capture_inputs is not None:
             capture_native()
         if route:
+            # The short verification graph needs more scratch space. Build it
+            # first so the generic graph can reuse the same arena allocation.
+            short_first = route == TargetRoute.SHORT and self.npu_binding.role == "target"
+            if short_first:
+                self._capture_session(shape_key, batch, short=True)
             self._capture_session(shape_key, batch)
-        if route == TargetRoute.SHORT:
-            self._capture_session(shape_key, batch, short=True)
-        if route:
+            if route == TargetRoute.SHORT and not short_first:
+                self._capture_session(shape_key, batch, short=True)
             self._prewarm_serving_staging(batch, short=route == TargetRoute.SHORT)
         memory_after = self._device_module.memory_allocated()
         allocated_delta = (
@@ -352,30 +345,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         # The SGLang graph is already captured and remains usable if an SDK
         # tile contract cannot describe the MK session.
         try:
-            capture_context = open_native_capture()
-            with self._workspace_scope(), capture_context as capture:
+            with open_native_capture() as capture:
                 return self._session_or_none(capture, build(), role)
         except UnsupportedNativeCapture as exc:
             logger.warning("Ascend MK %s uses the original graph: %s", role, exc)
             return None
-
-    def _workspace_scope(self):
-        if not self._workspace_arena_capacity:
-            return nullcontext()
-        from bladert.graph.compile.workspace_arena import (
-            WorkspaceArena,
-            using_workspace_arena,
-            worker_workspace_arena,
-        )
-
-        if self._workspace_arena is None:
-            factory = worker_workspace_arena if self._share_workspace_roles else WorkspaceArena
-            self._workspace_arena = factory(self._device_id, self._workspace_arena_capacity)
-            logger.info(
-                "MK workspace arena roles role=%s instance=%d capacity_bytes=%d",
-                self.npu_binding.role, self._workspace_arena.ordinal, self._workspace_arena_capacity,
-            )
-        return using_workspace_arena(self._workspace_arena)
 
     def _execution_mode(self, batch):
         if self.npu_binding.role == "target":
@@ -515,6 +489,5 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
-        self._workspace_arena = None
         self._output_copies.clear()
         super().cleanup()

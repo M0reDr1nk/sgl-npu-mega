@@ -22,13 +22,7 @@
 | `SCHEDULING_MODE` | `static` | 读 `bladert.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | MK native capture 要求 `static`；`dynamic` 是后续要支持的模式，当前不拦截，`open_native_capture()` 抛 `UnsupportedNativeCapture` 后 MK 不录图并回退宿主；改值需重启进程 |
 | `MK_SOURCE_DIR` | 自动发现 | 读 `bladert.graph.paths` | BladeRT 包根覆盖；通常不需要 export，部署文档不建议预设 |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 BladeRT `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
-| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 BladeRT builder `memory_planner.cpp` | 只有设为 `1` 才关闭显存复用（`0`/`true`/空串都不生效） |
-| `SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB` | `0`（`launch.sh` 默认 `896`） | 读 `integration/graph_backend.py`；写 `scripts/launch.sh` | 主模型 MK 静态图共享 `WorkspaceArena` 容量（MiB）；`0` 表示沿用各图独立池 |
-| `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0`（`launch.sh` 默认 `208`） | 读 `integration/graph_backend.py`；写 `scripts/launch.sh` | MTP 草稿 MK 静态图共享 `WorkspaceArena` 容量（MiB）；`0` 表示沿用各图独立池 |
-| `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | 读 `integration/graph_backend.py` | 设为 `1` 时主模型和 MTP 共用一块共享区，容量取两项中的较大值 |
-| `MK_SHARE_RECYCLABLE_INTERMEDIATES` | `0`（`launch.sh` 默认 `1`） | 读 BladeRT `graph/compile/runtime.py`；写 `scripts/launch.sh` | 设为 `1` 时，在已绑定 `WorkspaceArena` 的静态图中额外共享合格的回放局部普通中间张量 |
-| `MK_SHARE_HOST_W_VC` | `0`（`launch.sh` 默认 `1`） | 读 `models/glm52/build.py`；写 `scripts/launch.sh` | 设为 `1` 时，经形状、连续性、NPU 格式与逐值校验一致后借用原生 BF16 V 投影权重，校验失败自动回退副本 |
-| `MK_CCU_ALLGATHER_BUFFER_MIB` | `200`（`launch.sh` 默认 `32`） | 读 `operators/collectives/provider.py`；写 `scripts/launch.sh` | A5 SDK AllGather 的 HCCL 组缓冲大小（1–256 MiB），各 TP rank 需一致；偏离默认值且载荷超限时回退原生 |
+| `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 BladeRT `memory_planner.cpp`、`buffer_manager.h` 与 `runtime.py` | 只有设为 `1` 才关闭显存复用（含图内复用与跨静态图工作区共享，`0`/`true`/空串都不生效） |
 | `MK_LOG_PATH` | 未设置 | 读 BladeRT runtime `logger.h` | `PK_ERR` 的 host 日志路径；按进程 PID 拆分，追加写入 |
 | `MK_DUMP_ENABLE` | 未设置 | 读 BladeRT `graph/capture/dag.py` | 校验当前 `blade_rt` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
 
