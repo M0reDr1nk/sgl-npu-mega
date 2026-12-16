@@ -169,6 +169,40 @@ class HostContractTests(unittest.TestCase):
             for symbol in symbols:
                 self.assertTrue(hasattr(module, symbol), f"{module_name}.{symbol} is missing")
 
+    def test_tp_routing_checked_before_runtime_build(self):
+        import torch
+
+        from sgl_npu_mega.integration import routing
+        from sgl_npu_mega.integration.binding import Binding
+        from sgl_npu_mega.integration.supported_models import GLM52
+
+        model = torch.nn.Linear(2, 2)
+        builder = Mock()
+        with patch.dict(os.environ, SGLANG_NPU_MK_TP_VOTE="always"):
+            binding = Binding(
+                "target", "stepwise", 7, Mock(), build_runtime=builder, constraints=GLM52
+            )
+        parallel = SimpleNamespace(tp_group=SimpleNamespace(cpu_group=object()))
+
+        def gather(configs, local, *, group):
+            self.assertIs(group, parallel.tp_group.cpu_group)
+            self.assertEqual(local, ("always", False))
+            configs[:] = [local, peer]
+
+        with (
+            patch.object(routing, "get_parallel", return_value=parallel),
+            patch.object(routing.dist, "get_world_size", return_value=2),
+            patch.object(routing.dist, "all_gather_object", side_effect=gather),
+        ):
+            for peer in (("replicated", False), ("always", True)):
+                with self.subTest(peer=peer):
+                    with self.assertRaisesRegex(RuntimeError, "TP ranks"):
+                        binding.build(model)
+                    builder.assert_not_called()
+            peer = ("always", False)
+            binding.build(model)
+            builder.assert_called_once_with(model, draft=False)
+
     def test_host_weight_guard_checks_each_original_key(self):
         import torch
 

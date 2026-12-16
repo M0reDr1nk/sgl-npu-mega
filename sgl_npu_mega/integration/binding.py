@@ -25,7 +25,7 @@ from .policy import (
     serving_config_failures,
     window_fits,
 )
-from .routing import TargetRoute, agree_target_route, all_admit
+from .routing import TargetRoute, agree_target_route, all_admit, check_tp_routing
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,8 @@ class Binding:
 
     def build(self, model):
         """Build the MegaKernel runtime and verify host weight storage stayed intact."""
+        # Only build runs after SGLang has admitted the binding on every TP rank.
+        check_tp_routing(vote_mode=self.vote_mode, pd_decode=self.pd_decode)
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
         before = _weight_storages(model)
