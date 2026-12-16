@@ -1,9 +1,13 @@
 """Contract between this plugin and the SGLang host it is served with.
 
 Our side is asserted statically (AST), so the test runs on a CPU runner without
-bladert, torch_npu or SGLang. The host side is asserted only when
-``SGLANG_NPU_MEGA_HOST_CONTRACT=1``: the NPU hooks live in the SGLang build
-this plugin ships with, and a stock SGLang on a CPU runner does not have them.
+bladert, torch_npu or SGLang. The host side is probed instead of gated: it runs
+wherever the three host modules that carry the NPU hooks import, which is the
+case with the SGLang build this plugin is served with, and it skips itself,
+naming what is missing, on a CPU runner whose stock SGLang does not have them.
+``SGLANG_NPU_MEGA_HOST_CONTRACT=1`` keeps the strict mode: a host module that
+does not import, or a host symbol that is missing, then fails the test instead
+of skipping it.
 """
 
 import ast
@@ -79,12 +83,28 @@ HOST_MODULES = {
 }
 
 
+def missing_host_modules() -> list[str]:
+    """The host modules that cannot be imported here, each with its reason."""
+    missing = []
+    for module_name in HOST_MODULES:
+        try:
+            importlib.import_module(module_name)
+        except Exception as exc:  # not installed, or a build that breaks on import
+            missing.append(f"{module_name} ({type(exc).__name__}: {exc})")
+    return missing
+
+
 class HostContractTests(unittest.TestCase):
-    """Opt-in: run where the SGLang build with the NPU hooks is installed."""
+    """Runs wherever the host SGLang build with the NPU hooks is importable."""
 
     def setUp(self):
-        if os.environ.get("SGLANG_NPU_MEGA_HOST_CONTRACT") != "1":
-            self.skipTest("set SGLANG_NPU_MEGA_HOST_CONTRACT=1 to check the host side")
+        missing = missing_host_modules()
+        if not missing:
+            return
+        reason = "host modules are not importable here: " + "; ".join(missing)
+        if os.environ.get("SGLANG_NPU_MEGA_HOST_CONTRACT") == "1":
+            self.fail(reason)
+        self.skipTest(reason)
 
     def test_host_symbols_exist(self):
         for module_name, symbols in HOST_MODULES.items():

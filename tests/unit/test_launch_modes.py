@@ -1,9 +1,18 @@
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 LAUNCH = Path(__file__).resolve().parents[2] / "scripts" / "launch.sh"
+
+# launch.sh ends with `exec "${PYTHON:-python3}" -m sglang.launch_server ...`, so a
+# stub interpreter is enough to see what the server would have been started with:
+# the environment launch.sh exported, and the switches it passed on.
+STUB = """#!/usr/bin/env bash
+echo "STUB_ENV MK_DRAFT=${SGLANG_NPU_MK_DRAFT_DECODE} FUSE=${SGLANG_NPU_FUSE_DRAFT_DECODE}"
+echo "$@"
+"""
 
 
 def run(*args, python=None):
@@ -59,22 +68,23 @@ class LaunchModeTests(unittest.TestCase):
         self.assertNotEqual(stepwise["mode"], fused["mode"])
 
     def test_every_mode_reaches_the_server_with_its_own_switches(self):
-        stub = Path("/tmp/mkstub/python3")
-        if not stub.is_file():
-            self.skipTest("stub interpreter not present")
-        for mode, mk_draft, fuse in (
-            ("mega_spec_sglang_draft", "0", "0"),
-            ("mega_spec_no_fuse_draft", "1", "0"),
-            ("mega_spec_fused_draft", "1", "1"),
-        ):
-            with self.subTest(mode=mode):
-                result = run(mode, python=str(stub))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(
-                    f"STUB_ENV MK_DRAFT={mk_draft} FUSE={fuse}", result.stdout
-                )
-                self.assertIn("--enable-npu-megakernel", result.stdout)
-                self.assertIn("--speculative-algorithm NEXTN", result.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "python3"
+            stub.write_text(STUB, encoding="utf-8")
+            stub.chmod(0o755)
+            for mode, mk_draft, fuse in (
+                ("mega_spec_sglang_draft", "0", "0"),
+                ("mega_spec_no_fuse_draft", "1", "0"),
+                ("mega_spec_fused_draft", "1", "1"),
+            ):
+                with self.subTest(mode=mode):
+                    result = run(mode, python=str(stub))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(
+                        f"STUB_ENV MK_DRAFT={mk_draft} FUSE={fuse}", result.stdout
+                    )
+                    self.assertIn("--enable-npu-megakernel", result.stdout)
+                    self.assertIn("--speculative-algorithm NEXTN", result.stdout)
 
     def test_default_is_the_fused_draft_mode(self):
         default = config()

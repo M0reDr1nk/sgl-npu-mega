@@ -79,7 +79,7 @@ python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # cha
 ## The CPU gate, the contract test and the e2e smoke
 
 - Modules under `tests/unit` that need `bladert`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style) and `benchmark/benchlib/tests`, which `unittest discover` never collected.
-- `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side runs only with `SGLANG_NPU_MEGA_HOST_CONTRACT=1`, because the NPU hooks live in the SGLang build this plugin is served with.
+- `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side is probed instead of gated: it runs whenever the three host modules that carry the NPU hooks (`sglang.kernels.plugin_kernels.npu.spec`, `sglang.srt.kernel_plugins.npu`, `sglang.srt.model_executor.runner_backend.utils`) import, and it skips itself, naming the modules it could not import, when they do not — a stock SGLang on a CPU runner does not have them. `SGLANG_NPU_MEGA_HOST_CONTRACT=1` keeps the strict mode, in which a host module that does not import, or a host symbol that is missing, fails the test instead of skipping it.
 - `tests/e2e/test_glm53_server.py` launches the server through `scripts/launch.sh` (after `eval "$(python -m bladert.env)"`), sends one chat completion and asserts that `Ascend MK dispatch=` appears in the server log. It needs a checkpoint (`MODEL`) and cards, so `ci.sh` does not run it.
 - `.github/workflows/unit-test.yml` runs the CPU gate on every PR and push; `lint.yml` runs pylint with errors only.
 - `scripts/ci/scope.py` maps a change's file list to the stages it needs: documentation-only changes need none, an unrecognised path asks for every stage.
@@ -117,7 +117,8 @@ bash scripts/ci/run_glm52_mtp.sh 0 1
 python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --weights synthetic
 python3 scripts/ci/unit_tests.py                        # CPU unit gate
 python3 scripts/ci/unit_tests.py --base origin/develop  # only failures new against the base
-SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v
+python3 -m pytest tests/unit/test_sglang_contract.py -v   # host side runs whenever the host modules import
+SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v   # strict: a missing host module or symbol fails
 MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 ```
 

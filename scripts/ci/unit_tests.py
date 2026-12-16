@@ -42,6 +42,19 @@ SUITES: tuple[tuple[str, str], ...] = (
 )
 
 
+# A SWIG type created while sglang's model runner is imported reports a missing
+# __module__ during interpreter finalization, after pytest has restored its
+# filters, so the ini filterwarnings cannot reach it.
+SHUTDOWN_NOISE = "ignore:builtin type swigvarlink has no __module__ attribute:DeprecationWarning"
+
+
+def suite_env() -> dict[str, str]:
+    env = dict(os.environ)
+    existing = env.get("PYTHONWARNINGS", "").strip()
+    env["PYTHONWARNINGS"] = f"{existing},{SHUTDOWN_NOISE}" if existing else SHUTDOWN_NOISE
+    return env
+
+
 def run_suite(root: Path, target: str, cwd_rel: str, junit: Path, extra: list[str]) -> int:
     cwd = root / cwd_rel
     cmd = [
@@ -49,7 +62,7 @@ def run_suite(root: Path, target: str, cwd_rel: str, junit: Path, extra: list[st
         "-q", "-p", "no:cacheprovider", f"--junitxml={junit}", *extra,
     ]
     print("+", " ".join(cmd), f"(cwd={cwd})", flush=True)
-    return subprocess.call(cmd, cwd=cwd)
+    return subprocess.call(cmd, cwd=cwd, env=suite_env())
 
 
 def failures(junit: Path) -> dict[str, str]:
