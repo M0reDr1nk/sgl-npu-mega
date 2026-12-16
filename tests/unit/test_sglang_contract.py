@@ -203,6 +203,35 @@ class HostContractTests(unittest.TestCase):
             binding.build(model)
             builder.assert_called_once_with(model, draft=False)
 
+    def test_draft_graph_admission_is_bound_once_per_runner(self):
+        from sgl_npu_mega.integration.draft import NpuEagleDraftRuntime
+
+        for mode in ("stepwise", "fused"):
+            with self.subTest(mode=mode):
+                binding = SimpleNamespace(draft_mode=mode, pd_decode=False)
+                runtime = NpuEagleDraftRuntime(Mock(), binding)
+                first, second = Mock(), Mock()
+                runtime.bind_draft_graphs(first)
+                installed = first.can_run_graph
+                runtime.bind_draft_graphs(second)
+                runtime.bind_draft_graphs(first)
+                self.assertIs(first.can_run_graph, installed)
+                first.backend = Mock()
+                for runner in (first, second):
+                    batch = SimpleNamespace()
+                    with patch.object(
+                        runtime, "_prepare_stepwise", return_value=False
+                    ) as prepare:
+                        runner.can_run_graph(batch)
+                        if mode == "stepwise":
+                            prepare.assert_called_once_with(runner, runner.backend, batch)
+                        else:
+                            self.assertIs(runtime._prepared_batch, batch)
+
+                replacement = NpuEagleDraftRuntime(Mock(), binding)
+                replacement.bind_draft_graphs(first)
+                self.assertIs(first.can_run_graph.__wrapped__, installed.__wrapped__)
+
     def test_runtime_build_blocks_online_updates_without_replacing_a_guard(self):
         import torch
 

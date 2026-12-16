@@ -69,8 +69,13 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
     def bind_draft_graphs(self, runner):
         """Use the host's live batch before it is padded for graph replay."""
         stock_can_run = runner.can_run_graph
+        # A second wrapper would repeat admission and possibly a TP vote.
+        owner = getattr(stock_can_run, "_npu_mk_runtime", None)
+        if owner is self:
+            return super().bind_draft_graphs(runner)
+        if isinstance(owner, NpuEagleDraftRuntime):
+            stock_can_run = stock_can_run.__wrapped__
         binding = self.npu_binding
-        backend = runner.backend
         if binding.draft_mode == "stepwise":
             _skip_native_metadata_for_mk(
                 runner.draft_attn_backend, self.worker.draft_runner
@@ -79,7 +84,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         @wraps(stock_can_run)
         def can_run_graph(forward_batch):
             if binding.draft_mode == "stepwise" and self._prepare_stepwise(
-                runner, backend, forward_batch
+                runner, runner.backend, forward_batch
             ):
                 # The stock worker runs its Python loop for this round.
                 return False
@@ -89,6 +94,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 self._prepared_batch = forward_batch
             return can_run
 
+        can_run_graph._npu_mk_runtime = self
         runner.can_run_graph = can_run_graph
         return super().bind_draft_graphs(runner)
 
