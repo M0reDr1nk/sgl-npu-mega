@@ -57,8 +57,11 @@ def _emit_collective_node(capture, label: str, device, group, provider, kernel: 
             workspace_sizes=kernel.workspace,
             native_resources=kernel.resources,
             sync_all=kernel.sync_all,
+            **({"fixed_vector_lanes": True} if kernel.fixed_vector_lanes else {}),
         ),
     })
+    if kernel.fixed_vector_lanes and not getattr(bundle, "native_fixed_vector_lanes", False):
+        raise UnsupportedNativeCapture("P2P fixed Vector lanes require a matching Blade runtime")
     node = OpNode.from_capture(label, kernel.inputs, outputs, bundle)
     capture.record_collective(node, group, kernel.domain, provider, kernel.service)
     return outputs[0]

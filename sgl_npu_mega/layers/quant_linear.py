@@ -34,6 +34,62 @@ def mxfp8_projection(x, weight, input_scale, weight_scale, output_dtype):
     return out if len(orig_shape) == 2 else out.reshape(*orig_shape[:-1], weight.shape[1])
 
 
+def native_mx_linear_weights(module):
+    """Return the post-load E4M3 transpose view and E8M0 scale without repacking."""
+    weight = module.weight.detach()
+    scale = module.weight_scale_inv.detach()
+    if weight.ndim != 2 or weight.dtype != torch.float8_e4m3fn:
+        raise ValueError("expected post-load E4M3 linear weight")
+    k, n = weight.shape
+    if (
+        not k or not n or k % 64 or not weight.transpose(0, 1).is_contiguous()
+        or scale.dtype != torch.uint8 or scale.device != weight.device
+        or scale.shape != (k // 64, n, 2)
+        or not scale.transpose(0, 1).is_contiguous()
+    ):
+        raise ValueError("unsupported E8M0 linear scale layout")
+    return weight, scale
+
+
+def mx_linear(hidden, weight, scale):
+    """Project BF16 activations through the shared group-32 MXFP8 path."""
+    flat = hidden.reshape(-1, hidden.shape[-1])
+    quantized, token_scale = torch.ops.npu.npu_dynamic_mx_quant(
+        flat, dst_type=torch.float8_e4m3fn
+    )
+    output = mxfp8_projection(quantized, weight, token_scale, scale, torch.bfloat16)
+    return output.reshape(*hidden.shape[:-1], weight.shape[1])
+
+
+def native_mxfp8_expert_weights(
+    experts,
+    tp_size: int,
+    *,
+    hidden_size: int,
+    moe_intermediate_size: int,
+    num_experts: int,
+):
+    """Validate and return post-load MXFP8 routed expert E4M3 weights and paired E8M0 scales."""
+    if tp_size not in (1, 2, 4, 8):
+        raise ValueError("Native MXFP8 experts require TP1, TP2, TP4 or TP8")
+    inner = moe_intermediate_size // tp_size
+    tensors = []
+    device = experts.w13_weight.device
+    for prefix, k, n in (("w13", hidden_size, 2 * inner), ("w2", inner, hidden_size)):
+        weight = getattr(experts, f"{prefix}_weight")
+        scale = getattr(experts, f"{prefix}_weight_scale")
+        if (
+            weight.shape != (num_experts, k, n) or weight.dtype != torch.float8_e4m3fn
+            or scale.shape != (num_experts, k // 64, n, 2)
+            or scale.dtype not in (torch.uint8, getattr(torch, "float8_e8m0fnu", None))
+            or weight.device != device or scale.device != device
+            or weight.stride(1) != 1 or scale.stride(1) != 2 or scale.stride(3) != 1
+        ):
+            raise ValueError("Native MXFP8 MoE requires E4M3 transpose views and paired E8M0 scales")
+        tensors.extend((weight, scale))
+    return tuple(tensors)
+
+
 class MXFP8Linear(nn.Module):
     """Linear layer with MXFP8 weights and FP8 * FP8 matmul.
 
