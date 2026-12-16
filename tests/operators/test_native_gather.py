@@ -10,8 +10,8 @@ class NativeGatherTests(unittest.TestCase):
     def test_embedding_block_counts_and_rms_dependency(self):
         import torch
         import torch_npu
-        from blade.graph.capture import MegaCapture
-        from blade.graph.native import load_native
+        from bladert.graph.capture import MegaCapture
+        from bladert.graph.native import load_native
         from sgl_npu_mega.operators.native import _TORCH_CAPTURE
 
         if not torch.npu.is_available():

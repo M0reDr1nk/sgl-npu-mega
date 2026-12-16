@@ -4,7 +4,7 @@
 #
 # Exports CANN and the source trees on PYTHONPATH.
 # Enabled runtime initialization resolves the operator payload from the
-# installed wheel and publishes it to blade through blade's config API.
+# installed wheel and publishes it to BladeRT through BladeRT's config API.
 # Running this file does not leave those variables in the caller.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
@@ -21,20 +21,20 @@ if [[ -f "${CANN_DIR}/set_env.sh" ]]; then
 fi
 export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
 
-# blade reads this once at import. Unset stays static for serving.
+# BladeRT reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
-# A megakernel source checkout imports as blade but has no blade/lib payload,
+# A megakernel source checkout imports as bladert but has no blade/lib payload,
 # so it hides the installed wheel. Drop those entries.
 _drop_shadowing_blade() {
     local cleaned="" entry init lib
     local IFS=':'
     for entry in ${PYTHONPATH:-}; do
         [[ -n "$entry" ]] || continue
-        init="${entry%/}/blade/__init__.py"
+        init="${entry%/}/bladert/__init__.py"
         lib="${entry%/}/blade/lib/libpkruntime.so"
         if [[ -f "$init" && ! -f "$lib" ]]; then
-            echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed blade wheel" >&2
+            echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed bladert wheel" >&2
             continue
         fi
         cleaned="${cleaned:+${cleaned}:}${entry}"
@@ -51,13 +51,13 @@ if [[ -z "${ARCH_PREFIX:-}" ]]; then
     esac
 fi
 
-# Blade runtime comes from the installed blade wheel. mk-env prepends
+# BladeRT runtime comes from the installed bladert wheel. mk-env prepends
 # blade/lib onto LD_LIBRARY_PATH. MK_SOURCE_DIR is not exported: the builder
 # resolves the package root from libmk_system_builder.so.
-if "$(command -v python3 || command -v python)" -c "import blade" >/dev/null 2>&1; then
-    eval "$("$(command -v python3 || command -v python)" -m blade.env)"
+if "$(command -v python3 || command -v python)" -c "import bladert" >/dev/null 2>&1; then
+    eval "$("$(command -v python3 || command -v python)" -m bladert.env)"
 else
-    echo "warning: blade is not importable; install the runtime wheel" >&2
+    echo "warning: bladert is not importable; install the runtime wheel" >&2
 fi
 
 # sgl_npu_mega itself is imported from this source tree during development.

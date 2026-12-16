@@ -24,8 +24,8 @@ class ModelConstraints:
 def open_native_capture():
     """Capture native tiles with static or dynamic scheduling on Ascend950."""
     import torch
-    from blade.graph.capture import MegaCapture, UnsupportedNativeCapture
-    from blade.graph.compile.scheduling import SCHEDULING_MODE
+    from bladert.graph.capture import MegaCapture, UnsupportedNativeCapture
+    from bladert.graph.compile.scheduling import SCHEDULING_MODE
     from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
     if SCHEDULING_MODE not in ("static", "dynamic") or not torch.npu.get_device_name().startswith("Ascend950"):

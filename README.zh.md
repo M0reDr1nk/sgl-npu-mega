@@ -16,11 +16,11 @@ SGLang 的 NPU MegaKernel 插件：提供 GLM-5.3/5.2 target / NextN draft 的�
 
 - **平台**：Atlas A5（`ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`）；`open_native_capture()` 还要求 `SCHEDULING_MODE=static` 且设备名以 `Ascend950` 开头。
 - **CANN**：9.2.0 或更新；配套 Ascend HDK 25.6.rc3.1 或更新。
-- **Python**：`>=3.10`，需已安装 `blade==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
+- **Python**：`>=3.10`，需已安装 `bladert==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
 
 ### 三仓顺序
 
-固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `blade==0.3.2`。完整步骤（含 sglang 出包、blade 出包与 AICPU 注册）见 [bladert/README.md]。
+固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `bladert==0.3.2`。完整步骤（含 sglang 出包、BladeRT 出包与 AICPU 注册）见 [bladert/README.md]。
 
 公共环境：
 
@@ -47,16 +47,16 @@ wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`（`packaged_a
 ```bash
 source "$CANN_DIR/set_env.sh"
 "$PY" -m pip install --force-reinstall --no-deps \
-  sglang-*.whl blade-*.whl sgl_npu_mega-*.whl
-eval "$("$PY" -m blade.env)"
+  sglang-*.whl bladert-*.whl sgl_npu_mega-*.whl
+eval "$("$PY" -m bladert.env)"
 
 cd /tmp
 "$PY" - <<'PY'
 import importlib.metadata as m
-import sglang, blade, sgl_npu_mega
+import sglang, bladert, sgl_npu_mega
 from sgl_npu_mega import operators
 from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
-print(m.version("sglang"), m.version("blade"), m.version("sgl-npu-mega"))
+print(m.version("sglang"), m.version("bladert"), m.version("sgl-npu-mega"))
 print([e.name for e in m.entry_points(group="sglang.srt.plugins")])
 PY
 ```
@@ -73,16 +73,6 @@ cd "$ROOT/sgl-npu-mega"
 - 可编辑安装不带 wheel 载荷，`resolve_operator_home()` 回退到 `<repo>/output/ascendc`；先跑一次 `bash scripts/build.sh`（或保证该目录里有 `ascendc_ops.so` 与 `kernels/`）。
 - 验证：`sgl_npu_mega.__file__` 应指向仓库；`load_native()` + `ensure_operator_home()` 能解析到 `output/ascendc/ascendc_ops.so`；`python -m pytest tests/unit -q` 应当全部通过。
 - 若之前装过 wheel 且旧安装的 `RECORD` 缺失，`pip uninstall sgl-npu-mega` 会报 `No files were found to uninstall`，`site-packages/sgl_npu_mega/` 会遮蔽 editable finder。先手动删除 `site-packages/sgl_npu_mega/`、`sgl_npu_mega-0.3.2.dist-info/`、`__editable__.sgl_npu_mega-0.3.2.pth`、`__editable___sgl_npu_mega_0_3_2_finder.py`，再重装。
-
-
-### 算子载荷解析顺序
-
-`sgl_npu_mega.paths.resolve_operator_home()`：
-
-1. wheel 内的 `operators/runtime`；
-2. 否则回退到 `<repo>/output/ascendc`。
-
-不提供环境变量覆盖。`ensure_operator_home()` 在运行时初始化时把结果通过 `blade.graph.constants.set_operator_home()` 交给 blade，再通过 `blade.graph.artifacts.declare()` 把 `artifacts.json` / `kernels/*.o` 里的算子名绑定到绝对 `.o` 路径。载荷覆盖请安装不同的 wheel，而不是改环境变量。
 
 ## 快速开始
 
@@ -125,7 +115,7 @@ bash scripts/launch.sh mega_spec_fused_draft    # 不带参数时的默认模式
 1. **环境变量（模式开关）**
    - `SGLANG_NPU_MK_DRAFT_DECODE`（0/1）：MK 是否执行 draft 模型；未设置时跟随 `SGLANG_NPU_FUSE_DRAFT_DECODE`。
    - `SGLANG_NPU_FUSE_DRAFT_DECODE`（0/1）：递推步是否融合成一次 MK 图；`FUSE=1` 必须同时 `DRAFT=1`，否则启动报错。
-   - `SCHEDULING_MODE=static`（blade 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
+   - `SCHEDULING_MODE=static`（BladeRT 在 import 时读取；默认就是 `static`，外部预设会覆盖）。
    - `SGLANG_ENABLE_EMBED_REPLICATION=1`、`SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`：MK binding 的准入条件。
    - `SGLANG_PLUGINS`：只有用白名单时才需要设置，且必须包含 `npu_megakernel`。
    - 仅排障用：`SGLANG_NPU_MK_TP_VOTE`（`replicated` 默认 / `auto` / `always`），见 [docs/debug.md](docs/debug.zh.md)。
@@ -191,7 +181,7 @@ sgl-npu-mega/
 │   └── ci/                   # ci.sh、env.sh、run_glm52.sh、run_glm52_mtp.sh
 ├── tests/                    # unit（不占卡）、operators（test_native_*）、models（GLM forward / MTP）
 ├── benchmark/                # bench CLI：perf + quality 套件、配置、报告
-├── docs/                     # 架构、接入、profile/DFX、CI、已知问题等
+├── docs/                     # 架构、接入、profile/日志、CI 等
 └── report/                   # CI 输出目录（forward/MTP 日志与 JSON）
 ```
 
@@ -226,36 +216,24 @@ cd benchmark
 
 ## 运行期环境变量
 
-### 本仓读取
+这里只列通常需要你自己决定的开关。完整清单（含实际读取方（插件 / BladeRT / sglang）、解析规则与 `launch.sh` 默认值）见 [docs/envs_list.md](docs/envs_list.zh.md)。
 
-| 变量 | 默认 | 作用 |
-| --- | --- | --- |
-| `SGLANG_NPU_MK_DRAFT_DECODE` | 跟随 `FUSE` | `1` 表示 MK 执行 draft 模型；只能 `0`/`1`，其他值报错；`FUSE=1` 且本变量 `0` 会报错 |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `0` | `1` 把递推 N−1 步融合成一次 MK 图；只能 `0`/`1`，其他值报错 |
-| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | blade 的编译/算子缓存根；指向已有缓存目录可复用编译产物，建议使用绝对路径并在进程启动前设置（import 时读取） |
-| `SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB` | `0` | 主模型 MK 静态图共用工作区容量，单位 MiB |
-| `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0` | MTP MK 静态图共用工作区容量，单位 MiB |
-| `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | 设为 `1` 时主模型和 MTP 共用一块区，容量取两项中的较大值 |
-| `MK_SHARE_HOST_W_VC` | `0` | 设为 `1` 时，经布局和逐值校验后借用原生 BF16 V 投影权重，校验失败时沿用插件权重 |
-| `MK_CCU_ALLGATHER_BUFFER_MIB` | `200` | A5 SDK AllGather 的 HCCL 组缓冲配置，单位 MiB，可设 1–256。各 TP rank 使用相同配置；偏离默认值且载荷超限时，MK 捕获回退原生 |
-
-注：`scripts/launch.sh` 在所有 MK 模式下默认开启上述显存优化（`SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB=896`、`SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB=208`、`MK_SHARE_RECYCLABLE_INTERMEDIATES=1`、`MK_CCU_ALLGATHER_BUFFER_MIB=32`、`MK_SHARE_HOST_W_VC=1`），外部传入同名环境变量可覆盖。
-
-投票策略 `SGLANG_NPU_MK_TP_VOTE` 属于排障开关（默认 `replicated`，PD decode 自动强制 `always`），不改变正常部署的推荐配置；语义与使用场景见 [docs/debug.md](docs/debug.zh.md)。
+- `SGLANG_NPU_MK_DRAFT_DECODE` / `SGLANG_NPU_FUSE_DRAFT_DECODE`：上面启动模式表背后的两个模式开关；只接受 `0`/`1`，其他值报错。
+- `MK_CACHE_DIR`：BladeRT 的编译/算子缓存根（默认 `${XDG_CACHE_HOME:-~/.cache}/megakernel`）；指向已有目录可复用编译产物。它在 import 时读取，请用绝对路径并在进程启动前设置。
+- `SGLANG_NPU_MK_TP_VOTE`：仅排障用（默认 `replicated`，PD decode 强制 `always`），不改变正常部署的推荐配置——语义与使用场景见 [docs/debug.md](docs/debug.zh.md)。
 
 ## 文档索引
 
 | 主题 | 文档 |
 | --- | --- |
 | A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.zh.md) |
-| Backend 插件与混图 | [docs/backend_plugin.md](docs/backend_plugin.zh.md) |
-| Profile 采集 | [docs/profile.md](docs/profile.zh.md) |
-| profile / DFX / 日志设计 | [docs/dfx_profile_log_design.md](docs/dfx_profile_log_design.zh.md) |
+| 图 backend 与混图 | [docs/graph_backend_mixed_graph.md](docs/graph_backend_mixed_graph.zh.md) |
+| 插件接入：契约、所有权、出包与部署 | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.zh.md) |
+| Profile 采集操作：跟随窗口、输出与离线重跑 | [docs/profile_usage.md](docs/profile_usage.zh.md) |
+| Profile 与日志设计 | [docs/profile_and_logging_design.md](docs/profile_and_logging_design.zh.md) |
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.zh.md) |
 | 环境变量清单 | [docs/envs_list.md](docs/envs_list.zh.md) |
-| 双 whl 边界、出包与运行期环境变量 | [docs/packaging_and_wheel_build.md](docs/packaging_and_wheel_build.zh.md) |
 | CI 编排 | [docs/ci.md](docs/ci.zh.md) |
-| 已知问题 | [docs/known_issues.md](docs/known_issues.zh.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.zh.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.zh.md) |
 
 ## License

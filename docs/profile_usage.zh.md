@@ -20,7 +20,7 @@ curl -X POST http://127.0.0.1:18333/stop_profile
 
 开窗时（`integration/profile_follow.py:open_window`）自动写入：`ENABLE_PROFILE=ON`、`ENABLE_PROFILE_AICORE=ON`、`MEGA_PROFILE_OUTPUT_DIR=<capture>/bladert`、`MEGA_PROFILE_HOST_OUTPUT_DIR=<capture>/bladert/host`、`MK_PROFILE_MAX_STEPS`（未设置时默认 `2`）、`PROFILE_FILTER_LEVEL`（`setdefault` 为 `0`）、`MK_PROFILE_WINDOW_ID=<pid>:<profile_id>`；关窗后恢复启动前的环境快照。
 
-关窗时（`close_window`）依次：flush host buffer、拷入兼容旧工具的 `dag_nodes_target.txt` / `dag_nodes_draft.txt`、写出本进程 graph registry、调用 `blade.graph.profiling.convert_profile_dir` 转成 `bladert/bladert_trace_view[_<stage>].json.gz`，再写状态文件。
+关窗时（`close_window`）依次：flush host buffer、拷入兼容旧工具的 `dag_nodes_target.txt` / `dag_nodes_draft.txt`、写出本进程 graph registry、调用 `bladert.graph.profiling.convert_profile_dir` 转成 `bladert/bladert_trace_view[_<stage>].json.gz`，再写状态文件。
 
 ```text
 A5-10_<pid>_<ts>_ascend_pt/
@@ -44,7 +44,7 @@ A5-10_<pid>_<ts>_ascend_pt/
 | `MK_PROFILE_FOLLOW_SGLANG` | 开 | `1/on/true/yes/y` 开启，`0/off/false/no/n` 关闭；其他值报错且**不安装**钩子 |
 | `SGLANG_PROFILE_V2` | 未设置 | 设置后 profile-follow 不安装（不支持 v2），只打印错误 |
 | `MK_PROFILE_MAX_STEPS` | `2` | 单窗口内每个图 AICore 静态 launch 采集步数；显式 `0` 表示不限；非法值则本次不开 MK 窗口，SGLang 原生 profile 与推理继续 |
-| `MK_PROFILE_DIR` | 未设置 | 旧 DAG dump 的来源目录；未设置时依次用 `blade.graph.constants.operator_home()/tools/profile`、`<cwd>/tools/profile` |
+| `MK_PROFILE_DIR` | 未设置 | 旧 DAG dump 的来源目录；未设置时依次用 `bladert.graph.constants.operator_home()/tools/profile`、`<cwd>/tools/profile` |
 | `MK_PROFILE_STRICT` | 关 | device profile 导出/校验失败向上返回 |
 | `MK_HOST_PROFILE_MAX_MB` | `1024` | host buffer 上限（MiB），硬上限 `16384` |
 
@@ -66,4 +66,4 @@ ENABLE_PROFILE=ON ENABLE_PROFILE_AICORE=ON PROFILE_FILTER_LEVEL=0 \
 MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile <workload command>
 ```
 
-完整变量表、目录结构、合并 trace 的时钟对齐与校验清单见 [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) 与 [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md)；本仓的 profile/DFX 设计见 [dfx_profile_log_design.md](dfx_profile_log_design.zh.md)。
+完整变量表、目录结构、合并 trace 的时钟对齐与校验清单见 [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) 与 [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md)；本仓的 profile/DFX 设计见 [profile_and_logging_design.md](profile_and_logging_design.zh.md)。

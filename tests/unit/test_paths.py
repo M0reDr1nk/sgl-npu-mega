@@ -7,11 +7,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert: {exc}") from exc
 
-from blade.graph import constants
+from bladert.graph import constants
 
 from sgl_npu_mega import paths
 

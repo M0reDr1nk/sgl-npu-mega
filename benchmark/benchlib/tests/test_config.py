@@ -40,3 +40,36 @@ def test_generic_env_override(tmp_path):
     config.write_text("server:\n  port: 1\n", encoding="utf-8")
     cfg = load_config(config, env={"BENCH__server__port": "7"})
     assert cfg.get("server.port") == 7
+
+
+def test_model_slug_and_per_model_results_dir(tmp_path):
+    from benchlib.config import Config, model_slug, results_dir
+
+    cfg = Config(
+        {
+            "paths": {"bench_root": str(tmp_path)},
+            "results_root": "results",
+            "model": {"name": "GLM-5.3"},
+        },
+        {},
+    )
+    assert model_slug(cfg) == "GLM-5.3"
+    assert results_dir(cfg) == (tmp_path / "results" / "GLM-5.3").resolve()
+    assert (
+        results_dir(cfg, tmp_path / "elsewhere")
+        == (tmp_path / "elsewhere" / "GLM-5.3").resolve()
+    )
+    assert (
+        results_dir(cfg, "relative")
+        == (tmp_path / "relative" / "GLM-5.3").resolve()
+    )
+
+
+def test_model_slug_falls_back_when_unnamed(tmp_path):
+    from benchlib.config import Config, model_slug, results_dir
+
+    cfg = Config(
+        {"paths": {"bench_root": str(tmp_path)}, "results_root": "results"}, {}
+    )
+    assert model_slug(cfg) == "unknown-model"
+    assert results_dir(cfg) == (tmp_path / "results" / "unknown-model").resolve()

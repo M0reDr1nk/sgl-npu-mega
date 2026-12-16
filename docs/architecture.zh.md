@@ -1,8 +1,8 @@
 # A5 原生融合架构与层边界
 
-本文合并原 `architecture.md` 与 `layer_boundaries.md`，描述 A5 原生融合架构、三仓与仓内分层、SGLang 交界、Blade 交界、图与数据所有权、编译缓存及性能验证边界。判定以 import、entry point 和运行时对象为准，不以历史设计稿为准。
+本文合并原 `architecture.md` 与 `layer_boundaries.md`，描述 A5 原生融合架构、三仓与仓内分层、SGLang 交界、BladeRT 交界、图与数据所有权、编译缓存及性能验证边界。判定以 import、entry point 和运行时对象为准，不以历史设计稿为准。
 
-依赖声明：`pyproject.toml` 固定 `blade==0.3.2`，并在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`。
+依赖声明：`pyproject.toml` 固定 `bladert==0.3.2`，并在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`。
 
 ## 1. 三仓与仓内分层
 
@@ -10,9 +10,9 @@
 |---|---|---|
 | **SGLang** | 调度、bucket、warmup、采样器、KV / request 池、NPU graph 的生命周期（`_graphs`）、插件发现与 `HookRegistry` | Session 内部、tile 契约、GLM 的 packed batch 怎么填 |
 | **sgl-npu-mega** | 插件登记、准入、`MegaGraphBackend` 三类 MK Session（通用 `_sessions` / 短上下文 `_short_sessions` / 分步单步 `_step_sessions`）与宿主 NPU graph（`_graphs`）、GLM 权重/KV 零拷贝交接、模型组图、`TiledOperator` 契约 | 调度器、采样策略、图编译器、设备静态调度、子函数二进制 |
-| **megakernel / blade（bladert）** | 公共录图、张量和依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷、SDK 通信、blade 内部 `ModelCache`（插件无调用点） | SGLang 的 batch 语义、哪一个模型该进 MK |
+| **megakernel / BladeRT（bladert）** | 公共录图、张量和依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷、SDK 通信、BladeRT 内部 `ModelCache`（插件无调用点） | SGLang 的 batch 语义、哪一个模型该进 MK |
 
-调用方向是单向的：SGLang 发现插件，插件调用 Blade；Blade 不 import `sgl_npu_mega`，也不 import `sglang`。
+调用方向是单向的：SGLang 发现插件，插件调用 BladeRT；BladeRT 不 import `sgl_npu_mega`，也不 import `sglang`。
 
 ```text
 SGLang
@@ -24,13 +24,13 @@ sgl-npu-mega
   integration/   准入、Binding、MegaGraphBackend 的 Session、profile / draft 钩子
   models/glm52/  spec、sglang_bridge、组图、ForwardBatchInfo
   operators/native/  aten / npu → TiledOperator
-        │  blade.graph.*
+        │  bladert.graph.*
         ▼
-megakernel / blade
+megakernel / BladeRT
   MegaCapture、GraphUnit、Session、编译与设备回放
 ```
 
-仓内再分四层，依赖也不回头：`models/` 可以 import `integration/`、`layers/`、`operators/`、`blade`；`integration/`、`layers/`、`operators/` 不得 import `models/`。`tests/unit/test_layer_boundaries.py` 用 AST 静态锁住后三条。
+仓内再分四层，依赖也不回头：`models/` 可以 import `integration/`、`layers/`、`operators/`、`bladert`；`integration/`、`layers/`、`operators/` 不得 import `models/`。`tests/unit/test_layer_boundaries.py` 用 AST 静态锁住后三条。
 
 ## 2. 和 SGLang 的交界
 
@@ -63,11 +63,11 @@ NextN 的 Draft runtime 由 `Binding.graph_backend()` 安装。分步 Draft 由 
 
 `MegaGraphBackend.capture_one` 对每个 bucket：
 
-1. 全体 rank 对 route 做一次 `MIN` 投票（`agree_target_route`）。
-2. 始终录宿主 NPU graph（`_graphs[shape_key]`），给采样、布局、超窗、未准入的 batch。
-3. route 不是 HOST 时按角色录 MK Session：通用 `_sessions`；短上下文 Verify 和融合 Draft 按需录 `_short_sessions`；分步 draft（`mode=native`）录 `_step_sessions`，且没有 short 变体。
+1. 捕获宿主 NPU 图并保存到 `_graphs[shape_key]`，通过捕获钩子取得 batch。
+2. 全体 rank 对 route 做一次 `MIN` 投票（`agree_target_route`）。
+3. route 不是 HOST 时按角色录 MK Session：通用 `_sessions`；短上下文 Verify 和融合 Draft 按需录 `_short_sessions`；分步 draft（`draft_mode=stepwise`）录 `_step_sessions`，且没有 short 变体。
 
-回放只读调度器已经复制到各 rank 的 batch。普通 decode / verify 不再逐步 CPU 投票；PD decode 的 KV readiness 是 rank 本地状态，仍走 `all_admit`。
+默认 `replicated` 模式下，普通 decode 和 verify 使用各 rank 一致的调度批次，无需逐步 CPU 投票。PD decode 强制使用 `always`，Draft 通过 `all_admit` 确认 KV 就绪。
 
 Target 和融合 Draft 的回放输出拷进插件自己的双缓冲再交给宿主。宿主只按当步消费这些张量，不能长期持有。`SGLANG_ENABLE_OVERLAP_PLAN_STREAM` 在安装期就被拒绝。
 
@@ -81,24 +81,24 @@ Target 和融合 Draft 的回放输出拷进插件自己的双缓冲再交给宿
 
 分步路径允许 batch>1，但要求每请求一个 token、物理 slot、bf16 hidden，且当前 stream 不在 NPU graph capture 里。
 
-## 3. 算子和录图：与 Blade 的交界
+## 3. 算子和录图：与 BladeRT 的交界
 
-`operators/native/` 每个 CANN 算子一个 `TiledOperator` 契约，是服务路径的默认算子契约目录；模型显式使用原生 Torch/TorchNPU 调用，Blade 根据重载找到契约、编译并复用子函数。通信属于 Blade 的通用 SDK 接入，按实际 ProcessGroup 保持顺序，不依赖插件手写算子。
+`operators/native/` 每个 CANN 算子一个 `TiledOperator` 契约，是服务路径的默认算子契约目录；模型显式使用原生 Torch/TorchNPU 调用，BladeRT 根据重载找到契约、编译并复用子函数。通信属于 BladeRT 的通用 SDK 接入，按实际 ProcessGroup 保持顺序，不依赖插件手写算子。
 
-模型只通过 `blade.graph.capture.current_capture()` 和 `layer_scope()` 查询或标注录图。上下文 token、张量身份实现和私有 registry 留在 Blade 内部。插件只通过 `blade.graph` 的公开面进入下层：
+模型只通过 `bladert.graph.capture.current_capture()` 和 `layer_scope()` 查询或标注录图。上下文 token、张量身份实现和私有 registry 留在 BladeRT 内部。插件只通过 `bladert.graph` 的公开面进入下层：
 
-| Blade 模块 | 插件侧调用点 | 边界 |
+| BladeRT 模块 | 插件侧调用点 | 边界 |
 |---|---|---|
-| `blade.graph.capture` | `MegaCapture`、`current_capture`、`layer_scope`、`UnsupportedNativeCapture` | 模型用原生 `torch` / `torch_npu` 写出计算；Blade 按重载匹配契约。插件不维护算子指针表 |
-| `blade.graph.ops` | `TiledOperator`：`operators/native/*.py`，由 `TORCH_CAPTURE` 按 `aten::` / `npu::` 键挂上；`AscendCOp` + `@register`：`operators/ascendc/moe_init_routing.py`（手写，按窗口回归） | 契约描述 tile、dtype、轴；编译和子函数缓存在 Blade |
-| `blade.graph.compile` | `capture_units`、`GraphUnit`、`moe_callback_options` | 插件提供 record / build 回调和 `GraphUnit.update`；编译、静态队列、MoE callback 在 Blade |
-| `blade.graph.cache.ModelCache` | 插件无调用点；target / MTP 侧缓存与离线 `forward` 均已删除 | blade 自有 L4 缓存；服务 Session 由 `MegaGraphBackend._sessions` / `_short_sessions` / `_step_sessions` 按 shape 托管 |
-| `blade.graph.native` | `load_native`、`load_pybind_module("ascendmk_rt")` | 插件负责 `ensure_operator_home()`；设备运行时在 Blade |
-| `blade.graph.profiling` | profile stop 时 `convert_profile_dir` | 插件只开关环境变量并把 graph registry 写到 SGLang 的 capture 目录 |
+| `bladert.graph.capture` | `MegaCapture`、`current_capture`、`layer_scope`、`UnsupportedNativeCapture` | 模型用原生 `torch` / `torch_npu` 写出计算；BladeRT 按重载匹配契约。插件不维护算子指针表 |
+| `bladert.graph.ops` | `TiledOperator`：`operators/native/*.py`，由 `TORCH_CAPTURE` 按 `aten::` / `npu::` 键挂上；`AscendCOp` + `@register`：`operators/ascendc/moe_init_routing.py`（手写，按窗口回归） | 契约描述 tile、dtype、轴；编译和子函数缓存在 BladeRT |
+| `bladert.graph.compile` | `capture_units`、`GraphUnit`、`moe_callback_options` | 插件提供 record / build 回调和 `GraphUnit.update`；编译、静态队列、MoE callback 在 BladeRT |
+| `bladert.graph.cache.ModelCache` | 插件无调用点；target / MTP 侧缓存与离线 `forward` 均已删除 | BladeRT 自有 L4 缓存；服务 Session 由 `MegaGraphBackend._sessions` / `_short_sessions` / `_step_sessions` 按 shape 托管 |
+| `bladert.graph.native` | `load_native`、`load_pybind_module("ascendmk_rt")` | 插件负责 `ensure_operator_home()`；设备运行时在 BladeRT |
+| `bladert.graph.profiling` | profile stop 时 `convert_profile_dir` | 插件只开关环境变量并把 graph registry 写到 SGLang 的 capture 目录 |
 
 `open_native_capture()` 在 Ascend950 上接受 `static` 和 `dynamic`。不支持的配置在录图阶段抛出 `UnsupportedNativeCapture`，宿主 NPU 图仍可用。
 
-**按需手写 AscendC / Triton** 是受支持的形态：不是「未加入」，而是按算子、按窗口回归。当前落地的只有 `operators/ascendc/moe_init_routing`，用 `blade.graph.ops` 的 `AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过 `try_direct_route` 调用（窗口 `DIRECT_ROUTE_MAX_ROUTES = 128`，窗口外回退 SDK 路径）。因此服务录图除了 `operators/native/` 的契约**还会**加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容；`operators/ascendc/_payload.py` 在 import 期加载，失败只记 warning；命中窗口却没有 payload 时 `try_direct_route` 打一次 warning 后回退，不阻断服务）。Triton 目前没有目录与算子，需要时按 `ascendc/` 的同样形态加入。通信走 `torch.ops._c10d_functional`，由 Blade 的 SDK 通信按当前 ProcessGroup 保序，不在插件里再写一套 all-reduce 算子。
+**按需手写 AscendC / Triton** 是受支持的形态：不是「未加入」，而是按算子、按窗口回归。当前落地的只有 `operators/ascendc/moe_init_routing`，用 `bladert.graph.ops` 的 `AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过 `try_direct_route` 调用（窗口 `DIRECT_ROUTE_MAX_ROUTES = 128`，窗口外回退 SDK 路径）。因此服务录图除了 `operators/native/` 的契约**还会**加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容；`operators/ascendc/_payload.py` 在 import 期加载，失败只记 warning；命中窗口却没有 payload 时 `try_direct_route` 打一次 warning 后回退，不阻断服务）。Triton 目前没有目录与算子，需要时按 `ascendc/` 的同样形态加入。通信走 `torch.ops._c10d_functional`，由 BladeRT 的 SDK 通信按当前 ProcessGroup 保序，不在插件里再写一套 all-reduce 算子。
 
 SHMEM 与 Catlass 输入已整体移除，构建与运行都不再需要；`operators/python/` 已撤销。发布包按带 AscendC 载荷的形态准备；服务命中 direct-route 窗口时才会 import `operators.ascendc`，未命中时不加载——这只是加载时机，不作为一种「native-only 部署形态」对外声称。
 
@@ -106,7 +106,7 @@ SHMEM 与 Catlass 输入已整体移除，构建与运行都不再需要；`oper
 
 `integration/graph_backend.py` 复用 `NPUCudaGraphBackend` 生命周期。录图时全 TP 确认每个 Session 的就绪状态，默认 `replicated` 模式下，回放使用各 rank 一致的调度批次；PD Draft 的 KV readiness 是本地状态，仍须全体准入。
 
-每个桶保留宿主 NPU graph、通用 MK Session，按条件再录短上下文 Session；分步 draft 另按 shape 录单步 Session。这四类图/会话有额外启动和显存成本，capture 日志记录每桶耗时、已分配显存增量与宿主/通用/短上下文图的存在情况；增量是 allocator 统计，不是图对象独占字节数。当前不存在保证永不回退的部署模式，因此不能无条件删除原生图或通用 Session。
+每个桶保留宿主 NPU 图。准入的 Target 和融合 Draft 按 shape 录制通用 Session，并按需录制短上下文 Session。分步 Draft 仅为准入的 shape 录制单步 Session。捕获日志记录耗时、已分配显存增量以及宿主图、通用图和短上下文图的存在情况。显存增量是分配器统计值，包含图对象以外的开销。
 
 短上下文采用逐 token 的 `position + 1` 顺序前缀，范围受 `index_topk` 与 MTP 步数约束；长上下文 Draft 复用首步 QLI 时保持首步 KV 可见长度。两类拓扑和缓存键分离，越过阈值后切回通用图，不能把短图继续用于长请求。
 
@@ -142,5 +142,5 @@ Verify → 宿主 Draft Extend → MK Draft Decode 是当前执行边界。Exten
 - 插件不改 SGLang 源码，也不在 `register()` 里用 AROUND 包住 `resolve_decode_backend`。
 - 插件不实现 L4 的 `PrewarmDriver`、`GraphCache` 或 `capture_backend.py`。`MK_PREWARM_*` 懒预热和 `execute_only` 已从模型包删除。
 - 插件已无 `Glm52MegaKernel.model_cache` 与离线 `forward`；服务 Session 由 `MegaGraphBackend._sessions` / `_short_sessions` / `_step_sessions` 按 shape 托管。
-- Blade 不解释 speculative verify、短上下文 `index_topk` 或 GLM 的 page 布局；这些判断停在 `Binding.target_route` 和 `sglang_bridge`。
-- 第二个模型应新增 `models/<arch>/{spec,sglang_bridge,build}.py` ，并在 `integration/supported_models.py` 登记各个 provider，而不是往 `integration/` 里加模型目录或 GLM 常量。
+- BladeRT 不解释 speculative verify、短上下文 `index_topk` 或 GLM 的 page 布局；这些判断停在 `Binding.target_route` 和 `sglang_bridge`。
+- 第二个模型应新增 `models/<arch>/{spec,sglang_bridge,build}.py`，并在 `integration/supported_models.py` 登记各个 provider，而不是往 `integration/` 里加模型目录或 GLM 常量。

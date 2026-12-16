@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import binding, draft, routing
 from sgl_npu_mega.integration.supported_models import GLM52

@@ -13,8 +13,8 @@ from torch import nn
 from torch import Tensor
 import torch_npu
 
-from blade.graph.capture import current_capture
-from blade.graph.capture import layer_scope
+from bladert.graph.capture import current_capture
+from bladert.graph.capture import layer_scope
 
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.parallel import ExpertPartition

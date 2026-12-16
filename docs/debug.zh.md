@@ -16,7 +16,7 @@
 
 补充：
 
-- `MK_DUMP_ENABLE` 是 blade 侧变量，不是这里的 dump 触发开关。它的唯一读取点是 `megakernel/blade/graph/capture/dag.py:86-92`，用于校验当前 `blade_rt` 是否具备 tensor-dump 能力；真正的 dump 能力由 Dump 构建决定。未设置 `MK_DUMP_ENABLE` 不影响本节变量，只要 `blade_rt.TENSOR_DUMP_ENABLED` 为真，显式调用 `dump_layer_outputs()` 仍可工作。
+- `MK_DUMP_ENABLE` 是 BladeRT 侧变量，不是这里的 dump 触发开关。它的唯一读取点是 `megakernel/bladert/graph/capture/dag.py:86-92`，用于校验当前 `blade_rt` 是否具备 tensor-dump 能力；真正的 dump 能力由 Dump 构建决定。未设置 `MK_DUMP_ENABLE` 不影响本节变量，只要 `blade_rt.TENSOR_DUMP_ENABLED` 为真，显式调用 `dump_layer_outputs()` 仍可工作。
 - dump 输出是 `.npy` 文件，目录由调用方传入；`dump_tensor()` 对单个张量失败只打印 `[dump] skipped ...` 并跳过，不中断整个 dump。
 - 如果需要完整语义 dump，先确认图是按 Dump 版本构建的；否则 `dump_layer_outputs()` 会报错并提示重新构建。
 
@@ -67,7 +67,7 @@
 
 ### 4.1 准备 Dump 版 blade_rt
 
-dump 依赖 `blade_rt.TENSOR_DUMP_ENABLED`。普通 Release 构建不包含该能力，需要重新构建并安装 Dump 版 blade：
+dump 依赖 `blade_rt.TENSOR_DUMP_ENABLED`。普通 Release 构建不包含该能力，需要重新构建并安装 Dump 版 BladeRT：
 
 ```bash
 cd /path/to/megakernel

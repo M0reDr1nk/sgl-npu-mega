@@ -10,10 +10,10 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import arg_gate
 from sgl_npu_mega.integration.supported_models import SUPPORTED_MODELS
@@ -286,7 +286,7 @@ class ArgGateTests(unittest.TestCase):
                 for module in modules:
                     root = module.split(".")[0]
                     self.assertNotIn(
-                        root, ("torch", "blade"), f"{path.name} imports {module}"
+                        root, ("torch", "bladert"), f"{path.name} imports {module}"
                     )
 
     def test_importing_and_installing_stays_torch_free(self):
@@ -295,7 +295,7 @@ class ArgGateTests(unittest.TestCase):
             "from sgl_npu_mega.integration import arg_gate;"
             "assert arg_gate.install_arg_gate() is True;"
             "assert 'torch' not in sys.modules, 'torch imported';"
-            "assert 'blade' not in sys.modules, 'blade imported'"
+            "assert 'bladert' not in sys.modules, 'bladert imported'"
         )
         environment = dict(os.environ, PYTHONPATH=str(ROOT))
         result = subprocess.run(

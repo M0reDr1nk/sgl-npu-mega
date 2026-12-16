@@ -1,6 +1,6 @@
 # Benchmark report: mega_perf_mtp5 (2026-12-12)
 
-- run dir: `results/20261212_mega_perf_mtp5_merged` (`20261212_010157_mega_perf_mtp5_final` BS1/2/4 + `20261212_040631_mega_perf_mtp5_bs8_16_final` BS8 + `20261214_073341_mega_perf_mtp5_bs16_fix` BS16)
+- run dir: `results/GLM-5.3/20261212_mega_perf_mtp5_merged` (`20261212_010157_mega_perf_mtp5_final` BS1/2/4 + `20261212_040631_mega_perf_mtp5_bs8_16_final` BS8 + `20261214_073341_mega_perf_mtp5_bs16_fix` BS16)
 - status: `ok` (**32/32 passed**, `uses_orig=0` across BS1–16)
 - stack: `sgl-npu-mega@codex/native-migration` (`RMSNormDynamicMxFp8` `rows > 54` guard, `p2p_allreduce` 2 MB slot stride for BS16, `_SHARED_GATE_UP` `row <= 48` guard, `warmup_requests` fix) + `megakernel@39bf4d58` (+ shared `Recyclable` HBM pool)
 - baseline: `sglang_spec`

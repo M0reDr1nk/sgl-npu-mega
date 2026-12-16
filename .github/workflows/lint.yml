@@ -29,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install pylint
 
-      # Errors only, and no import-error: blade / torch_npu / sglang are not
+      # Errors only, and no import-error: bladert / torch_npu / sglang are not
       # installed on a CPU runner, so unresolved imports are expected here.
       - name: Pylint (errors only)
         run: >

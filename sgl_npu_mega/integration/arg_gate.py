@@ -14,7 +14,7 @@ The gate wraps one host resolution step through the existing
 ``register_resolution_hook`` mechanism, always calling ``previous`` first so
 the host's own step (and the NPU defaults it declares) still runs.
 
-Importing this module and installing the hook stays free of ``torch``, ``blade``
+Importing this module and installing the hook stays free of ``torch``, ``bladert``
 and model modules, so a CPU-only process pays nothing at plugin load. The
 wrapper's own imports run inside the host resolution pipeline, which has
 already imported both of them by then.

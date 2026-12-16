@@ -64,7 +64,7 @@ Argument classification (in `ci.sh`'s parsing order):
 
 ## What each stage does
 
-**build**: `ci_resolve_python` finds an interpreter with `blade` installed, then runs `PYTHON=<that interpreter> bash scripts/build.sh`. `scripts/build.sh` does the CMake install, builds the wheel in a temporary directory, runs `pip install --force-reinstall`, and validates in a clean environment from the wheel directory (see "Building this repo" in `README.md`). Wheel packaging pins `BUILD_OPERATOR_EXAMPLES=OFF`.
+**build**: `ci_resolve_python` finds an interpreter with `bladert` installed, then runs `PYTHON=<that interpreter> bash scripts/build.sh`. `scripts/build.sh` does the CMake install, builds the wheel in a temporary directory, runs `pip install --force-reinstall`, and validates in a clean environment from the wheel directory (see "Building this repo" in `README.md`). Wheel packaging pins `BUILD_OPERATOR_EXAMPLES=OFF`.
 
 **unit**: runs [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py), which is pytest over two suites, each from its own working directory: `tests/unit` from the repository root and `benchlib/tests` from `benchmark/` (the harness imports `benchlib` as a top-level package and resolves `configs/...` relative to that directory). No CANN/NPU environment is imported and no card is waited for. With `--base <ref>` the same suites run in a worktree of `<ref>` and only failures that are new against it fail.
 
@@ -78,9 +78,9 @@ python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # cha
 
 ## The CPU gate, the contract test and the e2e smoke
 
-- Modules under `tests/unit` that need `blade`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style) and `benchmark/benchlib/tests`, which `unittest discover` never collected.
-- `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side runs only with `SGLANG_NPU_MEGA_HOST_CONTRACT=1`, because the NPU hooks live in the SGLang build this plugin is served with.
-- `tests/e2e/test_glm53_server.py` launches the server through `scripts/launch.sh` (after `eval "$(python -m blade.env)"`), sends one chat completion and asserts that `Ascend MK dispatch=` appears in the server log. It needs a checkpoint (`MODEL`) and cards, so `ci.sh` does not run it.
+- Modules under `tests/unit` that need `bladert`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style) and `benchmark/benchlib/tests`, which `unittest discover` never collected.
+- `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side is probed instead of gated: it runs whenever the three host modules that carry the NPU hooks (`sglang.kernels.plugin_kernels.npu.spec`, `sglang.srt.kernel_plugins.npu`, `sglang.srt.model_executor.runner_backend.utils`) import, and it skips itself, naming the modules it could not import, when they do not — a stock SGLang on a CPU runner does not have them. `SGLANG_NPU_MEGA_HOST_CONTRACT=1` keeps the strict mode, in which a host module that does not import, or a host symbol that is missing, fails the test instead of skipping it.
+- `tests/e2e/test_glm53_server.py` launches the server through `scripts/launch.sh` (after `eval "$(python -m bladert.env)"`), sends one chat completion and asserts that `Ascend MK dispatch=` appears in the server log. It needs a checkpoint (`MODEL`) and cards, so `ci.sh` does not run it.
 - `.github/workflows/unit-test.yml` runs the CPU gate on every PR and push; `lint.yml` runs pylint with errors only.
 - `scripts/ci/scope.py` maps a change's file list to the stages it needs: documentation-only changes need none, an unrecognised path asks for every stage.
 
@@ -117,7 +117,8 @@ bash scripts/ci/run_glm52_mtp.sh 0 1
 python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --weights synthetic
 python3 scripts/ci/unit_tests.py                        # CPU unit gate
 python3 scripts/ci/unit_tests.py --base origin/develop  # only failures new against the base
-SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v
+python3 -m pytest tests/unit/test_sglang_contract.py -v   # host side runs whenever the host modules import
+SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v   # strict: a missing host module or symbol fails
 MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 ```
 
@@ -127,8 +128,8 @@ Whole-network logs and `forward_results.json` are written to `report/`.
 
 ## Native A5 regression
 
-Native cases call Torch/TorchNPU directly, and Blade records them as SDK sub-functions; they neither compile nor load
-`ascendc_ops.so` (old name `blockrt_ops.so`), and do not require Catlass or SHMEM. First install Blade and the
+Native cases call Torch/TorchNPU directly, and BladeRT records them as SDK sub-functions; they neither compile nor load
+`ascendc_ops.so` (old name `blockrt_ops.so`), and do not require Catlass or SHMEM. First install BladeRT and the
 pure-Python plugin wheel, then run them on an A5 environment with CANN and TorchNPU after pinning the card ids:
 
 ```bash

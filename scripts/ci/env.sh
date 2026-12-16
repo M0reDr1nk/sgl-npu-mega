@@ -13,7 +13,7 @@ ci_resolve_python() {
     for py in "${PYTHON:-}" python3 python; do
         [[ -n "$py" ]] || continue
         candidate=$("$py" -c 'import sys; print(sys.executable)' 2>/dev/null) || continue
-        if "$candidate" -c 'import blade' >/dev/null 2>&1; then
+        if "$candidate" -c 'import bladert' >/dev/null 2>&1; then
             printf '%s\n' "$candidate"
             return 0
         fi
@@ -62,7 +62,7 @@ ci_bootstrap_npu_test_env() {
     local root py cann
     root=$(ci_repo_root)
     py=$(ci_resolve_python) || {
-        echo "python3 with blade installed is required" >&2
+        echo "python3 with bladert installed is required" >&2
         return 1
     }
     cann=$(ci_resolve_cann_dir) || {
@@ -82,8 +82,8 @@ ci_bootstrap_npu_test_env() {
         *) export PYTHONPATH="${root}${PYTHONPATH:+:${PYTHONPATH}}" ;;
     esac
 
-    if "$py" -c 'import blade' >/dev/null 2>&1; then
-        eval "$("$py" -m blade.env)"
+    if "$py" -c 'import bladert' >/dev/null 2>&1; then
+        eval "$("$py" -m bladert.env)"
     fi
 
     export SGL_NPU_MEGA_ROOT="$root"
@@ -118,7 +118,7 @@ ci_bootstrap_wheel_test_env() {
     local root py cann npu_count
     root=$(ci_repo_root)
     py=$(ci_resolve_python) || {
-        echo "python3 with blade installed is required" >&2
+        echo "python3 with bladert installed is required" >&2
         return 1
     }
     cann=$(ci_resolve_cann_dir) || {
@@ -150,8 +150,8 @@ ci_bootstrap_wheel_test_env() {
         fi
     fi
 
-    if "$py" -c 'import blade' >/dev/null 2>&1; then
-        eval "$("$py" -m blade.env)"
+    if "$py" -c 'import bladert' >/dev/null 2>&1; then
+        eval "$("$py" -m bladert.env)"
     fi
 
     export DEVICE_ID="${DEVICE_ID:-0}"
@@ -323,7 +323,7 @@ ci_spawn_watched() {
 
 ci_link_callback_libs() {
     local root="$1" mega="${MEGA_KERNEL_HOME}" lib_dir
-    lib_dir=$("$PYTHON" -c 'import blade.graph.paths as p; print(p.blade_lib_dir())' 2>/dev/null) || return 0
+    lib_dir=$("$PYTHON" -c 'import bladert.graph.paths as p; print(p.blade_lib_dir())' 2>/dev/null) || return 0
     mkdir -p "$mega"
     local name
     for name in libprint_callback.so libdefault_callback.so libskip_inactive_callback.so; do

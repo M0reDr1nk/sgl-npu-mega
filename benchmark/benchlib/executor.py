@@ -11,7 +11,7 @@ from typing import Any, Iterable
 import yaml
 
 from . import devices
-from .config import Config
+from .config import Config, results_dir
 from .metrics import dump_json, is_ok, load_json
 from .plan import Plan
 from .report import generate_report
@@ -139,10 +139,7 @@ def execute(
     results_root: str | None = None,
     quality_limit: int | None = None,
 ) -> Path:
-    bench_root = Path(cfg.get("paths.bench_root", "."))
-    root = Path(results_root) if results_root else Path(cfg.get("results_root", "results"))
-    if not root.is_absolute():
-        root = (bench_root / root).resolve()
+    root = results_dir(cfg, results_root)
     effective_run_id = run_id or plan.run_id
     stamp = time.strftime("%Y%m%d_%H%M%S")
     run_dir = root / f"{stamp}_{effective_run_id}"

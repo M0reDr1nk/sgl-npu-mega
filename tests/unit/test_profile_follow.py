@@ -7,10 +7,10 @@ from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import graph_registry, profile_follow
 from sgl_npu_mega.integration.graph_registry import record_graph
@@ -65,13 +65,13 @@ class ProfileFollowTests(unittest.TestCase):
         self.assertTrue(profile_follow.profile_v2_enabled())
 
     def test_dump_host_profile_loads_blade_rt(self):
-        native = ModuleType("blade.graph.native")
+        native = ModuleType("bladert.graph.native")
         native.load_pybind_module = mock.Mock()
         runtime = ModuleType("blade_rt")
         runtime.dump_host_profile = mock.Mock(return_value=3)
 
         with mock.patch.dict(sys.modules, {
-            "blade.graph.native": native,
+            "bladert.graph.native": native,
             "blade_rt": runtime,
         }):
             self.assertEqual(profile_follow._dump_host_profile(), 3)

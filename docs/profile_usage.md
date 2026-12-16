@@ -20,7 +20,7 @@ curl -X POST http://127.0.0.1:18333/stop_profile
 
 When opening the window (`integration/profile_follow.py:open_window`) it automatically writes: `ENABLE_PROFILE=ON`, `ENABLE_PROFILE_AICORE=ON`, `MEGA_PROFILE_OUTPUT_DIR=<capture>/bladert`, `MEGA_PROFILE_HOST_OUTPUT_DIR=<capture>/bladert/host`, `MK_PROFILE_MAX_STEPS` (defaults to `2` when unset), `PROFILE_FILTER_LEVEL` (`setdefault` to `0`), `MK_PROFILE_WINDOW_ID=<pid>:<profile_id>`; after the window is closed it restores the pre-start environment snapshot.
 
-When closing the window (`close_window`), in order: flush the host buffer, copy in the `dag_nodes_target.txt` / `dag_nodes_draft.txt` compatible with old tools, write out this process's graph registry, call `blade.graph.profiling.convert_profile_dir` to convert into `bladert/bladert_trace_view[_<stage>].json.gz`, and then write the status file.
+When closing the window (`close_window`), in order: flush the host buffer, copy in the `dag_nodes_target.txt` / `dag_nodes_draft.txt` compatible with old tools, write out this process's graph registry, call `bladert.graph.profiling.convert_profile_dir` to convert into `bladert/bladert_trace_view[_<stage>].json.gz`, and then write the status file.
 
 ```text
 A5-10_<pid>_<ts>_ascend_pt/
@@ -44,7 +44,7 @@ Switches:
 | `MK_PROFILE_FOLLOW_SGLANG` | on | `1/on/true/yes/y` enables, `0/off/false/no/n` disables; other values raise an error and the hooks are **not installed** |
 | `SGLANG_PROFILE_V2` | unset | When set, profile-follow is not installed (v2 is not supported) and only an error is printed |
 | `MK_PROFILE_MAX_STEPS` | `2` | Number of AICore static launch capture steps per graph within a single window; an explicit `0` means unlimited; an invalid value means no MK window is opened this time, while the SGLang native profile and inference continue |
-| `MK_PROFILE_DIR` | unset | Source directory of the old DAG dump; when unset, it uses `blade.graph.constants.operator_home()/tools/profile` first, then `<cwd>/tools/profile` |
+| `MK_PROFILE_DIR` | unset | Source directory of the old DAG dump; when unset, it uses `bladert.graph.constants.operator_home()/tools/profile` first, then `<cwd>/tools/profile` |
 | `MK_PROFILE_STRICT` | off | device profile export/validation failures are returned upward |
 | `MK_HOST_PROFILE_MAX_MB` | `1024` | host buffer limit (MiB), hard limit `16384` |
 
@@ -66,4 +66,4 @@ ENABLE_PROFILE=ON ENABLE_PROFILE_AICORE=ON PROFILE_FILTER_LEVEL=0 \
 MEGA_PROFILE_OUTPUT_DIR=/path/to/mega_profile <workload command>
 ```
 
-For the full variable table, directory structure, clock alignment of merged traces and the validation checklist, see [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) and [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md); for this repo's profile/DFX design, see [dfx_profile_log_design.md](dfx_profile_log_design.md).
+For the full variable table, directory structure, clock alignment of merged traces and the validation checklist, see [../../megakernel/tools/profile/README.md](../../megakernel/tools/profile/README.md) and [../../megakernel/skills/SKILL.md](../../megakernel/skills/SKILL.md); for this repo's profile/DFX design, see [profile_and_logging_design.md](profile_and_logging_design.md).

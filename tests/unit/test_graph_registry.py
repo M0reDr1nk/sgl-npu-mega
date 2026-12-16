@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires blade, torch_npu: {exc}") from exc
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import graph_registry
 from sgl_npu_mega.integration.graph_registry import (
@@ -37,7 +37,7 @@ class GraphRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
             os.environ, {"MK_PROFILE_DIR": ""}
         ), mock.patch(
-            "blade.graph.constants.operator_home", return_value=Path(tmp)
+            "bladert.graph.constants.operator_home", return_value=Path(tmp)
         ):
             self.assertEqual(
                 graph_registry.profile_dir(), Path(tmp) / "tools" / "profile"
@@ -47,7 +47,7 @@ class GraphRegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
             os.environ, {"MK_PROFILE_DIR": ""}
         ), mock.patch(
-            "blade.graph.constants.operator_home",
+            "bladert.graph.constants.operator_home",
             side_effect=RuntimeError("no payload"),
         ), mock.patch.object(graph_registry.Path, "cwd", return_value=Path(tmp)):
             self.assertEqual(

@@ -67,17 +67,17 @@ class SharedWeightTests(unittest.TestCase):
 
 
 try:
-    import blade  # noqa: F401
+    import bladert  # noqa: F401
     import torch_npu  # noqa: F401
 except ModuleNotFoundError as exc:
-    if exc.name not in {"blade", "torch_npu"}:
+    if exc.name not in {"bladert", "torch_npu"}:
         raise
     device_dependencies = False
 else:
     device_dependencies = True
 
 
-@unittest.skipUnless(device_dependencies, "requires blade and torch_npu")
+@unittest.skipUnless(device_dependencies, "requires bladert and torch_npu")
 class TestWeights(unittest.TestCase):
     def test_v_projection_borrows_only_matching_complete_storage(self):
         from sgl_npu_mega.models.glm52.glm5_2_attention import _select_w_vc
@@ -222,7 +222,7 @@ class TestWeights(unittest.TestCase):
         import os
         import tempfile
         from pathlib import Path
-        from blade.graph import constants
+        from bladert.graph import constants
         from sgl_npu_mega.integration.graph_registry import dump_dag_nodes_to_file
         from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
 
@@ -254,7 +254,7 @@ class TestWeights(unittest.TestCase):
                 os.chdir(previous)
 
 
-@unittest.skipUnless(device_dependencies, "requires blade and torch_npu")
+@unittest.skipUnless(device_dependencies, "requires bladert and torch_npu")
 class WeightDebugTests(unittest.TestCase):
     def _emit(self, value):
         from sgl_npu_mega.models.glm52.weight_loader import _weight_debug

@@ -32,7 +32,7 @@ from torch import nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from blade.graph.capture import layer_scope
+from bladert.graph.capture import layer_scope
 
 from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
 from sgl_npu_mega.layers.layernorm import RMSNorm

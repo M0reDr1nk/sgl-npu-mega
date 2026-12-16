@@ -12,9 +12,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
 # existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-# The installed blade wheel carries cmake/ next to blade/__init__.py. A source
-# checkout also has blade/cmake but no blade/lib, so prefer a tree that has
-# the native library.
+# The installed bladert wheel carries the payload in blade/ next to
+# bladert/__init__.py. A source checkout also has blade/cmake but no
+# blade/lib, so prefer a tree that has the native library.
 execute_process(
     COMMAND ${Python3_EXECUTABLE} -c [=[
 import os, sys
@@ -29,12 +29,15 @@ for entry in sys.path:
     if not entry:
         continue
     root = os.path.join(entry, "blade")
-    if os.path.isfile(os.path.join(root, "__init__.py")) and _ready(root):
+    if _ready(root):
         chosen = root
         break
 if not chosen:
-    import blade
-    chosen = os.path.dirname(os.path.abspath(blade.__file__))
+    import bladert
+    chosen = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(bladert.__file__))),
+        "blade",
+    )
 print(chosen)
 print(os.path.join(chosen, "cmake"))
 ]=]
@@ -44,8 +47,8 @@ print(os.path.join(chosen, "cmake"))
 )
 if(NOT _blockrt_query EQUAL 0)
     message(FATAL_ERROR
-        "blade is not importable. Install the runtime wheel first, e.g.\n"
-        "  pip install blade-<version>-<platform>.whl")
+        "bladert is not importable. Install the runtime wheel first, e.g.\n"
+        "  pip install bladert-<version>-<platform>.whl")
 endif()
 string(REPLACE "\n" ";" _blockrt_lines "${_blockrt_paths}")
 list(GET _blockrt_lines 0 _blockrt_pkg)
@@ -56,9 +59,9 @@ list(GET _blockrt_lines 1 _blockrt_cmake)
 set(_blockrt_cmake_config "${_blockrt_cmake}/megakernelConfig.cmake")
 if(NOT EXISTS "${_blockrt_cmake_config}")
     message(FATAL_ERROR
-        "blade imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
+        "bladert imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
         "  ${_blockrt_cmake_config}\n"
-        "Install the blade wheel into ${Python3_EXECUTABLE}. A source checkout "
+        "Install the bladert wheel into ${Python3_EXECUTABLE}. A source checkout "
         "has the headers but not blade/lib/libpkruntime.so.")
 endif()
 set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH

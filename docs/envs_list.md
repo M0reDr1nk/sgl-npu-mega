@@ -2,7 +2,7 @@
 
 This document summarizes, by purpose, the environment variables that the `sgl-npu-mega` layer reads, writes or depends on. The plugin's runtime switches, profile/dump/debug variables, and script and CI variables are all here; for cross-repository variables the actual reader is marked.
 
-It does not include benchmark's private variables (see `benchmark/docs/runbook.md`) or blade's own development variables (see `megakernel/README.md`); it only lists the parts that plugin behavior actually depends on.
+It does not include benchmark's private variables (see `benchmark/docs/runbook.md`) or BladeRT's own development variables (see `megakernel/README.md`); it only lists the parts that plugin behavior actually depends on.
 
 ## 1. Plugin mode and routing
 
@@ -22,20 +22,20 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | `SGLANG_PLUGINS` | Unrestricted | Read by SGLang `srt/plugins` | General plugin allowlist; when set it must contain `npu_megakernel`, otherwise the plugin is not loaded |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | Read by `integration/binding.py`; written by `scripts/launch.sh` | When non-zero, the MK binding refuses to install; the service launch script sets it explicitly to `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1` (written by launch) | Written by `scripts/launch.sh`; read by the sglang host `layers/vocab_parallel_embedding.py` | The embedding must be replicated; the plugin only references this variable name in its error message |
-| `SCHEDULING_MODE` | `static` | Read by `blade.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh`, `scripts/ci/env.sh` | Native capture supports `static` and `dynamic` on Ascend950. Restart the process after changing this setting. |
-| `MK_SOURCE_DIR` | Auto-discovered | Read by `blade.graph.paths` | blade package root override; usually no need to export it, and the deployment documentation does not recommend presetting it |
-| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | Read by blade `graph/compile/cache_paths.py` (once at import) | L4 compile cache root; pointing it at an existing cache directory reuses compiled artifacts |
-| `MK_DISABLE_MEMORY_REUSE` | Unset | Read by the blade builder `memory_planner.cpp` | Device memory reuse is turned off only when it is set to `1` (`0`/`true`/empty string have no effect) |
+| `SCHEDULING_MODE` | `static` | Read by `bladert.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh`, `scripts/ci/env.sh` | Native capture supports `static` and `dynamic` on Ascend950. Restart the process after changing this setting. |
+| `MK_SOURCE_DIR` | Auto-discovered | Read by `bladert.graph.paths` | BladeRT package root override; usually no need to export it, and the deployment documentation does not recommend presetting it |
+| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | Read by BladeRT `graph/compile/cache_paths.py` (once at import) | L4 compile cache root; pointing it at an existing cache directory reuses compiled artifacts |
+| `MK_DISABLE_MEMORY_REUSE` | Unset | Read by the BladeRT builder `memory_planner.cpp` | Device memory reuse is turned off only when it is set to `1` (`0`/`true`/empty string have no effect) |
 | `SGLANG_ASCEND_MK_WORKSPACE_MAIN_MIB` | `0` (`896` via `launch.sh`) | Read by `integration/graph_backend.py`; written by `scripts/launch.sh` | Shared `WorkspaceArena` capacity (MiB) for main-model MK static graphs; `0` keeps per-graph local pools |
 | `SGLANG_ASCEND_MK_WORKSPACE_DRAFT_MIB` | `0` (`208` via `launch.sh`) | Read by `integration/graph_backend.py`; written by `scripts/launch.sh` | Shared `WorkspaceArena` capacity (MiB) for MTP draft MK static graphs; `0` keeps per-graph local pools |
 | `SGLANG_ASCEND_MK_SHARE_WORKSPACE_ROLES` | `0` | Read by `integration/graph_backend.py` | When `1`, main model and MTP share a single arena sized to `max(main, draft)` |
-| `MK_SHARE_RECYCLABLE_INTERMEDIATES` | `0` (`1` via `launch.sh`) | Read by blade `graph/compile/runtime.py`; written by `scripts/launch.sh` | When `1`, also shares eligible replay-local intermediate R-pool tensors in static graphs bound to a `WorkspaceArena` |
+| `MK_SHARE_RECYCLABLE_INTERMEDIATES` | `0` (`1` via `launch.sh`) | Read by BladeRT `graph/compile/runtime.py`; written by `scripts/launch.sh` | When `1`, also shares eligible replay-local intermediate R-pool tensors in static graphs bound to a `WorkspaceArena` |
 | `MK_SHARE_HOST_W_VC` | `0` (`1` via `launch.sh`) | Read by `models/glm52/build.py`; written by `scripts/launch.sh` | When `1`, borrows native BF16 V-projection weights after layout/format/value verification; falls back to plugin copy if checks fail |
 | `MK_CCU_ALLGATHER_BUFFER_MIB` | `200` (`32` via `launch.sh`) | Read by `operators/collectives/provider.py`; written by `scripts/launch.sh` | HCCL group buffer size (1–256 MiB) for A5 SDK AllGather; must match across TP ranks; payloads exceeding a non-default cap fall back to native |
-| `MK_LOG_PATH` | Unset | Read by blade runtime `logger.h` | host log path of `PK_ERR`; split by process PID, written in append mode |
-| `MK_DUMP_ENABLE` | Unset | Read by blade `graph/capture/dag.py` | Checks whether the current `blade_rt` has tensor-dump capability; it is not the trigger switch of `MK_DUMP_*` |
+| `MK_LOG_PATH` | Unset | Read by BladeRT runtime `logger.h` | host log path of `PK_ERR`; split by process PID, written in append mode |
+| `MK_DUMP_ENABLE` | Unset | Read by BladeRT `graph/capture/dag.py` | Checks whether the current `blade_rt` has tensor-dump capability; it is not the trigger switch of `MK_DUMP_*` |
 
-The full descriptions of `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE` and `MK_LOG_PATH` are in `megakernel/README.md`; the plugin only consumes blade's conventions.
+The full descriptions of `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE` and `MK_LOG_PATH` are in `megakernel/README.md`; the plugin only consumes BladeRT's conventions.
 
 ## 3. Profile follow window
 
@@ -46,12 +46,12 @@ The full descriptions of `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REU
 | `MK_PROFILE_FOLLOW_SGLANG` | On | Read by `integration/profile_follow.py` | `1/on/true/yes/y` installs follow; `0/off/false/no/n` does not install; other values raise an error and nothing is installed |
 | `SGLANG_PROFILE_V2` | Unset | Read by `integration/profile_follow.py` | When true, follow is not installed and an error is printed; the plugin does not support v2's stage state machine |
 | `MK_PROFILE_DIR` | `operator_home()/tools/profile`, then falling back to `<cwd>/tools/profile` | Read by `profile_dir()` of `integration/graph_registry.py` | Source/output directory of the old DAG dump; the graph build dump and the stop-time copy share the same fallback chain |
-| `MK_PROFILE_MAX_STEPS` | Written as `2` when the follow window has not set it | Read by `integration/profile_follow.py`; read by blade `pk_launch.cpp` | Cap on AICore static launch capture steps per graph; an explicit `0` is unlimited; an invalid value only closes this MK window. Under C0, C++ treats an unset value as unlimited |
-| `MK_PROFILE_WINDOW_ID` | Auto-generated per window | Written by `integration/profile_follow.py`; read by blade `pk_launch.cpp` | Internal window ID generated by `/start_profile`; C++ resets the per-graph step counters based on it; manual setting is not recommended |
-| `MK_PROFILE_STRICT` | Off | Read by blade `runtime/src/inc/host/profile_export.h` | Returns upward when device profile export/validation fails, for CI fail-fast; by default it only records and the service continues |
-| `MK_HOST_PROFILE_MAX_MB` | `1024` | Read by blade `runtime/src/inc/host/host_prof.h` | host profile buffer limit (MiB), hard limit `16384`; invalid values fall back to the default |
+| `MK_PROFILE_MAX_STEPS` | Written as `2` when the follow window has not set it | Read by `integration/profile_follow.py`; read by BladeRT `pk_launch.cpp` | Cap on AICore static launch capture steps per graph; an explicit `0` is unlimited; an invalid value only closes this MK window. Under C0, C++ treats an unset value as unlimited |
+| `MK_PROFILE_WINDOW_ID` | Auto-generated per window | Written by `integration/profile_follow.py`; read by BladeRT `pk_launch.cpp` | Internal window ID generated by `/start_profile`; C++ resets the per-graph step counters based on it; manual setting is not recommended |
+| `MK_PROFILE_STRICT` | Off | Read by BladeRT `runtime/src/inc/host/profile_export.h` | Returns upward when device profile export/validation fails, for CI fail-fast; by default it only records and the service continues |
+| `MK_HOST_PROFILE_MAX_MB` | `1024` | Read by BladeRT `runtime/src/inc/host/host_prof.h` | host profile buffer limit (MiB), hard limit `16384`; invalid values fall back to the default |
 
-### 3.2 Written by the plugin inside the window, read by blade
+### 3.2 Written by the plugin inside the window, read by BladeRT
 
 These variables are overwritten from the snapshot by `open_window()`, and restored to their pre-start values after `close_window()`:
 
@@ -59,13 +59,13 @@ These variables are overwritten from the snapshot by `open_window()`, and restor
 | --- | --- | --- |
 | `ENABLE_PROFILE` | `ON` | Master switch for host profiling |
 | `ENABLE_PROFILE_AICORE` | `ON` | AICore capture; overrides the `OFF` from startup |
-| `PROFILE_FILTER_LEVEL` | `setdefault 0` | Keeps the original value when it was already set before startup; `0..5` is clamped by blade when out of range |
+| `PROFILE_FILTER_LEVEL` | `setdefault 0` | Keeps the original value when it was already set before startup; `0..5` is clamped by BladeRT when out of range |
 | `MEGA_PROFILE_OUTPUT_DIR` | `<capture>/bladert` | Output root of this SGLang capture |
 | `MEGA_PROFILE_HOST_OUTPUT_DIR` | `<capture>/bladert/host` | host profile file directory |
 | `MK_PROFILE_MAX_STEPS` | The validated step count | Default `2`; an explicit `0` is unlimited |
 | `MK_PROFILE_WINDOW_ID` | `<pid>:<profile_id>` | Internal window identifier |
 
-For the output directory, status file and trace conversion inside the window, see [profile.md](profile.md) and [dfx_profile_log_design.md](dfx_profile_log_design.md).
+For the output directory, status file and trace conversion inside the window, see [profile_usage.md](profile_usage.md) and [profile_and_logging_design.md](profile_and_logging_design.md).
 
 ## 4. Dump, debugging and audit
 
@@ -91,7 +91,7 @@ This group is mainly for development/build/deployment scripts; the service proce
 | Script | Variables | Description |
 | --- | --- | --- |
 | `scripts/launch.sh` | `MODEL`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `PYTHON`, `MAX_RUNNING_REQUESTS`, `CUDA_GRAPH_BS` | `MODEL` is required; the rest control the launch command, batch and port; it also exports the mode switches and SGLang's embedding / overlap settings to the child process |
-| `scripts/set_env.sh` | `CANN_DIR`, `ASCEND_TOOLKIT_HOME`, `SG`, `ARCH_PREFIX`, `PYTHONPATH`, `SCHEDULING_MODE` | CANN root, blade import, sglang source tree, architecture prefix, development tree PYTHONPATH, scheduling mode |
+| `scripts/set_env.sh` | `CANN_DIR`, `ASCEND_TOOLKIT_HOME`, `SG`, `ARCH_PREFIX`, `PYTHONPATH`, `SCHEDULING_MODE` | CANN root, BladeRT import, sglang source tree, architecture prefix, development tree PYTHONPATH, scheduling mode |
 | `scripts/build.sh` | `PYTHON`, `JOBS`, `ENABLE_PRE_DISPATCH`, `ENABLE_PLATFORM_A5/A3`, `PIP_DISABLE_PIP_VERSION_CHECK` | Interpreter, parallelism, pre-dispatch, platform switches and pip version check |
 | `scripts/ci/env.sh` | `DEVICE_ID`, `CI_DEVICE_IDS`, `OP_TEST_MULTI_RANK`, `ALLGATHER_STRESS_ITERS`, `OP_TEST_STALL_SEC`, `OP_TEST_WALL_SEC`, `FORWARD_STALL_SEC`, `CI_DEVICE_POLL_SEC`, `MEGA_KERNEL_HOME`, `SGL_NPU_MEGA_ROOT`, `SCHEDULING_MODE`, `PYTHON` | CI card selection, multi-card/operator tests, timeouts and watchdogs, repository root and build output root |
 | `tests/models` | `MODEL`/`MODEL_PATH`, `ENABLE_PROFILE`, `RANK`/`WORLD_SIZE`/`TORCHELASTIC_*` | Test model path, profile switch and torchrun topology |
@@ -118,5 +118,5 @@ Reserved dedicated parsing:
 - sgl-npu-mega L3 (GLM52): `MK_DUMP_*`, `MK_GLM52_MTP_DEBUG`, `MK_GLM52_WEIGHT_DEBUG`.
 - sgl-npu-mega scripts/CI: launch, build and test variables.
 - sglang: `SGLANG_PLUGINS`, `SGLANG_ENABLE_*`, `SGLANG_PROFILE_V2`.
-- megakernel/blade: `SCHEDULING_MODE`, `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE`, `MK_LOG_PATH`, `MK_DUMP_ENABLE`, `MK_PROFILE_STRICT`, `MK_HOST_PROFILE_MAX_MB`, and the variables read by the profile window.
+- megakernel/BladeRT: `SCHEDULING_MODE`, `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE`, `MK_LOG_PATH`, `MK_DUMP_ENABLE`, `MK_PROFILE_STRICT`, `MK_HOST_PROFILE_MAX_MB`, and the variables read by the profile window.
 - benchmark: `BENCH_*`, `BENCH__<dotted>`, `AIS_BENCH_DATASETS_CACHE`, maintained only in the benchmark documentation.

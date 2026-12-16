@@ -8,7 +8,7 @@ cd benchmark
 ./bench plan -c configs/runs/mega_perf_mtp5.yml
 ./bench run  -c configs/runs/sglang_perf_mtp5.yml --dry-run
 ./bench run  -c configs/runs/sglang_perf_mtp5.yml
-./bench report results/<run-dir>
+./bench report results/<model>/<run-dir>
 ```
 
 ## 设计概览
@@ -22,8 +22,8 @@ cd benchmark
 | `configs/` | 模型、栈、workload、run 组合；AISBench 的 Python 配置 | 业务流程 |
 | `benchlib/` | 配置合并、计划、执行、指标、报告、CLI | 模型路径、GSM8K 默认值 |
 | `docs/` | 方案、手册、产物契约 | 自动生成结果 |
-| `reports/` | 人写结论 | 原始日志 |
-| `results/` | 机器产物（gitignore） | 源码 |
+| `reports/` | 人写结论，按模型分组（`<model>/<date>-<name>.md`） | 原始日志 |
+| `results/` | 机器产物，按模型分组（`<model>/<timestamp>_<run-id>/`，gitignore） | 源码 |
 
 **四个扩展点**
 
@@ -57,7 +57,7 @@ defaults.yml < models/<model>.yml < stacks/<stack>.yml
 - group 身份 = `mode + steps + context_length + mem + concurrency + graph_bs`，一个 group 只起一次服务；
 - perf 点按 `isl × osl` 展开，quality 每个 group 一次；`isl + osl + context_reserve > context_length` 的点跳过；
 - 单点失败写 `status.json`，服务起不来整组记 `server_down`；卡被占用时置 `waiting_cards` 并等待，不消耗重试；
-- 产物在 `results/<run-dir>/`，指标契约见 `docs/artifacts.zh.md`。
+- 产物在 `results/<model>/<run-dir>/`，指标契约见 `docs/artifacts.zh.md`。
 
 **范围**
 

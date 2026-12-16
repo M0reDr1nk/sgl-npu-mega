@@ -16,8 +16,8 @@ class NativeGroupedMatmulSwigluTests(unittest.TestCase):
     def _check_weight_bits(self, weight_bits):
         import torch
         import torch_npu as npu
-        from blade.graph.capture import MegaCapture
-        from blade.graph.native import load_native
+        from bladert.graph.capture import MegaCapture
+        from bladert.graph.native import load_native
         from sgl_npu_mega.operators.native import _TORCH_CAPTURE
 
         if not torch.npu.is_available():
