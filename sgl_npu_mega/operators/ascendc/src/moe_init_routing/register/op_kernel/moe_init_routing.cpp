@@ -10,14 +10,12 @@ using namespace AscendC;
 using namespace mk::operators;
 
 extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl_v2(
-    __gm__ const uint64_t *packedArgs, const PkNativeSystemArgs *sysArgs)
+    __gm__ const uint64_t *packedArgs, __gm__ const uint8_t *args,
+    uint16_t tId, uint16_t tCnt)
 {
-    auto *args = PkOperatorTiling(sysArgs);
     if (args == nullptr) {
         return;
     }
-    const uint16_t tId = sysArgs->blockIdx;
-    const uint16_t tCnt = sysArgs->blockDim;
 
     // ios layout (schema: inputs x, scale, expert_ids;
     // outputs expanded_x, expanded_scale, expanded_row_idx, expert_counts):
@@ -44,6 +42,5 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl_v2(
 
 extern "C" __global__ __aicore__ void moe_init_routing()
 {
-    const PkOperatorCall invocation(nullptr, 0, 0);
-    moe_init_routing_impl_v2((__gm__ const uint64_t *)nullptr, &invocation.system);
+    moe_init_routing_impl_v2((__gm__ const uint64_t *)nullptr, nullptr, 0, 0);
 }
