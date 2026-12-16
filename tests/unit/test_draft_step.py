@@ -310,6 +310,24 @@ class StepwiseDispatchTests(unittest.TestCase):
             npu.is_current_stream_capturing.return_value = False
             self.assertTrue(draft._can_run_stepwise_draft(binding, batch))
 
+    def test_forward_dispatch_rebinds_without_overwriting_a_new_owner(self):
+        model_runner = self._runner()
+        original = model_runner.forward
+        loop = Mock()
+        worker = NS(draft_runner=model_runner, draft_forward=loop)
+        runtime = NpuEagleDraftRuntime(worker, self._binding())
+        runtime.release_forward_dispatch()
+        self.assertIs(worker.draft_forward, loop)
+        self.assertIs(model_runner.forward, original)
+        runtime.bind_draft_graphs(self._graph_runner())
+        self.assertIsNot(worker.draft_forward, loop)
+        self.assertIsNot(model_runner.forward, original)
+        replacement = model_runner.forward = Mock()
+        runtime.release_forward_dispatch()
+        runtime.release_forward_dispatch()
+        self.assertIs(worker.draft_forward, loop)
+        self.assertIs(model_runner.forward, replacement)
+
     def test_recorded_step_needs_an_exact_captured_shape(self):
         binding = self._binding()
         backend = NS(get_draft_step_graph=Mock(return_value=object()))

@@ -238,6 +238,7 @@ Static graph workspace/intermediate sharing (managed automatically per device by
 | dump / debug environment variables | [docs/debug.md](docs/debug.md) |
 | Environment variable list | [docs/envs_list.md](docs/envs_list.md) |
 | CI orchestration | [docs/ci.md](docs/ci.md) |
+| GLM-5.3-Flash design and integration | [docs/glm53_flash_design.md](docs/glm53_flash_design.md) |
 | Performance and quality benchmarks | [benchmark/README.md](benchmark/README.md), [benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 
 ## License

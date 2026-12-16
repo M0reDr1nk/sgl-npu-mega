@@ -13,6 +13,17 @@ class EnvFlagTests(unittest.TestCase):
             with self.subTest(value=value), patch.dict(os.environ, TEST_FLAG=value):
                 self.assertEqual(warmup_enabled("TEST_FLAG"), value in ("n", "", "invalid"))
 
+    def test_operator_flags_use_shared_parser(self):
+        from sgl_npu_mega._env import env_flag as parse
+
+        self.assertIs(parse, env_flag)
+        for name in ("MK_CACHE_LOCKFREE", "MK_PKI_FLAG_DRAIN"):
+            for token in ("0", "OFF", "false", "no", " n "):
+                with patch.dict(os.environ, {name: token}):
+                    self.assertFalse(parse(name, default=True))
+        with patch.dict(os.environ, {"MK_PKI_FLAG_DRAIN": "maybe"}), self.assertRaisesRegex(ValueError, "MK_PKI_FLAG_DRAIN"):
+            parse("MK_PKI_FLAG_DRAIN", default=True, strict=True)
+
     def test_defaults_when_unset_or_empty(self):
         for env in ({}, {"TEST_FLAG": ""}, {"TEST_FLAG": "   "}):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):

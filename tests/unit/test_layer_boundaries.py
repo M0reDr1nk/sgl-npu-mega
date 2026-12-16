@@ -47,7 +47,7 @@ class LayerBoundaryTests(unittest.TestCase):
     def test_layers_does_not_import_models_or_integration(self):
         violations = _collect_violations(
             "layers",
-            ("sgl_npu_mega.models", "sgl_npu_mega.integration"),
+            ("sgl_npu_mega.models", "sgl_npu_mega.integration", "sglang"),
         )
         self.assertEqual(violations, [], "\n".join(violations))
 

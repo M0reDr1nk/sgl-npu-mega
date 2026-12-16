@@ -268,7 +268,20 @@ class ArgGateTests(unittest.TestCase):
     def test_supported_table_entry_is_the_glm52_spec_constraints(self):
         from sgl_npu_mega.models.glm52.spec import GLM52
 
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_spec import GLM53_FLASH
+
         self.assertIs(GLM52, SUPPORTED_MODELS["GlmMoeDsaForCausalLM"].constraints)
+        for name in ("Glm5NextForConditionalGeneration", "Glm5NextForConditionalGenerationNextN"):
+            self.assertIs(GLM53_FLASH, SUPPORTED_MODELS[name].constraints)
+        arg_gate._around(
+            _cfg(
+                page_size=512,
+                kv_cache_dtype="bfloat16",
+                tp_size=8,
+                _model_config=NS(hf_config=NS(architectures=["Glm5NextForConditionalGeneration"])),
+            ),
+            Mock(),
+        )
 
     def test_gate_imports_no_device_stack(self):
         for path in (

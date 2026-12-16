@@ -80,6 +80,8 @@ class PluginSurfaceTests(unittest.TestCase):
             {
                 "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
                 "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
+                "Glm5NextForConditionalGeneration": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:TARGET",
+                "Glm5NextForConditionalGenerationNextN": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:NEXTN",
                 "ExampleTarget": "example.spec:TARGET",
             },
         )
@@ -139,12 +141,21 @@ class PluginSurfaceTests(unittest.TestCase):
             )
 
     def test_spec_module_exposes_target_and_nextn(self):
-        names = top_level_names(parse("sgl_npu_mega/models/glm52/spec.py"))
-        self.assertLessEqual({"TARGET", "NEXTN"}, names)
+        binding = parse("sgl_npu_mega/integration/binding.py")
+        gate = next(n for n in binding.body if isinstance(n, ast.FunctionDef) and n.name == "open_role")
+        for name in ("glm52/spec", "glm53_flash/glm53_flash_spec"):
+            spec = parse(f"sgl_npu_mega/models/{name}.py")
+            self.assertLessEqual({"TARGET", "NEXTN"}, top_level_names(spec))
+            for node in ast.walk(spec):
+                if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sgl_npu_mega."):
+                    path = ROOT.joinpath(*node.module.split("."))
+                    self.assertTrue(path.with_suffix(".py").is_file() or path.is_dir(), node.module)
+                if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "open_role":
+                    self.assertEqual({kw.arg for kw in node.keywords}, {kw.arg for kw in gate.args.kwonlyargs})
 
     def test_graph_backend_surface(self):
         methods = class_methods(parse("sgl_npu_mega/integration/graph_backend.py"), "MegaGraphBackend")
-        self.assertLessEqual({"capture_one", "replay", "cleanup"}, methods)
+        self.assertLessEqual({"capture_one", "can_run", "replay", "cleanup"}, methods)
 
     def test_binding_surface(self):
         methods = class_methods(parse("sgl_npu_mega/integration/binding.py"), "Binding")
@@ -152,7 +163,7 @@ class PluginSurfaceTests(unittest.TestCase):
 
 
 HOST_MODULES = {
-    "sglang.kernels.plugin_kernels.npu.spec": ("register",),
+    "sglang.kernels.plugin_kernels.npu.spec": ("register", "find_spec", "MegakernelSpec", "PreparationView", "Decline"),
     "sglang.srt.kernel_plugins.npu": ("install_npu_megakernel",),
     "sglang.srt.model_executor.runner_backend.utils": ("resolve_decode_backend",),
 }
@@ -180,6 +191,20 @@ class HostContractTests(unittest.TestCase):
         if os.environ.get("SGLANG_NPU_MEGA_HOST_CONTRACT") == "1":
             self.fail(reason)
         self.skipTest(reason)
+
+    def test_install_entry_points(self):
+        package = importlib.import_module("sglang.srt.kernel_plugins.npu")
+        self.assertTrue(callable(getattr(package, "install_npu_megakernel", None)))
+        binding = importlib.import_module("sglang.srt.kernel_plugins.npu.binding")
+        self.assertTrue(callable(getattr(binding, "install_megakernels", None)))
+
+    def test_draft_dispatch_surface(self):
+        runtime = importlib.import_module("sglang.srt.speculative.eagle_megakernel").EagleDraftRuntime
+        runner = importlib.import_module("sglang.srt.speculative.eagle_draft_cuda_graph_runner").EAGLEDraftCudaGraphRunner
+        for name in ("bind_draft_graphs", "begin_draft_round"):
+            self.assertTrue(callable(getattr(runtime, name, None)), name)
+        for name in ("can_run_graph", "_make_graph_key", "_sampling_variant", "_resolve_attention_variant"):
+            self.assertTrue(callable(getattr(runner, name, None)), name)
 
     def test_host_symbols_exist(self):
         for module_name, symbols in HOST_MODULES.items():

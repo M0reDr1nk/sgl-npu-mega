@@ -7,11 +7,16 @@ import unittest
 import torch
 
 from sgl_npu_mega.integration.env import warmup_enabled
-from sgl_npu_mega.integration.routing import TargetRoute
-from sgl_npu_mega.models.glm52.sglang_bridge import (
-    Glm52PackedDecodeBridge,
-    NextNBridge,
-)
+
+if __package__:
+    from .graph_backend_fixtures import warmup_modules
+else:
+    from graph_backend_fixtures import warmup_modules
+
+graph, bridge = warmup_modules()
+TargetRoute = graph.TargetRoute
+Glm52PackedDecodeBridge = bridge.Glm52PackedDecodeBridge
+NextNBridge = bridge.NextNBridge
 
 
 class TargetPrewarmTests(unittest.TestCase):

@@ -46,16 +46,18 @@ class PluginRegistrationTests(unittest.TestCase):
             callback()
             callback()  # Repeated startup registration must stay unambiguous.
             discover.assert_called_with(group=group)
-            for architecture, role, attribute in (
-                ("GlmMoeDsaForCausalLM", "target", "TARGET"),
-                ("GlmMoeDsaForCausalLMNextN", "nextn", "NEXTN"),
+            for architecture, role, module_path, attribute in (
+                ("GlmMoeDsaForCausalLM", "target", "glm52.spec", "TARGET"),
+                ("GlmMoeDsaForCausalLMNextN", "nextn", "glm52.spec", "NEXTN"),
+                ("Glm5NextForConditionalGeneration", "target", "glm53_flash.glm53_flash_spec", "TARGET"),
+                ("Glm5NextForConditionalGenerationNextN", "nextn", "glm53_flash.glm53_flash_spec", "NEXTN"),
             ):
                 expected = spec.MegakernelSpec(role, lambda resources, cfg: None)
                 with patch.object(spec, "import_module", return_value=SimpleNamespace(
                     **{attribute: expected}
                 )) as load:
                     self.assertIs(spec.find_spec(architecture), expected)
-                    load.assert_called_once_with("sgl_npu_mega.models.glm52.spec")
+                    load.assert_called_once_with(f"sgl_npu_mega.models.{module_path}")
             self.assertIsNone(spec.find_spec("UnregisteredModel"))
 
 

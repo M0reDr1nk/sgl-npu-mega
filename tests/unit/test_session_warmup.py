@@ -7,8 +7,13 @@ from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import Mock
 
-from sgl_npu_mega.integration import graph_backend as graph
-from sgl_npu_mega.integration.routing import TargetRoute
+if __package__:
+    from .graph_backend_fixtures import warmup_modules
+else:
+    from graph_backend_fixtures import warmup_modules
+
+graph, _ = warmup_modules()
+TargetRoute = graph.TargetRoute
 
 
 class SessionWarmupTests(unittest.TestCase):

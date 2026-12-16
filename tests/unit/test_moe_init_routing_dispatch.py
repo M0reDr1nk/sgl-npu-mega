@@ -2,15 +2,6 @@
 
 from __future__ import annotations
 
-import unittest
-
-try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
-    import bladert  # noqa: F401
-    import torch_npu  # noqa: F401
-except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
-
-
 import importlib.util
 import sys
 import types
@@ -22,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "sgl_npu_mega" / "operators" / "ascendc" / "moe_init_routing.py"
 
 
+@unittest.skipUnless(importlib.util.find_spec("bladert") and importlib.util.find_spec("torch_npu"), "requires native routing")
 def test_native_routing_reuses_scratch_and_keeps_inverse_map():
     from sgl_npu_mega.operators.native.moe_init_routing_v3 import MoeInitRoutingV3
 
@@ -82,6 +74,7 @@ def _fake_modules():
     torch = types.ModuleType("torch")
     torch.bfloat16 = object()
     torch.int32 = object()
+    torch.int64 = object()
     torch.uint8 = object()
     torch.float8_e4m3fn = object()
     torch.float8_e8m0fnu = object()
@@ -152,10 +145,38 @@ class DirectRouteWindowTests(unittest.TestCase):
         )
         return hidden, expert_ids, experts
 
-    def _within(self, hidden, ids, experts, capture=None):
+    def _within(self, hidden, ids, experts, capture=None, *, max_routes=None):
         return self.module._within_direct_window(
-            hidden, ids, experts, _Capture() if capture is None else capture
+            hidden, ids, experts, _Capture() if capture is None else capture,
+            max_routes=self.module.DIRECT_ROUTE_MAX_ROUTES if max_routes is None else max_routes,
         )
+
+    def test_default_window_protects_glm52_and_allows_model_override(self):
+        self.assertEqual(self.module.DIRECT_ROUTE_MAX_ROUTES, 128)
+        # Default GLM-5.3 window rejects >128 routes.
+        self.assertFalse(self._within(*self._inputs(17, 6144, 8)))
+        # GLM-5.3-Flash can opt into up to 512 routes (and up to hard limit 1024).
+        for rows, topk in ((1, 8), (6, 8), (48, 8), (64, 8)):
+            with self.subTest(rows=rows, topk=topk):
+                self.assertTrue(self._within(*self._inputs(rows, 4096, topk), max_routes=512))
+        self.assertFalse(self._within(*self._inputs(65, 4096, 8), max_routes=512))
+        self.assertTrue(self._within(*self._inputs(128, 4096, 8), max_routes=1024))
+        self.assertFalse(self._within(*self._inputs(129, 4096, 8), max_routes=2048))
+
+    def test_activation_reuse_is_explicit_and_keeps_four_argument_entry(self):
+        mod = self.module
+        quant, scale, ids = Mock(shape=(8, 4096)), Mock(shape=(8, 64, 2)), Mock(shape=(8, 8))
+        with patch.object(mod.torch, "empty", create=True), patch.object(mod, "CaptureResult") as result:
+            for options, expected in (({}, 0), ({"share_rows": 1}, 1)):
+                mod.MoeInitRoutingOp().capture(quant, scale, ids, 288, 64, **options)
+                self.assertEqual(result.call_args.kwargs["options"]["attrs"]["share_rows"], expected)
+        root = MODULE_PATH.parent / "src/moe_init_routing/register"
+        kernel = (root / "op_kernel/moe_init_routing.h").read_text(encoding="utf-8")
+        self.assertNotIn("verifyRows", kernel)
+        self.assertNotIn("width == 4096", kernel)
+        self.assertIn("tiling->shareRows", kernel)
+        entry = (root / "op_kernel/moe_init_routing.cpp").read_text(encoding="utf-8")
+        self.assertEqual(len(entry.split("moe_init_routing_impl_v2(", 1)[1].split(")", 1)[0].split(",")), 4)
 
     def test_accepts_exact_route_boundary(self):
         for rows, topk in ((1, 8), (16, 8), (128, 1)):

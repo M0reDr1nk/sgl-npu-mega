@@ -19,12 +19,15 @@
 
 | 变量 | 默认 | 读取 / 写入 | 说明 |
 | --- | --- | --- | --- |
-| `SGLANG_PLUGINS` | 不限制 | 读 SGLang `srt/plugins` | 通用插件白名单；设置时必须包含 `npu_megakernel`，否则插件不加载 |
+| `SGLANG_PLUGINS` | 不限制 | SGLang `srt/plugins` | 若设置白名单，须包含 `npu_megakernel` 才能加载插件 |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | 读 `integration/binding.py`；写 `scripts/launch.sh` | 非零时 MK binding 拒绝安装；服务启动脚本显式设为 `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1`（launch 写入） | 写 `scripts/launch.sh`；读 sglang 宿主 `layers/vocab_parallel_embedding.py` | embedding 必须是 replicated；插件只在错误文案里引用该变量名 |
 | `SCHEDULING_MODE` | `static` | 读 `bladert.graph.compile.scheduling`（import 时一次）；读 `integration/policy.py`；写 `scripts/set_env.sh`、`scripts/launch.sh`、`scripts/ci/env.sh` | Ascend950 上的原生录图支持 `static` 和 `dynamic`，修改后需重启进程。 |
 | `MK_SOURCE_DIR` | 自动发现 | 读 `bladert.graph.paths` | BladeRT 包根覆盖；通常不需要 export，部署文档不建议预设 |
-| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 BladeRT `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
+| `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | BladeRT 的 `graph/compile/cache_paths.py` 和 `operators/native/pool_key_indexer.py` | BladeRT 在导入时读取一次缓存根目录。PKI 将覆盖文件保存在 `CACHE_ROOT/vendor_overlays` 下。 |
+| `MK_CACHE_LOCKFREE` | `1` | `operators/collectives/build.py` 和 `build_twoshot.py` | 校验通过的缓存命中可免锁复用。设为 `0/off/false/no` 后命中也先加锁，构建始终加锁。 TwoShot 构建器还将 `n` 识别为关闭。 |
+| `LD_PRELOAD` | 继承父进程 | `operators/collectives/build.py` 和 `build_twoshot.py` | 仅从编译和链接子进程的预加载列表中过滤 `libmk_capture.so` 和 `libmega.so`，保留其他库。 |
+| `ASCEND_HOME_PATH` | 回退到 `ASCEND_TOOLKIT_HOME` | `operators/native/toolkit.py`、`pool_key_indexer.py` 和 `glm53_flash_compat.py` | 算子能力检查与 PKI overlay 检测优先使用的 CANN 根目录。 |
 | `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 BladeRT `memory_planner.cpp`、`buffer_manager.h` 与 `runtime.py` | 只有设为 `1` 才关闭显存复用（含图内复用与跨静态图工作区共享，`0`/`true`/空串都不生效） |
 | `MK_LOG_PATH` | 未设置 | 读 BladeRT runtime `logger.h` | `PK_ERR` 的 host 日志路径；按进程 PID 拆分，追加写入 |
 | `MK_DUMP_ENABLE` | 未设置 | 读 BladeRT `graph/capture/dag.py` | 校验当前 `_bladert` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
@@ -72,9 +75,11 @@
 | `MK_DUMP_WEIGHTS` | `0` | 读 `glm5_2_dump.py` | `1/true/yes/y/on` 打开；打开后才写参数张量 |
 | `MK_GLM52_MTP_DEBUG` | 空 | 读 `models/glm52/glm5_2_mtp_graph.py` | MTP 合成 `ForwardBatchInfo` 时打印 shape 指纹 |
 | `MK_GLM52_WEIGHT_DEBUG` | `0` | 读 `models/glm52/weight_loader.py` | 打印权重加载调试信息 |
-| `MK_VOTE_TIMING` | 空 | 读 `integration/routing.py`（import 时一次） | 打印 TP 投票的 `all_reduce` 耗时；用于定位投票开销 |
-| `MK_DISPATCH_LOG_EVERY` | `0` | 读 `integration/binding.py` | 每 N 次 dispatch 打一条路由计数日志；非负整数，`0` 关闭 |
+| `MK_VOTE_TIMING` | 关闭 | `integration/routing.py` 在导入时读取 | 记录 Gloo `all_reduce` 执行 TP 投票的耗时。 |
+| `MK_DISPATCH_LOG_EVERY` | `0` | 读 `integration/audit.py` | 每 N 次 dispatch 打一条路由计数日志；非负整数，`0` 关闭 |
 | `MK_AUDIT_DIR` | 未设置 | 读 `integration/binding.py` | 构建 binding 时按 TP rank 和 role 写出权重与 KV 绑定布局的 JSON 文件。 |
+| `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | `models/glm53_flash/glm53_flash_compat.py` | 严格布尔值，控制启动时 Target、融合 Draft Suffix 和分步 Draft 静态调优。TP 一致同意后还会为融合 Draft 选择 `native_dsa_type` 以绑定静态查询长度。非法配置会使各 rank 一致报错。 |
+| `MK_PKI_FLAG_DRAIN` | `1` | `operators/native/pool_key_indexer.py` | 仅识别到内置 PoolKeyIndexer 的已知 flag-drain 缺陷时生成 vendor overlay。`0` 禁用检测，非法布尔值抛出 `ValueError`。 |
 
 dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md](debug.zh.md)。
 
@@ -84,7 +89,8 @@ dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md
 
 | 脚本 | 变量 | 说明 |
 | --- | --- | --- |
-| `scripts/launch.sh` | `MODEL`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS` | `MODEL` 必填；其余控制启动命令、batch 和端口；同时向子进程导出模式开关与 SGLang 的 embedding / overlap 设置 |
+| `scripts/launch.sh` | `MODEL`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS` | `MODEL` 必填；其余控制启动命令、batch 和端口；同时向子进程导出模式开关与 SGLang 的 embedding / overlap 设置。`glm53_flash` 的 `MEM` 和 `CONTEXT_LENGTH` 默认分别为 `0.65` 和 `131072`，其他模型分别为 `0.67` 和 `16384`。 |
+| `scripts/launch.sh` | `MODEL_PROFILE`、`TP_SIZE`、`CHUNKED_PREFILL_SIZE`、`SGLANG_OPT_FUSE_MHC_POST_PRE` | `MODEL_PROFILE=auto` 按模型配置识别 `glm53_flash`，其余情况完全保持 GLM-5.2 / GLM-5.3 原路径不变。`TP_SIZE`（默认 `8`）、`CHUNKED_PREFILL_SIZE`（默认 `8192`）与 `SGLANG_OPT_FUSE_MHC_POST_PRE`（默认 `0`，显式传入其他值会报错退出，防止上游 SGLang `deepseek_v4_fused_mhc.py` 误走 TileLang 内核崩溃）仅对 `glm53_flash` 生效；其余 SGLang 参数直接通过命令行透传 |
 | `scripts/set_env.sh` | `CANN_DIR`、`ASCEND_TOOLKIT_HOME`、`SG`、`ARCH_PREFIX`、`PYTHONPATH`、`SCHEDULING_MODE` | CANN 根、BladeRT 导入、sglang 源码树、架构前缀、开发树 PYTHONPATH、调度模式 |
 | `scripts/build.sh` | `PYTHON`、`JOBS`、`ENABLE_PRE_DISPATCH`、`ENABLE_PLATFORM_A5/A3`、`PIP_DISABLE_PIP_VERSION_CHECK` | 解释器、并行度、pre-dispatch、平台开关和 pip 版本检查 |
 | `scripts/ci/env.sh` | `DEVICE_ID`、`CI_DEVICE_IDS`、`OP_TEST_MULTI_RANK`、`ALLGATHER_STRESS_ITERS`、`OP_TEST_STALL_SEC`、`OP_TEST_WALL_SEC`、`FORWARD_STALL_SEC`、`CI_DEVICE_POLL_SEC`、`MEGA_KERNEL_HOME`、`SGL_NPU_MEGA_ROOT`、`SCHEDULING_MODE`、`PYTHON` | CI 选卡、多卡/算子测试、超时与看门狗、仓库根和构建输出根 |
@@ -110,7 +116,8 @@ dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md
 
 - sgl-npu-mega L2：模式、路由、准入、profile follow、dump/audit 控制。
 - sgl-npu-mega L3（GLM52）：`MK_DUMP_*`、`MK_GLM52_MTP_DEBUG`、`MK_GLM52_WEIGHT_DEBUG`。
+- sgl-npu-mega L3（GLM-5.3-Flash）包括 `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` 和 `MK_PKI_FLAG_DRAIN`。
 - sgl-npu-mega scripts/CI：启动、构建、测试变量。
-- sglang：`SGLANG_PLUGINS`、`SGLANG_ENABLE_*`、`SGLANG_PROFILE_V2`。
+- sglang：`SGLANG_PLUGINS`、`SGLANG_ENABLE_*`、`SGLANG_OPT_*`、`SGLANG_PROFILE_V2`。
 - megakernel/BladeRT：`SCHEDULING_MODE`、`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH`、`MK_DUMP_ENABLE`、`MK_PROFILE_STRICT`、`MK_HOST_PROFILE_MAX_MB`、profile 窗口读取变量。
 - benchmark：`BENCH_*`、`BENCH__<dotted>`、`AIS_BENCH_DATASETS_CACHE`，只维护在 benchmark 文档。
