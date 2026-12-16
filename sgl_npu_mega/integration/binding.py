@@ -215,6 +215,11 @@ class Binding:
         before = _weight_storages(model)
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         _assert_host_weights_intact(model, before)
+        # In-place host updates cannot refresh the runtime's derived weights.
+        if getattr(model, "_derived_weight_cache_error", None) is None:
+            model._derived_weight_cache_error = (
+                "Online weight updates are not supported with the Ascend NPU megakernel."
+            )
         if self.audit:
             write_binding(self)
 

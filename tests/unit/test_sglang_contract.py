@@ -203,6 +203,24 @@ class HostContractTests(unittest.TestCase):
             binding.build(model)
             builder.assert_called_once_with(model, draft=False)
 
+    def test_runtime_build_blocks_online_updates_without_replacing_a_guard(self):
+        import torch
+
+        from sgl_npu_mega.integration import binding
+        from sgl_npu_mega.integration.supported_models import GLM52
+
+        with patch.object(binding, "check_tp_routing"):
+            for role in ("target", "nextn"):
+                model = torch.nn.Linear(2, 2)
+                provider = binding.Binding(
+                    role, "stepwise", 7, Mock(), build_runtime=Mock(), constraints=GLM52
+                )
+                provider.build(model)
+                self.assertIn("megakernel", model._derived_weight_cache_error)
+                model._derived_weight_cache_error = "existing restriction"
+                provider.build(model)
+                self.assertEqual(model._derived_weight_cache_error, "existing restriction")
+
     def test_host_weight_guard_checks_each_original_key(self):
         import torch
 
