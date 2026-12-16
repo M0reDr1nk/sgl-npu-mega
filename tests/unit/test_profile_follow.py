@@ -64,19 +64,19 @@ class ProfileFollowTests(unittest.TestCase):
         os.environ["SGLANG_PROFILE_V2"] = "1"
         self.assertTrue(profile_follow.profile_v2_enabled())
 
-    def test_dump_host_profile_loads_blade_rt(self):
+    def test_dump_host_profile_loads__bladert(self):
         native = ModuleType("bladert.graph.native")
         native.load_pybind_module = mock.Mock()
-        runtime = ModuleType("blade_rt")
+        runtime = ModuleType("_bladert")
         runtime.dump_host_profile = mock.Mock(return_value=3)
 
         with mock.patch.dict(sys.modules, {
             "bladert.graph.native": native,
-            "blade_rt": runtime,
+            "_bladert": runtime,
         }):
             self.assertEqual(profile_follow._dump_host_profile(), 3)
 
-        native.load_pybind_module.assert_called_once_with("blade_rt")
+        native.load_pybind_module.assert_called_once_with("_bladert")
         runtime.dump_host_profile.assert_called_once_with()
 
     def test_successful_cpu_gpu_start_opens_and_stop_restores(self):

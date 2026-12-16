@@ -16,7 +16,7 @@
 
 补充：
 
-- `MK_DUMP_ENABLE` 是 BladeRT 侧变量，不是这里的 dump 触发开关。它的唯一读取点是 `megakernel/bladert/graph/capture/dag.py:86-92`，用于校验当前 `blade_rt` 是否具备 tensor-dump 能力；真正的 dump 能力由 Dump 构建决定。未设置 `MK_DUMP_ENABLE` 不影响本节变量，只要 `blade_rt.TENSOR_DUMP_ENABLED` 为真，显式调用 `dump_layer_outputs()` 仍可工作。
+- `MK_DUMP_ENABLE` 是 BladeRT 侧变量，不是这里的 dump 触发开关。它的唯一读取点是 `megakernel/bladert/graph/capture/dag.py:86-92`，用于校验当前 `_bladert` 是否具备 tensor-dump 能力；真正的 dump 能力由 Dump 构建决定。未设置 `MK_DUMP_ENABLE` 不影响本节变量，只要 `_bladert.TENSOR_DUMP_ENABLED` 为真，显式调用 `dump_layer_outputs()` 仍可工作。
 - dump 输出是 `.npy` 文件，目录由调用方传入；`dump_tensor()` 对单个张量失败只打印 `[dump] skipped ...` 并跳过，不中断整个 dump。
 - 如果需要完整语义 dump，先确认图是按 Dump 版本构建的；否则 `dump_layer_outputs()` 会报错并提示重新构建。
 
@@ -65,9 +65,9 @@
 
 ## 4. 用 dump 数据调试
 
-### 4.1 准备 Dump 版 blade_rt
+### 4.1 准备 Dump 版 _bladert
 
-dump 依赖 `blade_rt.TENSOR_DUMP_ENABLED`。普通 Release 构建不包含该能力，需要重新构建并安装 Dump 版 BladeRT：
+dump 依赖 `_bladert.TENSOR_DUMP_ENABLED`。普通 Release 构建不包含该能力，需要重新构建并安装 Dump 版 BladeRT：
 
 ```bash
 cd /path/to/megakernel
@@ -75,10 +75,10 @@ source set_env.sh
 bash scripts/build.sh -c -t Dump --install
 
 # 确认能力已打开，且当前 Python 加载的是新构建
-python3 -c "import blade_rt; print(blade_rt.__file__, blade_rt.TENSOR_DUMP_ENABLED)"
+python3 -c "import _bladert; print(_bladert.__file__, _bladert.TENSOR_DUMP_ENABLED)"
 ```
 
-期望输出末尾为 `True`。如果安装后仍是旧版本，先确认 `blade_rt.__file__` 指向新 wheel 的 `blade/lib`，再重启 Python 进程。
+期望输出末尾为 `True`。如果安装后仍是旧版本，先确认 `_bladert.__file__` 指向新 wheel 的 `bladert/lib`，再重启 Python 进程。
 
 ### 4.2 跑一次带 dump 的 forward
 
@@ -178,14 +178,14 @@ compare("layer0_attention_packed_kv_cache_written.npy", rtol=0, atol=0)  # uint8
 2. 用 `MK_DUMP_LAYERS` 二分层范围，定位第一处出现差异的 `layer{N}_*.npy`。
 3. 切到 `MK_DUMP_MODE=ops`，在该层用 `MK_DUMP_NAME_REGEX` 缩小到 attention/MoE/quant 等算子。
 4. 对可疑算子打开 `MK_DUMP_INPUTS=1`；需要区分“输入就错”还是“算子算错”，再打开 `MK_DUMP_WEIGHTS=1` 检查参数是否加载正确。
-5. MTP 相关 shape/接线问题先用 `MK_GLM52_MTP_DEBUG=1` 看 shape 指纹，再决定是否做 tensor dump；MTP 的算子级 dump 依赖同一个 Dump 版 `blade_rt`。
+5. MTP 相关 shape/接线问题先用 `MK_GLM52_MTP_DEBUG=1` 看 shape 指纹，再决定是否做 tensor dump；MTP 的算子级 dump 依赖同一个 Dump 版 `_bladert`。
 6. 精度问题定位到具体算子后，先核对输入 dtype/布局和量化 scale，再怀疑 kernel 实现；packed KV 问题优先比较 written/consumed 行。
 
 ### 4.6 常见失败
 
 | 现象 | 原因/处理 |
 |---|---|
-| `Cannot dump ... without tensor-dump support` | 当前 `blade_rt` 不是 Dump 构建；按 4.1 重新构建并安装 |
+| `Cannot dump ... without tensor-dump support` | 当前 `_bladert` 不是 Dump 构建；按 4.1 重新构建并安装 |
 | `dump_layer_outputs() must be called after build_graph_for() and replay_unit()` | 没有先构图/回放；使用测试脚本的 `--dump` 路径，不要直接调用空 kernel |
 | stderr 出现 `[dump] skipped ...` | 该张量是内部格式或无法拷到 host；dump 不完整，需要换 dump 点或先做格式转换 |
 | `mk_dump/` 里混有旧文件 | 每次运行前 `rm -rf mk_dump`，或按 run 目录分开保存 |

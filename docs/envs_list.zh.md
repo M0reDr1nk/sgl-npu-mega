@@ -27,7 +27,7 @@
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | 读 BladeRT `graph/compile/cache_paths.py`（import 时一次） | L4 编译缓存根；指向已有缓存目录可复用编译产物 |
 | `MK_DISABLE_MEMORY_REUSE` | 未设置 | 读 BladeRT `memory_planner.cpp`、`buffer_manager.h` 与 `runtime.py` | 只有设为 `1` 才关闭显存复用（含图内复用与跨静态图工作区共享，`0`/`true`/空串都不生效） |
 | `MK_LOG_PATH` | 未设置 | 读 BladeRT runtime `logger.h` | `PK_ERR` 的 host 日志路径；按进程 PID 拆分，追加写入 |
-| `MK_DUMP_ENABLE` | 未设置 | 读 BladeRT `graph/capture/dag.py` | 校验当前 `blade_rt` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
+| `MK_DUMP_ENABLE` | 未设置 | 读 BladeRT `graph/capture/dag.py` | 校验当前 `_bladert` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
 
 `MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH` 的完整说明在 `megakernel/README.md`，插件只消费 BladeRT 的约定。
 

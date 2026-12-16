@@ -96,7 +96,7 @@ graph metadata:
 
 `close_window(result, manager, stage)` runs after `_stop_profile` succeeds. When `profile_in_progress` is already false, it does the following in order:
 
-It flushes the host buffer, copies the compatibility DAG files, writes the graph registry, converts this process's raw data into `bladert/bladert_trace_view[_<stage>].json.gz`, writes `bladert_status.json` and restores the environment snapshot — the order [profile_usage.md](profile_usage.md) lists. The calls are `blade_rt.dump_host_profile()` (while `MEGA_PROFILE_HOST_OUTPUT_DIR` still points at the window directory) and `bladert.graph.profiling.convert_profile_dir`.
+It flushes the host buffer, copies the compatibility DAG files, writes the graph registry, converts this process's raw data into `bladert/bladert_trace_view[_<stage>].json.gz`, writes `bladert_status.json` and restores the environment snapshot — the order [profile_usage.md](profile_usage.md) lists. The calls are `_bladert.dump_host_profile()` (while `MEGA_PROFILE_HOST_OUTPUT_DIR` still points at the window directory) and `bladert.graph.profiling.convert_profile_dir`.
 
 `stage` comes from the argument of `_stop_profile` and is used to distinguish the prefill / decode stage boundary; when there is no stage, the file name carries no suffix. A conversion failure is only logged and the raw files are kept; it does not change the successful HTTP stop return.
 
