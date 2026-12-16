@@ -24,7 +24,7 @@ export ASCEND_TOOLKIT_HOME="${ASCEND_TOOLKIT_HOME:-$CANN_DIR}"
 # BladeRT reads this once at import. Unset stays static for serving.
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 
-# A megakernel source checkout imports as bladert but has no blade/lib payload,
+# A megakernel source checkout imports as bladert but has no bladert/lib payload,
 # so it hides the installed wheel. Drop those entries.
 _drop_shadowing_blade() {
     local cleaned="" entry init lib

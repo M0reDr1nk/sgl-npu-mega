@@ -1,0 +1,23 @@
+# GLM-5.3-Flash TP8 Native/MK regression, real acceptance, 1K input and output.
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3-flash.yml
+  - configs/stacks/sglang-megakernel.yml
+
+server:
+  steps: 5
+
+run:
+  id: glm53_flash_mtp5_bs_min
+  suites: [perf]
+  perf_scope: npu_external
+  baseline: sglang_spec
+  modes: [sglang_spec, mega_spec_fused_draft]
+  osl: [1024]
+  extra_inputs: {temperature: 0, top_k: 1, seed: 42}
+  matrix:
+    - {steps: 5, concurrency: 1, graph_bs: [1], context_length: 262144, mem: 0.65, isl: [1024], requests: 4, warmup_requests: 2}
+    - {steps: 5, concurrency: 2, graph_bs: [1, 2], context_length: 131072, mem: 0.65, isl: [1024], requests: 4, warmup_requests: 2}
+    - {steps: 5, concurrency: 4, graph_bs: [1, 4], context_length: 65536, mem: 0.65, isl: [1024], requests: 4, warmup_requests: 4}
+    - {steps: 5, concurrency: 8, graph_bs: [1, 4, 8], context_length: 32768, mem: 0.65, isl: [1024], requests: 8, warmup_requests: 8}
+    - {steps: 5, concurrency: 16, graph_bs: [1, 4, 8, 16], context_length: 32768, mem: 0.65, isl: [1024], requests: 16, warmup_requests: 16}
