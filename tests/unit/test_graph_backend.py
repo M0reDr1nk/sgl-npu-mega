@@ -992,7 +992,7 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertNotIn("decode.backend", declined.reason)
         self.assertIn("request ids are virtual", declined.reason)
 
-    def test_memory_saver_declines_only_mk_graph_roles_before_accept(self):
+    def test_memory_saver_declines_all_mk_roles_before_accept(self):
         from sglang.kernels.plugin_kernels.npu.spec import Decline
         from sgl_npu_mega.integration import binding
         from sgl_npu_mega.models.glm52 import spec
@@ -1004,8 +1004,9 @@ class CaptureBackendTests(unittest.TestCase):
         for prepare, mode, memory_saver, should_decline in (
             (spec.prepare_target, "stepwise", True, True),
             (spec.prepare_nextn, "fused", True, True),
-            (spec.prepare_nextn, "stepwise", True, False),
+            (spec.prepare_nextn, "stepwise", True, True),
             (spec.prepare_target, "stepwise", False, False),
+            (spec.prepare_nextn, "stepwise", False, False),
             (spec.prepare_nextn, "fused", False, False),
         ):
             cfg.enable_memory_saver = memory_saver

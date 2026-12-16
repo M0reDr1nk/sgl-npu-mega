@@ -336,10 +336,8 @@ def open_role(
             "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
-    uses_mk_graph = role == "target" or (
-        role == "nextn" and configured_draft_mode == "fused"
-    )
-    if uses_mk_graph and getattr(cfg, "enable_memory_saver", False):
+    # Stepwise draft also needs the graph backend to install its dispatch.
+    if getattr(cfg, "enable_memory_saver", False):
         return decline(
             "MK graph replay is disabled with --enable-memory-saver",
             expected=True,
