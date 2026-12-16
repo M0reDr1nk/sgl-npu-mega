@@ -13,8 +13,6 @@
 // SDK collective interface adapter only; no reduction/transport implementation.
 #include "hccl/hccl.h"
 
-struct PkNativeSystemArgs;
-
 static constexpr AscendC::HcclServerConfig mkCommConfig = {AscendC::CoreType::ON_AIV, 0};
 
 __aicore__ inline void sdkCollective(GM_ADDR source, GM_ADDR target, GM_ADDR context,
@@ -51,7 +49,7 @@ __aicore__ inline void sdkCollective(GM_ADDR source, GM_ADDR target, GM_ADDR con
 }
 
 extern "C" __attribute__((noinline)) __aicore__ void SDK_CHILD(
-    __gm__ const uint64_t *args, const PkNativeSystemArgs *system)
+    __gm__ const uint64_t *args)
 {
     sdkCollective(reinterpret_cast<GM_ADDR>(args[0]), reinterpret_cast<GM_ADDR>(args[4]),
         reinterpret_cast<GM_ADDR>(*reinterpret_cast<__gm__ const uint64_t *>(args[1])),

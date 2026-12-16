@@ -1,7 +1,6 @@
 """Bind the rank-local model after quantization and weight postprocessing."""
 
 import logging
-import os
 
 
 logger = logging.getLogger(__name__)
@@ -119,8 +118,7 @@ def build_runtime(model, *, draft):
     # Release temporary state-dict references before finalizing the per-layer layouts.
     runtime.weight_dict = None
     del weights
-    share_w_vc = os.getenv("MK_SHARE_HOST_W_VC") == "1"
-    offered = _offer_host_w_vc(model, runtime.model, host_owned) if share_w_vc else []
+    offered = _offer_host_w_vc(model, runtime.model, host_owned)
     runtime.mark_host_owned_storages(host_owned)
     if draft:
         runtime.model.mtp_model.layers[0].mtp_block.self_attn.preprocess_weights(
@@ -129,7 +127,7 @@ def build_runtime(model, *, draft):
         runtime.param_dict = dict(runtime.model.named_parameters())
     else:
         runtime._prepare_runtime_weights()
-    if share_w_vc:
+    if offered:
         shared = {
             weight.untyped_storage().data_ptr(): weight.untyped_storage().nbytes()
             for attention, weight in offered
