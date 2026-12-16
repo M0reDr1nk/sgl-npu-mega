@@ -79,7 +79,7 @@ python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # 有
 ## CPU 门禁、契约测试与 e2e 冒烟
 
 - `tests/unit` 里需要 `bladert`、`torch_npu` 或宿主 SGLang 的模块，用模块级 `unittest.SkipTest` 守卫自行跳过，因此同一套用例可以在 CPU runner 上被收集。门禁还会收集 `tests/unit/test_forward_warmup.py`（pytest 风格）与 `benchmark/benchlib/tests`，这两处 `unittest discover` 收不到。
-- `tests/unit/test_sglang_contract.py` 用 AST 断言插件对外表面：`register` 入口、两个架构绑定、`TARGET` / `NEXTN`，以及 `MegaGraphBackend` / `Binding` 的方法面。宿主侧只在 `SGLANG_NPU_MEGA_HOST_CONTRACT=1` 时跑，因为 NPU 钩子在配套的 SGLang 构建里。
+- `tests/unit/test_sglang_contract.py` 用 AST 断言插件对外表面：`register` 入口、两个架构绑定、`TARGET` / `NEXTN`，以及 `MegaGraphBackend` / `Binding` 的方法面。宿主侧改为能力探测：三个带 NPU 钩子的宿主模块（`sglang.kernels.plugin_kernels.npu.spec`、`sglang.srt.kernel_plugins.npu`、`sglang.srt.model_executor.runner_backend.utils`）能导入就跑，导入不了就自行跳过并点名缺的是哪个：CPU runner 上的原版 SGLang 没有这些模块。`SGLANG_NPU_MEGA_HOST_CONTRACT=1` 保留严格模式：此时宿主模块导入不了、或宿主符号缺失，会让用例失败而不是跳过。
 - `tests/e2e/test_glm53_server.py` 经 `scripts/launch.sh` 起服务（先 `eval "$(python -m bladert.env)"`），发一次 chat completion，并断言服务日志里出现 `Ascend MK dispatch=`。它需要 checkpoint（`MODEL`）和卡，`ci.sh` 不跑它。
 - `.github/workflows/unit-test.yml` 在每次 PR 与 push 上跑 CPU 门禁；`lint.yml` 跑 pylint（仅 error）。
 - `scripts/ci/scope.py` 按改动文件决定需要跑哪些阶段：纯文档改动不需要任何阶段，无法识别的路径按全阶段处理。
@@ -117,7 +117,8 @@ bash scripts/ci/run_glm52_mtp.sh 0 1
 python tests/models/test_glm52_forward.py --tp_size 1 --rank 0 --device_id 0 --weights synthetic
 python3 scripts/ci/unit_tests.py                        # CPU 单测门禁
 python3 scripts/ci/unit_tests.py --base origin/develop  # 只判相对基线的新失败
-SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v
+python3 -m pytest tests/unit/test_sglang_contract.py -v   # 宿主模块能导入就跑宿主侧
+SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v   # 严格模式：宿主模块或符号缺失即失败
 MODEL=/path/to/GLM python3 -m pytest tests/e2e/test_glm53_server.py -v
 ```
 
