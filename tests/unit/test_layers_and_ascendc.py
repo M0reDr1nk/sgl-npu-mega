@@ -466,6 +466,71 @@ class ReviewRegressionTests(unittest.TestCase):
         )
         self.assertEqual(args.routed_expert_quantization, "w8a8_mxfp8")
 
+    def test_mtp_proposer_reuses_draft_extend_seed_topk_from_step_zero(self):
+        try:
+            from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPProposer
+            from sgl_npu_mega.models.glm52.model_args import (
+                ForwardBatchInfo,
+                classify_tensor_field,
+            )
+        except Exception as exc:  # pragma: no cover - depends on torch_npu
+            raise unittest.SkipTest(f"requires torch_npu: {exc}") from exc
+
+        self.assertEqual(classify_tensor_field("seed_topk_indices", 2, 2, 2), "request")
+        seed = torch.arange(8, dtype=torch.int32).view(2, 1, 1, 4)
+        calls = []
+
+        class _FakeMtpModel(torch.nn.Module):
+            index_share_for_mtp_iteration = True
+
+            def forward(
+                self,
+                info,
+                positions,
+                token_hidden,
+                previous_hidden_states,
+                spec_step_idx=0,
+                prev_topk_indices=None,
+                force_reuse_topk=None,
+                mask_position_zero=True,
+            ):
+                calls.append((spec_step_idx, force_reuse_topk, prev_topk_indices, info.kv_seq_len))
+                return previous_hidden_states, previous_hidden_states, prev_topk_indices
+
+            def compute_logits(self, hidden_states, spec_step_idx=0, *, normalized=False):
+                return torch.arange(16, dtype=torch.float32).view(2, 8)
+
+        proposer = Glm52MTPProposer(_FakeMtpModel(), lambda ids: torch.zeros(ids.shape[0], 4))
+        proposer.identity_recurrent_sampling = True
+        kv0 = torch.tensor([10, 20], dtype=torch.int32)
+        kv1 = torch.tensor([11, 21], dtype=torch.int32)
+        make_fbi = lambda kv, seed_t: ForwardBatchInfo(
+            sin_cos_cache=None, k_cache=[], v_cache=[], num_blocks=1,
+            block_tables=torch.zeros((2, 4), dtype=torch.int32),
+            slot_mapping=torch.zeros((2, 1), dtype=torch.int64),
+            kv_seq_len=kv, q_seq_len=torch.ones(2, dtype=torch.int32),
+            num_tokens=2, mask=None, index_rope_positions=torch.tensor([10, 20]),
+            seed_topk_indices=seed_t,
+        )
+        out = proposer(
+            make_fbi(kv0, seed),
+            torch.tensor([1, 2], dtype=torch.int32),
+            torch.tensor([10, 20], dtype=torch.int64),
+            torch.zeros(2, 4),
+            torch.tensor([0, 1], dtype=torch.int64),
+            num_spec_steps=2,
+            next_batch_infos=(make_fbi(kv1, None),),
+            draft_token_ids_tensor=torch.zeros((2, 2), dtype=torch.int32),
+            later_sample_indices=torch.tensor([0, 1], dtype=torch.int64),
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0][1])
+        self.assertTrue(calls[1][1])
+        self.assertIs(calls[0][2], seed)
+        self.assertIs(calls[1][2], seed)
+        self.assertIs(calls[1][3], kv0)
+        self.assertIs(out.first_topk_indices, seed)
+
 
 if __name__ == "__main__":
     unittest.main()

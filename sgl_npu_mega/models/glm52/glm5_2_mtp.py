@@ -396,7 +396,8 @@ class Glm52MTPProposer(nn.Module):
         current_positions = positions
         current_hidden = target_hidden_states  # Carried into the next step.
         sample_indices = token_indices_to_sample
-        first_topk_indices = None
+        seed_topk_indices = getattr(first_batch_info, "seed_topk_indices", None)
+        first_topk_indices = seed_topk_indices
         capture = current_capture()
         identity_recurrent_sampling = bool(
             getattr(self, "identity_recurrent_sampling", False)
@@ -422,7 +423,10 @@ class Glm52MTPProposer(nn.Module):
 
         for step in range(num_spec_steps):
             token_hidden = self.token_embedder(current_input_ids)
-            reuse_topk = step > 0 and self.mtp_model.index_share_for_mtp_iteration
+            reuse_topk = (
+                (seed_topk_indices is not None or step > 0)
+                and self.mtp_model.index_share_for_mtp_iteration
+            )
             # Shared QLI indices describe the first step's KV window. Short
             # contexts instead carry per-step prefix indices and real lengths.
             attention_info = (
@@ -470,7 +474,7 @@ class Glm52MTPProposer(nn.Module):
                 else self._select_rows(current_positions.reshape(-1), sample_indices)
             )
 
-            if step == 0 and topk_indices is not None:
+            if step == 0 and first_topk_indices is None and topk_indices is not None:
                 #sample_indices[1,8,1,2048] [B,S,N,D]
                 first_topk_indices = (
                     topk_indices

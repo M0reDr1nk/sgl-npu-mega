@@ -126,6 +126,7 @@ class ForwardBatchInfo:
     indexer_cos_cache: torch.Tensor | None = None
     indexer_sin_cache: torch.Tensor | None = None
     short_context_indices: torch.Tensor | None = None
+    seed_topk_indices: torch.Tensor | None = None
     packed_rope_split_half: bool = False
     kv_pool: object | None = None
 
@@ -143,6 +144,7 @@ _REQUEST_FIELDS = frozenset({
     "q_seq_len",
     "kv_seq_len",
     "block_tables",
+    "seed_topk_indices",
 })
 
 _IGNORED_FIELDS = frozenset({

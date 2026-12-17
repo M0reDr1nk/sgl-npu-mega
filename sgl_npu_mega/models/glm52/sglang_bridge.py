@@ -192,6 +192,7 @@ class _DecodeBuffers:
     indexer_sin_cache: torch.Tensor
     previous_hidden_states: torch.Tensor | None = None
     short_context_indices: torch.Tensor | None = None
+    seed_topk_indices: torch.Tensor | None = None
 
 
 class Glm52PackedDecodeBridge:
@@ -907,9 +908,33 @@ class NextNBridge(Glm52PackedDecodeBridge):
             # draft-extend verified prefix window [0..pos_step0-1], keeping
             # actual_seq_lengths_kv aligned with the visible prefix so CANN
             # sparse attention matches SGLang's AscendC draft reader bit-for-bit.
-            fixed_prefix = bool(
-                short and getattr(self.model.config, "index_share_for_mtp_iteration", False)
+            index_share = bool(
+                getattr(self.model.config, "index_share_for_mtp_iteration", False)
             )
+            raw_seed_topk = (
+                getattr(getattr(batch, "spec_info", None), "dsa_topk_indices", None)
+                if not short and phase == "suffix" and index_share
+                else None
+            )
+            use_seed_topk = (
+                raw_seed_topk is not None
+                and raw_seed_topk.ndim == 2
+                and raw_seed_topk.shape[1] == self.index_topk
+                and 1 <= raw_seed_topk.shape[0] <= size
+            )
+            if use_seed_topk:
+                if b.seed_topk_indices is None:
+                    b.seed_topk_indices = torch.zeros(
+                        (size, 1, 1, self.index_topk), dtype=torch.int32, device=ids.device,
+                    )
+                rows_seed = raw_seed_topk.shape[0]
+                b.seed_topk_indices[:rows_seed, 0, 0, :].copy_(raw_seed_topk)
+                if rows_seed < size:
+                    b.seed_topk_indices[rows_seed:].fill_(-1)
+            elif not short and phase == "suffix" and b.seed_topk_indices is not None:
+                b.seed_topk_indices.zero_()
+                use_seed_topk = True
+            fixed_prefix = bool((short or use_seed_topk) and index_share)
             if use_device_staging:
                 from .target_metadata import stage_target
 
@@ -962,6 +987,7 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 num_tokens=size,
                 short_context_indices=(staged_indices[i:i + 1].transpose(0, 1).detach()
                                        if short else None),
+                seed_topk_indices=(b.seed_topk_indices if use_seed_topk and i == 0 else None),
                 index_rope_positions=b.positions[i * size:(i + 1) * size].detach(),
                 indexer_cos_cache=b.indexer_cos_cache[i * size:(i + 1) * size].detach(),
                 indexer_sin_cache=b.indexer_sin_cache[i * size:(i + 1) * size].detach(),
