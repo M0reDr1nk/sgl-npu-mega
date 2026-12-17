@@ -82,7 +82,9 @@ __simd_callee__ inline void Normalize(F &a, F &b, MaskReg &mask)
     if constexpr (RMS) {
         Muls(norm, norm, 1.0f / D, first);
     }
-    Adds(norm, norm, RMS ? 1.0e-5f : 1.0e-6f, first);
+    // Native KDA Verify uses rsqrt(sum(x*x) + 1e-12) for 128-wide Q/K.
+    // The output gate uses the checkpoint RMS epsilon on the mean square.
+    Adds(norm, norm, RMS ? 1.0e-5f : 1.0e-12f, first);
     Sqrt(norm, norm, first);
     Duplicate(one, 1.0f, mask);
     Div(norm, one, norm, first);

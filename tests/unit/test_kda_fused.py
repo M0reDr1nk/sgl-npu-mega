@@ -118,15 +118,18 @@ def _reference(inputs):
         conv[slot].copy_(raw[1:])
         values = (raw.float().unfold(0, 4, 1) * taps.float().T).sum(-1)
         q, k, v = torch.nn.functional.silu(values).bfloat16().float().view(width, 3, 8, 128).unbind(1)
-        q = q / torch.sqrt(q.square().sum(-1, keepdim=True) + 1e-6) * 128 ** -0.5
-        k = k / torch.sqrt(k.square().sum(-1, keepdim=True) + 1e-6)
+        q = q * torch.rsqrt(q.square().sum(-1, keepdim=True) + 1e-12) * 128 ** -0.5
+        k = k * torch.rsqrt(k.square().sum(-1, keepdim=True) + 1e-12)
         state = pool[indices[base]].clone()
         for t in range(width):
             i = base + t
             decay = torch.exp(-5 * torch.sigmoid(log_a.exp()[:, None] * (gate[i].float() + bias.view(8, 128))))
-            pred = (state @ (decay * k[t]).unsqueeze(-1)).squeeze(-1)
-            delta = v[t] - pred
-            state = state * decay[:, None] + delta[:, :, None] * (k[t] * beta[i].float().sigmoid()[:, None])[:, None]
+            # Follow Native Verify's operation order independently of the AIV
+            # kernel, which folds decay and beta into the key vectors.
+            state = state * decay[:, None]
+            pred = torch.einsum("hvk,hk->hv", state, k[t])
+            delta = (v[t] - pred) * beta[i].float().sigmoid()[:, None]
+            state = state + delta[:, :, None] * k[t][:, None]
             pool[indices[i]].copy_(state)
             # Accumulate the reference projection in double to avoid rounding a dot
             # product onto a BF16 midpoint. The recurrent state stays FP32.
@@ -135,6 +138,33 @@ def _reference(inputs):
             out[i] = rms * g[i].float().sigmoid()
             native[i] = rms.bfloat16() * g[i].sigmoid()
     return out, conv, pool, native
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_verify_small_qk_preserves_native_state_and_projection(simulate, direct):
+    # A single active channel separates K normalization (snapshot) from Q
+    # normalization (projection). Zero state makes the first decay irrelevant.
+    inputs = _case(1, 6, torch.float32, False)
+    x, beta, _, gate, taps, norm = inputs[:6]
+    conv, state = inputs[-2:]
+    for tensor in (x, beta, gate, taps, conv, state):
+        tensor.zero_()
+    norm.fill_(1)
+    taps[-1].fill_(1)
+    x[0, 0] = x[0, 1024] = 2 ** -12
+    x[0, 2048] = 1
+    source = (state[:1].clone(), torch.zeros(1, dtype=torch.long)) if direct else ()
+    actual = simulate(inputs, source)
+
+    qk, value = torch.nn.functional.silu(torch.tensor([2 ** -12, 1.0])).bfloat16().float()
+    unit = qk * torch.rsqrt(qk.square() + 1e-12)
+    snapshot = value * 0.5 * unit
+    projection = (snapshot * unit * 128 ** -0.5).bfloat16().float()
+    expected = 0.5 * projection * torch.rsqrt(projection.square() / 128 + 1e-5)
+    torch.testing.assert_close(state[0, 0, 0, 0], snapshot, rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(actual[0, 0, 0].float(), expected, rtol=0.009, atol=1e-4)
+    assert torch.isfinite(actual).all()
+    assert actual.count_nonzero() == 1
 
 
 @pytest.mark.parametrize("batch", [1, 2, 4, 8, 16])

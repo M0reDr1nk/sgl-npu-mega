@@ -117,9 +117,14 @@ void Exp(Vec &d, Vec &x, int n) { EACH d.v[i] = std::exp(x.v[i]); }
 void Sqrt(Vec &d, Vec &x, int n) { EACH d.v[i] = std::sqrt(x.v[i]); }
 void MulAddDst(Vec &d, Vec &x, Vec &y, int n) { EACH d.v[i] = std::fma(x.v[i], y.v[i], d.v[i]); }
 void ReduceSum(Vec &d, Vec &x, int n) {
-    float sum = 0;
-    EACH sum += x.v[i];
-    d.v[0] = sum;
+    // A serial 64-term float sum can move a projection across a BF16
+    // midpoint. Use a balanced FP32 reduction for the host approximation.
+    Vec partial = x;
+    assert(n == 64);
+    for (int width = n / 2; width > 0; width /= 2) {
+        for (int i = 0; i < width; ++i) partial.v[i] += partial.v[i + width];
+    }
+    d.v[0] = partial.v[0];
 }
 #undef EACH
 }  // namespace MicroAPI
