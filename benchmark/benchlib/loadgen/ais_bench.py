@@ -109,6 +109,10 @@ class AISBenchLoadGen:
         generation.update(point.workload.extra_inputs)
         generation.setdefault("ignore_eos", True)
         generation["return_spec_tokens_details"] = True
+        shared_prefix = bool(cfg.get("loadgen.ais_bench.shared_prefix", False)) or (
+            os.environ.get("BENCH_SHARED_PREFIX", "0") == "1"
+        )
+        prefix_len = max(0, int(point.workload.isl) - 1) if shared_prefix else 0
         cmd = [
             str(cfg.get("loadgen.ais_bench.binary", "ais_bench")),
             str(config_path),
@@ -135,15 +139,16 @@ class AISBenchLoadGen:
             "--tokenid-config-request-size",
             str(point.workload.isl),
             "--tokenid-config-prefix-len",
-            "0",
+            str(prefix_len),
             "--max-out-len",
             str(point.workload.osl),
             "--generation-kwargs",
             json.dumps(generation, separators=(",", ":")),
             "--trust-remote-code",
         ]
-        if point.workload.warmup_requests:
-            cmd.extend(["--num-warmups", str(point.workload.warmup_requests)])
+        warmups = 1 if shared_prefix else int(point.workload.warmup_requests or 0)
+        if warmups > 0:
+            cmd.extend(["--num-warmups", str(warmups)])
         return cmd
 
     def _env(self, cfg: Config) -> dict[str, str]:

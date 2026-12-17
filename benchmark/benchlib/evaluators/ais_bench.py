@@ -211,7 +211,8 @@ class AISBenchEvaluator:
         ]
         concurrency = int(spec.get("concurrency") or 0)
         if concurrency > 0:
-            cmd += ["--batch-size", str(concurrency), "--num-warmups", str(concurrency)]
+            warmups = 1 if os.environ.get("ENABLE_RADIX_CACHE", "0") == "1" else concurrency
+            cmd += ["--batch-size", str(concurrency), "--num-warmups", str(warmups)]
         return cmd
 
     def _env(
