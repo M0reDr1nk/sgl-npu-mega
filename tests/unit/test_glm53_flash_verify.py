@@ -108,6 +108,34 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
         self.state = NS(conv=[torch.zeros(2)], temporal=torch.zeros(3), intermediate_ssm=torch.zeros(4))
         self.backend = _hybrid_backend(self.pool, req_to_token_pool=NS(mamba_map={0: 0}), state_layer_cache=lambda _: self.state)
 
+    def test_audit_borrows_layouts_and_reuses_cann_status(self):
+        weight = torch.arange(12).reshape(3, 4)[:, 1:]
+        model = NS(named_parameters=lambda: [("embed_tokens.weight", weight)],
+                   model=NS(config=NS(full_attention_layer_ids=[3, 7]), decoder=NS(self_attn=NS(layer_id=3))))
+        handles = (bridge.Glm53FlashTargetBridge(model, False, 6, self.pool, {}),
+                   bridge.Glm53FlashNextNBridge(model, NS(borrowed=(weight,)), self.pool, {}))
+        for role, handle in zip(("target", "nextn"), handles):
+            runtime = NS(role=role, embedding=NS(weight=weight), mega_model=NS(borrowed_tensors=(weight,)))
+            with patch.object(bridge, "standard_cann_status") as probe:
+                report = json.loads(json.dumps(handle.binding_layout(runtime)))
+                probe.assert_not_called()
+            self.assertEqual(report["host"]["embed_tokens.weight"], report["blockrt"]["borrowed.0"])
+            self.assertEqual(report["blockrt"]["borrowed.0"]["storage_offset"], 1)
+            self.assertEqual(report["shared_kv"]["3"]["kv"]["data_ptr"], self.kv[3].data_ptr())
+
+    def test_toolkit_skips_non_object_metadata(self):
+        path = Path(bridge.__file__).parents[2] / "operators/native/toolkit.py"
+        spec = importlib.util.spec_from_file_location("test_toolkit", path)
+        toolkit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(toolkit)
+        with TemporaryDirectory() as tmp:
+            config = Path(tmp) / "opp/built-in/op_impl/ai_core/tbe/config/ascend950"
+            config.mkdir(parents=True)
+            (config / "1-ops-info.json").write_text("[]", encoding="utf-8")
+            (config / "2-ops-info.json").write_text('{"Op": {}}', encoding="utf-8")
+            self.assertTrue(toolkit.toolkit_op_supports(tmp, "Op"))
+            self.assertFalse(toolkit.toolkit_op_supports(tmp, "Missing"))
+
     def test_admission_layout_and_declines(self):
         for decode in (False, True):
             steps = 0 if decode else 5
@@ -223,6 +251,10 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
     def test_cache_guards_drift_noncanonical_and_pre_refresh_check(self):
         full, linear = self.backend.full_attn_backend, self.backend.linear_attn_backend
         guard = cache_mod.TargetCacheGuard(full, linear, decode=False)
+        for name in ("full_attn_backend", "linear_attn_backend"):
+            with patch.object(self.backend, name, NS(**vars(getattr(self.backend, name)))):
+                with self.assertRaises(AddressChangedError):
+                    guard.verify(self.backend)
         self.kv[3].fill_(1)
         guard.verify(self.backend)
         for tensor in (self.kv[7], self.index, *self.tails, self.state.conv[0], self.state.temporal, self.state.intermediate_ssm):
@@ -319,7 +351,7 @@ class FlashHostGraphAndSharedLayerTests(unittest.TestCase):
         b.vote_mode, b.steps, b.runtime, b.bridge, b.constraints, b.hit = "always", 5, None, bridge.Glm53FlashTargetBridge(None, False, 6), NS(max_window=4096), Mock()
         st = verify_mod.Glm53FlashVerifyGraphStrategy(b)
         batch = NS(forward_mode=NS(is_target_verify=lambda: True, is_decode=lambda: False), batch_size=1, input_ids=torch.ones(6), out_cache_loc=torch.ones(6), seq_lens_cpu=[1024], sampling_info=NS(is_all_greedy=True), return_logprob=False)
-        with patch.object(binding, "agree_target_route", return_value=binding.TargetRoute.HOST) as vote:
+        with patch.object(routing, "_minimum_tp_vote", return_value=0) as vote:
             self.assertEqual(st.replay(NS(_sessions={}, replay_native=Mock(return_value="native")), 1, batch), "native")
             vote.assert_called_once_with(0)
         st._publish_verify_unit = Mock()
@@ -413,6 +445,69 @@ class _DummyLogitsOutput:
 
 
 class TestVerifyPublication(unittest.TestCase):
+    def test_target_votes_after_local_validation(self):
+        with fixtures.tp_group():
+            routing = importlib.import_module("sgl_npu_mega.integration.routing")
+
+            for mode in ("auto", "always", "replicated"):
+                for failure, peer in ((None, -1), (AddressChangedError("moved"), 1), (ValueError("invalid"), 1)):
+                    binding = NS(bridge=bridge.Glm53FlashTargetBridge(None, True, 1), steps=0,
+                                 target_route=Mock(return_value=True), vote_mode=mode, hit=Mock())
+                    strategy = verify_mod.Glm53FlashVerifyGraphStrategy(binding)
+                    unit, inputs = Mock(), Mock()
+                    inputs.inputs.side_effect = failure
+                    backend = NS(_sessions={1: (unit, inputs)}, replay_native=Mock(return_value="native"), copy_output=Mock())
+                    with self.subTest(mode=mode, failure=failure), patch.object(
+                        routing, "_minimum_tp_vote", side_effect=lambda local: min(local, peer)
+                    ) as vote:
+                        if mode == "replicated" and failure is None:
+                            unit.outputs = _DummyLogitsOutput(None)
+                            strategy.replay(backend, 1, NS())
+                            unit.replay.assert_called_once()
+                        elif isinstance(failure, ValueError) and mode != "replicated":
+                            self.assertEqual(strategy.replay(backend, 1, NS()), "native")
+                            unit.replay.assert_not_called()
+                        else:
+                            with self.assertRaises(type(failure) if mode == "replicated" else AddressChangedError):
+                                strategy.replay(backend, 1, NS())
+                            unit.replay.assert_not_called()
+                        self.assertEqual(vote.call_count, int(mode != "replicated"))
+
+    def test_cleanup_retries_failed_units_and_recapture_retires_only_matching_copies(self):
+        strategy = verify_mod.Glm53FlashVerifyGraphStrategy(NS(bridge=NS(decode_mode=True)))
+        graph = fixtures.warmup_modules()[0]
+        backend = object.__new__(graph.MegaGraphBackend)
+        backend._device_module, backend._output_copies = Mock(), {}
+        first, second = Mock(), Mock()
+        backend._sessions = {1: (first, Mock()), 2: (second, Mock())}
+        strategy._owned_keys.update(backend._sessions)
+        backend._device_module.synchronize.side_effect = RuntimeError("busy")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            strategy.cleanup(backend)
+        self.assertEqual(strategy._owned_keys, {1, 2})
+        first.runtime.close.assert_not_called()
+        backend._device_module.synchronize.side_effect = None
+        first.runtime.close.side_effect = RuntimeError("close")
+        with self.assertLogs(session_mod.logger, "ERROR"), self.assertRaisesRegex(RuntimeError, "cleanup"):
+            strategy.cleanup(backend)
+        self.assertEqual(set(backend._sessions), {1})
+        self.assertEqual(strategy._owned_keys, {1})
+        second.runtime.close.assert_called_once()
+        first.runtime.close.side_effect = None
+        key = ("glm53_verify", 1, "next_token_logits")
+        old = backend.copy_output(key, torch.ones(1, 8))
+        other = ("glm53_verify", 2, "next_token_logits")
+        backend.copy_output(other, torch.ones(2, 8))
+        with (fixtures.tp_group(), patch.dict(sys.modules, {"sgl_npu_mega.integration.graph_backend": graph}),
+              patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool),
+              patch.object(verify_mod, "run_static_tuning", return_value=False)):
+            strategy._publish_verify_unit(backend, 1, True, Mock(), Mock())
+        self.assertIn(other, backend._output_copies)
+        self.assertEqual(backend.copy_output(key, torch.zeros(1, 64)).shape, (1, 64))
+        self.assertTrue(torch.equal(old, torch.ones(1, 8)))
+        strategy.cleanup(backend)
+        self.assertFalse(strategy._owned_keys or backend._sessions)
+
     def test_verify_failure_releases_candidate_before_publish(self):
         for stage in ("warmup", "tuning"):
             strategy = verify_mod.Glm53FlashVerifyGraphStrategy(NS(bridge=NS(decode_mode=False)))
@@ -424,7 +519,9 @@ class TestVerifyPublication(unittest.TestCase):
                 raise RuntimeError(stage)
 
             with (
-                self.subTest(stage=stage), fixtures.tp_group(), patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool),
+                self.subTest(stage=stage),
+                patch.dict(sys.modules, {"sgl_npu_mega.integration.graph_backend": fixtures.warmup_modules()[0]}),
+                fixtures.tp_group(), patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool),
                 patch.object(meta_mod, "warmup_verify_refresh_triton", side_effect=fail if stage == "warmup" else None),
                 patch.object(verify_mod, "run_static_tuning", side_effect=fail),
                 self.assertRaisesRegex(RuntimeError, stage),
@@ -519,6 +616,91 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
             tb.build(host_model)
         self.assertEqual((tb.mega_model, host_model.forward), ("mega", orig_fwd))
 
+    def test_dependency_regions_reject_unproduced_siblings_and_stride_holes(self):
+        base = torch.arange(32)
+        def node(inputs, outputs):
+            return NS(op_name="View", inputs=inputs, outputs=outputs, native_tensor_lists=(),
+                      collective_owner=None, native_compile=None)
+
+        check = session_mod._check_recorded_dependencies
+        producer = node((), (base[2:8], base[8:12]))
+        check([producer, node((base[4:10].view(2, 3),), ())], (), (base[2:12].view(torch.uint8),), ())
+        for view in (base[:3], base[11:13], base[20:]):
+            with self.assertRaises(UnsupportedNativeCapture):
+                check([producer, node((view,), ())], (), (), ())
+        with self.assertRaises(UnsupportedNativeCapture):
+            check([node((), (base[::2],))], (), (base[1:2],), ())
+        check([], (base[::2],), (base[2:8:2],), ())
+        with self.assertRaises(UnsupportedNativeCapture):
+            check([], (base[4:8],), (base[3:5],), ())
+
+    def test_decode_compacts_valid_rows_without_scalar_reads_or_verify_copies(self):
+        plan = cache_mod.KdaDecodeMetadataPlan(torch.zeros(1), 4, 8)
+        for slots in ([2, -1, 3, 6], [-1, -1, -1, -1], [1, 4, 5, -1]):
+            working = torch.tensor(slots)
+            with session_mod._RejectUnrecordedEffects(()):
+                metadata = plan(working, None, None)
+            self.assertIsNone(metadata.source)
+            self.assertIsNone(metadata.dest)
+            active = [slot for slot in slots if slot >= 0]
+            self.assertEqual(metadata.indices[:len(active)].tolist(), active)
+            self.assertEqual(metadata.bounds.tolist(), [min(i, len(active)) for i in range(5)])
+            self.assertTrue(torch.equal(metadata.conv_slots[metadata.inverse_order], working))
+            self.assertTrue(torch.equal(working[metadata.token_order][metadata.inverse_order], working))
+
+    def test_bs1_dummy_slots_allow_tuning_and_replay_without_scalar_reads(self):
+        slots = torch.zeros(6, dtype=torch.int64)
+        target = object.__new__(verify_mod.VerifyGraphBindings)
+        target.batch_size, target.decode_mode, target.kpool = 1, False, object()
+        target.runner, target.cache_guard, target._output_slots = NS(attn_backend=object()), Mock(), lambda: slots
+        target.try_fast_refresh = Mock(return_value=True)
+        strategy = verify_mod.Glm53FlashVerifyGraphStrategy(NS(bridge=NS(decode_mode=False)))
+        backend = NS(_sessions={}, _device_module=Mock(), _close_unit=Mock())
+        unit = Mock()
+        with (
+            patch.dict(sys.modules, {"sgl_npu_mega.integration.graph_backend": fixtures.warmup_modules()[0]}),
+            fixtures.tp_group(), patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool),
+            patch.object(meta_mod, "warmup_verify_refresh_triton"),
+            patch.object(verify_mod, "run_static_tuning", return_value=True) as tune,
+            session_mod._RejectUnrecordedEffects(()),
+        ):
+            strategy._publish_verify_unit(backend, 1, True, unit, target)
+            tune.assert_called_once()
+            self.assertTrue(verify_mod.prepare_target(backend._sessions[1], 1))
+            target.try_fast_refresh.assert_called_once()
+        strategy.cleanup(backend)
+
+    def test_bs1_vectorized_tail_matches_masked_reference_without_scalar_reads(self):
+        slots = torch.zeros(6, dtype=torch.int64)
+        plan = NS(num_draft_tokens=6, req=torch.tensor([2]), write_start=torch.tensor([7]),
+                  tail_logical_start=torch.tensor([4]), write_loc=torch.tensor([[1, 2]]), effective_n_per_batch=None)
+        binding = kpool.KPoolVerifyBinding(plan, slots, batch=1, width=6, pool_size=4, request_slots=4, cache_slots=16)
+        key, score = (torch.randn(6, 128, dtype=torch.bfloat16) for _ in range(2))
+        initial = [torch.randn(n, 128, dtype=torch.bfloat16) for n in (16, 40, 40)]
+
+        def run(buffers):
+            index, keys, scores = (t.clone() for t in initial)
+            kpool.apply_glm53_flash_kpool_write(
+                index, key, score, keys, scores, torch.zeros(4, 128), binding.addresses,
+                vectorized_buffers=buffers,
+            )
+            return index, keys, scores
+
+        for active in (False, True, False):
+            slots[0] = int(active)
+            with session_mod._RejectUnrecordedEffects(()):
+                binding.refresh(plan, slots)
+                result = run(binding.vectorized_buffers)
+            if not active:
+                # The inactive request maps to slot zero, which may hold another request's tail.
+                self.assertTrue((binding.vectorized_buffers.tail_rows < 10).all())
+            for actual, expected, original in zip(result, run(None), initial, strict=True):
+                self.assertTrue(torch.equal(actual, expected))
+                if not active:
+                    self.assertTrue(torch.equal(actual, original))
+                else:
+                    self.assertFalse(torch.equal(actual, original))
+
     def test_kda_kpool_bindings_and_triton_contract_checks(self):
         tpl = torch.zeros(1)
         p1 = cache_mod.KdaVerifyMetadataPlan(tpl, batch_size=1, width=6, working_slots=8, scratch_slots=4)
@@ -550,18 +732,26 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
     def test_fast_refresh_cache_guard(self):
         # Fast refresh rejects pointer, stream, scalar, and CP metadata changes.
         slots = {n: NS(buffer=torch.zeros(4, dtype=torch.int64)) for n in verify_mod._VERIFY_SLOTS}
+        for slot in slots.values():
+            slot.offset = 0
+            slot.slice_for = lambda bs, tokens, s=slot: s.buffer[s.offset:s.offset + bs]
         plan = NS(req=torch.zeros(2, dtype=torch.int64), write_start=torch.zeros(2, dtype=torch.int64), tail_logical_start=torch.zeros(2, dtype=torch.int64), write_loc=torch.zeros((2, 2), dtype=torch.int64), effective_n_per_batch=torch.full((2,), 6, dtype=torch.int64), num_draft_tokens=6)
         full_md = NS(block_tables=torch.zeros((2, 4), dtype=torch.int32), seq_lens=torch.zeros(2, dtype=torch.int32), actual_seq_lengths_q=torch.zeros(2, dtype=torch.int32), pool_query_ends=torch.zeros(2, dtype=torch.int64), pool_key_lens=torch.zeros(2, dtype=torch.int64), pool_tail_lens=torch.zeros(2, dtype=torch.int64), pool_page_table=torch.zeros((2, 4), dtype=torch.int32), kpool_write_plan=plan, cp_read_metadata=None, cp_query_num_tokens=None)
         b = object.__new__(verify_mod.VerifyGraphBindings)
         b.runner = NS(buffer_registry=NS(has_slot=lambda n: n in slots, get_slot=lambda n: slots[n]))
         b.full = NS(forward_metadata=full_md)
         b.linear = NS(forward_metadata=NS(mamba_cache_indices=torch.zeros(2, dtype=torch.int64), query_start_loc=torch.zeros(3, dtype=torch.int64)), verify_intermediate_state_indices=torch.zeros(2, dtype=torch.int64))
-        b.decode_mode, b.kpool, b._has_query_start_loc, b.kda, b._refresh_graph = False, object(), True, NS(source=torch.zeros(2, dtype=torch.int64)), MagicMock()
+        b.decode_mode, b.kpool, b._has_query_start_loc, b.kda, b._refresh_graph = False, object(), True, NS(indices=torch.zeros(2, dtype=torch.int64)), MagicMock()
+        b.batch_size, b.tokens = 2, 12
         b._fast_replay_cache = b._build_fast_replay_cache(123)
         with patch.object(verify_mod.torch, "npu", NS(current_stream=lambda _d: NS(npu_stream=123)), create=True):
             self.assertTrue(b.try_fast_refresh())
             plan.num_draft_tokens = 5; self.assertFalse(b.try_fast_refresh()); plan.num_draft_tokens = 6
             full_md.cp_read_metadata = object(); self.assertFalse(b.try_fast_refresh()); full_md.cp_read_metadata = None
+            slots["positions"].offset = 1
+            self.assertFalse(b.try_fast_refresh())
+            b._refresh_graph.replay.assert_called_once()
+            slots["positions"].offset = 0
             slots["positions"].buffer = slots["positions"].buffer.clone(); self.assertFalse(b.try_fast_refresh())
 
         # TargetCacheGuard fast path catches _kv_local_offset drift and same-ptr dtype rebinding.
@@ -620,6 +810,7 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
                 with (
                     self.subTest(phase=phase, local_failure=local_failure),
                     fixtures.tp_group(), patch.object(session_mod, "_tp_hashes_match", return_value=True),
+                    patch.dict(sys.modules, {"sgl_npu_mega.integration.graph_backend": fixtures.warmup_modules()[0]}),
                     self.assertRaises(RuntimeError),
                     session_mod.publish_session(backend, 1, runtime, owned, close, vote),
                 ):
@@ -710,7 +901,8 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
                           o_weight=None, o_scale=None, _project_qkvbfg=lambda *_: (x, y[:, :, 0], y, y))
                 layer = NS(conv=[torch.empty(batch, width + 2, 3072, dtype=torch.bfloat16)],
                            temporal=torch.empty(batch, 8, 128, 128), intermediate_ssm=torch.empty(batch, width, 8, 128, 128))
-                metadata = NS(query_start=None, conv_slots=None, accepted=None, bounds=None, indices=None, invalid=None)
+                metadata = NS(query_start=None, conv_slots=None, accepted=None, bounds=None, indices=None, invalid=None,
+                              token_order=torch.arange(batch), inverse_order=torch.arange(batch))
                 bindings = NS(batch_size=batch, tokens=tokens, kda=metadata, kda_fused_params={0: (None, None, -5.0)},
                               linear=NS(state_layer_cache=lambda _: layer), decode_mode=decode, fuse_kda=enabled, kda_preseed=True)
                 ops = NS(try_record_glm53_flash_kda_chain=Mock(return_value=y if available else None),

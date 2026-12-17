@@ -324,15 +324,15 @@ def _pool_glm53_flash_fp32_online(keys, scores, ape, *, capture=None, ape_rows=N
 
 def _write_ops(capture):
     if capture is None:
-        return (lambda t, r: t.index_select(0, r)), _update_rows, None
-    from .glm53_flash_ops import gather_glm53_flash_kpool_rows, scatter_glm53_flash_kpool_rows, update_glm53_flash_kpool_rows
+        return (lambda t, r: t.index_select(0, r)), _update_rows
+    from .glm53_flash_ops import gather_glm53_flash_kpool_rows, update_glm53_flash_kpool_rows
 
-    return partial(gather_glm53_flash_kpool_rows, capture), partial(update_glm53_flash_kpool_rows, capture), partial(scatter_glm53_flash_kpool_rows, capture)
+    return partial(gather_glm53_flash_kpool_rows, capture), partial(update_glm53_flash_kpool_rows, capture)
 
 
 def apply_glm53_flash_draft_kpool_write(state, key, score, ape, addresses, *, capture=None, slot_buffers=None, ape_rows=None):
     """Update Decode cache aliases in request order using the current FP32 score before storage conversion."""
-    gather, update, _ = _write_ops(capture)
+    gather, update = _write_ops(capture)
     ops = _kpool_softmax_ops(capture)
     cast, row_slice = ops[0], ops[-1]
     index, tail_keys, tail_scores = (t.detach().view(-1, 128) for t in state)
@@ -365,23 +365,22 @@ def _update_rows(table, rows, valid, values, *, previous=None):
     return table.index_copy_(0, rows, torch.where(valid, values, previous))
 
 
-def apply_glm53_flash_kpool_write(index, key, score, tail_key, tail_score, ape, addresses, *, capture=None, direct_tail=False, ape_rows=None, ape_3d=None, vectorized_buffers=None):
+def apply_glm53_flash_kpool_write(index, key, score, tail_key, tail_score, ape, addresses, *, capture=None, ape_rows=None, ape_3d=None, vectorized_buffers=None):
     """Vectorized O(1)-node Verify KPool write, falling back to a per-request eager reference when unbuffered."""
     if capture is not None and vectorized_buffers is None:
         from bladert.graph.capture import UnsupportedNativeCapture
 
         raise UnsupportedNativeCapture("GLM-5.3-Flash Verify KPool capture requires vectorized_buffers")
-    gather, update, scatter = _write_ops(capture)
+    gather, update = _write_ops(capture)
     batch, width = addresses.tail_rows.shape
     pool_size, cand_pools, cols = addresses.pool_rows.shape[1], addresses.pool_rows.shape[2], key.shape[-1]
     index, tail_key, tail_score = index.view(-1, cols), tail_key.view(-1, cols), tail_score.view(-1, cols)
     key_2d, score_2d = key.view(batch * width, cols), score.view(batch * width, cols)
     if vectorized_buffers is not None:
         vb = vectorized_buffers
-        if direct_tail and batch == 1 and scatter is not None:
-            tail_key, tail_score = scatter(tail_key, vb.tail_rows, key_2d), scatter(tail_score, vb.tail_rows, score_2d)
-        else:
-            tail_key, tail_score = update(tail_key, vb.tail_rows, vb.active, key_2d), update(tail_score, vb.tail_rows, vb.active, score_2d)
+        # An inactive row can point to another request's tail in the shared pool, even at BS1.
+        tail_key = update(tail_key, vb.tail_rows, vb.active, key_2d)
+        tail_score = update(tail_score, vb.tail_rows, vb.active, score_2d)
         shape = (pool_size, batch * cand_pools, cols)
         pooled = _pool_glm53_flash_fp32_online(gather(tail_key, vb.pool_rows).view(shape), gather(tail_score, vb.pool_rows).view(shape), ape, capture=capture, ape_rows=ape_rows, ape_3d=ape_3d)
         update(index, vb.cache_rows, vb.completed, pooled)

@@ -228,18 +228,27 @@ class Binding:
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
         before = _weight_storages(model)
+        missing = object()
+        previous_error = getattr(model, "_derived_weight_cache_error", missing)
+        installed_error = False
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         try:
             _assert_host_weights_intact(model, before)
             # In-place host updates cannot refresh the runtime's derived weights.
-            if getattr(model, "_derived_weight_cache_error", None) is None:
+            if previous_error is missing or previous_error is None:
                 model._derived_weight_cache_error = (
                     "Online weight updates are not supported with the Ascend NPU megakernel."
                 )
+                installed_error = True
             if self.audit:
                 self._write_audit()
         except Exception:
             self.runtime = None
+            if installed_error:
+                if previous_error is missing:
+                    del model._derived_weight_cache_error
+                else:
+                    model._derived_weight_cache_error = previous_error
             raise
 
     def _write_audit(self):
@@ -250,8 +259,8 @@ class Binding:
         if snapshot is None:
             return
 
-        report = snapshot(self.runtime)
         try:
+            report = snapshot(self.runtime)
             directory = Path(self.audit) / f"tp{_current_rank()}"
             directory.mkdir(exist_ok=True, parents=True)
             (directory / f"bind-{self.role}.json").write_text(
@@ -293,7 +302,7 @@ class Binding:
             return MegaGraphBackend(runner, self, strategy=strategy)
         return MegaGraphBackend(runner, self)
 
-    def target_route(self, batch, *, generic_ready, short_ready, capture=False):
+    def target_route(self, batch, *, generic_ready, short_ready, capture=False, local_only=False):
         """Return the local candidate for capture_one() or the selected replay route."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
@@ -329,8 +338,8 @@ class Binding:
                 )
             ):
                 local = TargetRoute.SHORT
-        if capture:
-            # capture_one() votes on this candidate across all TP ranks.
+        if capture or local_only:
+            # Capture and strategies with additional local checks vote separately.
             return local
         if (
             self.vote_mode == "auto"

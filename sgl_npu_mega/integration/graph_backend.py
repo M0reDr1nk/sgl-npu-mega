@@ -21,10 +21,13 @@ from .routing import TargetRoute, agree_target_route, all_admit
 logger = logging.getLogger(__name__)
 
 
-def _session_warmup_count() -> int:
-    if not warmup_enabled("SGLANG_NPU_MK_SESSION_WARMUP"):
-        return 0
-    return max(0, env_int("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", default=1))
+def warmup_config() -> tuple[bool, int]:
+    """Return staging precompilation and the number of startup Session launches."""
+    stage = warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM")
+    count = 0
+    if warmup_enabled("SGLANG_NPU_MK_SESSION_WARMUP"):
+        count = max(0, env_int("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", default=1))
+    return stage, count
 
 
 def capture_draft_batch(runner, capture_native, batch=None):
@@ -59,6 +62,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def __init__(self, runner, npu_binding, *, strategy=None):
         factory = getattr(strategy, "create_graph_owner", None)
         self._graph_owner = factory() if factory is not None else None
+        self._native_cleaned = False
         super().__init__(runner)
         self.npu_binding = npu_binding
         self._strategy = strategy
@@ -83,6 +87,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
     ):
+        self._native_cleaned = False
         strategy = getattr(self, "_strategy", None)
         if strategy is not None:
             owner = getattr(self, "_graph_owner", None)
@@ -257,7 +262,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def _prewarm_serving_staging(self, batch, *, short):
         """Compile the staging kernel for the serving variant of one captured shape."""
-        if not warmup_enabled("SGLANG_NPU_MK_STAGE_PREWARM"):
+        if not warmup_config()[0]:
             return
         bridge = self.npu_binding.bridge
         prewarm = getattr(type(bridge), "prewarm_serving_staging", None)
@@ -294,7 +299,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         that cost ahead of "server ready". It must not run after capture: the
         borrowed KV is released when the capture context exits.
         """
-        count = _session_warmup_count()
+        _, count = warmup_config()
         if count == 0:
             logger.debug("Ascend MK session replay warmup disabled (mode=%s)", mode)
             return False
@@ -419,23 +424,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             if route:
                 unit = short if route == TargetRoute.SHORT else generic
                 return self._replay_target(shape_key, batch, unit, variant=route)
-        elif self.npu_binding.role == "nextn" and static_forward_batch is not None:
+        elif self.npu_binding.role == "nextn":
             batch = static_forward_batch
             runner = self._decode_runner
-            selection = vars(batch).pop("_npu_mk_draft_graph", None)
-            if (
-                selection is not None
-                and selection[0] is self
-                and selection[1] == shape_key
-                and runner.raw_bs == shape_key.size
-            ):
-                unit = selection[2]
-                if strategy is not None:
-                    # The host fills static addresses after begin_draft_round.
-                    unit = strategy.prepare_fused(runner, shape_key, batch, unit)
-                    if unit is None:
-                        return self.replay_native(shape_key, batch, **kwargs)
-                return self._replay_fused_draft(shape_key, batch, unit)
+            selection = vars(batch).pop("_npu_mk_draft_graph", None) if batch is not None else None
+            selected = selection is not None and selection[0] is self and selection[1] == shape_key
+            if strategy is not None and self.npu_binding.draft_mode == "fused":
+                unit = strategy.prepare_fused(runner, shape_key, batch, selection[2] if selected else None)
+                if unit is not None:
+                    return self._replay_fused_draft(shape_key, batch, unit)
+            elif selected and runner.raw_bs == shape_key.size:
+                return self._replay_fused_draft(shape_key, batch, selection[2])
         return self.replay_native(shape_key, static_forward_batch, **kwargs)
 
     def _replay_fused_draft(self, shape_key, batch, unit):
@@ -553,6 +552,17 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         return self._replay_session(unit, batch, mode="draft_decode_step")
 
     def cleanup(self):
+        owner = getattr(self, "_graph_owner", None)
+        try:
+            self._cleanup_local()
+        except Exception:
+            if owner is not None:
+                owner.release(local_ready=False)
+            raise
+        if owner is not None:
+            owner.release()
+
+    def _cleanup_local(self):
         strategy = getattr(self, "_strategy", None)
         if strategy is not None:
             strategy.cleanup(self)
@@ -567,11 +577,11 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     self._close_unit(unit)
                 sessions.clear()
         if self.npu_binding.role == "nextn" and self.npu_binding.draft_mode == "stepwise":
-            runtime = self._decode_runner.eagle_worker.draft_runtime
+            runtime = getattr(getattr(self._decode_runner, "eagle_worker", None), "draft_runtime", None)
             if getattr(runtime, "npu_binding", None) is self.npu_binding:
                 runtime.release_forward_dispatch()
         self._seed_topk_flags().clear()
         self._output_copies.clear()
-        super().cleanup()
-        if (owner := getattr(self, "_graph_owner", None)) is not None:
-            owner.release()
+        if not getattr(self, "_native_cleaned", False):
+            super().cleanup()
+            self._native_cleaned = True

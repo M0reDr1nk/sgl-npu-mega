@@ -6,7 +6,7 @@ from functools import partial, wraps
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from .policy import is_plain_greedy, window_fits
-from .routing import all_admit
+from .routing import admit_replay, all_admit
 
 
 def replicated_draft_decline(npu_binding, batch, forward_batch):
@@ -105,6 +105,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             can_run = stock_can_run(forward_batch)
             if binding.draft_mode == "fused":
                 vars(forward_batch).pop("_npu_mk_draft_graph", None)
+                vars(forward_batch).pop("_npu_mk_draft_error", None)
                 self._prepared_batch = forward_batch
             return can_run
 
@@ -125,13 +126,30 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             return
 
         vote_mode = "always" if binding.pd_decode else binding.vote_mode
+        # A strategy with staged inputs votes once, after the host fills its buffers.
+        deferred = getattr(type(getattr(backend, "_strategy", None)), "prepare_fused", None) is not None
         if (
-            vote_mode == "auto"
+            not deferred and vote_mode == "auto"
             and forward_batch is not None
             and replicated_draft_decline(binding, batch, forward_batch)
         ):
             return
 
+        try:
+            shape_key, graph = self._select_fused(runner, backend, batch, draft_input, forward_batch, active)
+        except Exception as exc:
+            if not deferred or forward_batch is None:
+                raise
+            forward_batch._npu_mk_draft_error = exc
+            return
+        if not deferred and vote_mode != "replicated" and not all_admit(graph is not None):
+            return
+        if graph is not None:
+            forward_batch._npu_mk_draft_graph = (backend, shape_key, graph)
+
+    def _select_fused(self, runner, backend, batch, draft_input, forward_batch, active):
+        binding = self.npu_binding
+        shape_key = None
         graph = None
         if (
             active
@@ -161,10 +179,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             ):
                 graph = None
 
-        if vote_mode != "replicated" and not all_admit(graph is not None):
-            return
-        if graph is not None:
-            forward_batch._npu_mk_draft_graph = (backend, shape_key, graph)
+        return shape_key, graph
 
     def _prepare_stepwise(self, runner, backend, forward_batch):
         """Select one step session for the stock loop, including eager rounds."""
@@ -176,26 +191,34 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         ):
             return False
         model_runner = self.worker.draft_runner
-        unit = None
-        if (
-            forward_batch.batch_size in runner.capture_bs
-            and (
-                not binding.pd_decode
-                or _pd_draft_kv_ready(self._pd_requests.get(), forward_batch.batch_size)
-            )
-            and _can_run_stepwise_draft(binding, forward_batch)
-        ):
-            shape_key = _draft_shape_key(runner, forward_batch)
-            unit = backend.get_draft_step_graph(shape_key)
-            # Some models must validate additional bound inputs before voting.
-            strategy = getattr(backend, "_strategy", None)
-            prepare = getattr(type(strategy), "prepare_step", None)
-            if unit is not None and prepare is not None:
-                unit = prepare(strategy, runner, shape_key, forward_batch, unit)
-                if unit is None and binding.vote_mode == "replicated":
-                    raise RuntimeError("Draft step local inputs unavailable for a published bucket")
-
-        if binding.vote_mode != "replicated" and not all_admit(unit is not None):
+        strategy = getattr(backend, "_strategy", None)
+        prepare = getattr(type(strategy), "prepare_step", None)
+        required = False
+        error = None
+        try:
+            unit = None
+            if (
+                forward_batch.batch_size in runner.capture_bs
+                and (
+                    not binding.pd_decode
+                    or _pd_draft_kv_ready(self._pd_requests.get(), forward_batch.batch_size)
+                )
+                and _can_run_stepwise_draft(binding, forward_batch)
+            ):
+                shape_key = _draft_shape_key(runner, forward_batch)
+                unit = backend.get_draft_step_graph(shape_key)
+                # Some models must validate additional bound inputs before voting.
+                if unit is not None and prepare is not None:
+                    required = True
+                    unit = prepare(strategy, runner, shape_key, forward_batch, unit)
+        except Exception as exc:
+            if prepare is None:
+                raise
+            unit, error = None, exc
+        if prepare is not None:
+            if not admit_replay(binding.vote_mode, unit is not None, error, required=required):
+                return False
+        elif binding.vote_mode != "replicated" and not all_admit(unit is not None):
             return False
         if unit is None:
             return False

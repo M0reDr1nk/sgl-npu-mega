@@ -1,8 +1,7 @@
 """Cross-rank routing votes shared by binding, draft, and graph backends.
 
-This module only imports the dependency-free env helper in addition to stdlib,
-torch, and SGLang's runtime context, so execution modules can depend on it
-without forming an import cycle.
+Execution modules can use the routing and tensor binding primitives without
+importing a model or creating an integration import cycle.
 """
 
 import logging
@@ -14,6 +13,7 @@ import torch.distributed as dist
 from sglang.srt.runtime_context import get_parallel
 
 from sgl_npu_mega.integration.env import env_flag
+from sgl_npu_mega.integration.tensor_bind import AddressChangedError
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,36 @@ def _minimum_tp_vote(local):
             get_parallel().tp_rank,
         )
     return vote.item()
+
+
+class ReplayStatus(IntEnum):
+    """MIN gives a broken address contract priority over native fallback."""
+
+    FATAL = -1
+    DECLINE = 0
+    READY = 1
+
+
+def admit_replay(mode, ready, error=None, *, required=False):
+    """Resolve local validation before any rank launches a Session collective."""
+    if mode == "replicated":
+        if error is not None:
+            raise error
+        if required and not ready:
+            raise RuntimeError("Local inputs unavailable for a published graph bucket")
+        return ready
+    local = ReplayStatus.READY if ready else ReplayStatus.DECLINE
+    if isinstance(error, AddressChangedError):
+        local = ReplayStatus.FATAL
+    elif error is not None:
+        logger.warning("Local graph validation declined replay", exc_info=error)
+        local = ReplayStatus.DECLINE
+    status = _minimum_tp_vote(local)
+    if status == ReplayStatus.FATAL:
+        if isinstance(error, AddressChangedError):
+            raise error
+        raise AddressChangedError("Graph input storage changed on a TP rank, rebuild graph") from error
+    return status == ReplayStatus.READY
 
 
 def agree_target_route(local):

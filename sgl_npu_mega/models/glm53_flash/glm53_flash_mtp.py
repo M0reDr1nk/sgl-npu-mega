@@ -5,14 +5,14 @@ from functools import partial
 import torch
 from torch.nn import functional as F
 
-from .glm53_flash_mtp_decoder import MtpDecoderLayer
-from .glm53_flash_mtp_decoder import rms_norm as _rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, mxfp8_projection, native_mx_linear_weights
 
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
 from .glm53_flash_cache import cast_tensor
 from .glm53_flash_model import _dense_rms_mx_quant_tile_supported, _npu_sparse_mla
 from .glm53_flash_model import _rms_norm as _biased_rms_norm
+from .glm53_flash_mtp_decoder import MtpDecoderLayer
+from .glm53_flash_mtp_decoder import rms_norm as _rms_norm
 from .glm53_flash_session import tp_sum as _glm53_flash_draft_sum
 
 

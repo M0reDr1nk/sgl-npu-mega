@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import nullcontext
+from datetime import timedelta
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -21,7 +22,62 @@ CollectiveKernel = collectives_provider.CollectiveKernel
 NativeCollectives = collectives_provider.NativeCollectives
 
 
+def _exercise_replay_agreement(rank, url):
+    """Exercise the actual CPU collective with asymmetric validation and teardown failures."""
+    dist = torch.distributed
+    dist.init_process_group("gloo", init_method=url, rank=rank, world_size=2, timeout=timedelta(seconds=30))
+    try:
+        parallel = NS(tp_group=NS(cpu_group=dist.group.WORLD))
+        host = NS(get_parallel=lambda: parallel)
+        with patch.dict(sys.modules, {"sglang.srt.runtime_context": host}):
+            routing = import_module("sgl_npu_mega.integration.routing")
+            with patch.object(routing, "get_parallel", return_value=parallel):
+                for mode in ("auto", "always"):
+                    assert routing.admit_replay(mode, True)
+                    assert not routing.admit_replay(mode, rank == 0)
+                    error = routing.AddressChangedError("moved") if rank else None
+                    try:
+                        routing.admit_replay(mode, False, error)
+                    except routing.AddressChangedError:
+                        pass
+                    else:
+                        raise AssertionError("Fatal address drift must reach both ranks")
+                with patch.object(dist, "all_reduce", side_effect=AssertionError("unexpected vote")):
+                    assert routing.admit_replay("replicated", True)
+
+        graph = fixtures.warmup_modules()[0]
+        backend = object.__new__(graph.MegaGraphBackend)
+        backend._graph_owner = owner = collectives_provider.P2PGraphOwner(dist.group.WORLD)
+        provider = Mock()
+        owner.providers[provider] = None
+        backend._strategy = Mock()
+        backend.npu_binding = NS(role="target")
+        backend._output_copies = {}
+        if rank:
+            backend._strategy.cleanup.side_effect = RuntimeError("local teardown failed")
+        with patch.object(graph.NPUCudaGraphBackend, "cleanup", create=True) as native:
+            try:
+                backend.cleanup()
+            except RuntimeError as exc:
+                assert ("local teardown failed" if rank else "retaining P2P") in str(exc)
+            else:
+                raise AssertionError("Both ranks must retain their graph owners")
+            provider.release_graph_owner.assert_not_called()
+            backend._strategy.cleanup.side_effect = None
+            backend.cleanup()
+            native.assert_called_once()
+            provider.release_graph_owner.assert_called_once_with(owner)
+    finally:
+        dist.destroy_process_group()
+
+
 class CollectiveCaptureTests(unittest.TestCase):
+    @unittest.skipUnless(torch.distributed.is_gloo_available(), "requires Gloo")
+    def test_two_rank_replay_and_teardown_agreement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            url = (Path(tmp).resolve() / "rendezvous").as_uri()
+            torch.multiprocessing.spawn(_exercise_replay_agreement, args=(url,), nprocs=2)
+
     def test_control_plane_requires_identical_rank_order(self):
         cpu, world = object(), object()
         parallel = NS(tp_group=NS(cpu_group=cpu))
@@ -602,6 +658,53 @@ class CollectiveCaptureTests(unittest.TestCase):
                 self.assertEqual(events, ["agree", "sync", "agree"] + (["close"] if peer is None else []))
                 if peer is None:
                     close.assert_called_once_with(group)
+
+    def test_provider_sync_failure_retains_owner_for_collective_retry(self):
+        provider = self._make_provider(1, Path("."))
+        provider._reference_group = lambda: object()
+        provider._p2p_state, provider._p2p_twoshot_state = {}, {}
+        owner = collectives_provider.P2PGraphOwner()
+        with owner.capture():
+            provider._retain_graph_owner()
+
+        def gather(peers, status, group):
+            peers[:] = [status] * len(peers)
+
+        npu = NS(device=lambda _: nullcontext(), synchronize=Mock(side_effect=[RuntimeError("busy"), None]))
+        with (patch.object(torch, "npu", npu, create=True), patch.object(provider, "close_p2p_channels") as close,
+              patch.object(torch.distributed, "is_initialized", return_value=True),
+              patch.object(torch.distributed, "all_gather_object", side_effect=gather) as vote):
+            with self.assertRaisesRegex(RuntimeError, "retaining P2P"):
+                owner.release()
+            self.assertIn(owner, provider._graph_owners)
+            self.assertIn(provider, owner.providers)
+            close.assert_not_called()
+            owner.release()
+            self.assertEqual(vote.call_count, 2)
+            close.assert_called_once()
+
+    def test_rank_local_teardown_failure_retains_all_provider_handles(self):
+        group, provider = object(), Mock()
+        owner = collectives_provider.P2PGraphOwner(group)
+        owner.providers[provider] = None
+        peer_ready = False
+
+        def gather(peers, status, group):
+            peers[:] = [status, (peer_ready, 1)]
+
+        with (patch.object(torch.distributed, "is_initialized", return_value=True),
+              patch.object(torch.distributed, "get_world_size", return_value=2),
+              patch.object(torch.distributed, "all_gather_object", side_effect=gather) as vote):
+            owner.release(local_ready=False)
+            with self.assertRaisesRegex(RuntimeError, "retaining P2P"):
+                owner.release()
+            self.assertIn(provider, owner.providers)
+            provider.release_graph_owner.assert_not_called()
+            peer_ready = True
+            owner.release()
+            self.assertEqual(vote.call_count, 3)
+            provider.release_graph_owner.assert_called_once_with(owner)
+            self.assertFalse(owner.providers)
 
     def test_backend_releases_only_after_strategy_and_native_cleanup(self):
         class Parent:

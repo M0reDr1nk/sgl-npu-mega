@@ -8,12 +8,12 @@ from functools import partial
 import torch
 import torch.nn.functional as F
 
-from .glm53_flash_mtp_decoder import rms_norm as _base_rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, native_mx_linear_weights
 
 from .glm53_flash_bridge import MAX_VERIFY_TOKENS
 from .glm53_flash_cache import AscendDecodeKDALayer, AscendVerifyKDALayer, _causal_update, cast_tensor, mask_glm53_flash_kda
 from .glm53_flash_kpool import apply_glm53_flash_draft_kpool_write, apply_glm53_flash_kpool_write
+from .glm53_flash_mtp_decoder import rms_norm as _base_rms_norm
 from .glm53_flash_moe import (
     MTP5_BS16_ROWS,
     Glm53FlashLocalMoE,
@@ -338,6 +338,9 @@ class Glm53FlashKDA:
             record_glm53_flash_verify_split,
         )
 
+        packed_decode = bindings.decode_mode and bindings.batch_size > 1
+        if packed_decode:
+            hidden = F.embedding(bindings.kda.token_order, hidden)
         qkv, beta_in, a_in, g_in = self._project_qkvbfg(capture, hidden)
         batch_size, tokens, heads, dim = bindings.batch_size, bindings.tokens, self.heads, self.dim
         width = tokens // batch_size
@@ -382,6 +385,8 @@ class Glm53FlashKDA:
         if bindings.decode_mode or batch_size > 1:
             out = mask_glm53_flash_kda(out, metadata.invalid, bindings.kda_zero)
         normed = record_glm53_flash_kda_onorm(capture, out.reshape(tokens, heads, dim), g_in.reshape(tokens, heads, dim).contiguous(), self.o_norm_weight_bf16)
+        if packed_decode:
+            normed = F.embedding(metadata.inverse_order, normed.reshape(tokens, plane))
         return tp_sum(_apply_linear(normed.reshape(tokens, plane), self.o_weight, self.o_scale))
 
 
@@ -490,7 +495,7 @@ class Glm53FlashMLA:
             apply_glm53_flash_kpool_write(
                 index_k_cache, key, gate_score, tail_key, tail_score, self.ape, bindings.kpool.addresses,
                 capture=capture, ape_rows=self.ape_rows, ape_3d=self.ape_3d,
-                vectorized_buffers=bindings.kpool.vectorized_buffers, direct_tail=bindings.batch_size == 1,
+                vectorized_buffers=bindings.kpool.vectorized_buffers,
             )
         topk_indices = record_glm53_flash_kpool_read(
             capture, idx_query, weights, index_k_cache, bindings.kpool_read.state,

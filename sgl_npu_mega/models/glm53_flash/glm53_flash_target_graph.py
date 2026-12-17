@@ -380,9 +380,6 @@ class VerifyGraphBindings:
         self.refresh_kpool()
 
     def _refresh_signature(self, inputs):
-        # Multi-row Decode writes persistent states and must validate live row order on every replay.
-        if self.decode_mode and self.batch_size > 1:
-            return None
         working, query, scratch = self._kda_inputs(inputs)
         if not _refresh_npu_ready(working.device):
             return None
@@ -414,11 +411,13 @@ class VerifyGraphBindings:
             return None
         slot_pairs = []
         for name in _VERIFY_SLOTS:
-            if registry.has_slot(name):
-                buf = getattr(registry.get_slot(name), "buffer", None)
-                if not isinstance(buf, torch.Tensor):
-                    return None
-                slot_pairs.append((name, tensor_layout_meta(buf)))
+            if not registry.has_slot(name):
+                slot_pairs.append((name, None, None))
+                continue
+            view = self._runner_slot(name)
+            if not isinstance(view, torch.Tensor):
+                return None
+            slot_pairs.append((name, view.storage_offset(), tensor_layout_meta(view)))
         full_md, lin_md = self.full.forward_metadata, self.linear.forward_metadata
         full_attrs = ("block_tables", "seq_lens", "actual_seq_lengths_q")
         if self.kpool is not None:
@@ -433,7 +432,7 @@ class VerifyGraphBindings:
             tuple((a, tensor_layout_meta(getattr(plan, a, None))) for a in _PLAN_ATTRS) if plan is not None else None,
             _kpool_scalars(full_md, plan) if self.kpool is not None else None,
             tuple((a, tensor_layout_meta(getattr(lin_md, a, None))) for a in lin_attrs),
-            tensor_layout_meta(scratch), stream_id, self.kda.source.device, tuple(slot_pairs),
+            tensor_layout_meta(scratch), stream_id, self.kda.indices.device, tuple(slot_pairs),
         )
 
     def try_fast_refresh(self) -> bool:
@@ -442,10 +441,15 @@ class VerifyGraphBindings:
             return False
         full_specs, plan_specs, kpool_scalars, lin_specs, scratch_spec, stream_id, device, slot_pairs = self._fast_replay_cache
         registry = self.runner.buffer_registry
-        if torch.npu.current_stream(device).npu_stream != stream_id or len(slot_pairs) != sum(registry.has_slot(n) for n in _VERIFY_SLOTS):
+        if torch.npu.current_stream(device).npu_stream != stream_id:
             return False
-        for name, spec in slot_pairs:
-            if not registry.has_slot(name) or not isinstance(buf := getattr(registry.get_slot(name), "buffer", None), torch.Tensor) or tensor_layout_meta(buf) != spec:
+        for name, offset, spec in slot_pairs:
+            if registry.has_slot(name) != (spec is not None):
+                return False
+            if spec is None:
+                continue
+            view = self._runner_slot(name)
+            if not isinstance(view, torch.Tensor) or view.storage_offset() != offset or tensor_layout_meta(view) != spec:
                 return False
         cur_full = self.full.forward_metadata
         cur_plan = getattr(cur_full, "kpool_write_plan", None) if plan_specs is not None else None
@@ -749,36 +753,43 @@ class Glm53FlashVerifyGraphStrategy(FlashGraphStrategy):
 
     @staticmethod
     def _close_verify(backend, unit, bindings):
-        try:
-            if unit is not None:
-                backend._close_unit(unit)
-        finally:
-            if hasattr(bindings, "close"):
-                bindings.close()
+        if unit is not None:
+            backend._close_unit(unit)
+        if hasattr(bindings, "close"):
+            bindings.close()
 
     def _publish_verify_unit(self, backend, shape_key, admitted, unit, bindings, *, post_warmup_hook=None, capture_ms: float = 0.0, mem_delta_mb: float = 0.0):
+        from sgl_npu_mega.integration.graph_backend import warmup_config
         from sgl_npu_mega.integration.routing import all_admit
 
         from .glm53_flash_bridge import static_tuning_enabled
         from .glm53_flash_session import capture_phase, publish_session, write_json_binding
 
-        previous = backend._sessions.pop(shape_key, None)
-        self._owned_keys.discard(shape_key)
-        self._verify_replayed.discard(shape_key)
+        previous = backend._sessions.get(shape_key)
         if previous is not None or (not admitted and unit is not None):
             backend._device_module.synchronize()
         if previous is not None:
             self._close_verify(backend, *previous)
+            del backend._sessions[shape_key]
+            copies = getattr(backend, "_output_copies", {})
+            for key in tuple(copies):
+                if isinstance(key, tuple) and key[:2] == ("glm53_verify", shape_key):
+                    del copies[key]
+        self._owned_keys.discard(shape_key)
+        self._verify_replayed.discard(shape_key)
         rank = dist.get_rank() if dist.is_initialized() else 0
         if admitted:
             with publish_session(backend, shape_key, (unit, bindings), self._owned_keys,
                                  lambda: self._close_verify(backend, unit, bindings), all_admit):
                 with capture_phase(all_admit, "Verify warmup"):
-                    if bindings is not None and not self._decode_mode:
+                    if warmup_config()[0] and bindings is not None and not self._decode_mode:
                         from .glm53_flash_target_metadata import warmup_verify_refresh_triton
 
                         warmup_verify_refresh_triton(bindings)
-                if run_static_tuning(shape_key, unit.runtime, enabled=static_tuning_enabled, post_warmup_hook=post_warmup_hook, tag="Verify"):
+                if run_static_tuning(
+                    shape_key, unit.runtime, enabled=static_tuning_enabled,
+                    post_warmup_hook=post_warmup_hook, tag="Verify",
+                ):
                     logger.info("[sgl_npu_mega] GLM-5.3-Flash Verify static tuning completed shape=%s rank=%d", shape_key, rank)
         else:
             self._close_verify(backend, unit, bindings)
@@ -793,21 +804,28 @@ class Glm53FlashVerifyGraphStrategy(FlashGraphStrategy):
             }, suffix=f"-{route}", shape_key=shape_key)
 
     def replay(self, backend, shape_key, static_forward_batch, **kwargs):
-        from sgl_npu_mega.integration.routing import TargetRoute
+        from sgl_npu_mega.integration.routing import TargetRoute, admit_replay
 
+        binding = self._npu_binding
         entry = backend._sessions.get(shape_key)
-        # Never refresh a padded bucket using live-batch metadata.
         runner = getattr(backend, "_decode_runner", None)
         rows = getattr(static_forward_batch, "batch_size", None)
-        if rows is not None and (
-            rows != getattr(shape_key, "size", rows) or rows != getattr(runner, "bs", rows)
-            or rows != getattr(runner, "raw_bs", rows) or getattr(static_forward_batch, "num_padding", 0)
-        ):
-            entry = None
-        # Vote once at replay, including when this rank has no local session.
-        if not self._npu_binding.target_route(
-            static_forward_batch, generic_ready=entry is not None, short_ready=False,
-        ):
+        ready, error = False, None
+        try:
+            exact = rows is None or (
+                rows == getattr(shape_key, "size", rows) == getattr(runner, "bs", rows)
+                and rows == getattr(runner, "raw_bs", rows) and not getattr(static_forward_batch, "num_padding", 0)
+            )
+            if static_forward_batch is not None and binding.target_route(
+                static_forward_batch, generic_ready=exact and entry is not None, short_ready=False, local_only=True,
+            ):
+                ready = prepare_target(entry, shape_key)
+        except Exception as exc:
+            error = exc
+        admitted = admit_replay(getattr(binding, "vote_mode", "replicated"), ready, error)
+        stage = "decode" if self._decode_mode else "verify"
+        binding.hit(f"{'target' if admitted else 'host'}_{stage}")
+        if not admitted:
             return backend.replay_native(shape_key, static_forward_batch, **kwargs)
         unit, _ = entry
         result = self._npu_binding.bridge.replay(
@@ -825,18 +843,14 @@ class Glm53FlashVerifyGraphStrategy(FlashGraphStrategy):
         return result
 
     def cleanup(self, backend):
-        store = backend._sessions
-        entries = [e for k in list(self._owned_keys) if (e := store.pop(k, None)) is not None]
-        self._owned_keys.clear()
-        if entries:
-            backend._device_module.synchronize()
-        for unit, bindings in entries:
-            self._close_verify(backend, unit, bindings)
+        self.close_sessions(
+            backend, backend._sessions, lambda entry: self._close_verify(backend, *entry), owned_keys=self._owned_keys,
+        )
         self._verify_replayed.clear()
 
 
-def replay_target(entry, batch, shape_key, copy_output):
-
+def prepare_target(entry, shape_key):
+    """Refresh local metadata before voting on the collective Session launch."""
     unit, bindings = entry
     if isinstance(bindings, VerifyGraphBindings):
         # Check before either metadata refresh path can write into KDA scratch.
@@ -844,5 +858,11 @@ def replay_target(entry, batch, shape_key, copy_output):
     if not (isinstance(bindings, VerifyGraphBindings) and bindings.try_fast_refresh()):
         if not unit.update(bindings.inputs()):
             raise AddressChangedError(f"GLM-5.3-Flash Verify GraphUnit input storage changed for {shape_key}")
+    return True
+
+
+def replay_target(entry, batch, shape_key, copy_output):
+    """Launch only after the strategy has admitted the prepared entry."""
+    unit, _ = entry
     unit.replay()
     return publish_verify_output(unit.outputs, batch, copy_output=copy_output, shape_key=shape_key)

@@ -39,10 +39,13 @@ def toolkit_op_supports(
     cfg_dir = root / "opp/built-in/op_impl/ai_core/tbe/config/ascend950"
     for cfg in sorted(cfg_dir.glob(cfg_glob)):
         try:
-            entry = json.loads(cfg.read_text(encoding="utf-8", errors="ignore")).get(op_name)
+            metadata = json.loads(cfg.read_text(encoding="utf-8", errors="ignore"))
+            if not isinstance(metadata, dict):
+                continue
+            entry = metadata.get(op_name)
         except (OSError, json.JSONDecodeError):
             continue
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or not isinstance(entry.get("attr", {}), dict):
             continue
         supported_attrs = {s.strip() for s in str(entry.get("attr", {}).get("list", "")).split(",") if s.strip()}
         supported_inputs = {str(v.get("name", "")).strip() for k, v in entry.items() if k.startswith("input") and isinstance(v, dict)}

@@ -188,6 +188,27 @@ class RunnerPoolTests(unittest.TestCase):
                 binding.hit(route, shape=16)
             self.assertEqual((binding.dispatch_counts, rank.call_count), ({"verify": 3, "draft": 3}, 3))
 
+    def test_audit_failure_is_optional_and_build_failure_restores_weight_policy(self):
+        import torch
+
+        module = self.binding
+        bridge = Mock()
+        bridge.binding_layout.side_effect = RuntimeError("snapshot")
+        binding = module.Binding("target", "fused", 5, bridge, constraints=Mock(), build_runtime=Mock())
+        binding.audit = "unused"
+        with patch.object(module, "check_tp_routing"):
+            with self.assertLogs(module.logger, "ERROR"):
+                binding.build(torch.nn.Linear(2, 2))
+            self.assertIsNotNone(binding.runtime)
+            for initial in (None, "existing", "absent"):
+                model = torch.nn.Linear(2, 2)
+                if initial != "absent":
+                    model._derived_weight_cache_error = initial
+                with patch.object(binding, "_write_audit", side_effect=RuntimeError("failed")), self.assertRaises(RuntimeError):
+                    binding.build(model)
+                self.assertIsNone(binding.runtime)
+                self.assertEqual(getattr(model, "_derived_weight_cache_error", "absent"), initial)
+
     def test_host_weight_rollback(self):
         import torch
 

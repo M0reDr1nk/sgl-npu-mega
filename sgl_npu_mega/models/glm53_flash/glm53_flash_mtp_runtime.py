@@ -15,12 +15,11 @@ try:
 except ImportError:  # pragma: no cover
     triton = tl = None
 
-from sgl_npu_mega.integration.routing import all_admit
+from sgl_npu_mega.integration.routing import admit_replay, all_admit
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
 
-from .glm53_flash_session import FlashGraphStrategy
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash, static_tuning_enabled, use_flash_prepared_collectives
-from .glm53_flash_session import _storage, _view, capture_draft_suffix, write_json_binding
+from .glm53_flash_session import FlashGraphStrategy, _storage, _view, capture_draft_suffix, write_json_binding
 
 logger = logging.getLogger(__name__)
 _MAX_I32 = (1 << 31) - 1
@@ -509,16 +508,8 @@ class Glm53FlashDraftSuffixSession:
         self._token_index ^= 1
         return out
 
-    def replay_fast(self, plan):
-        self._stage_fast(plan)
-        result = self.session.replay_staged()
-        tokens = self._stack_tokens(result)
-        self._log_first_replay(tokens.shape[0])
-        return tokens
-
-    def replay(self, inputs):
-        result = self.session.replay(*inputs)
-        tokens = self._stack_tokens(result)
+    def replay_staged(self):
+        tokens = self._stack_tokens(self.session.replay_staged())
         self._log_first_replay(tokens.shape[0])
         return tokens
 
@@ -639,12 +630,14 @@ class Glm53FlashDraftDecodeStrategy(FlashGraphStrategy):
 
     def _evict_suffix(self, backend, shape_key, *, keep=None):
         sessions = getattr(backend, "_sessions", None)
-        previous = sessions.pop(shape_key, None) if (sessions is not None and shape_key in self._owned_keys) else None
-        self._owned_keys.discard(shape_key)
+        previous = sessions.get(shape_key) if (sessions is not None and shape_key in self._owned_keys) else None
         if previous is not None and previous is not keep:
             if (device_mod := getattr(backend, "_device_module", None)) is not None and callable(getattr(device_mod, "synchronize", None)):
                 device_mod.synchronize()
             previous.close()
+        if previous is not None:
+            del sessions[shape_key]
+        self._owned_keys.discard(shape_key)
 
     def capture_one(self, backend, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None):
         runner = getattr(backend, "_decode_runner", None)
@@ -662,6 +655,8 @@ class Glm53FlashDraftDecodeStrategy(FlashGraphStrategy):
     def _capture_suffix(self, backend, runner, worker, shape_key, batch, *, post_warmup_hook=None):
         import torch.distributed as dist
         from bladert.graph.capture import UnsupportedNativeCapture
+
+        from sgl_npu_mega.integration.graph_backend import warmup_config
 
         from .glm53_flash_session import _static_tuning_config, capture_phase, publish_session, run_static_tuning
 
@@ -697,7 +692,7 @@ class Glm53FlashDraftDecodeStrategy(FlashGraphStrategy):
         if admitted:
             with publish_session(backend, shape_key, unit, self._owned_keys, unit.close, all_admit):
                 with capture_phase(all_admit, "Draft warmup"):
-                    if hasattr(unit, "warmup_triton_stage"):
+                    if warmup_config()[0] and hasattr(unit, "warmup_triton_stage"):
                         unit.warmup_triton_stage(batch)
                 if run_static_tuning(shape_key, unit.session.runtime, enabled=tuning_enabled, post_warmup_hook=post_warmup_hook, tag="Draft"):
                     logger.info("[sgl_npu_mega] GLM-5.3-Flash Draft suffix static tuning completed shape=%s rank=%d", shape_key, rank)
@@ -717,6 +712,20 @@ class Glm53FlashDraftDecodeStrategy(FlashGraphStrategy):
 
     def prepare_fused(self, runner, shape_key, batch, suffix):
         """Check host-staged addresses after SGLang has populated its replay buffers."""
+        binding = self._npu_binding
+        error = vars(batch).pop("_npu_mk_draft_error", None) if batch is not None else None
+        prepared = None
+        try:
+            if suffix is not None and error is None:
+                prepared = self._prepare_local(runner, shape_key, batch, suffix)
+        except Exception as exc:
+            error = exc
+        if not admit_replay(binding.vote_mode, prepared is not None, error, required=suffix is not None):
+            binding.hit("host_draft_decode", shape=shape_key)
+            return None
+        return prepared
+
+    def _prepare_local(self, runner, shape_key, batch, suffix):
         binding, worker = self._npu_binding, runner.eagle_worker
         rows = batch.batch_size
         parents = getattr(worker, "_topk1_parents_prealloc", None)
@@ -727,33 +736,23 @@ class Glm53FlashDraftDecodeStrategy(FlashGraphStrategy):
             and _draft_worker_spec_ok(worker) and worker.seed_dsa_topk_from_draft_extend
             and parents is not None and scores is not None and rows <= min(len(parents), len(scores))
         )
-        plan = inputs = None
-        if ready:
-            suffix.cache_guard.verify(worker.draft_runner.token_to_kv_pool)
-            staged = _host_staged_draft_batch(runner, batch, rows, rows, steps=binding.steps)
-            if staged is not None:
-                batch = staged
-            plan = suffix.fast_stage_plan(batch)
-            if plan is None and _inputs_ready(worker, batch):
-                inputs = suffix.inputs(batch)
-        ready = plan is not None or inputs is not None
-        if binding.vote_mode == "replicated":
-            if not ready:
-                raise RuntimeError("GLM-5.3-Flash Draft suffix local inputs unavailable for a published bucket")
-        elif not all_admit(ready):
-            binding.hit("host_draft_decode", shape=shape_key)
+        if not ready:
             return None
-        return suffix, plan, inputs
+        suffix.cache_guard.verify(worker.draft_runner.token_to_kv_pool)
+        staged = _host_staged_draft_batch(runner, batch, rows, rows, steps=binding.steps)
+        if staged is not None:
+            batch = staged
+        plan = suffix.fast_stage_plan(batch)
+        if plan is not None:
+            suffix._stage_fast(plan)
+        elif _inputs_ready(worker, batch) and (inputs := suffix.inputs(batch)) is not None:
+            suffix.session.stage(*inputs)
+        else:
+            return None
+        return suffix
 
     def cleanup(self, backend):
-        sessions = getattr(backend, "_sessions", None)
-        if sessions and self._owned_keys:
-            if (device_mod := getattr(backend, "_device_module", None)) is not None:
-                device_mod.synchronize()
-            for key in list(self._owned_keys):
-                if (unit := sessions.pop(key, None)) is not None:
-                    unit.close()
-        self._owned_keys.clear()
+        self.close_sessions(backend, backend._sessions, lambda unit: unit.close(), owned_keys=self._owned_keys)
 
 
 class Glm53FlashDraftStepStrategy(FlashGraphStrategy):
@@ -933,14 +932,14 @@ class Glm53FlashDraftStepStrategy(FlashGraphStrategy):
 
     @staticmethod
     def _evict(backend, key):
-        if (unit := backend._step_sessions.pop(key, None)) is not None:
+        if (unit := backend._step_sessions.get(key)) is not None:
             backend._device_module.synchronize()
             unit[0].close()
+            del backend._step_sessions[key]
 
     def cleanup(self, backend):
         self._planner = None
-        for key in tuple(backend._step_sessions):
-            self._evict(backend, key)
+        self.close_sessions(backend, backend._step_sessions, lambda unit: unit[0].close())
 
 
 def _inputs_ready(worker, forward_batch):
@@ -955,8 +954,7 @@ def _inputs_ready(worker, forward_batch):
 
 def replay_draft(unit, batch, *, mode, steps, copy_output):
     if mode == "draft_decode":
-        suffix, plan, inputs = unit
-        tokens = suffix.replay_fast(plan) if plan is not None else suffix.replay(inputs)
+        tokens = unit.replay_staged()
         if tokens.shape != (batch.batch_size, steps):
             raise RuntimeError("GLM-5.3-Flash Draft returned a non-linear candidate chain")
         return tokens

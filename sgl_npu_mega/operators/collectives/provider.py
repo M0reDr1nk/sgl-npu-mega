@@ -72,23 +72,37 @@ _P2P_TWOSHOT_MAX_BYTES_OVERRIDE = ContextVar('native_p2p_twoshot_max_bytes', def
 class P2PGraphOwner:
     """Track shared providers once per backend, across all captured buckets."""
 
-    def __init__(self):
+    def __init__(self, cpu_group=None):
+        self.cpu_group = cpu_group
         self.providers = {}
+        self._released = False
 
     @contextmanager
     def capture(self):
+        self._released = False
         token = _GRAPH_OWNER.set(self)
         try:
             yield
         finally:
             _GRAPH_OWNER.reset(token)
 
-    def release(self):
-        """Called after all native and MK sessions on this backend have stopped."""
+    def release(self, *, local_ready=True):
+        """Agree on teardown before entering any provider-specific collective."""
         with _LOCK:
+            if self._released:
+                return
+            if self.cpu_group is not None and dist.is_initialized():
+                status = (local_ready, len(self.providers))
+                peers = [None] * dist.get_world_size(self.cpu_group)
+                dist.all_gather_object(peers, status, group=self.cpu_group)
+                if local_ready and any(peer != status for peer in peers):
+                    raise RuntimeError("A TP rank has pending graph teardown, retaining P2P channels")
+            if not local_ready:
+                return
             for provider in tuple(self.providers):
                 provider.release_graph_owner(self)
                 del self.providers[provider]
+            self._released = True
 
 
 def current_p2p_policy():
@@ -506,28 +520,32 @@ class NativeCollectives:
     def release_graph_owner(self, owner):
         """Agree on quiescence and channel order before unmapping any peer."""
         with _LOCK:
-            self._graph_owners.discard(owner)
             group = self.reference_group
             if group is None or not dist.is_initialized():
+                self._graph_owners.discard(owner)
                 return
             group = _control_group(group)
-            with torch.npu.device(self.device):
-                quiescent = not self._graph_owners
-                if quiescent:
-                    try:
+            quiescent = not self._graph_owners.difference((owner,))
+            error = None
+            if quiescent:
+                try:
+                    with torch.npu.device(self.device):
                         torch.npu.synchronize()
-                    except RuntimeError:
-                        logger.exception("[sgl_npu_mega] Retaining P2P channels after device synchronization failed")
-                        quiescent = False
-                status = (
-                    quiescent,
-                    isinstance(self._p2p_state, dict),
-                    isinstance(self._p2p_twoshot_state, dict),
-                )
-                peers = [None] * self.world
-                dist.all_gather_object(peers, status, group=group)
-                if status[0] and all(peer == status for peer in peers):
-                    self.close_p2p_channels(group)
+                except Exception as exc:
+                    # Still enter the peer vote. Keep the owner registered for retry.
+                    error, quiescent = exc, None
+            status = (
+                quiescent,
+                isinstance(self._p2p_state, dict),
+                isinstance(self._p2p_twoshot_state, dict),
+            )
+            peers = [None] * self.world
+            dist.all_gather_object(peers, status, group=group)
+            if any(peer[0] is None for peer in peers):
+                raise RuntimeError("A TP rank failed to synchronize, retaining P2P channels") from error
+            self._graph_owners.discard(owner)
+            if quiescent and all(peer == status for peer in peers):
+                self.close_p2p_channels(group)
 
     def close_p2p_channels(self, group=None):
         """Idempotently release OneShot and TwoShot P2P symmetric memory after replays finish."""

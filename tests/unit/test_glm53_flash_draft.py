@@ -248,7 +248,8 @@ class TestFlashDraftP2PLanes(unittest.TestCase):
                 session = sess.StaticSession(targets, (), None, bound_inputs=frozenset((0, 1, 7, 10, 13, 16, 18)))
                 unit = drt.Glm53FlashDraftSuffixSession(session, 5, attn, (3,) * 4)
                 unit.cache_guard = MagicMock()
-                unit.replay_fast = MagicMock(return_value=torch.arange(rows * 5).view(rows, 5))
+                unit._stage_fast = MagicMock()
+                unit.replay_staged = MagicMock(return_value=torch.arange(rows * 5).view(rows, 5))
                 binding = _binding(vote_mode="always" if case == "peer" else "replicated")
                 worker.hot_token_id = None
                 backend = object.__new__(backend_type)
@@ -262,14 +263,14 @@ class TestFlashDraftP2PLanes(unittest.TestCase):
                 runtime = draft.NpuEagleDraftRuntime(worker, binding)
                 runtime.bind_draft_graphs(runner)
                 runner.can_run_graph(batch)
-                with patch.object(draft, "all_admit", side_effect=bool):
+                with patch.object(draft, "all_admit", side_effect=AssertionError("premature vote")):
                     runtime.begin_draft_round(
                         runner=runner, batch=NS(seq_lens_cpu=[100] * raw, reqs=[None] * raw), draft_input=seed,
                     )
                 # Keep the slow path's metadata valid so only the changed seed addresses disqualify it.
                 live = (seed.topk_index.flatten(), seed.hidden_states, *([q] * 4))
                 vote_mock = MagicMock(side_effect=lambda local: case != "peer" and local)
-                with patch.object(drt, "_glm53_flash_draft_inputs", return_value=live), patch.object(drt, "all_admit", vote_mock):
+                with patch.object(drt, "_glm53_flash_draft_inputs", return_value=live), patch.dict(drt.admit_replay.__globals__, _minimum_tp_vote=vote_mock):
                     if case in ("unstaged", "invalid_carry", "logical"):
                         expected = RuntimeError if case == "logical" else AddressChangedError
                         with self.assertRaises(expected):
@@ -285,9 +286,9 @@ class TestFlashDraftP2PLanes(unittest.TestCase):
                 if case == "ok":
                     backend.replay_native.assert_not_called()
                     self.assertEqual(result[2].shape, (raw, 5))
-                    self.assertEqual(unit.replay_fast.call_args.args[0][10].data_ptr(), bufs.out_cache_loc.data_ptr())
+                    self.assertEqual(unit._stage_fast.call_args.args[0][10].data_ptr(), bufs.out_cache_loc.data_ptr())
                 else:
-                    unit.replay_fast.assert_not_called()
+                    unit.replay_staged.assert_not_called()
                     self.assertEqual(result, "native")
                     if case == "peer":
                         binding.hit.assert_called_once_with("host_draft_decode", shape=key)
@@ -447,6 +448,37 @@ class TestFlashDraftSteps(unittest.TestCase):
         self.assertEqual(self.run_round(batch), "native")
         self.assertFalse(bk._step_sessions)
         self.runtime.close.assert_called_once_with()
+
+    def test_draft_validation_votes_once_and_retries_cleanup(self):
+        backend, runner = self.backend, self.backend._decode_runner
+        backend.capture_one(2, self.host_loop, self.batch)
+        unit, guard = backend._step_sessions[2]
+        suffix = NS(cache_guard=guard)
+        fused = drt.Glm53FlashDraftDecodeStrategy(object(), self.binding)
+        self.worker._topk1_parents_prealloc = self.worker._topk1_score_indices_prealloc = [0, 1]
+        for mode in ("always", "auto"):
+            self.binding.vote_mode = mode
+            for error, status in ((AddressChangedError("moved"), -1), (ValueError("invalid"), 0)):
+                for fn, admit in (
+                    (lambda: fused.prepare_fused(runner, 2, self.batch, suffix), drt.admit_replay),
+                    (lambda: self.worker.draft_runtime._prepare_stepwise(runner, backend, self.batch), self.draft.admit_replay),
+                ):
+                    vote = MagicMock(side_effect=int)
+                    with (self.subTest(mode=mode, error=error, fn=fn), patch.object(guard, "verify", side_effect=error),
+                          patch.dict(admit.__globals__, _minimum_tp_vote=vote)):
+                        if status < 0:
+                            with self.assertRaises(AddressChangedError):
+                                fn()
+                        else:
+                            self.assertFalse(fn())
+                        vote.assert_called_once_with(status)
+        self.runtime.close.side_effect = RuntimeError("busy")
+        with self.assertLogs(sess.logger, "ERROR"), self.assertRaisesRegex(RuntimeError, "cleanup"):
+            backend.cleanup()
+        self.assertIs(backend._step_sessions[2][0], unit)
+        self.runtime.close.side_effect = None
+        backend.cleanup()
+        self.assertFalse(backend._step_sessions)
 
     def test_rebind_same_runner_after_cleanup(self):
         backend, runner = self.backend, self.backend._decode_runner

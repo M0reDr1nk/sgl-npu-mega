@@ -67,6 +67,21 @@ class SessionWarmupTests(unittest.TestCase):
             self.addCleanup(lambda n=name: os.environ.pop(n, None))
         os.environ["SGLANG_NPU_MK_SESSION_WARMUP"] = "1"
 
+    def test_flash_warmup_count_includes_one_tuning_launch(self):
+        from sgl_npu_mega.models.glm53_flash import glm53_flash_session as session
+
+        for enabled, raw, count in (("off", "3", 0), ("on", "0", 0), ("1", "3", 3), ("1", "bad", 1)):
+            runtime = Mock()
+            env = {"SGLANG_NPU_MK_SESSION_WARMUP": enabled, "SGLANG_NPU_MK_SESSION_WARMUP_COUNT": raw,
+                   "SGLANG_NPU_MK_STAGE_PREWARM": "false"}
+            with (self.subTest(enabled=enabled, raw=raw), mock.patch.dict(os.environ, env),
+                  fixtures.tp_group(), mock.patch.object(session, "_tp_hashes_match", return_value=True),
+                  mock.patch.dict(sys.modules, {"sgl_npu_mega.integration.graph_backend": graph})):
+                self.assertEqual(graph.warmup_config(), (False, count))
+                session.run_static_tuning(1, runtime, admit=bool)
+                self.assertEqual(runtime.run_with_static_tuning.call_count, int(count > 0))
+                self.assertEqual(runtime.run.call_count, max(count - 1, 0))
+
     def _backend(self):
         backend = graph.MegaGraphBackend.__new__(graph.MegaGraphBackend)
         backend.npu_binding = SimpleNamespace(role="target", draft_mode="fused", steps=5, bridge=Mock())

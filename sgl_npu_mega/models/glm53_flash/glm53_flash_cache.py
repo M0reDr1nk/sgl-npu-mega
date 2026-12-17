@@ -154,6 +154,7 @@ class TargetCacheGuard:
     """Views can be recreated by getters. Compare their layouts with minimal per-step overhead."""
 
     def __init__(self, full, linear, *, decode):
+        self.full, self.linear = full, linear
         self.pool, self.requests = full.token_to_kv_pool, linear.req_to_token_pool
         full_map, mamba_map = self.pool.full_attention_layer_id_mapping, self.requests.mamba_map
         self._n_full, self._n_mamba = len(full_map), len(mamba_map)
@@ -301,7 +302,9 @@ class TargetCacheGuard:
         return True
 
     def verify(self, backend):
-        full, linear = backend.full_attn_backend, backend.linear_attn_backend
+        full, linear = getattr(backend, "full_attn_backend", None), getattr(backend, "linear_attn_backend", None)
+        if full is not self.full or linear is not self.linear:
+            raise AddressChangedError("GLM-5.3-Flash Target attention backend changed, rebuild graph")
         pool, requests = self.pool, self.requests
         if full.token_to_kv_pool is not pool or linear.req_to_token_pool is not requests:
             raise AddressChangedError("GLM-5.3-Flash Target cache pool changed, rebuild graph")
@@ -354,8 +357,8 @@ class KdaVerifyMetadata(NamedTuple):
     invalid: torch.Tensor | None
     lengths: torch.Tensor
     bounds: torch.Tensor | None
-    source: torch.Tensor
-    dest: torch.Tensor
+    source: torch.Tensor | None
+    dest: torch.Tensor | None
     indices: torch.Tensor
     token_order: torch.Tensor
     inverse_order: torch.Tensor
@@ -399,11 +402,10 @@ class KdaVerifyMetadataPlan:
         out.valid.copy_(valid)
         torch.logical_not(valid, out=out.invalid)
         working_i64 = working.long()
-        torch.clamp(working_i64, 0, self.working_slots - 1, out=out.source)
         if self.decode_mode:
-            out.dest.copy_(out.source)
-            out.indices.copy_(out.source.int())
+            out.indices.copy_(working_i64.clamp(0, self.working_slots - 1))
         else:
+            torch.clamp(working_i64, 0, self.working_slots - 1, out=out.source)
             torch.clamp(scratch.long(), 0, self.scratch_slots - 1, out=out.dest)
             out.dest.mul_(self.width)
             torch.add(self.offsets, out.dest.int(), out=out.indices)
@@ -414,6 +416,14 @@ class KdaVerifyMetadataPlan:
 
     def __call__(self, working, scratch, query, *, prefix_bounds=True):
         valid = self._valid_rows(working, scratch, query)
+        order, inverse = self.token_order, self.inverse_order
+        if self.decode_mode and self.rows.numel() > 1:
+            # RecurrentKda accepts only a valid prefix. Pack all live requests on
+            # device and undo this permutation before the next residual update.
+            order = torch.argsort(torch.where(valid, self.rows, self.rows + self.rows.numel()))
+            inverse = torch.argsort(order)
+            working = working.index_select(0, order)
+            valid = valid.index_select(0, order)
         conv_slots = torch.where(valid, working, -1).to(torch.int64)
         active_end = torch.where(valid, self.rows + 1, 0).max()
         run_rows = self.rows < active_end
@@ -423,12 +433,8 @@ class KdaVerifyMetadataPlan:
             if prefix_bounds else None
         )
         if self.decode_mode:
-            if self.rows.numel() > 1 and bool(((~valid) & run_rows).any().item()):
-                from bladert.graph.capture import UnsupportedNativeCapture
-
-                raise UnsupportedNativeCapture("GLM-5.3-Flash Decode KDA requires contiguous prefix valid rows")
-            source = working.clamp(0, self.working_slots - 1).long()
-            dest, indices = source.clone(), source.to(torch.int32)
+            source = dest = None
+            indices = working.clamp(0, self.working_slots - 1).to(torch.int32)
         else:
             source = torch.where(valid, working.clamp(0, self.working_slots - 1), 0).long()
             cand = self.slot_candidates
@@ -441,7 +447,7 @@ class KdaVerifyMetadataPlan:
             dest, indices = start.long(), (start[:, None].int() + self.offsets).flatten()
         return KdaVerifyMetadata(
             self.query_start, self.accepted, conv_slots, valid, (~valid if prefix_bounds else None),
-            lengths, bounds, source, dest, indices, self.token_order, self.inverse_order,
+            lengths, bounds, source, dest, indices, order, inverse,
         )
 
 

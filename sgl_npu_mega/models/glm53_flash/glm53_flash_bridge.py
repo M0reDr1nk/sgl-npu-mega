@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import List, Optional
@@ -14,10 +14,10 @@ from torch.nn import functional as F
 
 from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.integration.policy import draft_mode
-from .glm53_flash_mtp_decoder import MtpInputProjection as DraftProjection
 from sgl_npu_mega.layers.quant_linear import native_mx_linear_weights
 
 from .glm53_flash_cache import validate_kv, validate_target_pool
+from .glm53_flash_mtp_decoder import MtpInputProjection as DraftProjection
 from .glm53_flash_target_graph import validate_target_logits
 
 logger = logging.getLogger(__name__)
@@ -343,7 +343,30 @@ def target_shape_ok(batch, steps: int) -> bool:
 
 class _FlashBridge:
     def binding_layout(self, runtime):
-        return {"role": runtime.role, "admitted": True, "cann_status": standard_cann_status()}
+        """Report exact borrowed views without reading tensor contents."""
+        def layout(tensor):
+            return {
+                "data_ptr": tensor.data_ptr(), "shape": list(tensor.shape), "stride": list(tensor.stride()),
+                "dtype": str(tensor.dtype), "device": str(tensor.device), "storage_offset": tensor.storage_offset(),
+            }
+
+        host = {name: layout(tensor) for name, tensor in self.model.named_parameters()}
+        mk = {"embed_tokens.weight": layout(runtime.embedding.weight)}
+        shared = {}
+        if runtime.role == "target":
+            weights = runtime.mega_model.borrowed_tensors
+            layers = self.model.model.config.full_attention_layer_ids
+            for layer, buffers in zip(layers, validate_target_pool(self.pool, layers), strict=True):
+                shared[str(layer)] = dict(zip(("kv", "index", "tail_key", "tail_score"), map(layout, buffers), strict=True))
+        else:
+            weights = self.projection.borrowed
+            layer = self.model.model.decoder.self_attn.layer_id
+            shared[str(layer)] = {"kv": layout(validate_kv(self.pool, layer))}
+        mk.update({f"borrowed.{index}": layout(tensor) for index, tensor in enumerate(weights)})
+        return {
+            "role": runtime.role, "admitted": True, "host": host, "blockrt": mk, "shared_kv": shared,
+            "cann_status": self.cann_status if self.cann_status is not None else standard_cann_status(),
+        }
 
     def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
         return False
@@ -356,6 +379,8 @@ class Glm53FlashTargetBridge(_FlashBridge):
     model: object
     decode_mode: bool
     width: int
+    pool: object = field(default=None, repr=False)
+    cann_status: dict | None = None
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False) -> bool:
         del capture
@@ -401,6 +426,8 @@ class Glm53FlashNextNBridge(_FlashBridge):
 
     model: object
     projection: DraftProjection
+    pool: object = field(default=None, repr=False)
+    cann_status: dict | None = None
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False) -> bool:
         # Only replicated conditions here. The step planner validates local tensor views.
@@ -469,7 +496,7 @@ def _accept_nextn(model, pool) -> tuple[list[str], Glm53FlashNextNBridge | None]
         return [f"NextN layout declined: {exc}"], None
     return [], Glm53FlashNextNBridge(
         model=model,
-        projection=projection,
+        projection=projection, pool=pool,
     )
 
 
@@ -492,11 +519,15 @@ def _accept_target(model, pool, *, steps: int) -> tuple[list[str], Glm53FlashTar
         return [f"Target layout declined: {exc}"], None
     if not compatible:
         return ["Target has no compatible MXFP8 projection"], None
+    status = None
     try:
-        logger.info("[sgl_npu_mega] GLM-5.3-Flash CANN runtime status: %s", standard_cann_status())
+        status = standard_cann_status()
+        logger.info("[sgl_npu_mega] GLM-5.3-Flash CANN runtime status: %s", status)
     except Exception:
         pass
-    return [], Glm53FlashTargetBridge(model=model, decode_mode=decode_mode, width=1 if decode_mode else steps + 1)
+    return [], Glm53FlashTargetBridge(
+        model=model, decode_mode=decode_mode, width=1 if decode_mode else steps + 1, pool=pool, cann_status=status,
+    )
 
 
 def accept(model, pool, *, draft: bool, steps: int = 0):

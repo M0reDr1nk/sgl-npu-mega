@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, fields
 from hashlib import sha256
+from heapq import merge
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -23,14 +24,38 @@ from .glm53_flash_cache import tensor_layout_meta
 
 logger = logging.getLogger(__name__)
 
+
 class FlashGraphStrategy:
     """Share the collective provider across all buckets of one graph backend."""
 
     @staticmethod
     def create_graph_owner():
+        from sglang.srt.runtime_context import get_parallel
+
         from sgl_npu_mega.operators.collectives.provider import P2PGraphOwner
 
-        return P2PGraphOwner()
+        return P2PGraphOwner(get_parallel().tp_group.cpu_group)
+
+    @staticmethod
+    def close_sessions(backend, sessions, close, *, owned_keys=None):
+        """Keep each failed entry reachable for a later teardown attempt."""
+        pending = tuple(sessions if owned_keys is None else owned_keys)
+        if not pending:
+            return
+        backend._device_module.synchronize()
+        errors = []
+        for key in pending:
+            try:
+                if key in sessions:
+                    close(sessions[key])
+                    del sessions[key]
+                if owned_keys is not None:
+                    owned_keys.discard(key)
+            except Exception as exc:
+                errors.append((key, exc))
+                logger.exception("Failed to close GLM-5.3-Flash graph for %s", key)
+        if errors:
+            raise RuntimeError(f"Graph cleanup failed for {[key for key, _ in errors]}") from errors[0][1]
 
 
 def _current_rank() -> int:
@@ -95,12 +120,16 @@ class StaticSession:
             for i, (src, dst) in enumerate(zip(inputs, self.inputs, strict=True))
         )
 
-    def replay(self, *inputs):
+    def stage(self, *inputs):
+        """Validate and copy local inputs before a potentially collective launch."""
         if not self.accepts(*inputs):
             raise ValueError("StaticSession replay input differs from the captured contract")
         for i, (src, dst) in enumerate(zip(inputs, self.inputs, strict=True)):
             if i not in self.bound_inputs:
                 copy_into(dst, src, str(i), prefix="StaticSession")
+
+    def replay(self, *inputs):
+        self.stage(*inputs)
         return self.replay_staged()
 
     def replay_staged(self):
@@ -140,11 +169,72 @@ class _RejectUnrecordedEffects(TorchDispatchMode):
         return function(*args, **kwargs)
 
 
+def _byte_regions(tensor):
+    """Yield contiguous byte runs, coalescing dense dimensions in storage order."""
+    start = tensor.storage_offset() * tensor.element_size()
+    run = tensor.element_size()
+    if not tensor.numel():
+        return
+    gaps = []
+    for stride, size in sorted(zip(tensor.stride(), tensor.shape)):
+        step = stride * tensor.element_size()
+        if size <= 1 or not step:
+            continue
+        if step <= run:
+            run += step * (size - 1)
+        else:
+            gaps.append((step, size))
+
+    def regions(base, dim):
+        if dim < 0:
+            yield base, base + run
+            return
+        step, size = gaps[dim]
+        for index in range(size):
+            yield from regions(base + index * step, dim - 1)
+
+    yield from regions(start, len(gaps) - 1)
+
+
+class _RecordedRegions:
+    """Track declared and produced bytes independently for each storage."""
+
+    def __init__(self):
+        self.producers = {}
+        self.views = set()
+
+    def add(self, tensor):
+        view = _view(tensor)
+        if view not in self.views:
+            self.views.add(view)
+            self.producers.setdefault(_storage(tensor), []).append(tensor)
+
+    def covers(self, tensor):
+        if _view(tensor) in self.views:
+            return True
+        producers = self.producers.get(_storage(tensor))
+        if producers is None:
+            return False
+        # Stream the union only for a new view. A strided weight can have
+        # millions of disjoint runs, even when every use is its exact view.
+        runs = merge(*(_byte_regions(t) for t in producers))
+        covered_end = 0
+        for start, end in _byte_regions(tensor):
+            while covered_end < end:
+                region = next(runs, None)
+                if region is None or region[0] > max(start, covered_end):
+                    return False
+                covered_end = max(covered_end, region[1])
+        return True
+
+
 def _check_recorded_dependencies(nodes, roots, outputs, required_writes):
     """Verify every graph input has a recorded producer or declared root storage and all required writes are recorded."""
     from bladert.graph.capture import UnsupportedNativeCapture
 
-    available, written = {_storage(t) for t in roots}, set()
+    available, written = _RecordedRegions(), set()
+    for tensor in roots:
+        available.add(tensor)
     for node_idx, node in enumerate(nodes):
         generated = {arg[0] for arg in node.native_tensor_lists}
         if getattr(node, "collective_owner", None) is not None:
@@ -167,14 +257,15 @@ def _check_recorded_dependencies(nodes, roots, outputs, required_writes):
                     base + i for i, name in enumerate(named_descriptors(contract)) if name in empty_lists
                 )
         for idx, t in enumerate(node.inputs):
-            if idx not in generated and _storage(t) not in available:
+            if idx not in generated and not available.covers(t):
                 raise UnsupportedNativeCapture(
                     f"Ascend MK {node.op_name} input {idx} has no recorded producer or declared storage "
                     f"(node#{node_idx}, shape={tuple(t.shape)}, dtype={t.dtype})"
                 )
         written.update(_cache_write_region(t) for t in node.outputs)
-        available.update(_storage(t) for t in node.outputs)
-    if any(_storage(t) not in available for t in outputs):
+        for tensor in node.outputs:
+            available.add(tensor)
+    if any(not available.covers(t) for t in outputs):
         raise UnsupportedNativeCapture("Ascend MK graph output was produced outside capture")
     if any(_cache_write_region(t) not in written for t in required_writes):
         raise UnsupportedNativeCapture("Ascend MK graph is missing a required cache write")
@@ -276,10 +367,10 @@ def capture_bound_verify(
         getattr(output, "next_token_logits_vocab_shard", None) is not None,
         runtime.graph_id,
     )
-    bindings = tuple(tensor_layout_meta(t) for t in inputs)
+    bindings = tuple(_view(t) for t in inputs)
 
     def update(live_inputs):
-        ok = len(live_inputs) == len(bindings) and all(tensor_layout_meta(t) == b for t, b in zip(live_inputs, bindings, strict=True))
+        ok = len(live_inputs) == len(bindings) and all(_view(t) == b for t, b in zip(live_inputs, bindings, strict=True))
         if ok and refresh is not None:
             refresh(live_inputs)
         return ok
@@ -550,22 +641,29 @@ def run_static_tuning(
 
     from sgl_npu_mega.integration.routing import all_admit
 
+    from sgl_npu_mega.integration.graph_backend import warmup_config
+
+    _, count = warmup_config()
     vote, group = (all_admit if admit is None else admit), get_parallel().tp_group
     if not vote(bool(getattr(runtime, "_static_scheduling", True))):
         return False
     requested = _static_tuning_config(enabled, vote)
     tune = getattr(runtime, "run_with_static_tuning", None) if requested else None
-    capable = callable(tune) and (
+    capable = count > 0 and callable(tune) and (
         group.world_size == 1
         or (dist.is_initialized() and group.world_size == dist.get_world_size() and dist.get_backend(group.cpu_group) == "gloo")
     )
     if not vote(capable):
         return False
-    if group.world_size > 1 and not _tp_hashes_match(group, (shape_key, getattr(runtime, "graph_id", None))):
+    if group.world_size > 1 and not _tp_hashes_match(group, (shape_key, getattr(runtime, "graph_id", None), count)):
         logger.info("[sgl_npu_mega]%s static tuning declined for different TP graph buckets", f" {tag}" if tag else "")
         return False
     with capture_phase(vote, "static tuning"):
         tune()
+    # The existing tuning launch is the first warmup. Never tune more than once.
+    for _ in range(1, count):
+        with capture_phase(vote, "Session warmup"):
+            runtime.run()
     if post_warmup_hook is not None:
         post_warmup_hook()
     return True
