@@ -25,9 +25,6 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | `SCHEDULING_MODE` | `static` | Read by `bladert.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh`, `scripts/ci/env.sh` | Native capture supports `static` and `dynamic` on Ascend950. Restart the process after changing this setting. |
 | `MK_SOURCE_DIR` | Auto-discovered | Read by `bladert.graph.paths` | BladeRT package root override; usually no need to export it, and the deployment documentation does not recommend presetting it |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | Read by BladeRT `graph/compile/cache_paths.py` (once at import) | L4 compile cache root; pointing it at an existing cache directory reuses compiled artifacts |
-| `MK_CACHE_LOCKFREE` | `1` | `operators/collectives/build.py` | Reuse verified cache hits before taking the build lock. `0/off/false/no` requires the lock even on hits. Builds remain locked. |
-| `LD_PRELOAD` | Inherited | `operators/collectives/build.py` | Remove `libmk_capture.so` and `libmega.so` from compiler and linker child environments only. Other libraries are preserved. |
-| `ASCEND_HOME_PATH` | Falls back to `ASCEND_TOOLKIT_HOME` | `operators/native/toolkit.py` | Preferred CANN root for operator capability checks. |
 | `MK_DISABLE_MEMORY_REUSE` | Unset | Read by the BladeRT builder `memory_planner.cpp`, `buffer_manager.h`, and `runtime.py` | Only turns off memory reuse (intra-graph reuse and cross-graph workspace sharing) when set to `1` (`0`/`true`/empty string have no effect) |
 | `MK_LOG_PATH` | Unset | Read by BladeRT runtime `logger.h` | host log path of `PK_ERR`; split by process PID, written in append mode |
 | `MK_DUMP_ENABLE` | Unset | Read by BladeRT `graph/capture/dag.py` | Checks whether the current `_bladert` has tensor-dump capability; it is not the trigger switch of `MK_DUMP_*` |
@@ -77,8 +74,9 @@ For the output directory, status file and trace conversion inside the window, se
 | `MK_GLM52_WEIGHT_DEBUG` | `0` | Read by `models/glm52/weight_loader.py` | Prints weight loading debug information |
 | `MK_VOTE_TIMING` | Empty | Read by `integration/routing.py` (once at import) | Prints the `all_reduce` duration of the TP vote; used to locate vote overhead |
 | `MK_DISPATCH_LOG_EVERY` | `0` | Read by `integration/binding.py` | Logs one routing count line every N dispatches; a non-negative integer, `0` turns it off |
-| `MK_AUDIT_DIR` | Unset | Read by `integration/binding.py` | Writes model binding metadata per TP rank and role. GLM-5.3-Flash also records Target and fused Draft capture results per shape. |
-| `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | `models/glm53_flash/glm53_flash_bridge.py` | Strict boolean for startup tuning of Target, fused Draft Suffix and stepwise Draft. The TP-agreed flag also selects fused Draft `native_dsa_type` for static query lengths. Invalid values fail across TP ranks. |
+| `MK_AUDIT_DIR` | Unset | Read by `integration/binding.py` | Writes weight and KV binding layouts to one JSON file per TP rank and role during binding build. |
+| `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | Read by `models/glm53_flash/glm53_flash_bridge.py` | Strict boolean controlling startup static tuning on GLM-5.3-Flash Target and Draft graphs; invalid values fail across TP ranks. |
+| `SGLANG_GLM53_FLASH_MK_FUSE_KDA` | `1` | Read by `models/glm53_flash/glm53_flash_target_graph.py` | Set to `1` (default) to enable fused Verify `kda_conv_recurrent_onorm` for `width in (4, 6, 8)`; set `0` before capture to use the native chain. |
 
 For the build capability check of dump, see `MK_DUMP_ENABLE`; for the full operating instructions, see [debug.md](debug.md).
 
@@ -88,8 +86,7 @@ This group is mainly for development/build/deployment scripts; the service proce
 
 | Script | Variables | Description |
 | --- | --- | --- |
-| `scripts/launch.sh` | `MODEL`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `PYTHON`, `MAX_RUNNING_REQUESTS`, `CUDA_GRAPH_BS` | `MODEL` is required; the rest control the launch command, batch and port; it also exports the mode switches and SGLang's embedding / overlap settings to the child process. Defaults for `MEM` and `CONTEXT_LENGTH` are `0.65` and `131072` for `glm53_flash`, or `0.67` and `16384` otherwise. |
-| `scripts/launch.sh` | `MODEL_PROFILE`, `TP_SIZE`, `CHUNKED_PREFILL_SIZE`, `SGLANG_OPT_FUSE_MHC_POST_PRE` | `MODEL_PROFILE=auto` detects `glm53_flash` from the model config and otherwise keeps the GLM-5.2 / GLM-5.3 path unchanged. `TP_SIZE` (default `8`), `CHUNKED_PREFILL_SIZE` (default `8192`), and `SGLANG_OPT_FUSE_MHC_POST_PRE` (defaults to `0` and rejects other values on NPU to prevent upstream SGLang `deepseek_v4_fused_mhc.py` from dispatching TileLang kernels) apply only to `glm53_flash`; additional SGLang flags can be passed via CLI args |
+| `scripts/launch.sh` | `MODEL`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `PYTHON`, `MAX_RUNNING_REQUESTS`, `CUDA_GRAPH_BS`, `MODEL_PROFILE`, `TP_SIZE`, `CHUNKED_PREFILL_SIZE` | `MODEL` is required; `MODEL_PROFILE` (`auto`/`glm53`/`glm53_flash`) selects profile defaults (`glm53_flash` uses `MEM=0.65`, `CONTEXT_LENGTH=131072`, `TP_SIZE=8`, `CHUNKED_PREFILL_SIZE=8192` and requires `SGLANG_OPT_FUSE_MHC_POST_PRE=0`). |
 | `scripts/set_env.sh` | `CANN_DIR`, `ASCEND_TOOLKIT_HOME`, `SG`, `ARCH_PREFIX`, `PYTHONPATH`, `SCHEDULING_MODE` | CANN root, BladeRT import, sglang source tree, architecture prefix, development tree PYTHONPATH, scheduling mode |
 | `scripts/build.sh` | `PYTHON`, `JOBS`, `ENABLE_PRE_DISPATCH`, `ENABLE_PLATFORM_A5/A3`, `PIP_DISABLE_PIP_VERSION_CHECK` | Interpreter, parallelism, pre-dispatch, platform switches and pip version check |
 | `scripts/ci/env.sh` | `DEVICE_ID`, `CI_DEVICE_IDS`, `OP_TEST_MULTI_RANK`, `ALLGATHER_STRESS_ITERS`, `OP_TEST_STALL_SEC`, `OP_TEST_WALL_SEC`, `FORWARD_STALL_SEC`, `CI_DEVICE_POLL_SEC`, `MEGA_KERNEL_HOME`, `SGL_NPU_MEGA_ROOT`, `SCHEDULING_MODE`, `PYTHON` | CI card selection, multi-card/operator tests, timeouts and watchdogs, repository root and build output root |

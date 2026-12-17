@@ -75,6 +75,8 @@
 | `MK_VOTE_TIMING` | 空 | 读 `integration/routing.py`（import 时一次） | 打印 TP 投票的 `all_reduce` 耗时；用于定位投票开销 |
 | `MK_DISPATCH_LOG_EVERY` | `0` | 读 `integration/binding.py` | 每 N 次 dispatch 打一条路由计数日志；非负整数，`0` 关闭 |
 | `MK_AUDIT_DIR` | 未设置 | 读 `integration/binding.py` | 构建 binding 时按 TP rank 和 role 写出权重与 KV 绑定布局的 JSON 文件。 |
+| `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | 读 `models/glm53_flash/glm53_flash_bridge.py` | 严格布尔开关，控制 GLM-5.3-Flash Target 与 Draft 静态图是否在发布阶段执行静调；非法值会在 TP 间失败中止。 |
+| `SGLANG_GLM53_FLASH_MK_FUSE_KDA` | `1` | 读 `models/glm53_flash/glm53_flash_target_graph.py` | 设为 `1`（默认）在 `width in (4, 6, 8)` 的 Target Verify 中启用 `kda_conv_recurrent_onorm` 融合算子；捕获前设为 `0` 回退原生链。 |
 
 dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md](debug.zh.md)。
 
@@ -84,7 +86,7 @@ dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md
 
 | 脚本 | 变量 | 说明 |
 | --- | --- | --- |
-| `scripts/launch.sh` | `MODEL`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS` | `MODEL` 必填；其余控制启动命令、batch 和端口；同时向子进程导出模式开关与 SGLang 的 embedding / overlap 设置 |
+| `scripts/launch.sh` | `MODEL`、`STEPS`、`MEM`、`CONTEXT_LENGTH`、`HOST`、`PORT`、`PYTHON`、`MAX_RUNNING_REQUESTS`、`CUDA_GRAPH_BS`、`MODEL_PROFILE`、`TP_SIZE`、`CHUNKED_PREFILL_SIZE` | `MODEL` 必填；`MODEL_PROFILE`（`auto`/`glm53`/`glm53_flash`）选择模型默认配置（`glm53_flash` 默认 `MEM=0.65`、`CONTEXT_LENGTH=131072`、`TP_SIZE=8`、`CHUNKED_PREFILL_SIZE=8192`，且要求 `SGLANG_OPT_FUSE_MHC_POST_PRE=0`）。 |
 | `scripts/set_env.sh` | `CANN_DIR`、`ASCEND_TOOLKIT_HOME`、`SG`、`ARCH_PREFIX`、`PYTHONPATH`、`SCHEDULING_MODE` | CANN 根、BladeRT 导入、sglang 源码树、架构前缀、开发树 PYTHONPATH、调度模式 |
 | `scripts/build.sh` | `PYTHON`、`JOBS`、`ENABLE_PRE_DISPATCH`、`ENABLE_PLATFORM_A5/A3`、`PIP_DISABLE_PIP_VERSION_CHECK` | 解释器、并行度、pre-dispatch、平台开关和 pip 版本检查 |
 | `scripts/ci/env.sh` | `DEVICE_ID`、`CI_DEVICE_IDS`、`OP_TEST_MULTI_RANK`、`ALLGATHER_STRESS_ITERS`、`OP_TEST_STALL_SEC`、`OP_TEST_WALL_SEC`、`FORWARD_STALL_SEC`、`CI_DEVICE_POLL_SEC`、`MEGA_KERNEL_HOME`、`SGL_NPU_MEGA_ROOT`、`SCHEDULING_MODE`、`PYTHON` | CI 选卡、多卡/算子测试、超时与看门狗、仓库根和构建输出根 |
@@ -111,6 +113,6 @@ dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md
 - sgl-npu-mega L2：模式、路由、准入、profile follow、dump/audit 控制。
 - sgl-npu-mega L3（GLM52）：`MK_DUMP_*`、`MK_GLM52_MTP_DEBUG`、`MK_GLM52_WEIGHT_DEBUG`。
 - sgl-npu-mega scripts/CI：启动、构建、测试变量。
-- sglang：`SGLANG_PLUGINS`、`SGLANG_ENABLE_*`、`SGLANG_PROFILE_V2`。
+- sglang：`SGLANG_PLUGINS`、`SGLANG_ENABLE_*`、`SGLANG_OPT_*`、`SGLANG_PROFILE_V2`。
 - megakernel/BladeRT：`SCHEDULING_MODE`、`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH`、`MK_DUMP_ENABLE`、`MK_PROFILE_STRICT`、`MK_HOST_PROFILE_MAX_MB`、profile 窗口读取变量。
 - benchmark：`BENCH_*`、`BENCH__<dotted>`、`AIS_BENCH_DATASETS_CACHE`，只维护在 benchmark 文档。
