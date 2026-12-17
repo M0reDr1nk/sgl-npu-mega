@@ -7,7 +7,6 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from hashlib import sha256
 from itertools import chain
@@ -24,8 +23,14 @@ from .glm53_flash_cache import tensor_layout_meta
 
 logger = logging.getLogger(__name__)
 
-current_verify_graph_bindings: ContextVar = ContextVar("mega_verify_graph_bindings", default=None)
-native_verify_warmup: ContextVar[bool] = ContextVar("mega_native_verify_warmup", default=False)
+class FlashGraphStrategy:
+    """Share the collective provider across all buckets of one graph backend."""
+
+    @staticmethod
+    def create_graph_owner():
+        from sgl_npu_mega.operators.collectives.provider import P2PGraphOwner
+
+        return P2PGraphOwner()
 
 
 def _current_rank() -> int:
@@ -288,7 +293,7 @@ def capture_draft_suffix(
     select_token=None, carried_indices=None, static_query_lengths=None, bind_seed=False, num_experts: int = 288,
 ) -> StaticSession:
     """Compile a multi-step fused Draft Suffix into a single ``StaticSession``."""
-    from sgl_npu_mega.layers.mtp_decoder import run_draft_suffix
+    from .glm53_flash_mtp_decoder import run_draft_suffix
 
     steps, metadata_counts = len(write_slots), tuple(map(len, step_inputs))
 

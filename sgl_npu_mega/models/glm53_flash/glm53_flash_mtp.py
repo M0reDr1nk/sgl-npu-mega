@@ -5,8 +5,8 @@ from functools import partial
 import torch
 from torch.nn import functional as F
 
-from sgl_npu_mega.layers.mtp_decoder import MtpDecoderLayer
-from sgl_npu_mega.layers.mtp_decoder import rms_norm as _rms_norm
+from .glm53_flash_mtp_decoder import MtpDecoderLayer
+from .glm53_flash_mtp_decoder import rms_norm as _rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, mxfp8_projection, native_mx_linear_weights
 
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
@@ -17,7 +17,7 @@ from .glm53_flash_session import tp_sum as _glm53_flash_draft_sum
 
 
 class Glm53FlashDraftDecoder(MtpDecoderLayer):
-    """Bind GLM-5.3-Flash Native NextN MoE and TP reductions onto ``layers.mtp_decoder.MtpDecoderLayer``."""
+    """Bind GLM-5.3-Flash Native NextN MoE and TP reductions onto ``MtpDecoderLayer``."""
 
     def __init__(self, native, attention, moe_local, attention_sum, moe_sum, *, fuse_input_norm=False):
         layer = native.decoder

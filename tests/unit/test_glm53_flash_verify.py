@@ -350,14 +350,15 @@ class FlashHostGraphAndSharedLayerTests(unittest.TestCase):
         self.assertIsNone(runtime._prepared_batch)
 
     def test_draft_suffix_and_quantized_weights(self):
-        from sgl_npu_mega.layers.mtp_decoder import (
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_mtp_decoder import (
             MtpDecoderLayer,
             MtpInputProjection,
             add_rms_norm,
             rms_norm,
             run_draft_suffix,
         )
-        from sgl_npu_mega.layers.quant_linear import native_mx_linear_weights, native_mxfp8_expert_weights
+        from sgl_npu_mega.layers.quant_linear import native_mx_linear_weights
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_moe import native_mxfp8_expert_weights
         from sgl_npu_mega.models.glm53_flash.glm53_flash_mtp_runtime import Glm53FlashDraftSuffixSession
 
         suffix = Glm53FlashDraftSuffixSession(NS(outputs=(torch.zeros(2, dtype=torch.long),) * 3), 3, None, None)

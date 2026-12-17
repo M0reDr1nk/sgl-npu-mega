@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover
 from sgl_npu_mega.integration.routing import all_admit
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
 
+from .glm53_flash_session import FlashGraphStrategy
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash, static_tuning_enabled, use_flash_prepared_collectives
 from .glm53_flash_session import _storage, _view, capture_draft_suffix, write_json_binding
 
@@ -606,7 +607,7 @@ def _record_draft(binding, capture, mode):
         return record()
 
 
-class Glm53FlashDraftDecodeStrategy:
+class Glm53FlashDraftDecodeStrategy(FlashGraphStrategy):
     """GLM-5.3-Flash Draft Suffix startup pre-capture and replay strategy hosted by ``MegaGraphBackend``."""
 
     def __init__(self, projection, npu_binding=None):
@@ -755,7 +756,7 @@ class Glm53FlashDraftDecodeStrategy:
         self._owned_keys.clear()
 
 
-class Glm53FlashDraftStepStrategy:
+class Glm53FlashDraftStepStrategy(FlashGraphStrategy):
     """Replay one static NextN forward per iteration of SGLang's EAGLE loop."""
 
     def __init__(self, projection, binding):

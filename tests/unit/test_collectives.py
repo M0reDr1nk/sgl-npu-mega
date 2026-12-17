@@ -620,7 +620,8 @@ class CollectiveCaptureTests(unittest.TestCase):
         }
         provider = self._make_provider(1, Path("."))
         provider.release_graph_owner = Mock(side_effect=lambda owner: events.append("release"))
-        strategy = NS(capture_one=lambda *args: provider._retain_graph_owner(), cleanup=lambda backend: events.append("sessions"))
+        strategy = NS(create_graph_owner=collectives_provider.P2PGraphOwner,
+                      capture_one=lambda *args: provider._retain_graph_owner(), cleanup=lambda backend: events.append("sessions"))
         with patch.dict(sys.modules, modules), patch.dict(vars(import_module("sgl_npu_mega.integration"))):
             sys.modules.pop("sgl_npu_mega.integration.graph_backend", None)
             backend_type = import_module("sgl_npu_mega.integration.graph_backend").MegaGraphBackend

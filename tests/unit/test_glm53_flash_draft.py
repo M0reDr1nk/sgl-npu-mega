@@ -448,6 +448,20 @@ class TestFlashDraftSteps(unittest.TestCase):
         self.assertFalse(bk._step_sessions)
         self.runtime.close.assert_called_once_with()
 
+    def test_rebind_same_runner_after_cleanup(self):
+        backend, runner = self.backend, self.backend._decode_runner
+        original = runner.draft_attn_backend.init_forward_metadata.__wrapped__
+        backend.capture_one(2, self.host_loop, self.batch)
+        backend.cleanup()
+        self.assertIs(runner.draft_attn_backend.init_forward_metadata, original)
+        self.worker.draft_runtime.bind_draft_graphs(runner)
+        backend.capture_one(2, self.host_loop, self.batch)
+        runner.draft_attn_backend.init_forward_metadata(NS(_npu_mk_draft_step=object()))
+        original.assert_not_called()
+        self.assertEqual(self.run_round(self.batch), "host-sampled")
+        self.native_forward.assert_not_called()
+        self.assertEqual(len(self.staged), 2)
+
     def test_bridge_modes_and_seed_only_fallback(self):
         model = NS(model=NS(_project_with_target_hidden=MagicMock(), embed_tokens=fixtures.replicated_embedding(),
                             decoder=NS(self_attn=NS(layer_id=0))))

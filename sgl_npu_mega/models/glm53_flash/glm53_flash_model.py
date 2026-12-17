@@ -8,7 +8,7 @@ from functools import partial
 import torch
 import torch.nn.functional as F
 
-from sgl_npu_mega.layers.mtp_decoder import rms_norm as _base_rms_norm
+from .glm53_flash_mtp_decoder import rms_norm as _base_rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, native_mx_linear_weights
 
 from .glm53_flash_bridge import MAX_VERIFY_TOKENS

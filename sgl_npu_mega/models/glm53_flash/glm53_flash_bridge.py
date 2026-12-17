@@ -14,7 +14,7 @@ from torch.nn import functional as F
 
 from sgl_npu_mega.integration.env import env_flag
 from sgl_npu_mega.integration.policy import draft_mode
-from sgl_npu_mega.layers.mtp_decoder import MtpInputProjection as DraftProjection
+from .glm53_flash_mtp_decoder import MtpInputProjection as DraftProjection
 from sgl_npu_mega.layers.quant_linear import native_mx_linear_weights
 
 from .glm53_flash_cache import validate_kv, validate_target_pool
@@ -374,13 +374,7 @@ class Glm53FlashTargetBridge(_FlashBridge):
     @contextmanager
     def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         # VerifyGraphBindings owns the host's persistent runner slots.
-        from .glm53_flash_session import current_verify_graph_bindings
-
-        token = current_verify_graph_bindings.set(batch)
-        try:
-            yield batch
-        finally:
-            current_verify_graph_bindings.reset(token)
+        yield batch
 
     def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         return partial(runtime.mega_model.forward, batch, use_vocab_shard=batch.use_vocab_shard)

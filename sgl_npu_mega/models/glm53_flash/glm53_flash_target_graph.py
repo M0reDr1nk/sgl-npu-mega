@@ -17,7 +17,7 @@ from torch.nn import functional as F
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
 
 from .glm53_flash_cache import tensor_layout_meta
-from .glm53_flash_session import native_verify_warmup, run_static_tuning
+from .glm53_flash_session import FlashGraphStrategy, run_static_tuning
 
 logger = logging.getLogger(__name__)
 LOCAL_TOP1_SHARD_WIDTH = 19360
@@ -603,7 +603,7 @@ def _build_kda_preseed_plan(pairs):
     return (t0, s0, len(pairs), slot_elems, t_stride // 4, s_stride // 4)
 
 
-class Glm53FlashVerifyGraphStrategy:
+class Glm53FlashVerifyGraphStrategy(FlashGraphStrategy):
     """GLM-5.3-Flash Target whole-graph capture and replay strategy (zero host mutation, native fallback kept)."""
 
     def __init__(self, npu_binding):
@@ -624,11 +624,9 @@ class Glm53FlashVerifyGraphStrategy:
                     batch = forward_batch
 
             hooks.append(remember_batch)
-        token = native_verify_warmup.set(True)
         try:
             backend.capture_native(shape_key, forward_fn, capture_inputs, post_warmup_hook)
         finally:
-            native_verify_warmup.reset(token)
             if hooks is not None:
                 hooks.remove(remember_batch)
         from sgl_npu_mega.integration.policy import window_fits

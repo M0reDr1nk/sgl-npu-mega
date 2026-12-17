@@ -62,6 +62,18 @@ class LayerBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(violations, [], "\n".join(violations))
 
+    def test_flash_modules_stay_in_the_model_package(self):
+        model = PACKAGE_ROOT / "models" / "glm53_flash"
+        self.assertTrue((model / "glm53_flash_mtp_decoder.py").is_file())
+        self.assertTrue((model / "__init__.py").is_file())
+        for module in model.glob("*.py"):
+            if module.name != "__init__.py":
+                self.assertTrue(module.name.startswith("glm53_flash_"), module.name)
+        self.assertFalse((PACKAGE_ROOT / "layers" / "mtp_decoder.py").exists())
+        for path, symbol in (("layers/quant_linear.py", "native_mxfp8_expert_weights"),
+                             ("integration/graph_backend.py", "P2PGraphOwner")):
+            self.assertNotIn(symbol, (PACKAGE_ROOT / path).read_text(encoding="utf-8"))
+
     def test_parallel_module_is_standalone(self):
         from sgl_npu_mega.parallel import ExpertPartition, ParallelTopology
 

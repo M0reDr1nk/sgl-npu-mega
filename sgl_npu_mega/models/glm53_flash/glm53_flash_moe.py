@@ -6,11 +6,39 @@ from sgl_npu_mega.layers.quant_linear import (
     mx_linear,
     mxfp8_projection,
     native_mx_linear_weights,
-    native_mxfp8_expert_weights,
 )
 
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
 from .glm53_flash_cache import cast_tensor
+
+
+def native_mxfp8_expert_weights(
+    experts,
+    tp_size: int,
+    *,
+    hidden_size: int,
+    moe_intermediate_size: int,
+    num_experts: int,
+):
+    """Validate and return post-load MXFP8 routed expert E4M3 weights and paired E8M0 scales."""
+    if tp_size not in (1, 2, 4, 8):
+        raise ValueError("Native MXFP8 experts require TP1, TP2, TP4 or TP8")
+    inner = moe_intermediate_size // tp_size
+    tensors = []
+    device = experts.w13_weight.device
+    for prefix, k, n in (("w13", hidden_size, 2 * inner), ("w2", inner, hidden_size)):
+        weight = getattr(experts, f"{prefix}_weight")
+        scale = getattr(experts, f"{prefix}_weight_scale")
+        if (
+            weight.shape != (num_experts, k, n) or weight.dtype != torch.float8_e4m3fn
+            or scale.shape != (num_experts, k // 64, n, 2)
+            or scale.dtype not in (torch.uint8, getattr(torch, "float8_e8m0fnu", None))
+            or weight.device != device or scale.device != device
+            or weight.stride(1) != 1 or scale.stride(1) != 2 or scale.stride(3) != 1
+        ):
+            raise ValueError("Native MXFP8 MoE requires E4M3 transpose views and paired E8M0 scales")
+        tensors.extend((weight, scale))
+    return tuple(tensors)
 
 
 def extract_glm53_flash_mx_mlp_weights(mlp):

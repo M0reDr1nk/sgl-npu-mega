@@ -57,11 +57,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     """
 
     def __init__(self, runner, npu_binding, *, strategy=None):
-        self._p2p_owner = None
-        if strategy is not None:
-            from sgl_npu_mega.operators.collectives.provider import P2PGraphOwner
-
-            self._p2p_owner = P2PGraphOwner()
+        factory = getattr(strategy, "create_graph_owner", None)
+        self._graph_owner = factory() if factory is not None else None
         super().__init__(runner)
         self.npu_binding = npu_binding
         self._strategy = strategy
@@ -88,7 +85,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     ):
         strategy = getattr(self, "_strategy", None)
         if strategy is not None:
-            owner = getattr(self, "_p2p_owner", None)
+            owner = getattr(self, "_graph_owner", None)
             with owner.capture() if owner is not None else nullcontext():
                 return strategy.capture_one(self, shape_key, forward_fn, capture_inputs, post_warmup_hook)
         started = perf_counter()
@@ -559,10 +556,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         strategy = getattr(self, "_strategy", None)
         if strategy is not None:
             strategy.cleanup(self)
-            if self.npu_binding.role == "nextn" and self.npu_binding.draft_mode == "stepwise":
-                runtime = self._decode_runner.eagle_worker.draft_runtime
-                if getattr(runtime, "npu_binding", None) is self.npu_binding:
-                    runtime.release_forward_dispatch()
         elif self._sessions or self._short_sessions or self._step_sessions:
             self._device_module.synchronize()
             for sessions in (
@@ -573,8 +566,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
+        if self.npu_binding.role == "nextn" and self.npu_binding.draft_mode == "stepwise":
+            runtime = self._decode_runner.eagle_worker.draft_runtime
+            if getattr(runtime, "npu_binding", None) is self.npu_binding:
+                runtime.release_forward_dispatch()
         self._seed_topk_flags().clear()
         self._output_copies.clear()
         super().cleanup()
-        if (owner := getattr(self, "_p2p_owner", None)) is not None:
+        if (owner := getattr(self, "_graph_owner", None)) is not None:
             owner.release()

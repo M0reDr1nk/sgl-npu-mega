@@ -55,6 +55,10 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         if restore is not None:
             restore()
             self._restore_forward = None
+        restore_metadata = getattr(self, "_restore_metadata", None)
+        if restore_metadata is not None:
+            restore_metadata()
+            self._restore_metadata = None
 
     def _install_pd_draft_guard(self):
         """Expose ScheduleBatch requests while prepare_for_draft selects a graph.
@@ -78,17 +82,18 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         stock_can_run = runner.can_run_graph
         # A second wrapper would repeat admission and possibly a TP vote.
         owner = getattr(stock_can_run, "_npu_mk_runtime", None)
-        if owner is self:
-            return super().bind_draft_graphs(runner)
         if isinstance(owner, NpuEagleDraftRuntime):
             stock_can_run = stock_can_run.__wrapped__
         binding = self.npu_binding
         if binding.draft_mode == "stepwise":
             if self._restore_forward is None:
                 self._restore_forward = _install_forward_dispatch(self.worker)
-            _skip_native_metadata_for_mk(
-                runner.draft_attn_backend, self.worker.draft_runner
-            )
+            restore = _skip_native_metadata_for_mk(runner.draft_attn_backend, self.worker.draft_runner)
+            if restore is not None:
+                self._restore_metadata = restore
+
+        if owner is self:
+            return super().bind_draft_graphs(runner)
 
         @wraps(stock_can_run)
         def can_run_graph(forward_batch):
@@ -312,6 +317,12 @@ def _skip_native_metadata_for_mk(attention_backend, draft_runner):
 
     init_forward_metadata._npu_mk_stepwise = True
     attention_backend.init_forward_metadata = init_forward_metadata
+
+    def restore():
+        if attention_backend.init_forward_metadata is init_forward_metadata:
+            attention_backend.init_forward_metadata = stock_init
+
+    return restore
 
 
 def _run_step(model_runner, forward_batch, backend, unit):

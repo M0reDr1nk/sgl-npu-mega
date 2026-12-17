@@ -1,12 +1,4 @@
-"""Model-agnostic MTP / NextN / EAGLE draft decoder primitives.
-
-Provides reusable building blocks shared across speculative draft models:
-* ``rms_norm`` / ``add_rms_norm`` / ``cast_token_ids`` NPU-first helpers with CPU fallback;
-* ``MtpInputProjection``: dual-norm embedding + target-hidden concatenation projection;
-* ``MtpDecoderLayer``: residual attention + MLP/MoE decoder block with injected submodules
-  and TP reductions;
-* ``run_draft_suffix``: multi-step autoregressive speculative suffix unroll loop.
-"""
+"""GLM-5.3-Flash draft decoder, input projection and speculative suffix loop."""
 
 from __future__ import annotations
 
