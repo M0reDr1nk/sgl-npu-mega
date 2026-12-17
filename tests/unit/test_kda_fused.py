@@ -208,7 +208,8 @@ def test_forward_dispatch(decode, enabled, available):
         assert ops.try_record_glm53_flash_kda_chain.call_count == int(enabled and not decode)
 
 
-def test_capture_contract():
+@pytest.fixture
+def wrapper_module():
     ops = NS(AscendCOp=object, CaptureResult=NS, KernelType=NS(AscendC_VEC=1),
              OpType=NS(register=str), register=lambda *a, **kw: lambda cls: cls)
     stubs = {"bladert.graph.ops": ops, "bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError),
@@ -218,22 +219,58 @@ def test_capture_contract():
     wrapper = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, stubs):
         spec.loader.exec_module(wrapper)
-        args = _case(8, 4, torch.bfloat16, False)
-        assert wrapper._supported(args)
-        assert not wrapper._supported((args[0].T.contiguous().T, *args[1:]))
-        assert not wrapper._supported((args[0], args[1].half(), *args[2:]))
-        assert not wrapper._available()
-        op = wrapper.KdaConvRecurrentOnormOp()
-        node = op.capture(*args)
-        node.native_tensor_lists, node.native_compile, node.op_name = (), None, op.kernel
-        assert all(a is b for a, b in zip(node.inputs, args, strict=True))
-        assert node.outputs[1] is args[-2] and node.outputs[2] is args[-1]
-        session._check_recorded_dependencies([node], args, node.outputs[:1], args[-2:])
-        for i in range(len(args)):
-            with pytest.raises(ValueError, match="no recorded producer"):
-                session._check_recorded_dependencies([node], args[:i] + args[i+1:], [], args[-2:])
-        for i in (1, 2):
-            broken = NS(**vars(node))
-            broken.outputs = node.outputs[:i] + node.outputs[i+1:]
-            with pytest.raises(ValueError, match="required cache write"):
-                session._check_recorded_dependencies([broken], args, [], args[-2:])
+        yield wrapper
+
+
+def test_capture_contract(wrapper_module):
+    args = _case(8, 4, torch.bfloat16, False)
+    assert wrapper_module._supported(args)
+    assert not wrapper_module._supported((args[0].T.contiguous().T, *args[1:]))
+    assert not wrapper_module._supported((args[0], args[1].half(), *args[2:]))
+    assert not wrapper_module._available()
+    op = wrapper_module.KdaConvRecurrentOnormOp()
+    node = op.capture(*args)
+    node.native_tensor_lists, node.native_compile, node.op_name = (), None, op.kernel
+    assert all(a is b for a, b in zip(node.inputs, args, strict=True))
+    session._check_recorded_dependencies([node], args, node.outputs[:1], args[-2:])
+    for i in range(len(args)):
+        with pytest.raises(ValueError, match="no recorded producer"):
+            session._check_recorded_dependencies([node], args[:i] + args[i+1:], [], args[-2:])
+    for i in (1, 2):
+        broken = NS(**vars(node))
+        broken.outputs = node.outputs[:i] + node.outputs[i+1:]
+        with pytest.raises(ValueError, match="required cache write"):
+            session._check_recorded_dependencies([broken], args, [], args[-2:])
+
+
+def test_blade_cache_descriptors(wrapper_module):
+    # Session::buildOpGraph excludes output descriptors from its initial graph
+    # tensors. Even a view of an input resolves back to that same descriptor.
+    def descriptor(tensor):
+        while tensor._base is not None:
+            tensor = tensor._base
+        return id(tensor)
+
+    args = _case(8, 6, torch.float32, False)
+    # Use nonzero offsets as in a per-layer slice of a shared cache allocation.
+    pools = tuple(torch.empty((2, *x.shape), dtype=x.dtype)[1].detach() for x in args[-2:])
+    node = wrapper_module.KdaConvRecurrentOnormOp().capture(*args[:-2], *pools)
+    outputs = {descriptor(t) for t in node.outputs}
+    roots = {descriptor(t) for t in node.inputs} - outputs
+    assert len(roots) == 15 and len(outputs) == 3
+    for source, ref in zip(pools, node.outputs[1:], strict=True):
+        assert source.data_ptr() == ref.data_ptr()
+        assert source.shape == ref.shape and source.stride() == ref.stride()
+        assert session._cache_write_region(source) == session._cache_write_region(ref)
+
+
+def test_dispatch_does_not_mutate_during_capture(wrapper_module):
+    # Exercise the real Torch schema under the same guard used by StaticSession.
+    op = wrapper_module.KdaConvRecurrentOnormOp()
+    args = _case(8, 4, torch.bfloat16, False)
+    lib = torch.library.Library("kda_capture_test", "FRAGMENT")
+    lib.define(op.schema)
+    lib.impl(op.kernel, lambda *xs: tuple(op.capture(*xs).outputs), "CPU")
+    with session._RejectUnrecordedEffects(args):
+        _, conv, state = torch.ops.kda_capture_test.kda_conv_recurrent_onorm(*args)
+    assert conv.data_ptr() == args[-2].data_ptr() and state.data_ptr() == args[-1].data_ptr()

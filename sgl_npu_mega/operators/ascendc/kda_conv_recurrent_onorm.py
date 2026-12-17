@@ -16,17 +16,22 @@ class KdaConvRecurrentOnormOp(AscendCOp):
     """Record both cache reads and aliased writes for StaticSession."""
 
     kernel = "kda_conv_recurrent_onorm"
+    # Capture only returns aliases. The recorded AIV node performs the writes
+    # at replay, so the Torch call itself must not declare eager mutations.
     schema = (
         "kda_conv_recurrent_onorm(Tensor qkv, Tensor beta, Tensor gate, Tensor g, Tensor weight, "
         "Tensor norm, Tensor a_log, Tensor bias, Tensor slots, Tensor accepted, Tensor bounds, "
-        "Tensor indices, Tensor invalid, Tensor(a!) conv, Tensor(b!) state) -> (Tensor, Tensor(a!), Tensor(b!))"
+        "Tensor indices, Tensor invalid, Tensor(a) conv, Tensor(b) state) -> (Tensor, Tensor(a), Tensor(b))"
     )
 
     def capture(self, qkv, beta, gate, g, weight, norm, a_log, bias, slots, accepted, bounds,
                 indices, invalid, conv, state) -> CaptureResult:
+        # BladeRT excludes output IDs when creating graph roots. As in its
+        # native tiled ops, detach gives each write a new graph ID while
+        # preserving the input's storage, layer offset and external address.
         return CaptureResult(
             inputs=[qkv, beta, gate, g, weight, norm, a_log, bias, slots, accepted, bounds, indices, invalid, conv, state],
-            outputs=[torch.empty(gate.shape, dtype=gate.dtype, device=gate.device), conv, state],
+            outputs=[torch.empty(gate.shape, dtype=gate.dtype, device=gate.device), conv.detach(), state.detach()],
             options={"attrs": {"beta_fp32": int(beta.dtype == torch.float32)}},
         )
 
