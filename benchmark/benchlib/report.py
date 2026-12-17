@@ -66,11 +66,13 @@ def collect(run_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 "requests": workload.get("requests"),
                 "ttft_ms": _get(values, "ttft_ms.avg"),
                 "decode_tpot_ms": _get(values, "decode_tpot_ms.avg"),
+                "steady_tpot_ms": _get(values, "steady_decode_tpot_ms.avg"),
                 "chunk_itl_ms": _get(values, "chunk_itl_ms.avg"),
                 "itl_p50": _get(values, "chunk_itl_ms.p50"),
                 "itl_p99": _get(values, "chunk_itl_ms.p99"),
                 "out_tok_s": _get(values, "out_tok_s.avg"),
                 "decode_tok_s_user": _get(values, "decode_tok_s_user.avg"),
+                "steady_tok_s_user": _get(values, "steady_decode_tok_s_user.avg"),
                 "req_latency_ms": _get(values, "req_latency_ms.avg"),
                 "accept_length": _get(values, "accept_length.avg"),
                 "accept_len_std": _get(values, "accept_length.std"),
@@ -109,6 +111,13 @@ def collect(run_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 "_run": run_yml,
             }
         )
+    from .metrics import steady_decode_metrics
+
+    for row in perf_rows:
+        if row.get("steady_tpot_ms") is None:
+            row["steady_tpot_ms"], row["steady_tok_s_user"] = steady_decode_metrics(
+                row.get("itl_p50"), row.get("accept_length")
+            )
     perf_rows.sort(key=lambda row: (row["mode"], row["steps"], row["ctx"], row["bs"], row["isl"], row["osl"]))
     return perf_rows, quality_rows
 
@@ -149,11 +158,13 @@ def generate_report(run_dir: Path) -> Path:
         "requests",
         "ttft_ms",
         "decode_tpot_ms",
+        "steady_tpot_ms",
         "chunk_itl_ms",
         "itl_p50",
         "itl_p99",
         "out_tok_s",
         "decode_tok_s_user",
+        "steady_tok_s_user",
         "req_latency_ms",
         "accept_length",
         "accept_len_std",
@@ -254,12 +265,12 @@ def generate_report(run_dir: Path) -> Path:
         "",
         "## Performance",
         "",
-        "| mode | steps | ctx | bs | ISL | OSL | TTFT ms | TPOT ms | ITL avg | ITL p50 | ITL p99 | out tok/s | user tok/s | accept len | accept σ | accept rate | done/fail | status |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| mode | steps | ctx | bs | ISL | OSL | TTFT ms | TPOT ms | steady TPOT | ITL avg | ITL p50 | ITL p99 | out tok/s | user tok/s | steady TPS | accept len | accept σ | accept rate | done/fail | status |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for row in perf_rows:
         lines.append(
-            "| {mode} | {steps} | {ctx} | {bs} | {isl} | {osl} | {ttft} | {tpot} | {itl} | {itl50} | {itl99} | {out} | {user} | {alen} | {astd} | {arate} | {done}/{fail} | {status} |".format(
+            "| {mode} | {steps} | {ctx} | {bs} | {isl} | {osl} | {ttft} | {tpot} | {stpot} | {itl} | {itl50} | {itl99} | {out} | {user} | {stps} | {alen} | {astd} | {arate} | {done}/{fail} | {status} |".format(
                 mode=row["mode"],
                 steps=row["steps"],
                 ctx=row["ctx"],
@@ -268,11 +279,13 @@ def generate_report(run_dir: Path) -> Path:
                 osl=row["osl"],
                 ttft=_num(row["ttft_ms"]),
                 tpot=_num(row["decode_tpot_ms"], 3),
+                stpot=_num(row["steady_tpot_ms"], 3),
                 itl=_num(row["chunk_itl_ms"], 3),
                 itl50=_num(row["itl_p50"], 1),
                 itl99=_num(row["itl_p99"], 1),
                 out=_num(row["out_tok_s"]),
                 user=_num(row["decode_tok_s_user"]),
+                stps=_num(row["steady_tok_s_user"]),
                 alen=_num(row["accept_length"], 3),
                 astd=_num(row["accept_len_std"], 3),
                 arate=_num(row["accept_rate"], 3),
@@ -372,6 +385,7 @@ def generate_report(run_dir: Path) -> Path:
             "",
             "- `decode_tpot_ms` maps aiperf `inter_token_latency` and AISBench `TPOT`; `chunk_itl_ms` maps AISBench `ITL` (real SSE chunk gap).",
             "- `decode_tok_s_user = 1000 / decode_tpot_ms`; do not use AISBench `OutputTokenThroughput` as per-user decode speed.",
+            "- `steady_tpot_ms = itl_p50 / accept_length` (and `steady_tok_s_user = 1000 / steady_tpot_ms`) measures prefill-free steady-state decode speed, immune to chunked-prefill stalls after token 1.",
             "- `accept_length = sum(completion_tokens) / sum(spec_verify_ct)`; `accept_rate = sum(correct_drafts) / sum(proposed_drafts)`.",
             "- Different tools are calibrated, not assumed identical. Compare rows only within the same `scope` and tool.",
             "",

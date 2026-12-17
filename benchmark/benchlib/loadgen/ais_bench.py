@@ -242,6 +242,13 @@ class AISBenchLoadGen:
             _stat_block(table, "TPOT", completed)
         )
         payload["metrics"]["chunk_itl_ms"].update(_stat_block(table, "ITL", completed))
+        from ..metrics import steady_decode_metrics
+
+        steady_tpot, steady_tps = steady_decode_metrics(
+            payload["metrics"]["chunk_itl_ms"].get("p50"), spec["accept_length"]
+        )
+        payload["metrics"]["steady_decode_tpot_ms"] = {"avg": steady_tpot}
+        payload["metrics"]["steady_decode_tok_s_user"] = {"avg": steady_tps}
         payload["metrics"]["req_latency_ms"].update(_stat_block(table, "E2EL"))
         payload["raw"] = {
             "artifact_dir": str(raw_dir),
