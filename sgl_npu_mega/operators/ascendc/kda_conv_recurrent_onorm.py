@@ -50,7 +50,7 @@ def _available():
 def _supported(inputs):
     qkv, beta, gate, g, weight, norm, a_log, bias, slots, accepted, bounds, indices, invalid, conv, state = inputs
     tokens, batch = qkv.shape[0], slots.numel()
-    if batch < 4 or tokens % batch or (width := tokens // batch) not in (4, 6, 8):
+    if batch < 1 or tokens % batch or (width := tokens // batch) not in (4, 6, 8):
         return False
     bf, fp, i32 = torch.bfloat16, torch.float32, torch.int32
     specs = (

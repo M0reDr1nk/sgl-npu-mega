@@ -56,7 +56,7 @@ std::vector<TileSize> tileKdaChain(const OpTilingContext &ctx, KdaChainTiling &d
     const int64_t tokens = in[0].shape[0], batch = in[8].shape[0];
     const int64_t width = batch > 0 ? tokens / batch : 0;
     const int64_t convSlots = in[13].shape[0], stateSlots = in[14].shape[0];
-    if (batch < 4 || tokens != batch * width || (width != 4 && width != 6 && width != 8) ||
+    if (batch < 1 || tokens != batch * width || (width != 4 && width != 6 && width != 8) ||
         in[0].shape[1] != 3072 || convSlots <= 0 || in[13].shape[1] != width + 2 ||
         in[13].shape[2] != 3072 || stateSlots < tokens || in[14].shape[1] != 8 ||
         in[14].shape[2] != 128 || in[14].shape[3] != 128) {

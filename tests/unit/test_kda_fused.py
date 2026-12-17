@@ -60,11 +60,16 @@ def _case(batch, width, beta_dtype, padded):
     working = torch.arange(batch).roll(2)
     scratch = torch.arange(batch).flip(0)
     if padded:
-        pad = 1 if batch == 4 else 2
+        pad = 1 if batch <= 4 else 2
         working[1:1 + pad] = -1
         scratch[-pad:] = -1
     plan = cache.KdaVerifyMetadataPlan(working, batch, width, batch, batch)
-    meta = plan(working, scratch, plan.query_start)
+    if batch == 1:
+        meta = plan(working, scratch.clamp_min(0), plan.query_start)
+        plan.refresh_single(meta, working, scratch, plan.query_start)
+        assert meta.bounds.tolist() == [0, 0 if padded else width]
+    else:
+        meta = plan(working, scratch, plan.query_start)
     counts = torch.tensor([1, 2, 4, 6, 0, 10, 8, -2])
     meta.accepted.copy_(counts[torch.arange(batch) % len(counts)])
     state = torch.full((tokens, 8, 128, 128), 0.12345)
@@ -115,17 +120,22 @@ def _reference(inputs):
             delta = v[t] - pred
             state = state * decay[:, None] + delta[:, :, None] * (k[t] * beta[i].float().sigmoid()[:, None])[:, None]
             pool[indices[i]].copy_(state)
-            y = (state @ q[t].unsqueeze(-1)).squeeze(-1).bfloat16().float()
+            # Accumulate the reference projection in double to avoid rounding a dot
+            # product onto a BF16 midpoint. The recurrent state stays FP32.
+            y = (state.double() @ q[t].double().unsqueeze(-1)).squeeze(-1).bfloat16().float()
             rms = y * torch.rsqrt(y.square().mean(-1, keepdim=True) + 1e-5) * norm.float()
             out[i] = rms * g[i].float().sigmoid()
             native[i] = rms.bfloat16() * g[i].sigmoid()
     return out, conv, pool, native
 
 
-@pytest.mark.parametrize("batch,width", [(4, 4), (4, 6), (4, 8), (8, 4), (8, 6), (16, 6), (8, 8), (16, 8)])
-@pytest.mark.parametrize("padded,beta_dtype", [(True, torch.float32), (False, torch.bfloat16)])
+@pytest.mark.parametrize("batch", [1, 2, 4, 8, 16])
+@pytest.mark.parametrize("width", [4, 6, 8])
+@pytest.mark.parametrize("padded,beta_dtype", [(True, torch.float32), (False, torch.float32), (False, torch.bfloat16)])
 def test_chain(simulate, batch, width, padded, beta_dtype):
     inputs = _case(batch, width, beta_dtype, padded)
+    if batch == 1:
+        inputs[9].fill_(width)  # Exercise the last legal history window before replaying with one accepted token.
     expected, history, snapshots, native = _reference(inputs)
     actual = simulate(inputs)
     conv, pool = inputs[-2:]
@@ -156,12 +166,22 @@ def test_default_on_and_opt_out(monkeypatch):
             monkeypatch.delenv(SWITCH, raising=False)
         else:
             monkeypatch.setenv(SWITCH, value)
-        for batch in (1, 2, 3, 4, 6, 8, 16):
+        for batch in (0, 1, 2, 3, 4, 6, 8, 16):
             for width in (1, 4, 5, 6, 8):
                 assert not target_graph._fuse_kda(batch, width, True)
                 assert target_graph._fuse_kda(batch, width, False) == (
-                    value in (None, "1") and batch >= 4 and width in (4, 6, 8)
+                    value in (None, "1") and batch >= 1 and width in (4, 6, 8)
                 )
+
+
+@pytest.mark.parametrize("field,index,value", [(8, 0, 1), (11, 0, -1), (11, -1, 6)])
+def test_single_request_rejects_out_of_range_slots(simulate, field, index, value):
+    inputs = _case(1, 6, torch.float32, False)
+    inputs[field][index] = value
+    history, snapshots = (tensor.clone() for tensor in inputs[-2:])
+    assert not simulate(inputs).count_nonzero()
+    assert torch.equal(inputs[-2], history)
+    assert torch.equal(inputs[-1], snapshots)
 
 
 def test_independent_guards_and_permuted_snapshots(simulate):
@@ -182,12 +202,13 @@ def test_independent_guards_and_permuted_snapshots(simulate):
 
 
 @pytest.mark.parametrize("batch,decode,enabled,available", [
+    (1, True, True, True), (1, False, False, True), (1, False, True, False),
     (1, False, True, True), (2, False, True, True), (4, True, True, True), (4, False, False, True),
     (4, False, True, False), (4, False, True, True), (8, False, True, True),
 ])
 def test_forward_dispatch(batch, decode, enabled, available):
     width = 1 if decode else 6
-    eligible = enabled and not decode and batch >= 4
+    eligible = enabled and not decode
     tokens = batch * width
     x = torch.zeros(tokens, 3072, dtype=torch.bfloat16)
     y = torch.ones(tokens, 8, 128, dtype=torch.bfloat16)
@@ -231,12 +252,13 @@ def wrapper_module():
 @pytest.mark.parametrize("batch,width", [(1, 6), (2, 8), (3, 6), (4, 6), (4, 8), (6, 6), (8, 6), (16, 8)])
 def test_wrapper_geometry(wrapper_module, batch, width):
     args = _case(batch, width, torch.bfloat16, False)
-    assert wrapper_module._supported(args) == (batch >= 4)
+    assert wrapper_module._supported(args)
 
 
 def test_capture_contract(wrapper_module):
     args = _case(8, 4, torch.bfloat16, False)
     assert wrapper_module._supported(args)
+    assert not wrapper_module._supported((*args[:8], args[8][:0], *args[9:]))
     assert not wrapper_module._supported((args[0].T.contiguous().T, *args[1:]))
     assert not wrapper_module._supported((args[0], args[1].half(), *args[2:]))
     assert not wrapper_module._available()

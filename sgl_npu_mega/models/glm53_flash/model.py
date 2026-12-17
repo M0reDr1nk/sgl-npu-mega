@@ -356,7 +356,7 @@ class Glm53FlashKDA:
             cache = AscendVerifyKDALayer.from_native_cache(layer_cache)
             conv_buf, state_pool = detach_zero_offset(cache.conv), detach_zero_offset(cache.temporal_scratch.flatten(0, 1))
             if (
-                getattr(bindings, "fuse_kda", False) and batch_size >= 4
+                getattr(bindings, "fuse_kda", False) and batch_size >= 1
                 and (heads, dim) == (8, 128) and fused_params[2] == -5.0
             ):
                 from .ops import try_record_glm53_flash_kda_chain

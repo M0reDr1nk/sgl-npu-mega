@@ -127,6 +127,8 @@ void ReduceSum(Vec &d, Vec &x, int n) {
 
 #include "kda_chain.h"
 
+static_assert(mk::operators::kdaChainBlocks(1) == 8);
+static_assert(mk::operators::kdaChainBlocks(2) == 16);
 static_assert(mk::operators::kdaChainBlocks(4) == 32);
 static_assert(mk::operators::kdaChainBlocks(6) == 48);
 static_assert(mk::operators::kdaChainBlocks(8) == 64);
