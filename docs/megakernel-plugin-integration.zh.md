@@ -72,7 +72,7 @@ sgl_npu_mega/
 │   └── profile_follow.py  # 跟随 SGLang profiler 开关 MK profiling
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
-│   ├── native/            # 26 个模块、31 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
+│   ├── native/            # 32 个模块、37 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
 │   └── ascendc/           # moe_init_routing（BaseOp/@register）+ src/ + _payload.py
 └── models/glm52/          # L3：GLM-5.3/5.2 私有
     ├── spec.py            # TARGET / NEXTN + GLM52
@@ -437,7 +437,7 @@ PD decode 下，`_prepare_stepwise()` 还会检查本轮 `draft()` 中每条请�
 
 | 目录 | 形态 | 服务路径 | 证据 |
 | --- | --- | --- | --- |
-| `operators/native/` | 26 个模块、31 处 `register()` 的 `TiledOperator` 契约，键是 `aten::` / `npu::` 重载；由 `TORCH_CAPTURE` 挂进 `MegaCapture(native_ops=...)`。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1`（默认关闭）时才入图 | **主路径** | 【码】`operators/native/__init__.py`、`policy.open_native_capture` |
+| `operators/native/` | 32 个模块、37 处 `register()` 的 `TiledOperator` 契约，键是 `aten::` / `npu::` 重载；由 `TORCH_CAPTURE` 挂进 `MegaCapture(native_ops=...)`。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1`（默认关闭）时才入图 | **主路径** | 【码】`operators/native/__init__.py`、`policy.open_native_capture` |
 | `operators/ascendc/` | `moe_init_routing` 一个算子，用 `bladert.graph.ops` 的 `AscendCOp` + `@register`；C++ 源在 `ascendc/src/`；`_payload.py` import 时先 `ensure_operator_home()` 再加载 `ascendc_ops.so` | **在服务路径上** | 【码】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | 尚未建目录与算子；需要时按 `ascendc/` 的形态加入（这是受支持的方向，不是现状） | 无 | 【码】`sgl_npu_mega/operators/` 目前只有 `native/` 与 `ascendc/` |
 

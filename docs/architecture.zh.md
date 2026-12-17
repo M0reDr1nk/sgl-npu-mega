@@ -23,7 +23,7 @@ SGLang
 sgl-npu-mega
   integration/   准入、Binding、MegaGraphBackend 的 Session、profile / draft 钩子
   models/glm52/  spec、sglang_bridge、组图、ForwardBatchInfo
-  operators/native/       aten / npu → TiledOperator（26 个模块、31 处 register()）
+  operators/native/       aten / npu → TiledOperator（32 个模块、37 处 register()）
   operators/collectives/  _c10d_functional all_reduce / all_gather / wait_tensor
         │  bladert.graph.*
         ▼
@@ -84,7 +84,7 @@ Target 和融合 Draft 的回放输出拷进插件自己的双缓冲再交给宿
 
 ## 3. 算子和录图：与 BladeRT 的交界
 
-`operators/native/` 每个 CANN 算子一个 `TiledOperator` 契约，是服务路径的默认算子契约目录：26 个模块、31 处 `register()`（不含 `_helpers.py` 里的文档示例）。模型显式使用原生 Torch/TorchNPU 调用，BladeRT 根据重载找到契约、编译并复用子函数。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1` 时才会被 auto-coarse 录进图；冷导出默认关闭，未知描述符保持 eager。通信在 `operators/collectives/`，注册 `_c10d_functional` 的 AllReduce、AllGather 和 WaitTensor。BladeRT 编译这些 native child 并按 ProcessGroup 保序，不随仓提供集合通信算子。
+`operators/native/` 每个 CANN 算子一个 `TiledOperator` 契约，是服务路径的默认算子契约目录：32 个模块、37 处 `register()`（不含 `_helpers.py` 里的文档示例）。模型显式使用原生 Torch/TorchNPU 调用，BladeRT 根据重载找到契约、编译并复用子函数。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1` 时才会被 auto-coarse 录进图；冷导出默认关闭，未知描述符保持 eager。通信在 `operators/collectives/`，注册 `_c10d_functional` 的 AllReduce、AllGather 和 WaitTensor。BladeRT 编译这些 native child 并按 ProcessGroup 保序，不随仓提供集合通信算子。
 
 模型只通过 `bladert.graph.capture.current_capture()` 和 `layer_scope()` 查询或标注录图。上下文 token、张量身份实现和私有 registry 留在 BladeRT 内部。插件只通过 `bladert.graph` 的公开面进入下层：
 
