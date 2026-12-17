@@ -2,7 +2,7 @@
 
 本文按用途汇总 `sgl-npu-mega` 这一层读取、写入或依赖的环境变量。插件的运行时开关、profile/dump/调试变量、脚本与 CI 变量都在这里；跨仓变量标出实际读取方。
 
-不包含 benchmark 的私有变量（见 `benchmark/docs/runbook.zh.md`）和 BladeRT 自己的开发变量（见 `megakernel/README.md`）；只列出插件行为实际依赖的部分。
+不包含 benchmark 的私有变量（见 `benchmark/docs/runbook.zh.md`）和 BladeRT 自己的开发变量（见 [Blade-private `docs/api-reference.md`](../Blade-private/docs/api-reference.md)）；只列出插件行为实际依赖的部分。
 
 ## 1. 插件模式与路由
 
@@ -29,7 +29,7 @@
 | `MK_LOG_PATH` | 未设置 | 读 BladeRT runtime `logger.h` | `PK_ERR` 的 host 日志路径；按进程 PID 拆分，追加写入 |
 | `MK_DUMP_ENABLE` | 未设置 | 读 BladeRT `graph/capture/dag.py` | 校验当前 `_bladert` 是否具备 tensor-dump 能力；不是 `MK_DUMP_*` 的触发开关 |
 
-`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH` 的完整说明在 `megakernel/README.md`，插件只消费 BladeRT 的约定。
+`MK_SOURCE_DIR`、`MK_CACHE_DIR`、`MK_DISABLE_MEMORY_REUSE`、`MK_LOG_PATH` 的完整说明在 [Blade-private `docs/api-reference.md`](../Blade-private/docs/api-reference.md)，插件只消费 BladeRT 的约定。
 
 ## 3. Profile 跟随窗口
 

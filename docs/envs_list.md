@@ -2,7 +2,7 @@
 
 This document summarizes, by purpose, the environment variables that the `sgl-npu-mega` layer reads, writes or depends on. The plugin's runtime switches, profile/dump/debug variables, and script and CI variables are all here; for cross-repository variables the actual reader is marked.
 
-It does not include benchmark's private variables (see `benchmark/docs/runbook.md`) or BladeRT's own development variables (see `megakernel/README.md`); it only lists the parts that plugin behavior actually depends on.
+It does not include benchmark's private variables (see `benchmark/docs/runbook.md`) or BladeRT's own development variables (see [Blade-private `docs/api-reference.md`](../Blade-private/docs/api-reference.md)); it only lists the parts that plugin behavior actually depends on.
 
 ## 1. Plugin mode and routing
 
@@ -29,7 +29,7 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | `MK_LOG_PATH` | Unset | Read by BladeRT runtime `logger.h` | host log path of `PK_ERR`; split by process PID, written in append mode |
 | `MK_DUMP_ENABLE` | Unset | Read by BladeRT `graph/capture/dag.py` | Checks whether the current `_bladert` has tensor-dump capability; it is not the trigger switch of `MK_DUMP_*` |
 
-The full descriptions of `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE` and `MK_LOG_PATH` are in `megakernel/README.md`; the plugin only consumes BladeRT's conventions.
+The full descriptions of `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE` and `MK_LOG_PATH` are in [Blade-private `docs/api-reference.md`](../Blade-private/docs/api-reference.md); the plugin only consumes BladeRT's conventions.
 
 ## 3. Profile follow window
 

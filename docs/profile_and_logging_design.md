@@ -72,7 +72,7 @@ Differences in capture between the static path and the dynamic path:
 
 - The static path records host events and AICore tiles and produces no AICPU scheduling events. `MEGA_PROFILE_AICORE` is only set when `ENABLE_PROFILE` and `ENABLE_PROFILE_AICORE` are both on.
 - The dynamic path sets `MEGA_PROFILE_HOST_EXPORT` when the master switch is on; it additionally sets `MEGA_PROFILE_AICPU` when `PROFILE_FILTER_LEVEL > 0`; the AICore switch then controls `MEGA_PROFILE_AICORE`.
-- host events are filtered by `PROFILE_FILTER_LEVEL`; the default 0 keeps level 0 intervals, for example `aclrtLaunchMegaStatic`.
+- host events are filtered by `PROFILE_FILTER_LEVEL`; the default 0 keeps level 0 intervals, for example `aclrtLaunchStatic`. Older traces may still name that interval `aclrtLaunchMegaStatic`; `host_to_json.py` treats both names as level 0.
 
 The capture mode of a static graph is written into the device image during the preparation phase: `AicCtx.profileFlags`, `launchArgs.flags`, `launchArgs.profileGeometry`, `profileMetrics` and `profileSyncBlob` all change with the capture switches. After a switch changes, `prepareStaticLaunchState` makes that `graphId` release and rebuild the static image on the next `Session::run`; the DAG is not captured again. The first profiled forward after opening the window and the next forward after closing the window include this preparation time. The `CaptureKernel` / `Counters` phases return `ACL_ERROR_INVALID_PARAM` when a rebuild is required; service replay uses `Execute` and never switches the switches during the capture phase.
 

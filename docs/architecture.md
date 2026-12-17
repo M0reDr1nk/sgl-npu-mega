@@ -2,15 +2,15 @@
 
 This document merges the former `architecture.md` and `layer_boundaries.md`; it describes the A5 native fused architecture, the layering across and within the three repos, the SGLang boundary, the BladeRT boundary, graph and data ownership, compilation caching and the performance validation boundary. Judgments are based on imports, entry points and runtime objects, not on historical design documents.
 
-Dependency declaration: `pyproject.toml` pins `bladert==0.3.2` and registers `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`.
+Dependency declaration: `pyproject.toml` pins `bladert==0.3.2.*` (the release `0.3.2` and dated nightlies `0.3.2.devYYYYMMDD`) and registers `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`.
 
 ## 1. The three repos and the layering within this repo
 
 | Repo | Owns | Does not own |
 |---|---|---|
 | **SGLang** | Scheduling, buckets, warmup, sampler, KV / request pools, the NPU graph lifecycle (`_graphs`), plugin discovery and `HookRegistry` | Session internals, tile contracts, how GLM's packed batch is filled |
-| **sgl-npu-mega** | Plugin registration, admission, `MegaGraphBackend`'s three kinds of MK Session (general `_sessions` / short-context `_short_sessions` / stepwise single-step `_step_sessions`) and the host NPU graph (`_graphs`), GLM weight/KV zero-copy handoff, model group graphs, `TiledOperator` contracts | Scheduler, sampling policy, graph compiler, device static scheduling, sub-function binaries |
-| **megakernel / BladeRT (bladert)** | Common graph capture, tensor and dependency graphs, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload, SDK communication, BladeRT's internal `ModelCache` (no call site in the plugin) | SGLang's batch semantics, which model should go into MK |
+| **sgl-npu-mega** | Plugin registration, admission, `MegaGraphBackend`'s three kinds of MK Session (general `_sessions` / short-context `_short_sessions` / stepwise single-step `_step_sessions`) and the host NPU graph (`_graphs`), GLM weight/KV zero-copy handoff, model group graphs, `TiledOperator` contracts, SDK collectives in `operators/collectives/` (AllReduce, AllGather, WaitTensor) | Scheduler, sampling policy, graph compiler, device static scheduling, sub-function binaries |
+| **Blade-private / BladeRT (bladert)** | Common graph capture, tensor and dependency graphs, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload, BladeRT's internal `ModelCache` (no call site in the plugin). Collective operators are not built in; BladeRT only compiles native children and keeps ProcessGroup order | SGLang's batch semantics, which model should go into MK |
 
 The call direction is one-way: SGLang discovers the plugin, the plugin calls BladeRT; BladeRT does not import `sgl_npu_mega`, and does not import `sglang` either.
 
@@ -23,10 +23,11 @@ SGLang
 sgl-npu-mega
   integration/   admission, Binding, MegaGraphBackend's Sessions, profile / draft hooks
   models/glm52/  spec, sglang_bridge, group graphs, ForwardBatchInfo
-  operators/native/  aten / npu → TiledOperator
+  operators/native/       aten / npu → TiledOperator (26 modules, 31 register() sites)
+  operators/collectives/  _c10d_functional all_reduce / all_gather / wait_tensor
         │  bladert.graph.*
         ▼
-megakernel / BladeRT
+Blade-private / BladeRT
   MegaCapture, GraphUnit, Session, compilation and device replay
 ```
 
@@ -83,7 +84,7 @@ The stepwise path allows batch>1, but requires one token per request, physical s
 
 ## 3. Operators and graph capture: the boundary with BladeRT
 
-`operators/native/` holds one `TiledOperator` contract per CANN operator and is the default operator contract directory for the serving path; the model explicitly uses native Torch/TorchNPU calls, and BladeRT finds the contract by overload, compiles it and reuses the sub-function. Communication belongs to BladeRT's general SDK integration, which preserves ordering according to the actual ProcessGroup and does not depend on hand-written operators in the plugin.
+`operators/native/` holds one `TiledOperator` contract per CANN operator and is the default operator contract directory for the serving path: 26 modules and 31 `register()` calls, not counting docstring examples in `_helpers.py`. The model explicitly uses native Torch/TorchNPU calls, and BladeRT finds the contract by overload, compiles it and reuses the sub-function. Unregistered `aten::` / `npu::` calls enter the graph only when an export descriptor is already cached, or when `MK_AUTO_COARSE_COLD=1`; cold export is off by default, so an unknown descriptor stays eager. Communication goes through `operators/collectives/`, which registers `_c10d_functional` AllReduce, AllGather and WaitTensor. BladeRT compiles those native children and preserves ProcessGroup order; it does not ship the collective operators.
 
 The model only queries or annotates graph capture through `bladert.graph.capture.current_capture()` and `layer_scope()`. Context tokens, tensor identity implementations and private registries stay inside BladeRT. The plugin enters the lower layer only through the public surface of `bladert.graph`:
 
@@ -98,7 +99,7 @@ The model only queries or annotates graph capture through `bladert.graph.capture
 
 `open_native_capture()` accepts `static` and `dynamic` on Ascend950. Unsupported configurations raise `UnsupportedNativeCapture` during recording, leaving the native NPU graph available.
 
-**On-demand hand-written AscendC / Triton** is a supported form: it is not "not yet added", but regressed per operator and per window. The only one landed today is `operators/ascendc/moe_init_routing`, registered with `AscendCOp` + `@register` from `bladert.graph.ops`, and called by `models/glm52/glm5_2_layer.py` inside the capture context through `try_direct_route` (window `DIRECT_ROUTE_MAX_ROUTES = 128`, outside the window it falls back to the SDK path). Therefore serving capture **also** loads `ascendc_ops.so` in addition to the contracts in `operators/native/` (the old name `blockrt_ops.so` is still accepted; `operators/ascendc/_payload.py` loads it at import time and only logs a warning on failure; when the window is hit but there is no payload, `try_direct_route` logs one warning and falls back, without blocking the server). Triton currently has no directory and no operators; when needed, add it in the same shape as `ascendc/`. Communication goes through `torch.ops._c10d_functional`, ordered by BladeRT's SDK communication according to the current ProcessGroup; the plugin does not write another set of all-reduce operators.
+**On-demand hand-written AscendC / Triton** is a supported form: it is not "not yet added", but regressed per operator and per window. The only one landed today is `operators/ascendc/moe_init_routing`, registered with `AscendCOp` + `@register` from `bladert.graph.ops`, and called by `models/glm52/glm5_2_layer.py` inside the capture context through `try_direct_route` (window `DIRECT_ROUTE_MAX_ROUTES = 128`, outside the window it falls back to the SDK path). Therefore serving capture **also** loads `ascendc_ops.so` in addition to the contracts in `operators/native/` (the old name `blockrt_ops.so` is still accepted; `operators/ascendc/_payload.py` loads it at import time and only logs a warning on failure; when the window is hit but there is no payload, `try_direct_route` logs one warning and falls back, without blocking the server). Triton currently has no directory and no operators; when needed, add it in the same shape as `ascendc/`. Communication goes through `torch.ops._c10d_functional` into `operators/collectives/`, ordered by the current ProcessGroup. BladeRT does not contain a second all-reduce implementation.
 
 SHMEM and Catlass inputs have been removed entirely and are no longer needed for building or running; `operators/python/` has been withdrawn. The release package is prepared in the shape that carries the AscendC payload; the server only imports `operators.ascendc` when it hits the direct-route window and does not load it otherwise — this is only a load-timing detail and is not claimed externally as a "native-only deployment form".
 
@@ -125,7 +126,7 @@ The field classification of `ForwardBatchInfo` (token / request / persistent / i
 
 ## 5. Compilation and caching
 
-`MK_CACHE_DIR` specifies the process-wide absolute cache root; when unset, `${XDG_CACHE_HOME:-~/.cache}/megakernel` is used. The configuration is read once when the common cache module is first loaded; CANN / Triton / SDK communication / native runtime all share that root, and changing the CWD does not move the cache.
+`MK_CACHE_DIR` specifies the process-wide absolute cache root; when unset, `${XDG_CACHE_HOME:-~/.cache}/megakernel` is used. The configuration is read once when the common cache module is first loaded; CANN, Triton, plugin collective child compilation and the native runtime all share that root, and changing the CWD does not move the cache.
 
 Identical static requests are deduplicated across nodes and compiled in parallel; results are only published after all outputs validate successfully. Each rank uses at most four workers, with the budget further divided by CPU affinity and the number of local ranks; when `LOCAL_WORLD_SIZE` is not provided, the communication group size is used for conservative throttling.
 
