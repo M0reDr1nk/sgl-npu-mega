@@ -1,7 +1,7 @@
 import json
 import os
 
-from benchlib.evaluators.ais_bench import _performance, _stats
+from benchlib.evaluators.ais_bench import _infer_elapsed_s, _performance, _stats
 from benchlib.loadgen.ais_bench_model import SIDECAR_ENV, SGLangAPIChat
 
 
@@ -59,6 +59,28 @@ def test_performance_aggregates_and_skips_warmup(tmp_path):
     assert perf["accept_length"]["n"] == 2
     assert perf["output_tokens"] == 1024
     assert perf["chunk_itl_p99_ms"]["n"] == 2
+
+
+def test_performance_out_tok_s_uses_infer_elapsed(tmp_path):
+    path = tmp_path / "bench_quality_metrics.jsonl"
+    _write(
+        path,
+        [
+            _row("u1", 100.0, 10.0, 30.0, 512, 128, 384, 768, 5000.0),
+            _row("u2", 200.0, 12.0, 34.0, 512, 146, 366, 876, 6000.0),
+        ],
+    )
+    perf = _performance(path, {"u1", "u2"}, elapsed_s=10.0)
+    assert abs(perf["out_tok_s"]["avg"] - 1024 / 10.0) < 1e-9
+    assert _performance(path, {"u1", "u2"})["out_tok_s"]["avg"] is None
+
+
+def test_infer_elapsed_reads_log(tmp_path):
+    log = tmp_path / "run" / "logs" / "infer" / "sglang-quality" / "gsm8k.out"
+    log.parent.mkdir(parents=True)
+    log.write_text("... Api infer task time elapsed: 257.30s\n", encoding="utf-8")
+    assert _infer_elapsed_s(tmp_path, "gsm8k") == 257.3
+    assert _infer_elapsed_s(tmp_path, "other") is None
 
 
 def test_performance_missing_sidecar(tmp_path):

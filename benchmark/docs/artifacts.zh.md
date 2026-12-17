@@ -90,7 +90,8 @@ results/<model>/<timestamp>_<run-id>/
     "accept_length": {"avg": 3.48, "n": 8, "req_avg": 3.51, "min": 3.1, "max": 4.0, "std": 0.27},
     "accept_rate": {"avg": 0.50},
     "input_tokens": 8600,
-    "output_tokens": 7900
+    "output_tokens": 7900,
+    "out_tok_s": {"avg": 147.7}
   },
   "raw": {}
 }
@@ -103,7 +104,7 @@ quality 跑批的客户端并发等于该 group 的 BS（evaluator 传 `--batch-
 `performance` 是 quality 跑批期间顺带采集的指标：AISBench 只在 perf 模式记录时间戳，所以 quality 配置改为流式，由我们的
 `SGLangAPIChat` 子类给每个请求打 chunk 时间戳并写 sidecar（`raw/bench_quality_metrics.jsonl`），evaluator 按
 `predictions.jsonl` 里的 uuid 过滤掉 warmup 后聚合。字段与 `bench.metrics.v1` 对齐：`chunk_itl_ms` 是 chunk 级间隔，
-`accept_length.avg = Σ output_tokens / Σ verify_ct`，`n/req_avg/min/max/std` 来自逐请求。未跑出 sidecar 时该字段为 `null`。
+`accept_length.avg = Σ output_tokens / Σ verify_ct`，`out_tok_s.avg = Σ output_tokens / Api infer task time elapsed`（与 perf 的 `out_tok_s` 同一批量吞吐口径），`n/req_avg/min/max/std` 来自逐请求。未跑出 sidecar 时该字段为 `null`。
 
 ## 4. 诊断
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -61,8 +62,33 @@ def _stats(values: list[float | None]) -> dict[str, Any]:
     }
 
 
+_ELAPSED_RE = re.compile(r"Api infer task time elapsed:\s*([0-9.]+)s")
+
+
+def _infer_elapsed_s(raw_dir: Path, benchmark: str) -> float | None:
+    """Wall time AISBench reports for the inference task, seconds.
+
+    Same ``infer_time`` AISBench perf mode divides the output tokens by for
+    ``Output Token Throughput``.
+    """
+    for path in sorted(raw_dir.glob(f"*/logs/infer/*/{benchmark}.out"), reverse=True):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        found = _ELAPSED_RE.findall(text)
+        if found:
+            try:
+                return float(found[-1])
+            except ValueError:
+                continue
+    return None
+
+
 def _performance(
-    path: Path, valid_uuids: set[str] | None = None
+    path: Path,
+    valid_uuids: set[str] | None = None,
+    elapsed_s: float | None = None,
 ) -> dict[str, Any] | None:
     """Aggregate the per-request sidecar written by ``SGLangAPIChat``.
 
@@ -116,6 +142,7 @@ def _performance(
                 ** 0.5,
             }
         )
+    out_tok_s = output_tokens / elapsed_s if elapsed_s and elapsed_s > 0 else None
     return {
         "requests": len(rows),
         "chunks": sum(int(row.get("chunks") or 0) for row in rows),
@@ -127,6 +154,7 @@ def _performance(
         "accept_rate": {"avg": correct / proposed if proposed else None},
         "input_tokens": sum(int(row.get("input_tokens") or 0) for row in rows),
         "output_tokens": output_tokens,
+        "out_tok_s": {"avg": out_tok_s},
     }
 
 
@@ -274,7 +302,9 @@ class AISBenchEvaluator:
 
         total = len(samples)
         performance = _performance(
-            raw_dir / "bench_quality_metrics.jsonl", uuids or None
+            raw_dir / "bench_quality_metrics.jsonl",
+            uuids or None,
+            elapsed_s=_infer_elapsed_s(raw_dir, benchmark),
         )
         accuracy = result.get("accuracy")
         if accuracy is None and total:
