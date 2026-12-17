@@ -36,8 +36,6 @@ class _Glm52MTPRuntimeModel(nn.Module):
         self.embed_tokens = Embedding(
             model_args.vocab_size,
             model_args.hidden_size,
-            1,
-            0,
         )
         self.mtp_model = Glm52MTPModel(
             model_args,
@@ -51,102 +49,6 @@ class _Glm52MTPRuntimeModel(nn.Module):
         raise NotImplementedError(
             "_Glm52MTPRuntimeModel is a container; call embed_tokens or "
             "mtp_model instead."
-        )
-
-
-class _Glm52SGLangMTPProposer(Glm52MTPProposer):
-    """One-step proposer that leaves logits and sampling to SGLang.
-
-    The upstream proposer used by ``test_glm52_mtp.py`` owns an autoregressive loop,
-    executes the MTP vocabulary head and samples with argmax.  SGLang already
-    performs that loop and must preserve its logits processor and sampler, so
-    this adapter stops after the selected recurrent hidden states.  It keeps
-    the upstream call signature so ``Glm52MTPGraphRunner`` can be reused
-    without changing the reorganized MTP modules.
-    """
-
-    # forward_mtp_sequence supplies one row per request at every recurrent
-    # step. Rows are already in batch order and decode positions are strictly
-    # positive, so the generic gather and position-zero masking are redundant.
-    identity_recurrent_sampling = True
-    skip_position_zero_mask = True
-    # final_positions for num_spec_steps > 1 aliases the upstream per-step
-    # metadata (next_batch_infos[*].index_rope_positions), which is NOT
-    # produced by this DAG and therefore must not enter retainedOutputIndices.
-    # Mirror the fused proposer's contract: keep graph-external positions out
-    # of the retained output set (fixes "Retained output is not present in
-    # the captured graph" on the first sequence-stream capture).
-    positions_are_metadata = True
-
-    def forward(
-        self,
-        first_batch_info: ForwardBatchInfo,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        target_hidden_states: torch.Tensor,
-        token_indices_to_sample: torch.Tensor,
-        num_spec_steps: int,
-        *,
-        next_batch_infos=None,
-        draft_token_ids_tensor: torch.Tensor | None = None,
-        later_sample_indices: torch.Tensor | None = None,
-        position_zero: torch.Tensor | None = None,
-        return_step_logits: bool = False,
-    ) -> Glm52MTPDraftOutput:
-        if num_spec_steps > 1:
-            # The fused SGLang path is restricted to a linear top-k=1 chain,
-            # so its recurrent sampling is exactly the native proposer's
-            # argmax loop.  Keep the one-step phase adapter below for the
-            # ordinary path where SGLang owns logits processing.
-            return super().forward(
-                first_batch_info=first_batch_info,
-                input_ids=input_ids,
-                positions=positions,
-                target_hidden_states=target_hidden_states,
-                token_indices_to_sample=token_indices_to_sample,
-                num_spec_steps=num_spec_steps,
-                next_batch_infos=next_batch_infos,
-                draft_token_ids_tensor=draft_token_ids_tensor,
-                later_sample_indices=later_sample_indices,
-                position_zero=position_zero,
-                return_step_logits=return_step_logits,
-            )
-        if num_spec_steps != 1:
-            raise ValueError(f"num_spec_steps must be positive, got {num_spec_steps}.")
-        if return_step_logits:
-            raise ValueError("SGLang owns MTP logits processing.")
-        if draft_token_ids_tensor is None:
-            raise ValueError("draft_token_ids_tensor must be preallocated.")
-        if draft_token_ids_tensor.shape != (
-            num_spec_steps,
-            token_indices_to_sample.numel(),
-        ):
-            raise ValueError(
-                "Invalid draft token buffer shape: "
-                f"got={tuple(draft_token_ids_tensor.shape)}, expected="
-                f"{(num_spec_steps, token_indices_to_sample.numel())}."
-            )
-
-        recurrent_hidden_states = self.forward_step_hidden(
-            first_batch_info,
-            input_ids,
-            positions,
-            target_hidden_states,
-            position_zero=position_zero,
-        )
-        selected_hidden_states = self._select_rows(
-            recurrent_hidden_states,
-            token_indices_to_sample,
-        )
-        selected_positions = self._select_rows(positions, token_indices_to_sample)
-        return Glm52MTPDraftOutput(
-            # The buffer is part of the upstream output contract but is not
-            # consumed by the SGLang phase API.
-            token_ids=draft_token_ids_tensor.swapaxes(0, 1),
-            final_hidden_states=selected_hidden_states,
-            final_positions=selected_positions.reshape(-1),
-            first_topk_indices=None,
-            step_logits=None,
         )
 
 
@@ -205,12 +107,15 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         weight_dict,
         tp_size: int = 1,
         tp_rank: int = 0,
+        *,
+        share_host_q_a: bool = False,
     ) -> None:
         if int(model_args.num_nextn_predict_layers) <= 0:
             raise ValueError(
                 "Glm52MTPMegaKernel requires num_nextn_predict_layers > 0"
             )
-        self.weight_dict = weight_dict
+        self._configure_routed_expert_quantization(model_args, weight_dict, tp_size)
+        self._share_host_q_a = share_host_q_a
         self.device_id = torch.npu.current_device()
         self.model_args = model_args
         self.tp_size = int(tp_size)
@@ -234,7 +139,7 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
                     layer.hidden_rotation = rotation
 
         self.param_dict = dict(self.model.named_parameters())
-        self._mtp_proposer = getattr(self, "suffix_proposer", _Glm52SGLangMTPProposer)(
+        self._mtp_proposer = getattr(self, "suffix_proposer", Glm52MTPProposer)(
             self.model.mtp_model,
             token_embedder=self.model.embed_tokens,
         )
@@ -245,7 +150,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             num_experts=num_experts,
             skip_steps=2 if num_experts else 0,
         )
-        self._all_token_indices = {}
 
     def map_sglang_mtp_weight_name(self, name: str) -> str | None:
         """Map post-processed SGLang NextN names to this runtime's names."""
@@ -284,9 +188,6 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             if fix_fused_q_b_layout else set()
         )
 
-        target_sd = self.model.state_dict()
-        glm5_2_weights.expand_sglang_fused_qkv_a_weights(mapped_weights, target_sd)
-
         q_b_hook = None
         if fix_fused_q_b_layout:
             def fix_q_b(key, source_weight, meta_t):
@@ -304,120 +205,9 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
         glm5_2_state_dict.install_state_dict(
             self.model,
             mapped_weights,
-            target_sd,
+            glm5_2_weights.prepare_qkv_a_weights(
+                self.model, mapped_weights, share_host=self._share_host_q_a,
+            ),
             style="mtp",
             q_b_hook=q_b_hook,
         )
-
-    def run_mtp_sequence(
-        self,
-        first_batch_info: ForwardBatchInfo,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        target_hidden_states: torch.Tensor,
-        token_indices_to_sample: torch.Tensor,
-        num_spec_steps: int,
-        next_batch_infos: tuple[ForwardBatchInfo, ...] | None = None,
-        return_step_logits: bool = False,
-    ) -> Glm52MTPDraftOutput:
-        """Run all MTP steps eagerly and return the draft output."""
-        if num_spec_steps <= 0:
-            raise ValueError(
-                f"num_spec_steps must be positive, got {num_spec_steps}."
-            )
-        if num_spec_steps > 1 and (
-            next_batch_infos is None
-            or len(next_batch_infos) < num_spec_steps - 1
-        ):
-            raise ValueError(
-                "A recurrent MTP sequence requires one ForwardBatchInfo for "
-                "every step after the first: "
-                f"num_spec_steps={num_spec_steps}, "
-                f"next_batch_infos={len(next_batch_infos or ())}."
-            )
-        self._mtp_graph_runner._in_sequence_call = True
-        try:
-            output = self._mtp_graph_runner(
-                first_batch_info=first_batch_info,
-                input_ids=input_ids,
-                positions=positions,
-                target_hidden_states=target_hidden_states,
-                token_indices_to_sample=token_indices_to_sample,
-                num_spec_steps=num_spec_steps,
-                next_batch_infos=next_batch_infos,
-                return_step_logits=return_step_logits,
-            )
-        finally:
-            self._mtp_graph_runner._in_sequence_call = False
-        return output
-
-    sglang_fused_extend_abi = 2
-
-    def forward_mtp_sequence(
-        self,
-        phase: str,
-        first_batch_info: ForwardBatchInfo,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        previous_hidden_states: torch.Tensor,
-        num_forward_steps: int,
-        next_batch_infos: tuple[ForwardBatchInfo, ...] | None = None,
-    ) -> Glm52MTPDraftOutput:
-        """Run SGLang's greedy recurrent draft suffix in one MegaKernel DAG."""
-
-        if phase != "mtp_decode":
-            raise ValueError(
-                "Recurrent MegaKernel MTP only supports mtp_decode, got "
-                f"{phase!r}."
-            )
-        if previous_hidden_states.ndim != 2:
-            raise ValueError(
-                "previous_hidden_states must be two-dimensional, got "
-                f"shape={tuple(previous_hidden_states.shape)}."
-            )
-        batch_size = int(input_ids.numel())
-        if previous_hidden_states.shape[0] != batch_size:
-            raise ValueError(
-                "previous_hidden_states must match the recurrent MTP input: "
-                f"rows={previous_hidden_states.shape[0]}, tokens={batch_size}."
-            )
-
-        index_key = (batch_size, input_ids.device)
-        token_indices_to_sample = self._all_token_indices.get(index_key)
-        if token_indices_to_sample is None:
-            token_indices_to_sample = torch.arange(
-                batch_size,
-                device=input_ids.device,
-                dtype=torch.int64,
-            )
-            self._all_token_indices[index_key] = token_indices_to_sample
-
-        return self.run_mtp_sequence(
-            first_batch_info=first_batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=previous_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=num_forward_steps,
-            next_batch_infos=next_batch_infos,
-            return_step_logits=False,
-        )
-
-    def clear_graph_cache(self) -> None:
-        """Release this runtime's own graphs.
-
-        The draft Sessions are recorded and closed by the host graph backend
-        that replays them, so nothing is cached here.
-        """
-        fused = getattr(self, "_fused_extend_graph_runner", None)
-        if fused is not None:
-            fused.graph_cache.clear()
-            self._fused_extend_graph_runner = None
-            self._fused_extend_bindings = {}
-
-    def close(self) -> None:
-        """Release graph caches and MTP helpers."""
-        self.clear_graph_cache()
-        self._all_token_indices.clear()
-        self._mtp_proposer = None
-        self._mtp_graph_runner = None

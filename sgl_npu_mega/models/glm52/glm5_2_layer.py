@@ -541,13 +541,15 @@ class Glm52MoE(nn.Module):
         else:
             added = torch.add(routed_for_add, shared_for_add)
         reduced = self.all_reduce(added)
+        router_logits = self.gate._alignment_router_logits
+        self.gate._alignment_router_logits = None
         self._alignment_tensors = {
             "input_moeOp": hidden_states,
             "input_gateOp": hidden_states,
-            "output_gateOp": self.gate._alignment_router_logits,
-            "moe_router_logits": self.gate._alignment_router_logits,
+            "output_gateOp": router_logits,
+            "moe_router_logits": router_logits,
             "moe_correction_bias": self.gate.e_score_correction_bias,
-            "output_gateMatmulOp": self.gate._alignment_router_logits,
+            "output_gateMatmulOp": router_logits,
             # Save raw pairs.  The comparison script canonicalizes IDs and
             # weights together on CPU; torch.sort on capture placeholders
             # would otherwise create values outside the Mega graph.
@@ -715,6 +717,7 @@ class Glm52DecoderLayer(nn.Module):
                     semantic["inputLayernormRstdOp"] = (
                         self.input_layernorm._last_add_rms_norm_rstd
                     )
+                    self.input_layernorm._last_add_rms_norm_rstd = None
                     semantic["inputLayernormWeightOp"] = self.input_layernorm.weight
                 semantic["input_selfAttnOp"] = hidden_state
 
@@ -871,3 +874,21 @@ class Glm52DecoderLayer(nn.Module):
             self._semantic_dump_tensors = semantic
 
             return hidden_state, residual, topk_indices
+
+    def clear_alignment_state(self) -> None:
+        """Drop per-capture debug tensor references when semantic dumps are off."""
+        self._semantic_dump_tensors.clear()
+        self.input_layernorm._last_add_rms_norm_rstd = None
+        self.post_attention_layernorm._last_add_rms_norm_rstd = None
+        self.self_attn._alignment_tensors.clear()
+        indexer = getattr(self.self_attn, "indexer", None)
+        if indexer is not None:
+            indexer._alignment_tensors.clear()
+        self.mlp._alignment_tensors.clear()
+        gate = getattr(self.mlp, "gate", None)
+        if gate is not None:
+            gate._alignment_router_logits = None
+        for attr in ("experts", "shared_experts"):
+            sub = getattr(self.mlp, attr, None)
+            if sub is not None and hasattr(sub, "_alignment_tensors"):
+                sub._alignment_tensors.clear()

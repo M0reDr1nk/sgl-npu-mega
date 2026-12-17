@@ -28,11 +28,12 @@ export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 # so it hides the installed wheel. Drop those entries.
 _drop_shadowing_blade() {
     local cleaned="" entry init lib
-    local IFS=':'
-    for entry in ${PYTHONPATH:-}; do
+    local -a entries=()
+    IFS=':' read -r -a entries <<< "${PYTHONPATH:-}"
+    for entry in "${entries[@]}"; do
         [[ -n "$entry" ]] || continue
         init="${entry%/}/bladert/__init__.py"
-        lib="${entry%/}/blade/lib/libpkruntime.so"
+        lib="${entry%/}/bladert/lib/libbladert.so"
         if [[ -f "$init" && ! -f "$lib" ]]; then
             echo "warning: removing ${entry} from PYTHONPATH; it shadows the installed bladert wheel" >&2
             continue
@@ -52,8 +53,8 @@ if [[ -z "${ARCH_PREFIX:-}" ]]; then
 fi
 
 # BladeRT runtime comes from the installed bladert wheel. mk-env prepends
-# blade/lib onto LD_LIBRARY_PATH. MK_SOURCE_DIR is not exported: the builder
-# resolves the package root from libmk_system_builder.so.
+# bladert/lib onto LD_LIBRARY_PATH. MK_SOURCE_DIR is not exported: the builder
+# resolves the package root from libbladert_builder.so.
 if "$(command -v python3 || command -v python)" -c "import bladert" >/dev/null 2>&1; then
     eval "$("$(command -v python3 || command -v python)" -m bladert.env)"
 else

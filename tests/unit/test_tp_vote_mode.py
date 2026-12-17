@@ -178,7 +178,7 @@ class TargetRouteFastPath(unittest.TestCase):
     def test_capture_leaves_the_route_vote_to_the_backend(self):
         for mode in ("always", "auto", "replicated"):
             with self.subTest(mode=mode):
-                binding_obj = make_binding(env={"SGLANG_ASCEND_TP_VOTE": mode})
+                binding_obj = make_binding(env={"SGLANG_NPU_MK_TP_VOTE": mode})
                 route, vote = self._route(
                     binding_obj, make_batch(mode="verify", rows=8), capture=True
                 )

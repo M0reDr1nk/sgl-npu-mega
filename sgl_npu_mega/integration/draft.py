@@ -112,7 +112,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
 
         vote_mode = "always" if binding.pd_decode else binding.vote_mode
         if (
-            vote_mode != "always"
+            vote_mode == "auto"
             and forward_batch is not None
             and replicated_draft_decline(binding, batch, forward_batch)
         ):
@@ -149,6 +149,11 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         """Select one step session for the stock loop, including eager rounds."""
         vars(forward_batch).pop("_npu_mk_draft_step", None)
         binding = self.npu_binding
+        if (
+            getattr(backend, "npu_binding", binding) is not binding
+            or not hasattr(backend, "get_draft_step_graph")
+        ):
+            return False
         model_runner = self.worker.draft_runner
         unit = None
         if (

@@ -12,6 +12,7 @@ def _stage_target(  # pylint: disable=invalid-name
     HIDDEN, OUT_HIDDEN,
     BATCH: tl.constexpr, ROWS: tl.constexpr, BLOCK_ROWS: tl.constexpr, SHORT_INDICES: tl.constexpr,
     POS_STRIDE: tl.constexpr, IDS_STRIDE: tl.constexpr,
+    SLOTS_STRIDE: tl.constexpr, REQS_STRIDE: tl.constexpr,
     TABLE_ROW_STRIDE: tl.constexpr, TABLE_COL_STRIDE: tl.constexpr,
     TABLE_WIDTH: tl.constexpr, PAGE_SIZE: tl.constexpr, PAGE_SHIFT: tl.constexpr,
     ROPE_ROW_STRIDE: tl.constexpr, ROPE_COL_STRIDE: tl.constexpr,
@@ -31,7 +32,7 @@ def _stage_target(  # pylint: disable=invalid-name
     base_row_pos = tl.load(POS + source * POS_STRIDE, row < ROWS, 0)
     pos = base_row_pos + step
     ids = tl.load(IDS + source * IDS_STRIDE, row < ROWS, 0)
-    slots = tl.load(SLOTS + destination, row < ROWS, 0)
+    slots = tl.load(SLOTS + destination * SLOTS_STRIDE, row < ROWS, 0)
     tl.store(OUT_IDS + source, ids, (row < ROWS) & (step == 0))
     tl.store(OUT_POS + destination, pos, row < ROWS)
     tl.store(OUT_SLOTS + destination, slots, row < ROWS)
@@ -40,10 +41,10 @@ def _stage_target(  # pylint: disable=invalid-name
 
     pages = tl.arange(0, PAGE_SLOTS)
     offset = pages * PAGE_SIZE
-    request_id = tl.load(REQS + request)
+    request_id = tl.load(REQS + request * REQS_STRIDE).to(tl.int64)
     active = (offset < kv_len) & (offset < TABLE_WIDTH)
     slots_for_page = tl.load(
-        REQ_TABLE + request_id * TABLE_ROW_STRIDE + offset * TABLE_COL_STRIDE,
+        REQ_TABLE + request_id * TABLE_ROW_STRIDE + offset.to(tl.int64) * TABLE_COL_STRIDE,
         active, 0,
     )
     tl.store(OUT_PAGES + task * PAGE_SLOTS + pages,
@@ -79,11 +80,12 @@ def _stage_target(  # pylint: disable=invalid-name
 
     if HIDDEN_SIZE:
         col = tl.arange(0, HIDDEN_BLOCK)
+        hidden_mask = (col < HIDDEN_SIZE) & (step == 0)
         value = tl.load(
             HIDDEN + request * HIDDEN_ROW_STRIDE + col * HIDDEN_COL_STRIDE,
-            col < HIDDEN_SIZE, 0,
+            hidden_mask, 0,
         )
-        tl.store(OUT_HIDDEN + request * HIDDEN_SIZE + col, value, col < HIDDEN_SIZE)
+        tl.store(OUT_HIDDEN + request * HIDDEN_SIZE + col, value, hidden_mask)
 
 
 def stage_target(
@@ -97,12 +99,24 @@ def stage_target(
     rows = ids.numel() // batch
     if page_size <= 0 or page_size & (page_size - 1):
         raise ValueError("Fused target staging requires a power-of-two page size")
+    page_slots = buffers.block_tables.shape[1]
+    if page_slots <= 0 or page_slots & (page_slots - 1):
+        raise ValueError("Fused target staging requires a power-of-two block_tables width")
     indices = getattr(buffers, "short_context_indices", None)
+    short_indices = indices.shape[-1] if indices is not None else 0
+    if short_indices and (short_indices & (short_indices - 1)):
+        raise ValueError("Fused target staging requires a power-of-two short_context_indices width")
+    ids = ids.reshape(-1)
+    positions = positions.reshape(-1)
+    slots = slots.reshape(-1)
+    request_indices = request_indices.reshape(-1)
     index_rope = rope if index_rope is None else index_rope
     hidden_size, hidden_row_stride, hidden_col_stride = 0, 0, 0
     if hidden is not None:
-        if steps != 1 or rows != 1:
+        if rows != 1:
             raise ValueError("Hidden staging requires one draft token per request")
+        if not buffers.previous_hidden_states.is_contiguous():
+            raise ValueError("Hidden staging requires a contiguous output buffer")
         hidden_size = hidden.shape[1]
         hidden_row_stride, hidden_col_stride = hidden.stride()
     _stage_target[(steps * batch,)](
@@ -115,10 +129,11 @@ def stage_target(
         hidden if hidden is not None else ids,
         buffers.previous_hidden_states if hidden is not None else ids,
         batch, rows, triton.next_power_of_2(rows),
-        indices.shape[-1] if indices is not None else 0, positions.stride(0), ids.stride(0),
+        short_indices, positions.stride(0), ids.stride(0),
+        slots.stride(0), request_indices.stride(0),
         table.stride(0), table.stride(1), table.shape[1], page_size, page_size.bit_length() - 1,
         rope.stride(0), rope.stride(1), split_half, index_rope.stride(0), index_rope.stride(1),
-        PAGE_SLOTS=buffers.block_tables.shape[1],
+        PAGE_SLOTS=page_slots,
         HIDDEN_SIZE=hidden_size,
         HIDDEN_BLOCK=triton.next_power_of_2(hidden_size) if hidden_size else 0,
         HIDDEN_ROW_STRIDE=hidden_row_stride,

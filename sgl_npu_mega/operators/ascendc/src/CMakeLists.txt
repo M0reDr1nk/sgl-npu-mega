@@ -6,7 +6,7 @@ if(NOT MK_SOURCE_DIR)
         "MK_SOURCE_DIR is not set. Configure through the parent project, which "
         "calls find_package(megakernel) from the installed blockrt wheel.")
 endif()
-if(NOT EXISTS "${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel.h")
+if(NOT EXISTS "${MK_BLADE_ROOT}/runtime/include/pk_kernel.h")
     message(FATAL_ERROR
         "Blade payload not found at ${MK_SOURCE_DIR}. "
         "Install the blockrt wheel for this platform.")
@@ -204,7 +204,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
                     ${KERNEL_TMP_OBJ}
             # Device kernels depend only on the standalone pk_kernel.h ABI.
             DEPENDS ${KERNEL_SRC} ${KERNEL_HEADERS}
-                ${MK_SOURCE_DIR}/blade/runtime/include/pk_kernel.h
+                ${MK_BLADE_ROOT}/runtime/include/pk_kernel.h
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
             COMMENT "Building ${OP_NAME} kernel object: ${KERNEL_OBJ}"
             VERBATIM
@@ -222,6 +222,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
         DEPENDS ${KERNEL_OBJ}
     )
     set_property(TARGET build_${OP_NAME}_kernel PROPERTY MK_KERNEL_OBJECT "${KERNEL_OBJ}")
+    set_property(GLOBAL APPEND PROPERTY BLOCKRT_KERNEL_DEPS build_${OP_NAME}_kernel)
 
     list(APPEND _BLOCKRT_KERNEL_OBJECTS ${KERNEL_OBJ})
     set(_BLOCKRT_KERNEL_OBJECTS "${_BLOCKRT_KERNEL_OBJECTS}" PARENT_SCOPE)
@@ -251,12 +252,12 @@ function(mk_add_example EXAMPLE_NAME)
     message(STATUS "TORCH_LIB_DIR = ${TORCH_LIB_DIR}")
 
     set(${EXAMPLE_NAME}_INCLUDE_DIR
-        -I${MK_SOURCE_DIR}/blade/builder/include
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-        -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
-        -I${MK_SOURCE_DIR}/blade/runtime/include
-        -I${MK_SOURCE_DIR}/blade/callbacks
+        -I${MK_BLADE_ROOT}/builder/include
+        -I${MK_BLADE_ROOT}/runtime/src/inc/common
+        -I${MK_BLADE_ROOT}/runtime/src/inc/device
+        -I${MK_BLADE_ROOT}/runtime/src/inc/host
+        -I${MK_BLADE_ROOT}/runtime/include
+        -I${MK_BLADE_ROOT}/callbacks
         -I${CMAKE_CURRENT_SOURCE_DIR}/${EXAMPLE_NAME}/register
         -I${ASCEND_TOOLKIT_HOME}
         -I${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
@@ -387,7 +388,7 @@ function(mk_add_example EXAMPLE_NAME)
             -Wl,--disable-new-dtags
             -Wl,-rpath,${RPATH_VALUE}
             -lmk_operators
-            -lmk_system_builder
+            -lbladert_builder
             -lascendcl -lruntime -lpkruntime -lstdc++ -lnnopbase -lm
             -lasrtc -lascendalog -lacl_rtc
             -lascend_dump -lascendc_runtime
@@ -399,9 +400,8 @@ function(mk_add_example EXAMPLE_NAME)
     add_dependencies(build_${EXAMPLE_NAME}
         compile_${EXAMPLE_NAME}_register
         compile_${EXAMPLE_NAME}_main
-        build_libmega
         mk_operators
-        mk_system_builder
+        bladert_builder
     )
 endfunction()
 
@@ -410,12 +410,12 @@ endfunction()
 # Blade roots precede the toolkit. Device kernels include "pk_kernel.h"
 # and headers that say "graph/blade_graph.h"; colliding names were renamed.
 set(MK_CCE_COMMON_INCLUDES
-    -I${MK_SOURCE_DIR}/blade/builder/include
-    -I${MK_SOURCE_DIR}/blade/runtime/include
-    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/host
-    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/device
-    -I${MK_SOURCE_DIR}/blade/runtime/src/inc/common
-    -I${MK_SOURCE_DIR}/blade/callbacks
+    -I${MK_BLADE_ROOT}/builder/include
+    -I${MK_BLADE_ROOT}/runtime/include
+    -I${MK_BLADE_ROOT}/runtime/src/inc/host
+    -I${MK_BLADE_ROOT}/runtime/src/inc/device
+    -I${MK_BLADE_ROOT}/runtime/src/inc/common
+    -I${MK_BLADE_ROOT}/callbacks
     -I${ASCEND_TOOLKIT_HOME}/compiler/tikcpp/tikcfw
     -I${ASCEND_TOOLKIT_HOME}/acllib/include
     -I${ASCEND_TOOLKIT_HOME}
@@ -445,8 +445,8 @@ set(MK_CCE_COMMON_FLAGS
 
 target_include_directories(mk_operators
     PUBLIC
-        "${MK_SOURCE_DIR}/blade/builder/include"
-        "${MK_SOURCE_DIR}/blade/runtime/include"
+        "${MK_BLADE_ROOT}/builder/include"
+        "${MK_BLADE_ROOT}/runtime/include"
         "${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include"
         "${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include/graph"
         "${ASCEND_TOOLKIT_HOME}/tools/tikicpulib/lib/include"
@@ -463,7 +463,7 @@ target_compile_options(mk_operators
 
 target_link_libraries(mk_operators
     PUBLIC
-        mk_system_builder
+        bladert_builder
 )
 
 set_target_properties(mk_operators PROPERTIES
@@ -529,8 +529,8 @@ if(BUILD_BLOCKRT)
         PRIVATE
             ${CMAKE_CURRENT_BINARY_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}
-            ${MK_SOURCE_DIR}/blade/builder/include
-            ${MK_SOURCE_DIR}/blade/runtime/include
+            ${MK_BLADE_ROOT}/builder/include
+            ${MK_BLADE_ROOT}/runtime/include
             ${_ALL_OPERATOR_INCLUDES}
             ${TORCH_NPU_DIR}/include
             ${TORCH_INCLUDE_DIRS}
@@ -541,7 +541,6 @@ if(BUILD_BLOCKRT)
             ${ASCEND_TOOLKIT_HOME}/pkg_inc
             ${ASCEND_TOOLKIT_HOME}/pkg_inc/profiling
             ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
-            ${PYTHON_SITE_PACKAGES}/torch_npu/include
     )
 
     target_compile_options(ascendc_ops
@@ -562,7 +561,7 @@ if(BUILD_BLOCKRT)
     target_link_libraries(ascendc_ops
         PRIVATE
             -Wl,--whole-archive mk_operators -Wl,--no-whole-archive
-            mk_system_builder
+            bladert_builder
             ${Python3_LIBRARIES}
             ascendcl
             runtime

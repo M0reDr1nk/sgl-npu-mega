@@ -5,7 +5,7 @@ from ._helpers import a5_op, derive_op, register
 # The SDK FP32 body can copy INT32 bit patterns without conversion.
 ScatterNdUpdate = {
     storage: a5_op('ScatterNdUpdate', {
-        'dimension_maximums': {'rows': 96},
+        'dimension_maximums': {'rows': 128},
         'fixed_attributes': {'use_locking': False},
         'torch_parameter_aliases': {'input': 'var'},
         'torch_output_aliases': {0: 0},

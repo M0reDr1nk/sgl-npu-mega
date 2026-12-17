@@ -19,7 +19,7 @@ checkpoint key path (including the ``model.`` prefix) and implements
 
 Usage::
 
-    model = Glm52MegaModel(model_args, weights_dict=weight_dict)
+    model = Glm52MegaModel(model_args)
     logits = model.forward(forward_batch_info, input_ids, positions)
 
 Reference: vLLM ``DeepseekV2ForCausalLM`` / ``DeepseekV2Model``.
@@ -38,7 +38,6 @@ from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5
 from sgl_npu_mega.layers.linear import ParallelLinear
-from sgl_npu_mega.layers.communicator import AllReduce
 
 
 # ============================================================================
@@ -46,44 +45,18 @@ from sgl_npu_mega.layers.communicator import AllReduce
 # ============================================================================
 
 class Embedding(nn.Module):
-    """Token embedding via gather."""
+    """Replicated token embedding via gather."""
 
-    def __init__(self, vocab_size: int, hidden_size: int, tp_size=1, tp_rank=0):
+    def __init__(self, vocab_size: int, hidden_size: int):
         super().__init__()
-        self.tp_size = tp_size
-        self.tp_rank = tp_rank
         self.global_vocab_size = vocab_size
-        self.local_vocab_size = vocab_size // tp_size
-
-        self.vocab_start = (
-            tp_rank * self.local_vocab_size
-        )
-
-        self.vocab_end = (
-            self.vocab_start
-            + self.local_vocab_size
-        )
-
         self.weight = nn.Parameter(
-            torch.empty(self.local_vocab_size, hidden_size, dtype=torch.bfloat16),
+            torch.empty(vocab_size, hidden_size, dtype=torch.bfloat16),
         )
-
-        if tp_size > 1:
-            self.all_reduce = AllReduce(tp_size)
 
     def forward(self, indices: Tensor) -> Tensor:
-        """Look up embeddings, all-reducing across TF-sharded vocabularies."""
-        if self.tp_size == 1:
-            return F.embedding(indices, self.weight)
-
-        if indices.dtype != torch.int64:
-            raise ValueError("TP embedding requires int64 token IDs")
-        flat = indices.reshape(-1)
-        in_shard = (flat >= self.vocab_start) & (flat < self.vocab_end)
-        local_indices = torch.where(in_shard, flat - self.vocab_start, 0)
-        output = F.embedding(local_indices, self.weight)
-        output = torch.where(in_shard.unsqueeze(-1), output, 0)
-        return self.all_reduce(output).reshape(*indices.shape, self.weight.shape[-1])
+        """Look up token embeddings."""
+        return F.embedding(indices, self.weight)
 
 
 # ============================================================================
@@ -107,7 +80,7 @@ class _Glm52ModelCore(nn.Module):
         self.ep_size = ep_size
         self.ep_rank = ep_rank
         self.embed_tokens = Embedding(
-            model_args.vocab_size, model_args.hidden_size, 1, 0,
+            model_args.vocab_size, model_args.hidden_size,
         )  # SGLang supplies a replicated embedding table.
         self.norm = RMSNorm(
             model_args.hidden_size, model_args.rms_norm_eps, dtype=torch.bfloat16,
@@ -176,8 +149,6 @@ class Glm52MegaModel(nn.Module):
 
     Args:
         model_args: Model configuration.
-        weights_dict: Optional ``{hf_key: tensor}`` dict from :class:`WeightLoader`.
-            If provided, ``load_weights()`` is called at the end of ``__init__``.
 
     Module ``prefix`` convention (matching HF checkpoint keys verbatim):
     ========================  =====================================
@@ -193,7 +164,6 @@ class Glm52MegaModel(nn.Module):
     def __init__(
         self,
         model_args: ModelArgsGLM5,
-        weights_dict: Optional[Dict[str, Tensor]] = None,
         tp_size: int = 1,
         tp_rank: int = 0,
         ep_size: int = 1,

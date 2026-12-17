@@ -139,7 +139,7 @@ KV pool 由 SGLang 分配，插件只建零拷贝逐层视图，不子类化、�
 
 **包边界。**
 
-两个 wheel：`bladert`（L4，图构建、Session、编译缓存、AICPU tar）与 `sgl-npu-mega`（插件入口、模型、算子契约；带 payload 的包另含 `ascendc_ops.so` 与 `kernels/*.o`）。交叉点只有三处：CMake 取 BladeRT 配置、`set_operator_home()` 注入算子目录、`ascendc_ops.so` 的 `DT_NEEDED` 依赖 `blade/lib`。
+两个 wheel：`bladert`（L4，图构建、Session、编译缓存、AICPU tar）与 `sgl-npu-mega`（插件入口、模型、算子契约；带 payload 的包另含 `ascendc_ops.so` 与 `kernels/*.o`）。交叉点只有三处：CMake 取 BladeRT 配置、`set_operator_home()` 注入算子目录、`ascendc_ops.so` 的 `DT_NEEDED` 依赖 `bladert/lib`。
 
 **并行与通信。**
 
@@ -533,7 +533,7 @@ PD decode 下，`_prepare_stepwise()` 还会检查本轮 `draft()` 中每条请�
 顺序不能换的原因：
 
 1. 先装 sglang：插件通过通用 entry point `sglang.srt.plugins` 被发现，宿主侧要有 NPU 契约（§1.2）；并且本仓 `scripts/build.sh` 的干净环境校验会 import SGLang 插件路径（装了 sglang 时才校验 `MegaGraphBackend`）。
-2. 再装 `bladert`：`sgl-npu-mega/pyproject.toml` 依赖 `bladert==0.3.2`；插件的 CMake 用已安装 BladeRT 里的 `blade/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。**源码树里没有这份 cmake，不能拿源码树当构建用的 BladeRT**。
+2. 再装 `bladert`：`sgl-npu-mega/pyproject.toml` 依赖 `bladert==0.3.2`；插件的 CMake 用已安装 BladeRT 里的 `bladert/cmake/megakernelConfig.cmake` 做 `find_package(megakernel)`。**源码树里没有这份 cmake，不能拿源码树当构建用的 BladeRT**。
 3. 最后装插件。
 
 【码】`sgl-npu-mega/README.zh.md` 的「三仓顺序」一节写的正是这个顺序，并指向 `../megakernel/README.md` 的完整步骤（含 sglang 出包、BladeRT 出包与 AICPU 注册）。
@@ -554,16 +554,16 @@ unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 | | `bladert`（PyPI 名，仓库 `megakernel`） | `sgl-npu-mega`（导入名 `sgl_npu_mega`） |
 | --- | --- | --- |
 | 版本 | `0.3.2` | `0.3.2` |
-| 拥有 | 图构建、`libpkruntime.so`、`libbuildGraph.so`、`libmk_system_builder.so`、`blade_rt` / `blade_schema`、callback、AICPU tar、公开头、`megakernelConfig.cmake` | 插件入口、模型、Native 算子契约；带 payload 的包另含手写 AscendC 源码、`ascendc_ops.so`、`kernels/*.o`、`artifacts.json`（含 `operator_so`） |
+| 拥有 | 图构建、`libbladert.so`、`libbladert_builder.so`、`_bladert` / `_bladert_cann_compile`、callback、AICPU tar、公开头、`megakernelConfig.cmake` | 插件入口、模型、Native 算子契约；带 payload 的包另含手写 AscendC 源码、`ascendc_ops.so`、`kernels/*.o`、`artifacts.json`（含 `operator_so`） |
 | 不拥有 | 算子 `.o`、`ascendc_ops.so`、SGLang 模型 | BladeRT 运行库、CANN |
 | 构建依赖 | CANN（`ASCEND_TOOLKIT_HOME`）、torch、torch_npu、pybind11 | 纯 Python 包只需 Python / setuptools；带 payload 的包另需 `bladert`、CANN |
-| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前可找到 | `bladert==0.3.2`；进程启动前能找到 `blade/lib` |
+| 运行依赖 | CANN 的 `libascendcl.so` 等在进程启动前可找到 | `bladert==0.3.2`；进程启动前能找到 `bladert/lib` |
 
 **交叉点只有三处**：
 
 - 插件 CMake import 已安装的 `bladert` 取 cmake 配置；
 - 手写算子路径把算子目录通过 `bladert.graph.constants.set_operator_home()` 交给 BladeRT，并把每个 `.o` 的绝对路径交给 `bladert.graph.artifacts.declare()`；
-- `ascendc_ops.so` 的 `DT_NEEDED` 含 `libmk_system_builder.so`，后者在 `blade/lib` 而不在算子目录，所以进程启动前必须把 `blade/lib` 放进 `LD_LIBRARY_PATH`（`python -m bladert.env` 负责这一段）。
+- `ascendc_ops.so` 的 `DT_NEEDED` 含 `libbladert_builder.so`，后者在 `bladert/lib` 而不在算子目录，所以进程启动前必须把 `bladert/lib` 放进 `LD_LIBRARY_PATH`（`python -m bladert.env` 负责这一段）。
 
 L4 的对外接口清单以 megakernel 仓的 `docs/blade算子开发指南.md` 与 `bladert/graph` 为准，本文不复制。插件只依赖四类入口：`bladert.graph.constants.set_operator_home()`（注入算子载荷根）、`bladert.graph.artifacts.declare()`（登记 `.o`）、`bladert.graph.native.load_native()`（加载原生执行层）与 `bladert.graph.capture.MegaCapture`（native 算子录图）。
 
@@ -599,7 +599,7 @@ PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c 清 build/ output/ dist/
 6. **从 wheel 目录做干净环境校验**（不用开发树 `PYTHONPATH`、不设载荷覆盖环境变量）：`load_native()` → `packaged_ascendc_root()` 非空 → `ensure_operator_home()` 通过 `set_operator_home()` 注入的值与解析一致 → `ascendc_payload_so()` 是 `ascendc_ops.so` 且属于该目录 → `artifacts.json` 的 `operator_so` 是 `ascendc_ops`、`kernels` 含 `moe_init_routing` → import `sgl_npu_mega.operators` / `MegaGraphBackend`（若装了 sglang）/ `glm52.adapter` 的 `Target` 与 `NextN`。
 7. whl 拷到 `dist/`。
 
-`libpkruntime.so`、`libbuildGraph.so` 与 AICPU tar 来自 bladert wheel，**不由这次构建产出**。
+`libbladert.so`、`libbladert_builder.so` 与 AICPU tar 来自 bladert wheel，**不由这次构建产出**。
 
 wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`；`packaged_ascendc_root()` 依次探测 `operators/runtime`、`operators/ascendc`、`ascendc`。
 
@@ -608,11 +608,11 @@ wheel 里的 AscendC 载荷位于 `sgl_npu_mega/operators/runtime`；`packaged_a
 ```bash
 source "$CANN_DIR/set_env.sh"                       # LD_LIBRARY_PATH / ASCEND_HOME_PATH / ASCEND_TOOLKIT_HOME
 pip install --force-reinstall --no-deps sglang-*.whl bladert-*.whl sgl_npu_mega-*.whl
-eval "$(python -m bladert.env)"                     # 把 blade/lib 前插进 LD_LIBRARY_PATH（必须）
+eval "$(python -m bladert.env)"                     # 把 bladert/lib 前插进 LD_LIBRARY_PATH（必须）
 # 然后启动服务
 ```
 
-**必须保留 `mk-env`**：`ascendc_ops.so` 的 `$ORIGIN` RPATH 找不到另一个 whl 里的 `libmk_system_builder.so`（已验证）。
+**必须保留 `mk-env`**：`ascendc_ops.so` 的 `$ORIGIN` RPATH 找不到另一个 whl 里的 `libbladert_builder.so`（已验证）。
 
 **不要 source** `megakernel/set_env.sh` 或 `sgl-npu-mega/scripts/set_env.sh`；**不要预设** `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE`。
 

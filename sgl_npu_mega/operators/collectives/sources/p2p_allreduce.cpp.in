@@ -30,6 +30,9 @@ extern "C" __attribute__((noinline)) __aicore__ void mk_p2p_allreduce_bfloat16_i
     const uint32_t numel   = static_cast<uint32_t>(meta[9]);
     const uint32_t blocks  = static_cast<uint32_t>(meta[10]);
     const uint32_t world   = static_cast<uint32_t>(meta[11]);
+    if (blocks == 0U || blocks > 64U || world == 0U || world > kMaxWorld) {
+        return;
+    }
 
     // Partition in 16-element (32-byte) units so every core's DataCopy is 32B-aligned.
     const uint32_t total_vec = numel / 16U;

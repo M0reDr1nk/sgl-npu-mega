@@ -10,34 +10,34 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 #
 # Locate the installed payload through the package itself rather than an
 # environment variable; find_package(megakernel) then sets MK_SOURCE_DIR so the
-# existing ${MK_SOURCE_DIR}/blade/... include paths keep working.
+# existing ${MK_BLADE_ROOT}/... (and ${MK_SOURCE_DIR}/bladert/...) include paths keep working.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-# The installed bladert wheel carries the payload in blade/ next to
-# bladert/__init__.py. A source checkout also has blade/cmake but no
-# blade/lib, so prefer a tree that has the native library.
+# The installed bladert wheel carries the payload in bladert/ (or legacy blade/)
+# next to bladert/__init__.py. A source checkout also has cmake/ but no lib/,
+# so prefer a tree that has the native library.
 execute_process(
     COMMAND ${Python3_EXECUTABLE} -c [=[
 import os, sys
 
 def _ready(root):
     cfg = os.path.join(root, "cmake", "megakernelConfig.cmake")
-    lib = os.path.join(root, "lib", "libpkruntime.so")
+    lib = os.path.join(root, "lib", "libbladert.so")
     return os.path.isfile(cfg) and os.path.isfile(lib)
 
 chosen = ""
 for entry in sys.path:
     if not entry:
         continue
-    root = os.path.join(entry, "blade")
-    if _ready(root):
-        chosen = root
+    for sub in ("bladert", "blade"):
+        root = os.path.join(entry, sub)
+        if _ready(root):
+            chosen = root
+            break
+    if chosen:
         break
 if not chosen:
     import bladert
-    chosen = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(bladert.__file__))),
-        "blade",
-    )
+    chosen = os.path.dirname(os.path.abspath(bladert.__file__))
 print(chosen)
 print(os.path.join(chosen, "cmake"))
 ]=]
@@ -62,7 +62,7 @@ if(NOT EXISTS "${_blockrt_cmake_config}")
         "bladert imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
         "  ${_blockrt_cmake_config}\n"
         "Install the bladert wheel into ${Python3_EXECUTABLE}. A source checkout "
-        "has the headers but not blade/lib/libpkruntime.so.")
+        "has the headers but not bladert/lib/libbladert.so.")
 endif()
 set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
     "Directory containing megakernelConfig.cmake" FORCE)
@@ -112,11 +112,11 @@ set(CCEC ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ccec)
 set(ASCEND_LD ${ASCEND_TOOLKIT_HOME}/tools/bisheng_compiler/bin/ld.lld)
 
 set(LIBMEGA_EXTRA_FLAGS "")
-if ($ENV{ENABLE_PLATFORM_A3} MATCHES "ON")
+if ("$ENV{ENABLE_PLATFORM_A3}" MATCHES "ON")
     message(FATAL_ERROR "This plugin's remaining handwritten operators support A5 only")
 endif()
 list(APPEND LIBMEGA_EXTRA_FLAGS -DENABLE_PLATFORM_A5)
-if ($ENV{ENABLE_PRE_DISPATCH} MATCHES "ON")
+if ("$ENV{ENABLE_PRE_DISPATCH}" MATCHES "ON")
     message(STATUS "ENABLE_PRE_DISPATCH is ON")
     set(LIBMEGA_EXTRA_FLAGS ${LIBMEGA_EXTRA_FLAGS} -DENABLE_PRE_DISPATCH)
 endif()

@@ -21,7 +21,7 @@ _MAX_BASE = a5_op('ArgMaxWithValue', {
     'torch_parameter_aliases': {'dim': 'dimension', 'keepdim': 'keep_dims', 'indices': 'indice'},
     'torch_optional_capture': True,
     'torch_output_order': (1, 0),
-    'dimension_maximums': {'rows': 96, 'width': 19360},
+    'dimension_maximums': {'rows': 128, 'width': 19360},
     'inputs': [['x', 'bfloat16', ['rows', 'width']]],
     'outputs': [['indice', 'int64', ['rows']], ['values', 'bfloat16', ['rows']]],
 }, coarse={'vector': '*'}, core_num=16, torch_attributes=('dimension', 'keep_dims', 'indice_dtype'))

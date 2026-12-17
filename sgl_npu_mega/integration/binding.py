@@ -186,6 +186,11 @@ class Binding:
                 f"integer, got {raw_log_every!r}"
             ) from None
 
+    @property
+    def mode(self):
+        """Host SGLang preflight contract alias for ``draft_mode``."""
+        return self.draft_mode
+
     def hit(self, route):
         """Count and log dispatches for one route."""
         counts = self.dispatch_counts
@@ -301,7 +306,7 @@ class Binding:
             # capture_one() votes on this candidate across all TP ranks.
             return local
         if (
-            self.vote_mode != "always"
+            self.vote_mode == "auto"
             and local == TargetRoute.HOST
             and replicated_target_decline(
                 batch, rows, capture=False, max_window=self.constraints.max_window

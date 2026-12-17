@@ -96,7 +96,7 @@ graph 元数据：
 
 `close_window(result, manager, stage)` 在 `_stop_profile` 成功后执行。`profile_in_progress` 已为假时按顺序做：
 
-依次 flush host buffer、拷贝兼容 DAG 文件、写出 graph registry、把本进程原始数据转成 `bladert/bladert_trace_view[_<stage>].json.gz`、写 `bladert_status.json`、恢复环境快照——顺序与 [profile_usage.md](profile_usage.zh.md) 一致。实际调用是 `blade_rt.dump_host_profile()`（此时 `MEGA_PROFILE_HOST_OUTPUT_DIR` 仍指向窗口目录）和 `bladert.graph.profiling.convert_profile_dir`。
+依次 flush host buffer、拷贝兼容 DAG 文件、写出 graph registry、把本进程原始数据转成 `bladert/bladert_trace_view[_<stage>].json.gz`、写 `bladert_status.json`、恢复环境快照——顺序与 [profile_usage.md](profile_usage.zh.md) 一致。实际调用是 `_bladert.dump_host_profile()`（此时 `MEGA_PROFILE_HOST_OUTPUT_DIR` 仍指向窗口目录）和 `bladert.graph.profiling.convert_profile_dir`。
 
 `stage` 来自 `_stop_profile` 的参数，用于区分 prefill / decode 的阶段边界；没有 stage 时文件名不带后缀。转换失败只记录日志并保留原始文件，不改变 HTTP stop 的成功返回。
 

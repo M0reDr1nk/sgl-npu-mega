@@ -99,9 +99,10 @@ class TestDecode(unittest.TestCase):
                 self_test.assertEqual(kwargs["force_reuse_topk"], step > 0)
                 self_test.assertEqual(kwargs["prev_topk_indices"] is None, step == 0)
                 calls.append(tokens.tolist())
-                return tokens.view(size, 1), hidden, tokens.view(size, 1)
+                out = tokens.view(size, 1)
+                return out, out, out
 
-            def compute_logits(self, raw, step):
+            def compute_logits(self, raw, step, *, normalized=False):
                 return torch.nn.functional.one_hot(raw.long().view(size) + 1, 32).float()
 
         self_test = self

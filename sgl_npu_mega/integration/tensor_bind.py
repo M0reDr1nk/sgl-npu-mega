@@ -64,8 +64,6 @@ def copy_into(
         raise TypeError(
             f"[{prefix}] sync '{name}': expected torch.Tensor, got {type(src)}"
         )
-    if src.data_ptr() == dst.data_ptr():
-        return False
     if tuple(src.shape) != tuple(dst.shape) or src.dtype != dst.dtype:
         raise RuntimeError(
             f"[{prefix}] sync '{name}': incoming shape={tuple(src.shape)} "
@@ -74,6 +72,8 @@ def copy_into(
             f"reads this buffer at a fixed address/layout; refusing to run "
             f"with mismatched inputs."
         )
+    if src.data_ptr() == dst.data_ptr():
+        return False
     dst.copy_(src, non_blocking=True)
     return True
 
@@ -156,6 +156,7 @@ class FieldBinder:
         ignored_fields: Collection[str] = (),
         persistent_fields: Collection[str] = (),
         copy_prefix: str = "tensor_bind",
+        snapshot_fn: Callable[[Any], Any] = ptr_snapshot,
     ) -> "FieldBinder":
         """Bind an already-captured batch object's tensors in place."""
         ignored = frozenset(ignored_fields)
@@ -172,7 +173,7 @@ class FieldBinder:
                 isinstance(value, torch.Tensor)
                 and (value.dim() == 0 or name in persistent)
             ):
-                persistent_addrs[name] = ptr_snapshot(value)
+                persistent_addrs[name] = snapshot_fn(value)
                 persistent_refs.append(value)
             elif isinstance(value, torch.Tensor):
                 dynamic[name] = value
@@ -183,6 +184,7 @@ class FieldBinder:
             persistent_addrs=persistent_addrs,
             persistent_refs=persistent_refs,
             copy_prefix=copy_prefix,
+            snapshot_fn=snapshot_fn,
         )
 
     @classmethod
@@ -227,6 +229,8 @@ class FieldBinder:
                 setattr(staged, name, value)
                 continue
             if value.ndim == 0:
+                persistent_addrs[name] = snapshot_fn(value)
+                persistent_refs.append(value)
                 setattr(staged, name, value)
                 continue
             if is_persistent is not None and is_persistent(name, value):

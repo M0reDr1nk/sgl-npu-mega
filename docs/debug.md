@@ -16,7 +16,7 @@ These variables are only read when `Glm52MegaKernel.dump_layer_outputs()` is cal
 
 Notes:
 
-- `MK_DUMP_ENABLE` is a BladeRT-side variable, not the dump trigger switch described here. Its only read site is `megakernel/bladert/graph/capture/dag.py:86-92`, where it validates whether the current `blade_rt` has tensor-dump capability; the actual dump capability is determined by the Dump build. Not setting `MK_DUMP_ENABLE` does not affect the variables in this section: as long as `blade_rt.TENSOR_DUMP_ENABLED` is true, calling `dump_layer_outputs()` explicitly still works.
+- `MK_DUMP_ENABLE` is a BladeRT-side variable, not the dump trigger switch described here. Its only read site is `megakernel/bladert/graph/capture/dag.py:86-92`, where it validates whether the current `_bladert` has tensor-dump capability; the actual dump capability is determined by the Dump build. Not setting `MK_DUMP_ENABLE` does not affect the variables in this section: as long as `_bladert.TENSOR_DUMP_ENABLED` is true, calling `dump_layer_outputs()` explicitly still works.
 - Dump output is `.npy` files, and the directory is passed in by the caller; when `dump_tensor()` fails on a single tensor it only prints `[dump] skipped ...` and skips it, without aborting the whole dump.
 - If you need a complete semantic dump, first confirm that the graph was built with the Dump version; otherwise `dump_layer_outputs()` raises an error and tells you to rebuild.
 
@@ -65,9 +65,9 @@ Notes:
 
 ## 4. Debugging with dump data
 
-### 4.1 Preparing a Dump-build blade_rt
+### 4.1 Preparing a Dump-build _bladert
 
-Dumping depends on `blade_rt.TENSOR_DUMP_ENABLED`. An ordinary Release build does not include that capability, so you need to rebuild and install a Dump build of BladeRT:
+Dumping depends on `_bladert.TENSOR_DUMP_ENABLED`. An ordinary Release build does not include that capability, so you need to rebuild and install a Dump build of BladeRT:
 
 ```bash
 cd /path/to/megakernel
@@ -75,10 +75,10 @@ source set_env.sh
 bash scripts/build.sh -c -t Dump --install
 
 # confirm the capability is on and that the current Python loads the new build
-python3 -c "import blade_rt; print(blade_rt.__file__, blade_rt.TENSOR_DUMP_ENABLED)"
+python3 -c "import _bladert; print(_bladert.__file__, _bladert.TENSOR_DUMP_ENABLED)"
 ```
 
-The expected output ends with `True`. If it is still the old version after installation, first confirm that `blade_rt.__file__` points at the new wheel's `blade/lib`, then restart the Python process.
+The expected output ends with `True`. If it is still the old version after installation, first confirm that `_bladert.__file__` points at the new wheel's `bladert/lib`, then restart the Python process.
 
 ### 4.2 Running one forward with dump
 
@@ -178,14 +178,14 @@ Notes:
 2. Bisect the layer range with `MK_DUMP_LAYERS` to locate the first `layer{N}_*.npy` that differs.
 3. Switch to `MK_DUMP_MODE=ops` and narrow down to attention/MoE/quant operators in that layer with `MK_DUMP_NAME_REGEX`.
 4. Turn on `MK_DUMP_INPUTS=1` for the suspicious operator; to tell whether "the input is already wrong" or "the operator computes wrongly", also turn on `MK_DUMP_WEIGHTS=1` to check whether the parameters were loaded correctly.
-5. For MTP-related shape/wiring problems, first look at the shape fingerprint with `MK_GLM52_MTP_DEBUG=1`, then decide whether to do a tensor dump; MTP's operator-level dump depends on the same Dump build of `blade_rt`.
+5. For MTP-related shape/wiring problems, first look at the shape fingerprint with `MK_GLM52_MTP_DEBUG=1`, then decide whether to do a tensor dump; MTP's operator-level dump depends on the same Dump build of `_bladert`.
 6. Once a precision problem is localized to a specific operator, first check the input dtype/layout and the quantization scale before suspecting the kernel implementation; for packed KV problems, compare the written/consumed rows first.
 
 ### 4.6 Common failures
 
 | Symptom | Cause / handling |
 |---|---|
-| `Cannot dump ... without tensor-dump support` | The current `blade_rt` is not a Dump build; rebuild and install per 4.1 |
+| `Cannot dump ... without tensor-dump support` | The current `_bladert` is not a Dump build; rebuild and install per 4.1 |
 | `dump_layer_outputs() must be called after build_graph_for() and replay_unit()` | The graph was not built / replayed first; use the test script's `--dump` path and do not call an empty kernel directly |
 | `[dump] skipped ...` appears on stderr | That tensor is in an internal format or cannot be copied to the host; the dump is incomplete, so pick another dump point or convert the format first |
 | Old files mixed into `mk_dump/` | Run `rm -rf mk_dump` before every run, or keep separate directories per run |

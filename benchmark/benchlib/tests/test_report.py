@@ -40,7 +40,7 @@ def _metrics(mode: str, tpot: float, accept: float) -> dict:
         "metrics": {
             "ttft_ms": {"avg": 100.0},
             "decode_tpot_ms": {"avg": tpot},
-            "chunk_itl_ms": {"avg": 20.0},
+            "chunk_itl_ms": {"avg": 20.0, "p50": 42.0},
             "out_tok_s": {"avg": 100.0 / tpot},
             "decode_tok_s_user": {"avg": 1000.0 / tpot},
             "req_latency_ms": {"avg": 500.0},
@@ -106,6 +106,10 @@ def test_report_builds_summary_and_comparisons(tmp_path):
         rows = list(csv.DictReader(fh))
     assert len(rows) == 2
     assert {row["mode"] for row in rows} == {"sglang_spec", "mega_spec_fused_draft"}
+    assert "steady TPOT" in report and "steady TPS" in report
+    by_mode = {row["mode"]: row for row in rows}
+    assert abs(float(by_mode["mega_spec_fused_draft"]["steady_tpot_ms"]) - 14.0) < 1e-6
+    assert abs(float(by_mode["mega_spec_fused_draft"]["steady_tok_s_user"]) - (1000.0 / 14.0)) < 1e-4
 
     quality_rows = list(
         csv.DictReader((run_dir / "compare" / "quality_compare.csv").open(encoding="utf-8"))

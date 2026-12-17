@@ -139,7 +139,7 @@ Expected unsupported cases: warn during argument parsing, `prepare` returns `Dec
 
 **Package boundary.**
 
-Two wheels: `bladert` (L4: graph building, Session, compile cache, AICPU tar) and `sgl-npu-mega` (plugin entry point, models, operator contracts; the package with payload additionally contains `ascendc_ops.so` and `kernels/*.o`). There are only three crossing points: CMake reading the BladeRT config, `set_operator_home()` injecting the operator directory, and the `DT_NEEDED` dependency of `ascendc_ops.so` on `blade/lib`.
+Two wheels: `bladert` (L4: graph building, Session, compile cache, AICPU tar) and `sgl-npu-mega` (plugin entry point, models, operator contracts; the package with payload additionally contains `ascendc_ops.so` and `kernels/*.o`). There are only three crossing points: CMake reading the BladeRT config, `set_operator_home()` injecting the operator directory, and the `DT_NEEDED` dependency of `ascendc_ops.so` on `bladert/lib`.
 
 **Parallelism and communication.**
 
@@ -533,7 +533,7 @@ The following capabilities currently have no production user; the code is kept a
 Why the order cannot change:
 
 1. Install sglang first: the plugin is discovered through the generic entry point `sglang.srt.plugins`, so the host side must have the NPU contract (§1.2); also, the clean-environment check in this repo's `scripts/build.sh` imports the SGLang plugin path (it validates `MegaGraphBackend` only when sglang is installed).
-2. Then install `bladert`: `sgl-npu-mega/pyproject.toml` depends on `bladert==0.3.2`; the plugin's CMake uses `blade/cmake/megakernelConfig.cmake` from the installed BladeRT to do `find_package(megakernel)`. **The source tree does not contain this cmake file, so the source tree cannot be used as the BladeRT for building**.
+2. Then install `bladert`: `sgl-npu-mega/pyproject.toml` depends on `bladert==0.3.2`; the plugin's CMake uses `bladert/cmake/megakernelConfig.cmake` from the installed BladeRT to do `find_package(megakernel)`. **The source tree does not contain this cmake file, so the source tree cannot be used as the BladeRT for building**.
 3. Install the plugin last.
 
 【code】The "three-repo order" section of `sgl-npu-mega/README.md` states exactly this order and points to `../megakernel/README.md` for the complete steps (including sglang wheel packaging, bladert wheel packaging and AICPU registration).
@@ -554,16 +554,16 @@ unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 | | `bladert` (PyPI name, repo `megakernel`) | `sgl-npu-mega` (import name `sgl_npu_mega`) |
 | --- | --- | --- |
 | Version | `0.3.2` | `0.3.2` |
-| Owns | Graph building, `libpkruntime.so`, `libbuildGraph.so`, `libmk_system_builder.so`, `blade_rt` / `blade_schema`, callback, AICPU tar, public headers, `megakernelConfig.cmake` | Plugin entry point, models, Native operator contracts; the package with payload additionally contains hand-written AscendC sources, `ascendc_ops.so`, `kernels/*.o`, `artifacts.json` (with `operator_so`) |
+| Owns | Graph building, `libbladert.so`, `libbladert_builder.so`, `_bladert` / `_bladert_cann_compile`, callback, AICPU tar, public headers, `megakernelConfig.cmake` | Plugin entry point, models, Native operator contracts; the package with payload additionally contains hand-written AscendC sources, `ascendc_ops.so`, `kernels/*.o`, `artifacts.json` (with `operator_so`) |
 | Does not own | Operator `.o`, `ascendc_ops.so`, SGLang models | BladeRT runtime libraries, CANN |
 | Build dependencies | CANN (`ASCEND_TOOLKIT_HOME`), torch, torch_npu, pybind11 | A pure Python package needs only Python / setuptools; the package with payload additionally needs `bladert` and CANN |
-| Runtime dependencies | CANN's `libascendcl.so` and friends must be findable before process start | `bladert==0.3.2`; `blade/lib` must be findable before process start |
+| Runtime dependencies | CANN's `libascendcl.so` and friends must be findable before process start | `bladert==0.3.2`; `bladert/lib` must be findable before process start |
 
 **There are only three crossing points**:
 
 - The plugin's CMake imports the installed `bladert` to get the cmake config;
 - the hand-written operator path hands the operator directory to BladeRT through `bladert.graph.constants.set_operator_home()`, and hands the absolute path of each `.o` to `bladert.graph.artifacts.declare()`;
-- the `DT_NEEDED` of `ascendc_ops.so` includes `libmk_system_builder.so`, which lives in `blade/lib` and not in the operator directory, so `blade/lib` must be put into `LD_LIBRARY_PATH` before process start (`python -m bladert.env` takes care of this).
+- the `DT_NEEDED` of `ascendc_ops.so` includes `libbladert_builder.so`, which lives in `bladert/lib` and not in the operator directory, so `bladert/lib` must be put into `LD_LIBRARY_PATH` before process start (`python -m bladert.env` takes care of this).
 
 The authoritative list of L4's external interfaces is the megakernel repo's `docs/blade算子开发指南.md` and `bladert/graph`; this document does not copy it. The plugin depends on only four kinds of entry points: `bladert.graph.constants.set_operator_home()` (injecting the operator payload root), `bladert.graph.artifacts.declare()` (registering `.o`), `bladert.graph.native.load_native()` (loading the native execution layer) and `bladert.graph.capture.MegaCapture` (native operator graph capture).
 
@@ -599,7 +599,7 @@ PYTHON="$PY" JOBS=32 bash scripts/build.sh -c   # -c clears build/ output/ dist/
 6. **Runs a clean-environment check from the wheel directory** (without the development tree `PYTHONPATH` and without payload override environment variables): `load_native()` → `packaged_ascendc_root()` is non-empty → the value `ensure_operator_home()` injects through `set_operator_home()` matches the resolution → `ascendc_payload_so()` is `ascendc_ops.so` and belongs to that directory → `operator_so` in `artifacts.json` is `ascendc_ops` and `kernels` contains `moe_init_routing` → import `sgl_npu_mega.operators` / `MegaGraphBackend` (if sglang is installed) / `Target` and `NextN` of `glm52.adapter`.
 7. Copies the whl to `dist/`.
 
-`libpkruntime.so`, `libbuildGraph.so` and the AICPU tar come from the bladert wheel and **are not produced by this build**.
+`libbladert.so`, `libbladert_builder.so` and the AICPU tar come from the bladert wheel and **are not produced by this build**.
 
 The AscendC payload in the wheel lives at `sgl_npu_mega/operators/runtime`; `packaged_ascendc_root()` probes `operators/runtime`, `operators/ascendc` and `ascendc` in that order.
 
@@ -608,11 +608,11 @@ The AscendC payload in the wheel lives at `sgl_npu_mega/operators/runtime`; `pac
 ```bash
 source "$CANN_DIR/set_env.sh"                       # LD_LIBRARY_PATH / ASCEND_HOME_PATH / ASCEND_TOOLKIT_HOME
 pip install --force-reinstall --no-deps sglang-*.whl bladert-*.whl sgl_npu_mega-*.whl
-eval "$(python -m bladert.env)"                     # prepends blade/lib to LD_LIBRARY_PATH (required)
+eval "$(python -m bladert.env)"                     # prepends bladert/lib to LD_LIBRARY_PATH (required)
 # then start the server
 ```
 
-**`mk-env` must be kept**: the `$ORIGIN` RPATH of `ascendc_ops.so` cannot find `libmk_system_builder.so` in the other whl (verified).
+**`mk-env` must be kept**: the `$ORIGIN` RPATH of `ascendc_ops.so` cannot find `libbladert_builder.so` in the other whl (verified).
 
 **Do not source** `megakernel/set_env.sh` or `sgl-npu-mega/scripts/set_env.sh`; **do not preset** `MEGA_KERNEL_HOME` / `MK_SOURCE_DIR` / `SCHEDULING_MODE`.
 

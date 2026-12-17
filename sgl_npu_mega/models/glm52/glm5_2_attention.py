@@ -59,7 +59,6 @@ class DSAIndexer(nn.Module):
         self.index_head_dim = model_args.index_head_dim
         self.qk_rope_head_dim = model_args.qk_rope_head_dim
         self.index_topk = model_args.index_topk
-        self.native_c8 = model_args.indexer_native_c8
         self.epsilon = model_args.rms_norm_eps
 
         # wq_b: q_lora_rank → index_n_heads * index_head_dim
@@ -505,6 +504,8 @@ class Glm52Attention(nn.Module):
         return q_out, cache, q_quant, q_scale, alignment
 
     def _prepare_packed_mla(self, hidden, info, *, query_norm):
+        if self.q_a_proj.trans_b:
+            raise RuntimeError("MLAProlog requires NZ Q-A weights")
         if self.w_kc is None or self.w_vc is None:
             self.preprocess_weights()
         qa, qb, kv = self.q_a_proj, self.q_b_proj, self.kv_a_proj_with_mqa
