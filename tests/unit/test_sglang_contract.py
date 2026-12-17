@@ -166,16 +166,19 @@ class RunnerPoolTests(unittest.TestCase):
     def setUp(self):
         import sgl_npu_mega.integration as integration
 
-        modules = {
+        stubs = {
             "sglang.kernels.plugin_kernels.npu.spec": SimpleNamespace(Decline=Mock()),
             "sglang.srt.environ": SimpleNamespace(envs=SimpleNamespace(SGLANG_ENABLE_OVERLAP_PLAN_STREAM=SimpleNamespace(get=lambda: False))),
             "sglang.srt.runtime_context": SimpleNamespace(get_parallel=Mock()),
             "sglang.srt.model_executor.runner.decode_cuda_graph_runner": SimpleNamespace(DecodeCudaGraphRunner=object),
             "sglang.srt.speculative.eagle_draft_cuda_graph_runner": SimpleNamespace(EAGLEDraftCudaGraphRunner=object),
         }
-        with patch.dict(sys.modules, modules), patch.dict(vars(integration)):
+        missing = {name: mod for name, mod in stubs.items() if name not in sys.modules and importlib.util.find_spec("sglang") is None}
+        if missing:
+            self.enterContext(patch.dict(sys.modules, missing))
+            self.enterContext(patch.dict(vars(integration)))
             sys.modules.pop("sgl_npu_mega.integration.binding", None)
-            self.binding = importlib.import_module("sgl_npu_mega.integration.binding")
+        self.binding = importlib.import_module("sgl_npu_mega.integration.binding")
 
     def test_dispatch_logging(self):
         binding = self.binding.Binding("target", "fused", 5, Mock(), constraints=Mock())
