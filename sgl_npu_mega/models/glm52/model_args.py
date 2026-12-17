@@ -30,7 +30,6 @@ class ModelArgsGLM5:
     index_topk_freq: int = 4
     index_skip_topk_offset: int = 3
     indexer_rope_interleave: bool = True
-    indexer_native_c8: bool = False
     initializer_range: float = 0.02
     intermediate_size: int = 12288
     kv_lora_rank: int = 512
@@ -127,6 +126,7 @@ class ForwardBatchInfo:
     indexer_cos_cache: torch.Tensor | None = None
     indexer_sin_cache: torch.Tensor | None = None
     short_context_indices: torch.Tensor | None = None
+    seed_topk_indices: torch.Tensor | None = None
     packed_rope_split_half: bool = False
     kv_pool: object | None = None
 
@@ -144,6 +144,7 @@ _REQUEST_FIELDS = frozenset({
     "q_seq_len",
     "kv_seq_len",
     "block_tables",
+    "seed_topk_indices",
 })
 
 _IGNORED_FIELDS = frozenset({
@@ -197,13 +198,18 @@ def classify_tensor_field(name: str, dim0: int, n0: int, bs0: int) -> str:
 
 def bind_captured_update(bound_info, bound_ids, bound_positions):
     """Copy a later step into the tensors this graph was captured on."""
-    from sgl_npu_mega.integration.tensor_bind import FieldBinder, copy_into
+    from sgl_npu_mega.integration.tensor_bind import (
+        FieldBinder,
+        copy_into,
+        fast_pool_snapshot,
+    )
 
     binder = FieldBinder.bind_inplace(
         bound_info,
         ignored_fields=_IGNORED_FIELDS | _OVERRIDE_FIELDS,
         persistent_fields=_PERSISTENT_FIELDS,
         copy_prefix="tensor_bind",
+        snapshot_fn=fast_pool_snapshot,
     )
 
     def update(forward_batch_info, input_ids, positions):

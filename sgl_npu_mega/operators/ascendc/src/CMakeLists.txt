@@ -222,6 +222,7 @@ function(mk_add_operator OP_NAME ARCH_KIND)
         DEPENDS ${KERNEL_OBJ}
     )
     set_property(TARGET build_${OP_NAME}_kernel PROPERTY MK_KERNEL_OBJECT "${KERNEL_OBJ}")
+    set_property(GLOBAL APPEND PROPERTY BLOCKRT_KERNEL_DEPS build_${OP_NAME}_kernel)
 
     list(APPEND _BLOCKRT_KERNEL_OBJECTS ${KERNEL_OBJ})
     set(_BLOCKRT_KERNEL_OBJECTS "${_BLOCKRT_KERNEL_OBJECTS}" PARENT_SCOPE)
@@ -399,7 +400,6 @@ function(mk_add_example EXAMPLE_NAME)
     add_dependencies(build_${EXAMPLE_NAME}
         compile_${EXAMPLE_NAME}_register
         compile_${EXAMPLE_NAME}_main
-        build_libmega
         mk_operators
         bladert_builder
     )
@@ -541,7 +541,6 @@ if(BUILD_BLOCKRT)
             ${ASCEND_TOOLKIT_HOME}/pkg_inc
             ${ASCEND_TOOLKIT_HOME}/pkg_inc/profiling
             ${ASCEND_TOOLKIT_HOME}/${ARCH_PREFIX}/include
-            ${PYTHON_SITE_PACKAGES}/torch_npu/include
     )
 
     target_compile_options(ascendc_ops

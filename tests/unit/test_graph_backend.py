@@ -1004,7 +1004,7 @@ class CaptureBackendTests(unittest.TestCase):
         for prepare, mode, memory_saver, should_decline in (
             (spec.prepare_target, "stepwise", True, True),
             (spec.prepare_nextn, "fused", True, True),
-            (spec.prepare_nextn, "stepwise", True, False),
+            (spec.prepare_nextn, "stepwise", True, True),
             (spec.prepare_target, "stepwise", False, False),
             (spec.prepare_nextn, "fused", False, False),
         ):

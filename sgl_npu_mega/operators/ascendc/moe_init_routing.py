@@ -164,18 +164,24 @@ def try_direct_route(
         quant, scale = torch_npu.npu_dynamic_mx_quant(
             hidden, dst_type=torch.float8_e4m3fn, scale_alg=1
         )
-        if scale.dtype != torch.uint8:
-            scale = scale.view(torch.uint8)
-        # The SDK returns the MX scale as packed bytes; the kernel and the
-        # downstream grouped matmul both consume [rows, width/64, 2].
-        scale = scale.reshape(rows, width // 64, 2)
-        expanded, expanded_scale, inverse, counts = torch.ops.mk_ascendc.moe_init_routing(
-            quant, scale, expert_ids, int(experts), blocks
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "AscendC direct routing quant failed (%s: %s); falling back to SDK",
+            type(exc).__name__,
+            exc,
         )
-        # FinalizeRouting consumes the SIMT-written inverse map later; keep its
-        # storage from being released as an ordinary intermediate.
-        capture.retain_output(inverse)
-        return expanded, inverse, counts, expanded_scale.view(torch.float8_e8m0fnu)
-    except Exception as error:  # pylint: disable=broad-exception-caught
-        logger.warning("Direct A5 MoE routing failed: %s", error)
         return None
+    if scale.dtype != torch.uint8:
+        scale = scale.view(torch.uint8)
+    # The SDK returns the MX scale as packed bytes; the kernel and the
+    # downstream grouped matmul both consume [rows, width/64, 2].
+    scale = scale.reshape(rows, width // 64, 2)
+    # Do not swallow exceptions after npu_dynamic_mx_quant mutates `capture`,
+    # otherwise a failed AscendC dispatch leaves an orphan quant node in the DAG.
+    expanded, expanded_scale, inverse, counts = torch.ops.mk_ascendc.moe_init_routing(
+        quant, scale, expert_ids, int(experts), blocks
+    )
+    # FinalizeRouting consumes the SIMT-written inverse map later; keep its
+    # storage from being released as an ordinary intermediate.
+    capture.retain_output(inverse)
+    return expanded, inverse, counts, expanded_scale.view(torch.float8_e8m0fnu)

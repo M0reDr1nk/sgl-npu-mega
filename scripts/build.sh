@@ -43,7 +43,7 @@ cmake --build "$root/build" --parallel "${JOBS:-8}"
 rm -rf "$operator_home/kernels"
 cmake --install "$root/build"
 # libmega / libaicpu_manager now come from the bladert wheel, not from this build.
-for path in ascendc_ops.so kernels/moe_init_routing.o; do
+for path in ascendc_ops.so kernels/moe_init_routing.o kernels/pack_scatter_dsa_c8_kv.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
 wheels=$(mktemp -d)
@@ -81,9 +81,10 @@ manifest = json.loads((payload / "artifacts.json").read_text())
 assert manifest.get("operator_so") == paths.PAYLOAD_SO_NAME.removesuffix(".so"), (
     f"artifacts.json operator_so={manifest.get('operator_so')!r} does not name the payload library"
 )
-assert "moe_init_routing" in manifest.get("kernels", {}), (
-    "wheel payload is missing the moe_init_routing kernel"
-)
+for name in ("moe_init_routing", "pack_scatter_dsa_c8_kv"):
+    assert name in manifest.get("kernels", {}), (
+        f"wheel payload is missing the {name} kernel"
+    )
 from sgl_npu_mega import operators
 if importlib.util.find_spec("sglang") is not None:
     from sgl_npu_mega.integration.graph_backend import MegaGraphBackend

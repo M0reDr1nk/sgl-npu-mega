@@ -11,7 +11,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
-GRAPH_HISTORY_LIMIT = 64
+GRAPH_HISTORY_LIMIT = 256
 
 _lock = threading.Lock()
 _records: OrderedDict[tuple[str, int], dict] = OrderedDict()
@@ -179,9 +179,6 @@ def dump_dag_nodes_to_file(
             file=sys.stderr,
             flush=True,
         )
-
-
-_dump_dag_nodes_to_file = dump_dag_nodes_to_file
 
 
 def reset_for_tests() -> None:

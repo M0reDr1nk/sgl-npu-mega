@@ -373,6 +373,60 @@ class ProfileFollowTests(unittest.TestCase):
             ops = (bladert_dir / records[0]["op_names_file"]).read_text().splitlines()
             self.assertEqual(ops, ["gather", "matmul"])
 
+    def test_failed_stop_profile_still_restores_env_and_closes_window(self):
+        with tempfile.TemporaryDirectory() as root:
+            capture_dir = profile_follow.Path(root) / "capture_ascend_pt"
+            manager = SimpleNamespace(
+                profile_in_progress=True,
+                torch_profiler_output_dir=root,
+                torch_profiler=SimpleNamespace(
+                    prof_if=SimpleNamespace(prof_path=str(capture_dir))
+                ),
+            )
+            self.assertTrue(profile_follow.open_window(_Result(True), manager))
+            manager.profile_in_progress = False
+            self.assertIsNone(profile_follow.close_window(_Result(False), manager))
+            self.assertFalse(profile_follow._window_open)
+            self.assertNotIn("MEGA_PROFILE_OUTPUT_DIR", os.environ)
+            self.assertNotIn("MK_PROFILE_WINDOW_ID", os.environ)
+            status = json.loads(
+                (capture_dir / "bladert" / "bladert_status.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(status["state"], "failed")
+            self.assertEqual(status["error"], "sglang profile stop failed")
+
+    def test_around_stop_restores_env_on_exception_and_increments_window_id(self):
+        with tempfile.TemporaryDirectory() as root:
+            stale = profile_follow.Path(root) / f"host_{os.getpid()}_20200101_ascend_pt"
+            stale.mkdir()
+            old_ts = 1_600_000_000.0
+            os.utime(stale, (old_ts, old_ts))
+            manager = SimpleNamespace(
+                profile_in_progress=True,
+                profile_id="same-id",
+                torch_profiler_output_dir=root,
+            )
+            self.assertTrue(profile_follow.open_window(_Result(True), manager))
+            first_id = os.environ["MK_PROFILE_WINDOW_ID"]
+            first_out = profile_follow.Path(os.environ["MEGA_PROFILE_OUTPUT_DIR"])
+            # Must not reuse stale *_ascend_pt directory from an older window.
+            self.assertNotEqual(first_out.parent, stale)
+
+            def failing_stop(_mgr, stage=None):
+                raise RuntimeError("stop crashed")
+
+            with self.assertRaisesRegex(RuntimeError, "stop crashed"):
+                profile_follow._around_stop(failing_stop, manager)
+            self.assertFalse(profile_follow._window_open)
+            self.assertNotIn("ENABLE_PROFILE", os.environ)
+            status = json.loads((first_out / "bladert_status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["state"], "failed")
+
+            # Re-opening with identical profile_id must allocate a distinct window_id.
+            self.assertTrue(profile_follow.open_window(_Result(True), manager))
+            second_id = os.environ["MK_PROFILE_WINDOW_ID"]
+            self.assertNotEqual(first_id, second_id)
+
 
 if __name__ == "__main__":
     unittest.main()

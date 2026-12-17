@@ -44,7 +44,6 @@ _KEY_VALUE_FIELDS = frozenset(
     {
         "block_tables",
         "kv_seq_len",
-        "k_seq_len",
         "q_seq_len",
         "slot_mapping",
         "index_rope_positions",
@@ -181,7 +180,7 @@ class _MTPGraphStaging:
         # KV pools / rope tables are shared by every step; validate them once
         # (24 snapshot walks -> 4) and only cheap identity checks afterwards.
         self.staged_first.sync_inputs(first_batch_info, check_persistent=True)
-        for staged, src in zip(self.staged_next, (next_batch_infos or ())):
+        for staged, src in zip(self.staged_next, (next_batch_infos or ()), strict=True):
             staged.sync_inputs(src, check_persistent=False)
         self._synced = True
 
@@ -264,7 +263,6 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         self.num_experts = num_experts
         self.skip_steps = skip_steps if num_experts else 0
-        self._in_sequence_call = False
 
     def _build_recorded(self, capture, shape=None):
         graph = capture.build(
@@ -294,6 +292,11 @@ class Glm52MTPGraphRunner(nn.Module):
                 tp_rank=self.proposer.mtp_model.tp_rank,
                 graph_id=graph.graph_id,
             )
+        if getattr(capture, "_release_intermediate_storage", False):
+            for mtp_layer in getattr(self.proposer.mtp_model, "layers", ()):
+                block = getattr(mtp_layer, "mtp_block", None)
+                if block is not None and hasattr(block, "clear_alignment_state"):
+                    block.clear_alignment_state()
         return graph
 
     def _capture(
@@ -311,7 +314,6 @@ class Glm52MTPGraphRunner(nn.Module):
     ) -> tuple[Any, Glm52MTPDraftOutput]:
         from bladert.graph.capture import current_capture
 
-        position_zero = torch.tensor(0, dtype=positions.dtype, device=positions.device)
         active = current_capture()
 
         def fill(capture):
@@ -325,7 +327,6 @@ class Glm52MTPGraphRunner(nn.Module):
                 next_batch_infos=next_batch_infos,
                 draft_token_ids_tensor=draft_token_ids_tensor,
                 later_sample_indices=later_sample_indices,
-                position_zero=position_zero,
                 return_step_logits=return_step_logits,
             )
             # These tensors cross the MegaKernel/SGLang ABI.  They are graph
@@ -562,45 +563,6 @@ class Glm52MTPGraphRunner(nn.Module):
             debug_key="serving",
         )
         return unit
-
-    def forward(
-        self,
-        first_batch_info: ForwardBatchInfo,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        target_hidden_states: torch.Tensor,
-        token_indices_to_sample: torch.Tensor,
-        num_spec_steps: int,
-        *,
-        next_batch_infos: Sequence[ForwardBatchInfo] | None = None,
-        return_step_logits: bool = False,
-        capture_only: bool = False,
-        bind_serving_inputs: bool = False,
-        tune_serving_capture: bool = False,
-        draft_output_buffer: torch.Tensor | None = None,
-    ) -> Glm52MTPDraftOutput | GraphUnit:
-        """Record one suffix graph for these inputs, then replay it once.
-
-        Nothing is retained: a caller that replays the same shape repeatedly
-        records once and keeps the returned ``GraphUnit``.
-        """
-        unit = self.record_suffix(
-            first_batch_info=first_batch_info,
-            input_ids=input_ids,
-            positions=positions,
-            target_hidden_states=target_hidden_states,
-            token_indices_to_sample=token_indices_to_sample,
-            num_spec_steps=num_spec_steps,
-            next_batch_infos=next_batch_infos,
-            return_step_logits=return_step_logits,
-            bind_serving_inputs=bind_serving_inputs,
-            tune_serving_capture=tune_serving_capture,
-            draft_output_buffer=draft_output_buffer,
-        )
-        if capture_only:
-            return unit
-        unit.replay()
-        return unit.outputs
 
 
 __all__ = [

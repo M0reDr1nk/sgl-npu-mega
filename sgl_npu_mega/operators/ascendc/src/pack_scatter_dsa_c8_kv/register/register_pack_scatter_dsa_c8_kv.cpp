@@ -11,7 +11,7 @@ using namespace blade;
 
 blade::SchemaBuilder definePackScatterDsaC8KvSchema() {
     auto op = schemaBuilder("pack_scatter_dsa_c8_kv")
-        .inputs("latent", "rope", "scale", "slot_mapping")
+        .inputs("latent", "rope", "scale", "slot_mapping", "kv_cache_in")
         .outputs("kv_cache_out");
 
     const auto recordBytes = dim("latent", 1) + dim("rope", 1) + dim("scale", 1);
@@ -25,7 +25,8 @@ blade::SchemaBuilder definePackScatterDsaC8KvSchema() {
         .reads("latent", {axismap::all(), axismap::all()})
         .reads("rope", {axismap::all(), axismap::all()})
         .reads("scale", {axismap::all(), axismap::all()})
-        .reads("slot_mapping", {axismap::all()});
+        .reads("slot_mapping", {axismap::all()})
+        .reads("kv_cache_in", {axismap::all(), axismap::all()});
 
     return op;
 }
@@ -33,16 +34,17 @@ blade::SchemaBuilder definePackScatterDsaC8KvSchema() {
 std::vector<blade::TileSize> PackScatterDsaC8KvTilingFunc(
     const OpTilingContext &ctx,
     PackScatterDsaC8KvTilingData &tilingData) {
-    if (ctx.inputs.size() < 4) {
+    if (ctx.inputs.size() < 5) {
         throw std::runtime_error(
-            "pack_scatter_dsa_c8_kv expects latent, rope, scale, slot_mapping");
+            "pack_scatter_dsa_c8_kv expects latent, rope, scale, slot_mapping, kv_cache_in");
     }
     const auto &latentShape = ctx.inputs[0].shape;
     const auto &ropeShape = ctx.inputs[1].shape;
     const auto &scaleShape = ctx.inputs[2].shape;
     const auto &slotShape = ctx.inputs[3].shape;
+    const auto &kvCacheShape = ctx.inputs[4].shape;
     if (latentShape.size() != 2 || ropeShape.size() != 2 || scaleShape.size() != 2 ||
-        slotShape.size() != 1) {
+        slotShape.size() != 1 || kvCacheShape.size() != 2) {
         throw std::runtime_error("pack_scatter_dsa_c8_kv input ranks mismatch");
     }
     const int64_t rows = latentShape[0];

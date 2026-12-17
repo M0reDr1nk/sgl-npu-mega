@@ -86,20 +86,6 @@ extern "C" int mk_sdk_service_fail(void *opaque, void *) {
     static_cast<Service *>(opaque)->failed.store(true);
     return 0;
 }
-// Borrowed handle for read-only runtime/driver queue diagnostics. The service
-// owner must remain alive; callers must not destroy or submit work to this stream.
-extern "C" int mk_sdk_service_queue_info(void *opaque, void **stream, uint32_t *tasks) {
-    if (!opaque || !stream || !tasks) return -1;
-    auto &state = *static_cast<Service *>(opaque);
-    *stream = state.stream;
-    *tasks = state.tasks.taskNum;
-    return 0;
-}
-extern "C" void mk_sdk_service_counts(void *opaque, unsigned long long *begins, unsigned long long *ends) {
-    auto &state = *static_cast<Service *>(opaque);
-    *begins = state.begins;
-    *ends = state.ends;
-}
 extern "C" int mk_sdk_service_destroy(void *opaque) {
     auto *state = static_cast<Service *>(opaque);
     if (state->failed.load()) return -4;

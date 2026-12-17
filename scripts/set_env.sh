@@ -28,8 +28,9 @@ export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 # so it hides the installed wheel. Drop those entries.
 _drop_shadowing_blade() {
     local cleaned="" entry init lib
-    local IFS=':'
-    for entry in ${PYTHONPATH:-}; do
+    local -a entries=()
+    IFS=':' read -r -a entries <<< "${PYTHONPATH:-}"
+    for entry in "${entries[@]}"; do
         [[ -n "$entry" ]] || continue
         init="${entry%/}/bladert/__init__.py"
         lib="${entry%/}/bladert/lib/libbladert.so"

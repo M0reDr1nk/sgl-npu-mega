@@ -14,17 +14,26 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import tempfile
 
 
+def _arch_prefix() -> str:
+    env_arch = os.environ.get('ARCH_PREFIX', '').strip()
+    if env_arch:
+        return env_arch
+    return 'aarch64-linux' if platform.machine().lower() in ('aarch64', 'arm64') else 'x86_64-linux'
+
+
 def _build_plan(source, cann, work, templates):
+    arch = _arch_prefix()
     sdk = cann / 'compiler/tikcpp/tikcfw'
     compiler = cann / 'tools/bisheng_compiler/bin'
     includes = [sdk, sdk / 'impl', sdk / 'interface', sdk / 'lib', sdk / 'tiling',
-                cann / 'include', cann / 'aarch64-linux/include']
+                cann / 'include', cann / f'{arch}/include']
     device_flags = [str(compiler / 'ccec'), '-O2', '-xcce', '-std=c++17',
                     '--cce-aicore-only', '--cce-aicore-arch=dav-c310-vec', '--cce-auto-sync=off',
                     '-D__AIV__', *[f'-I{p}' for p in includes]]
@@ -56,9 +65,9 @@ def _build_plan(source, cann, work, templates):
                            .replace('SDK_IMPLEMENTATION', f'sk_allreduce_mesh_1d_{suffix}')
                            .replace('SDK_GLOBAL', entry).replace('SDK_CHILD', f'{entry}_impl'), kernel)
     add_device('p2p_allreduce_bfloat16', templates[source / 'p2p_allreduce.cpp.in'].decode())
-    platform = cann / 'aarch64-linux'
-    host_includes = [cann / 'pkg_inc', cann / 'include', platform / 'pkg_inc', platform / 'include',
-                     platform / 'include/hcomm', platform / 'asc/include', sdk / 'tiling', sdk, sdk / 'lib']
+    platform_dir = cann / arch
+    host_includes = [cann / 'pkg_inc', cann / 'include', platform_dir / 'pkg_inc', platform_dir / 'include',
+                     platform_dir / 'include/hcomm', platform_dir / 'asc/include', sdk / 'tiling', sdk, sdk / 'lib']
     host_flags = [shutil.which('g++'), '-fPIC', '-std=c++17', '-O2', '-D_GLIBCXX_USE_CXX11_ABI=0',
                   *[f'-I{p}' for p in host_includes]]
     if host_flags[0] is None:
@@ -113,11 +122,63 @@ def _valid_artifacts(root, names):
         return False
 
 
+def _fast_cache_key(cann, source, templates, sdk_objects, units, links):
+    digest = hashlib.sha256(f'{cann}:{_arch_prefix()}'.encode())
+    watched = (
+        set(templates)
+        | {source / f'{name}.cpp' for name in ('tiling', 'mc2_resource', 'replay_service', 'p2p_ipc')}
+        | {Path(__file__)}
+        | set(sdk_objects)
+        | {p for p in (cann / 'compiler/version.info', cann / 'opp/version.info') if p.is_file()}
+    )
+    for path in sorted(watched):
+        digest.update(str(path).encode())
+        digest.update(b'\0')
+        digest.update(templates[path] if path in templates else path.read_bytes())
+        digest.update(b'\0')
+    tools = {Path(flags[0]) for flags, _, _ in units} | {Path(command[0]) for command in links}
+    for path in sorted(tools | {cann / 'lib64/libtiling_api.a'}):
+        stat = path.stat()
+        digest.update(f'{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}'.encode())
+    return digest.hexdigest()[:24]
+
+
+def _lookup_fast_cache(cache, fast_key, names):
+    try:
+        index = json.loads((cache / 'fast_index.json').read_text())
+        entry = index.get(fast_key) if isinstance(index, dict) else None
+        if isinstance(entry, str):
+            root = cache / entry
+            if _valid_artifacts(root, names):
+                return root
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _record_fast_cache(cache, fast_key, root_name):
+    index_path = cache / 'fast_index.json'
+    try:
+        index = json.loads(index_path.read_text())
+        if not isinstance(index, dict):
+            index = {}
+    except (OSError, ValueError):
+        index = {}
+    index[fast_key] = root_name
+    tmp = cache / f'.fast_index.{os.getpid()}.tmp'
+    try:
+        tmp.write_text(json.dumps(index, indent=2))
+        tmp.replace(index_path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+
+
 def build_sdk_hccl(home, cann):
     cann = Path(cann).resolve()
     source = Path(__file__).with_name('sources')
     cache = Path(home).resolve() / 'native_hccl'
     cache.mkdir(parents=True, exist_ok=True)
+    lockfree = os.environ.get('MK_CACHE_LOCKFREE', '1').strip().lower() not in ('0', 'off', 'false', 'no')
     environment = dict(os.environ)
     preloaded = environment.pop('LD_PRELOAD', '').replace(' ', ':').split(':')
     preloaded = [lib for lib in preloaded if lib and Path(lib).name not in ('libmk_capture.so', 'libmega.so')]
@@ -130,6 +191,11 @@ def build_sdk_hccl(home, cann):
                       source / 'p2p_allreduce.cpp.in')}
         units, links, sdk_objects = _build_plan(source, cann, work, templates)
         names = tuple(Path(command[-1]).name for command in links)
+        fast_key = _fast_cache_key(cann, source, templates, sdk_objects, units, links)
+        if lockfree:
+            cached_root = _lookup_fast_cache(cache, fast_key, names)
+            if cached_root is not None:
+                return cached_root
         commands, dependencies = [], set()
         with (work / 'build.log').open('w') as log:
             def run(command):
@@ -162,8 +228,8 @@ def build_sdk_hccl(home, cann):
                 stat = path.stat()
                 digest.update(f'{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}'.encode())
             root = cache / digest.hexdigest()[:24]
-            lockfree = os.environ.get('MK_CACHE_LOCKFREE', '1').strip().lower() not in ('0', 'off', 'false', 'no')
             if lockfree and _valid_artifacts(root, names):
+                _record_fast_cache(cache, fast_key, root.name)
                 return root
             root.mkdir(exist_ok=True)
             with (root / 'build.lock').open('a') as lock:
@@ -171,6 +237,7 @@ def build_sdk_hccl(home, cann):
                 if _fingerprint(inputs) != fingerprint:
                     raise RuntimeError('SDK compilation dependencies changed while waiting; retry the build')
                 if _valid_artifacts(root, names):
+                    _record_fast_cache(cache, fast_key, root.name)
                     return root
                 compiled_dependencies = set()
                 for flags, unit, obj in units:
@@ -192,4 +259,5 @@ def build_sdk_hccl(home, cann):
                 metadata = work / 'artifacts.json'
                 metadata.write_text(json.dumps(artifacts, indent=2))
                 metadata.replace(root / metadata.name)
+                _record_fast_cache(cache, fast_key, root.name)
     return root

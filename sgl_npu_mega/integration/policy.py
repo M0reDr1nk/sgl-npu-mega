@@ -216,7 +216,36 @@ def _slots_for(page: int, context: int) -> int:
 def _read_server_args():
     from sglang.srt.runtime_context import get_server_args
 
-    return get_server_args()
+    args = get_server_args()
+    if args is None:
+        return None
+    try:
+        from sglang.srt.arg_groups.model_override_base import resolved_view
+
+        return resolved_view(args)
+    except Exception:
+        return args
+
+
+def _model_context_length(args) -> int:
+    model_path = getattr(args, "model_path", None)
+    if not model_path:
+        return 0
+    try:
+        import json
+        from pathlib import Path
+
+        cfg_path = Path(model_path) / "config.json"
+        if not cfg_path.is_file():
+            return 0
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        for key in ("max_position_embeddings", "max_seq_len", "n_positions"):
+            value = data.get(key)
+            if isinstance(value, int) and value > 0:
+                return value
+    except (OSError, ValueError, TypeError):
+        return 0
+    return 0
 
 
 def _server_geometry() -> tuple[int, int] | None:
@@ -237,7 +266,8 @@ def _server_geometry() -> tuple[int, int] | None:
         _warn_missing_server_args(str(exc))
         return None
     page = int(getattr(args, "page_size", DEFAULT_PAGE_SIZE) or DEFAULT_PAGE_SIZE)
-    context = int(getattr(args, "context_length", DEFAULT_CONTEXT_LENGTH) or 0)
+    raw_context = getattr(args, "context_length", DEFAULT_CONTEXT_LENGTH)
+    context = int(raw_context) if raw_context else _model_context_length(args)
     _resolved_geometry = (
         _slots_for(page, context),
         page if page > 0 else DEFAULT_PAGE_SIZE,
@@ -278,11 +308,18 @@ def window_fits(
     if lengths is None or len(lengths) == 0:
         return False
     if max_window is None:
-        max_window = page_slots() * _page_size()
-    return all(
-        int(positive) <= int(length) and int(length) + ahead <= max_window
-        for length in lengths
+        geometry = _server_geometry()
+        max_window = (
+            MIN_PAGE_SLOTS * DEFAULT_PAGE_SIZE
+            if geometry is None
+            else geometry[0] * geometry[1]
+        )
+    values = lengths.reshape(-1).tolist() if hasattr(lengths, "reshape") else (
+        lengths.tolist() if hasattr(lengths, "tolist") else lengths
     )
+    low = int(positive)
+    high = max_window - ahead
+    return all(low <= length <= high for length in values)
 
 
 def _page_size():
