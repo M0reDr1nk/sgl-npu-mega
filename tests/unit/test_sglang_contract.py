@@ -116,14 +116,14 @@ class PluginSurfaceTests(unittest.TestCase):
             "sglang.srt.speculative.eagle_draft_cuda_graph_runner": Mock(),
         }
         with patch.dict(vars(integration)), patch.dict(sys.modules, host):
-            from sgl_npu_mega.integration import binding
+            from sgl_npu_mega.integration import audit, binding
 
         bridge = SimpleNamespace(binding_layout=Mock(return_value={"model": "example"}))
         with (
             TemporaryDirectory() as directory,
             patch.dict(os.environ, MK_AUDIT_DIR=directory),
             patch.object(binding, "check_tp_routing"),
-            patch.object(binding, "get_parallel", return_value=SimpleNamespace(tp_rank=2)),
+            patch.object(audit, "_current_rank", return_value=2),
         ):
             provider = binding.Binding(
                 "target", "stepwise", 7, object(), build_runtime=Mock(), constraints=Mock()
@@ -201,8 +201,9 @@ class RunnerPoolTests(unittest.TestCase):
                 binding._assert_host_weights_intact(model, before)
         runtime = binding.Binding("target", "fused", 5, Mock(), constraints=Mock(),
                                   build_runtime=lambda m, **kw: (setattr(m, "weight", None), SimpleNamespace())[1])
-        with self.assertRaisesRegex(RuntimeError, "weight"):
+        with patch.object(binding, "check_tp_routing") as check, self.assertRaisesRegex(RuntimeError, "weight"):
             runtime.build(model)
+        check.assert_called_once_with(vote_mode=runtime.vote_mode, pd_decode=runtime.pd_decode)
         self.assertIsNone(runtime.runtime)
 
     def test_pool_is_required_and_passed_by_identity_for_both_roles(self):

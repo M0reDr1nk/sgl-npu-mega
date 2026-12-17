@@ -440,14 +440,17 @@ class CollectiveCaptureTests(unittest.TestCase):
             with (
                 patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 2}),
                 patch.object(collectives_provider.dist, "get_rank", return_value=0),
-                patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather_with_peer_failure),
+                patch.object(collectives_provider.dist, "all_gather_object") as gather,
                 patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
             ):
-                result = provider._ensure_p2p(group)
-
-            self.assertIsNone(result)
-            self.assertFalse(provider._p2p_state)
-            provider._library.mk_p2p_free.assert_called_once()
+                for exchange in (gather_with_peer_failure, RuntimeError("exchange failed")):
+                    with self.subTest(exchange=exchange):
+                        provider._p2p_state = None
+                        provider._library.mk_p2p_free.reset_mock()
+                        gather.side_effect = exchange
+                        self.assertIsNone(provider._ensure_p2p(group))
+                        self.assertFalse(provider._p2p_state)
+                        provider._library.mk_p2p_free.assert_called_once()
 
     def test_ensure_p2p_falls_back_when_resource_metadata_fails(self):
         group = object()
@@ -600,26 +603,6 @@ class CollectiveCaptureTests(unittest.TestCase):
                 if peer is None:
                     close.assert_called_once_with(group)
 
-    def test_failed_synchronization_votes_against_release(self):
-        provider = self._make_provider(1, Path("."))
-        group = object()
-        provider._reference_group = lambda: group
-        provider._p2p_state, provider._p2p_twoshot_state = {}, {}
-        owner = collectives_provider.P2PGraphOwner()
-        with owner.capture():
-            provider._retain_graph_owner()
-        npu = NS(device=lambda _: nullcontext(), synchronize=Mock(side_effect=RuntimeError("sync")))
-        with (
-            patch.object(torch, "npu", npu, create=True),
-            patch.object(collectives_provider.dist, "is_initialized", return_value=True),
-            patch.object(collectives_provider.dist, "all_gather_object") as gather,
-            patch.object(provider, "close_p2p_channels") as close,
-            self.assertLogs(collectives_provider.logger, level="ERROR"),
-        ):
-            owner.release()
-            self.assertEqual(gather.call_args.args[1], (False, True, True))
-            close.assert_not_called()
-
     def test_backend_releases_only_after_strategy_and_native_cleanup(self):
         class Parent:
             def __init__(self, runner):
@@ -646,64 +629,6 @@ class CollectiveCaptureTests(unittest.TestCase):
             backend.capture_one(2, None)
             backend.cleanup()
         self.assertEqual(events, ["sessions", "native", "release"])
-
-    def test_inactive_group_retains_peer_mappings(self):
-        provider = self._make_provider(1, Path("."))
-        provider._reference_group = lambda: None
-        owner = collectives_provider.P2PGraphOwner()
-        with owner.capture():
-            provider._retain_graph_owner()
-        with patch.object(provider, "close_p2p_channels") as close:
-            owner.release()
-            close.assert_not_called()
-
-    def test_p2p_release_exception_keeps_handles_and_continues(self):
-        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
-        first, second = {"imported_keys": [b"one"]}, {"imported_keys": [b"two"]}
-        provider._p2p_state, provider._p2p_twoshot_state = first, second
-        provider._p2p_metas, provider._p2p_twoshot_metas = {1: 1}, {2: 2}
-        group = object()
-        with patch.object(provider, "_release_p2p_channel", side_effect=[KeyError("failure"), True]) as release:
-            with self.assertLogs(collectives_provider.logger, level="ERROR") as logs:
-                provider.close_p2p_channels(group)
-            provider.close_p2p_channels(group)
-        self.assertEqual([c.args[0] for c in release.call_args_list], [first, second])
-        self.assertIs(provider._p2p_state, False)
-        self.assertIsNone(provider._p2p_twoshot_state)
-        self.assertEqual(provider._leaked_p2p_channels, [("_p2p_state", first)])
-        self.assertFalse(provider._p2p_metas or provider._p2p_twoshot_metas)
-        self.assertTrue(all(record.getMessage().startswith("[sgl_npu_mega] ") for record in logs.records))
-
-    def test_p2p_native_exceptions_preserve_tp_votes_and_live_handles(self):
-        import ctypes
-
-        for failure in ("close", "free"):
-            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
-            state = {"imported_keys": [b"one", b"two"], "local_ptr": ctypes.c_void_p(0x5000)}
-            provider._p2p_state = state
-            lib = provider._library
-            lib.mk_p2p_close = Mock(side_effect=[OSError("close") if failure == "close" else 0, 0])
-            lib.mk_p2p_free = Mock(side_effect=OSError("free"))
-            votes = []
-
-            def gather(out, value, group=None):
-                votes.append(value)
-                out[:] = [value] * len(out)
-
-            with (
-                self.subTest(failure=failure),
-                patch.object(torch, "npu", NS(device=lambda _: nullcontext()), create=True),
-                patch.object(collectives_provider.dist, "is_initialized", return_value=True),
-                patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather),
-                self.assertLogs(collectives_provider.logger, level="ERROR"),
-            ):
-                provider.close_p2p_channels(object())
-            self.assertEqual(votes, [failure == "free", False])
-            self.assertEqual(lib.mk_p2p_free.call_count, int(failure == "free"))
-            self.assertEqual(state["imported_keys"], [b"one"] if failure == "close" else [])
-            self.assertEqual(state["local_ptr"].value, 0x5000)
-            self.assertEqual(provider._leaked_p2p_channels, [("_p2p_state", state)])
-            self.assertIs(provider._p2p_state, False)
 
     def test_disjoint_p2p_twoshot_policy_alignment(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

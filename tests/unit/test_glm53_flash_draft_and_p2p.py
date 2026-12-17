@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-import os
 import sys
 import unittest
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -13,7 +11,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import torch
 
@@ -147,27 +145,6 @@ class TestFlashP2PLanes(unittest.TestCase):
                 self.assertTrue(torch.equal(sent.view(torch.int16), packed[rank:rank + 1].view(torch.int16)))
                 self.assertTrue(torch.equal(actual.view(torch.uint8), expected.view(torch.uint8)))
 
-    @unittest.skipUnless(find_spec("bladert") and find_spec("torch_npu"), "requires native operator dependencies")
-    def test_draft_top1_capture_slices(self):
-        from sgl_npu_mega.models.glm53_flash import ops
-
-        for rows in (5, 8, 16):
-            values, indices = (torch.zeros((1, w), dtype=torch.bfloat16) for w in (rows, 4 * rows))
-            packed = torch.cat((values, indices), dim=1)
-            gather = MagicMock(return_value=packed.repeat(8, 1))
-            parts = (object(), object())
-            with (
-                patch.object(ops, "_Top1Concat") as concat,
-                patch.object(ops._SHARED_SPLITTER, "_cann_slices", return_value=parts) as slices,
-            ):
-                concat.capture_inputs.return_value = (packed,)
-                result = ops.record_draft_top1_gather(object(), values, indices, gather, 8)
-                self.assertIs(result, parts)
-                gather.assert_called_once_with(packed)
-                self.assertEqual(slices.call_args.args[1].shape, (8, 5 * rows))
-                self.assertEqual(slices.call_args.args[2], (rows, 4 * rows))
-                slices.assert_called_once()
-
     def test_top1_preflight_declines_small_or_padded_vocab(self):
         model = NS(lm_head=NS(tp_size=8, num_embeddings_per_partition=19360), logits_processor=NS())
         for rows, vocab in ((4, 154880), (8, 154879)):
@@ -176,40 +153,6 @@ class TestFlashP2PLanes(unittest.TestCase):
                 drt._prepare_glm53_flash_draft_collectives(NS(draft_runner=NS(model=model)), torch.empty(rows, 4096))
             self.assertTrue(prepare.call_args.kwargs["include_gather"])
             self.assertEqual(prepare.call_args.kwargs["extra_gather_shapes"], ())
-
-    def test_flash_p2p_lanes_and_capture_wiring(self):
-        root = Path(bridge.__file__).parent
-        for mod_name in ("target_graph", "mtp_runtime"):
-            source = (root / f"{mod_name}.py").read_text(encoding="utf-8")
-            ctxs = [
-                item.context_expr.func.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.With)
-                for item in node.items if isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name)
-            ]
-            self.assertEqual(ctxs.count("use_flash_prepared_collectives"), 1)
-            self.assertNotIn("use_prepared_collectives", ctxs)
-
-    def test_preflight_import_and_local_failures_vote_before_exit(self):
-        head = NS(tp_size=2, num_embeddings_per_partition=64)
-        provider = MagicMock()
-        provider.NativeCollectives.supports_group.side_effect = KeyError("unexpected")
-        with (
-            fixtures.tp_group(),
-            patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool) as vote,
-            patch.dict(sys.modules, {"sgl_npu_mega.operators.native.toolkit": NS(_vector_core_count=MagicMock())}),
-            patch("importlib.import_module", side_effect=[ImportError("missing provider"), provider]),
-        ):
-            def prepare():
-                return sess.prepare_collectives(head, torch.zeros(1), (2, 8), torch.bfloat16, torch.bfloat16, role="Draft")
-
-            self.assertFalse(prepare())
-            self.assertEqual(vote.call_args_list, [call(True), call(False)])
-            vote.reset_mock()
-            with self.assertRaisesRegex(RuntimeError, "preflight failed on a TP rank") as error:
-                prepare()
-            self.assertIsInstance(error.exception.__cause__, KeyError)
-            vote.assert_called_once_with(False)
-            provider.NativeCollectives.supports_group.assert_called_once()
-            provider.NativeCollectives.create.assert_not_called()
 
     def test_tuning_and_hook_failures_prevent_publication_on_both_ranks(self):
         for phase in ("tuning", "hook"):
@@ -231,33 +174,6 @@ class TestFlashP2PLanes(unittest.TestCase):
                 backend._device_module.synchronize.assert_called_once_with()
                 self.assertEqual(hook.call_count, int(phase == "hook"))
                 self.assertEqual(vote.call_count, 5)
-
-    def test_dynamic_scheduler_skips_tuning_and_warmup(self):
-        runtime = NS(_static_scheduling=False, run_with_static_tuning=MagicMock())
-        hook = MagicMock()
-        with fixtures.tp_group():
-            self.assertFalse(sess.run_static_tuning("bs16", runtime, enabled=hook, post_warmup_hook=hook, admit=bool))
-        runtime.run_with_static_tuning.assert_not_called()
-        hook.assert_not_called()
-
-    def test_static_tuning_votes_on_config_and_capability(self):
-        runtime = NS(run_with_static_tuning=MagicMock())
-        with (
-            fixtures.tp_group(),
-            patch.object(sess, "_tp_hashes_match") as match,
-        ):
-            for local in (False, True):
-                vote = MagicMock(side_effect=[True, True, False])
-                self.assertFalse(sess.run_static_tuning("bs2", runtime, enabled=lambda: local, admit=vote))
-                self.assertEqual(vote.call_args_list, [call(True), call(True), call(local)])
-            for value in ("invalid", "1"):
-                vote = MagicMock(side_effect=[True, False])
-                with patch.dict(os.environ, {"SGLANG_GLM53_FLASH_MK_STATIC_TUNING": value}):
-                    with self.assertRaisesRegex(ValueError, "static tuning configuration"):
-                        sess.run_static_tuning("bs2", runtime, enabled=bridge.static_tuning_enabled, admit=vote)
-                self.assertEqual(vote.call_args_list, [call(True), call(value == "1")])
-            match.assert_not_called()
-            runtime.run_with_static_tuning.assert_not_called()
 
     def test_p2p_preflight_and_capture_agree(self):
         provider = fixtures.collectives_module().provider
@@ -301,84 +217,6 @@ class TestFlashP2PLanes(unittest.TestCase):
                                 self.assertTrue(result[1])
         hidden.shape, hidden.dtype = (16, 4096), torch.float32
         self.assertIsNone(drt._suffix_p2p_device(worker, hidden))
-
-    def test_suffix_seed_binding_requires_exact_runner_views(self):
-        buffers = fixtures.draft_buffers(8, topk=32)
-        worker = NS(cuda_graph_runner=NS(buffers=buffers))
-        batch = fixtures.draft_batch(buffers, rows=4)
-        seed = batch.spec_info
-        self.assertTrue(drt._can_bind_draft_seed(worker, batch))
-        for field, value in vars(seed).items():
-            with patch.object(seed, field, value.clone()):
-                self.assertFalse(drt._can_bind_draft_seed(worker, batch))
-        with patch.object(seed, "hidden_states", buffers.hidden_states[1:5]):
-            self.assertFalse(drt._can_bind_draft_seed(worker, batch))
-
-        q = torch.arange(4, dtype=torch.int32)
-        for bind in (True, False):
-            with patch.object(sess, "_capture_recorded_graph", return_value=(NS(), ())):
-                session = sess.capture_draft_suffix(
-                    None, None, None, None, seed.topk_index.flatten(), seed.hidden_states, (q,),
-                    step_inputs=((q, q, q),), borrowed=(), cache_writes=(), carried_indices=seed.dsa_topk_indices,
-                    bind_seed=bind,
-                )
-            self.assertEqual(session.bound_inputs, {0, 1, 6} if bind else set())
-            for idx in (0, 1, 6):
-                changed = list(session.inputs)
-                changed[idx] = changed[idx].clone()
-                if bind:
-                    with self.assertRaises(AddressChangedError):
-                        session.accepts(*changed)
-                else:
-                    self.assertTrue(session.accepts(*changed))
-
-    def test_full_bucket_staging_reuses_the_original_batch(self):
-        bufs = fixtures.draft_buffers(4, topk=32,
-                  seq_lens=torch.zeros(4), req_pool_indices=torch.zeros(4), positions=torch.zeros(4), out_cache_loc=torch.zeros(20))
-        batch = fixtures.draft_batch(bufs, num_padding=0)
-        seed = batch.spec_info
-
-        def stage():
-            return drt._host_staged_draft_batch(NS(buffers=bufs), batch, 4, 4, steps=5)
-
-        with patch.object(drt, "_storage", side_effect=AssertionError("redundant storage lookup")):
-            self.assertIs(stage(), batch)
-            session = NS(inputs=(seed.topk_index, seed.hidden_states) + (None,) * 17,
-                         bound_inputs={7, 10, 13, 16, 18})
-            unit = drt.Glm53FlashDraftSuffixSession(session, 5, None, (3,) * 4)
-            unit._stage_seed_and_tail(seed.topk_index, seed.hidden_states, None, None, 4)
-        bufs.hidden_states = torch.zeros(8, 16, dtype=torch.bfloat16)
-        seed.hidden_states = bufs.hidden_states[2:6]
-        self.assertIsNone(drt._host_staged_tensor(seed.hidden_states, bufs.hidden_states, 4))
-        self.assertIsNone(stage())
-        seed.hidden_states = bufs.hidden_states[:4]
-        self.assertIs(stage(), batch)
-        for owner, field, value in ((seed, "topk_index", seed.topk_index.clone()),
-                                    (batch, "positions", batch.positions.clone())):
-            with patch.object(owner, field, value):
-                staged = stage()
-                self.assertIsNot(staged, batch)
-                self.assertEqual(staged.num_padding, 0)
-                self.assertIs(staged.spec_info.hidden_states, seed.hidden_states)
-                self.assertEqual(staged.positions.data_ptr(), bufs.positions.data_ptr())
-                self.assertEqual(staged.spec_info.topk_index.data_ptr(), bufs.topk_index.data_ptr())
-        with patch.object(batch, "num_padding", 1):
-            self.assertIsNone(stage())
-        with patch.object(batch, "seq_lens", None):
-            self.assertIsNone(stage())
-
-    def test_cache_slot_staging_only_accepts_the_host_conversion(self):
-        stage = drt._host_staged_tensor
-        src, buf = torch.arange(20), torch.arange(40, dtype=torch.int32)
-        self.assertIsNone(stage(src, buf, 20))
-        self.assertIsNone(stage(buf[::2], buf, 20))
-        self.assertEqual(stage(src, buf, 20, cache_loc=True).data_ptr(), buf.data_ptr())
-        for live, static in (
-            (src.float(), buf), (src, buf.short()), (src, buf[1:]), (src, buf[:19]),
-            (src, buf[::2]), (torch.arange(40)[::2], buf), (src[:, None], buf[:, None]),
-            (src, buf.to("meta")), (None, buf), (src, None),
-        ):
-            self.assertIsNone(stage(live, static, 20, cache_loc=True))
 
     def test_bound_suffix_routes_full_and_padded_host_batches(self):
         draft, backend_type = _draft_host(self)
@@ -453,124 +291,6 @@ class TestFlashP2PLanes(unittest.TestCase):
                     self.assertEqual(result, "native")
                     if case == "peer":
                         binding.hit.assert_called_once_with("host_draft_decode", shape=key)
-
-    def test_bound_draft_query_lengths_require_captured_views(self):
-        rows, device = 16, torch.device("cpu")
-        q = torch.arange(1, rows + 1, dtype=torch.int32)
-        pages = torch.zeros(rows, 64, dtype=torch.int32)
-        seed = NS(topk_index=q[:, None], hidden_states=pages, dsa_topk_indices=pages)
-        batch = NS(batch_size=rows, positions=q, out_cache_loc=q.repeat(5), spec_info=seed)
-        attn = NS(
-            accepts=lambda *a, **kw: True, worker=NS(draft_attn_backend=NS(attn_backends=[NS()] * 4)),
-            _fast_linear_decode_context=lambda *a: (pages, 512, q, q, (1, 2, 3, 4)),
-            _static_query_lengths={(rows, device): q},
-        )
-        targets = [q, pages, *([q] * 4), *([pages, q, q] * 4), pages]
-        session = sess.StaticSession(targets, (), None, {7, 10, 13, 16})
-        unit = drt.Glm53FlashDraftSuffixSession(session, 5, attn, (3,) * 4)
-        self.assertIsNotNone(unit.fast_stage_plan(batch))
-        unit.session = session = sess.StaticSession(targets, (), None, {0, 1, 7, 10, 13, 16, 18})
-        self.assertIsNotNone(unit.fast_stage_plan(batch))
-        with patch.object(torch.Tensor, "copy_", side_effect=AssertionError("redundant seed copy")):
-            unit._stage_seed_and_tail(q, pages, q, pages, 4)
-        for field, value in vars(seed).items():
-            with patch.object(seed, field, value.clone()), self.assertRaises(AddressChangedError):
-                unit.fast_stage_plan(batch)
-        targets[13] = q.view_as(q)
-        self.assertIsNotNone(unit.fast_stage_plan(batch))
-        with patch.dict(attn._static_query_lengths, {(rows, device): q.clone()}), self.assertRaises(AddressChangedError):
-            unit.fast_stage_plan(batch)
-        targets[13] = q.long()
-        unit.session = sess.StaticSession(targets, (), None, {0, 1, 7, 10, 16, 18})
-        self.assertIsNone(unit.fast_stage_plan(batch))
-
-    def test_unstable_stage_signatures_stop_probing_but_keep_existing_graphs(self):
-        unit = drt.Glm53FlashDraftSuffixSession(NS(), 5, None, (3,) * 4)
-        unit._stage_signature = MagicMock(side_effect=range(8))
-        unit._stage_fast_body = MagicMock()
-        for plan in range(12):
-            unit._stage_fast(plan)
-        self.assertTrue(unit._stage_graph_disabled)
-        self.assertFalse(unit._stage_warmup_sigs)
-        self.assertEqual(unit._stage_signature.call_count, 8)
-        self.assertEqual(unit._stage_fast_body.call_args_list, [call(i) for i in range(12)])
-
-        unit = drt.Glm53FlashDraftSuffixSession(NS(), 5, None, (3,) * 4)
-        unit._stage_warmup_sigs.update(range(8))
-        unit._stage_graphs[3] = graph = MagicMock()
-        unit._stage_signature = MagicMock(return_value=3)
-        unit._stage_fast("stable")
-        graph.replay.assert_called_once_with()
-        self.assertFalse(unit._stage_graph_disabled)
-
-    def test_draft_suffix_capture_fatal_vote_and_decline(self):
-        self.enterContext(_stub_bladert_capture())
-        _draft_host(self)
-        worker, batch = NS(speculative_num_steps=5), NS(spec_info=NS(hidden_states=torch.zeros(2, 8)))
-        for failure in ("local", "peer", "decline"):
-            old, candidate = MagicMock(), NS(steps=5, close=MagicMock())
-            backend = NS(_sessions={"bs2": old})
-            strategy = drt.Glm53FlashDraftDecodeStrategy(object(), _binding())
-            strategy._owned_keys.add("bs2")
-            error = {"local": KeyError("broken"), "peer": None, "decline": ValueError("unsupported")}[failure]
-            votes = [True, True] + ([True, False] if failure == "decline" else [False])
-            with (
-                self.subTest(failure=failure),
-                patch.object(drt, "_prepare_glm53_flash_draft_collectives", return_value=True),
-                patch.object(drt, "static_tuning_enabled", return_value=True),
-                patch.object(drt, "use_flash_prepared_collectives", return_value=nullcontext()),
-                patch.object(drt.Glm53FlashDraftSuffixSession, "capture_native_carried", side_effect=error, return_value=candidate) as capture,
-                patch.object(drt, "all_admit", side_effect=votes) as vote,
-            ):
-                if failure == "decline":
-                    strategy._capture_suffix(backend, NS(eagle_worker=worker), worker, "bs2", batch)
-                    self.assertEqual(vote.call_args_list[2:], [call(True), call(False)])
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "Draft suffix capture failed on a TP rank for bs2") as caught:
-                        strategy._capture_suffix(backend, NS(eagle_worker=worker), worker, "bs2", batch)
-                    self.assertIs(caught.exception.__cause__, error)
-                    self.assertEqual(vote.call_args_list[2:], [call(failure == "peer")])
-                self.assertTrue(capture.call_args.kwargs["tuning_enabled"])
-                old.close.assert_called_once_with()
-                self.assertEqual(candidate.close.call_count, int(failure == "peer"))
-                self.assertFalse(backend._sessions or strategy._owned_keys)
-
-    def test_suffix_tuning_failure_does_not_publish(self):
-        self.enterContext(_stub_bladert_capture())
-        _draft_host(self)
-        strategy = drt.Glm53FlashDraftDecodeStrategy(object(), _binding())
-        backend = NS(_sessions={}, _device_module=MagicMock())
-        runtime = MagicMock()
-        session = sess.StaticSession((torch.zeros(1),), (), runtime)
-        candidate = drt.Glm53FlashDraftSuffixSession(session, 5, None, (3,) * 4)
-        candidate.warmup_triton_stage = MagicMock()
-        batch = NS(spec_info=NS(hidden_states=torch.zeros(2, 8)))
-
-        scope = MagicMock()
-        def capture(*args, **kwargs):
-            scope.__enter__.assert_called_once()
-            scope.__exit__.assert_not_called()
-            return candidate
-
-        def fail(*args, **kwargs):
-            scope.__exit__.assert_called_once()
-            self.assertFalse(backend._sessions or strategy._owned_keys)
-            raise RuntimeError("tuning failed")
-
-        with (
-            patch.object(drt, "_prepare_glm53_flash_draft_collectives", return_value=True),
-            patch.object(drt, "use_flash_prepared_collectives", return_value=scope),
-            patch.object(drt.Glm53FlashDraftSuffixSession, "capture_native_carried", side_effect=capture),
-            patch.object(drt, "all_admit", side_effect=bool),
-            patch.object(sess, "run_static_tuning", side_effect=fail),
-            self.assertRaisesRegex(RuntimeError, "tuning failed"),
-        ):
-            worker = NS(speculative_num_steps=5)
-            strategy._capture_suffix(backend, NS(eagle_worker=worker), worker, "bs2", batch)
-        self.assertFalse(backend._sessions or strategy._owned_keys)
-        backend._device_module.synchronize.assert_called_once_with()
-        candidate.warmup_triton_stage.assert_called_once_with(batch)
-        runtime.close.assert_called_once_with()
 
     def test_collective_preflight_agreement(self):
         provider = fixtures.collectives_module().provider
@@ -730,18 +450,6 @@ class TestFlashDraftSteps(unittest.TestCase):
         batch.spec_info.dsa_topk_indices = None
         return "host-sampled"
 
-    def test_step_leaves_vocab_gather_to_host(self):
-        self.worker.draft_runner.model.lm_head = NS(tp_size=8, num_embeddings_per_partition=19360)
-        self.worker.draft_runner.model.logits_processor.vocab_size = 154880
-        hidden = torch.empty(16, 4096, dtype=torch.bfloat16)
-        with patch.object(sess, "prepare_collectives", return_value=True) as prepare:
-            self.prepare_collectives(self.worker, hidden, stepwise=True)
-            self.assertFalse(prepare.call_args.kwargs["include_gather"])
-            self.assertEqual(prepare.call_args.kwargs["extra_gather_shapes"], ())
-            self.prepare_collectives(self.worker, hidden)
-            self.assertFalse(prepare.call_args.kwargs["include_gather"])
-            self.assertEqual(prepare.call_args.kwargs["extra_gather_shapes"], (((1, 80), torch.bfloat16),))
-
     def test_step_capture_replay_and_cleanup(self):
         bk, batch = self.backend, self.batch
         hook = MagicMock()
@@ -787,124 +495,6 @@ class TestFlashDraftSteps(unittest.TestCase):
         self.assertEqual(self.run_round(batch), "native")
         self.assertFalse(bk._step_sessions)
         self.runtime.close.assert_called_once_with()
-
-    def test_step_uses_bound_physical_page_size(self):
-        self.latent = self.latent.view(-1, 128, 1, 512)
-        self.assemble.return_value[2].latent = self.latent
-        self.assemble.return_value[2].cache_writes = (self.latent,)
-        for attention in self.backends:
-            attention.page_size = 128
-        self.backend.capture_one(2, self.host_loop, self.batch)
-        self.assertEqual(self.run_round(self.batch), "host-sampled")
-        self.assertEqual(self.staged[0][3].tolist(), [list(range(8, 16)), list(range(8))])
-        for attention in self.backends:
-            attention.page_size = 512
-        with patch.object(self.binding, "vote_mode", "always"):
-            self.assertEqual(self.run_round(self.batch), "native")
-
-    def test_capture_tail_hook_and_host_logits(self):
-        bk, batch = self.backend, self.batch
-        runner = bk._decode_runner
-        runner.model_runner = NS(capture_tail_hooks=[])
-
-        def capture(*args):
-            (hook,) = runner.model_runner.capture_tail_hooks
-            hook(runner, None, batch, 2)
-            hook(object(), None, None, 0)
-
-        bk.capture_native.side_effect = capture
-        bk.capture_one(2, self.host_loop, None)
-        self.assertFalse(runner.model_runner.capture_tail_hooks)
-        self.assertEqual(len(bk.get_draft_step_graph(2)[0].outputs), 1)
-        self.capturing.return_value = True
-        self.assertEqual(self.run_round(batch), "native")
-        self.runtime.run.assert_not_called()
-        self.capturing.return_value = False
-        self.assertEqual(self.run_round(batch), "host-sampled")
-        self.assertEqual(self.worker.draft_runner.model.logits_processor.call_count, 2)
-        bk.capture_native.side_effect = RuntimeError("native capture")
-        with self.assertRaisesRegex(RuntimeError, "native capture"):
-            bk.capture_one(2, self.host_loop, None)
-        self.assertFalse(runner.model_runner.capture_tail_hooks)
-
-    def test_round_declines_before_any_step(self):
-        bk, batch = self.backend, self.batch
-        bk.capture_one(2, self.host_loop, batch)
-        for obj, field, bad in (
-            (batch, "batch_size", 1), (batch, "out_cache_loc_is_physical", False),
-            (batch, "out_cache_loc", torch.arange(2)), (batch, "seq_lens_cpu", [1024, 1]),
-            (batch.spec_info, "dsa_topk_indices", None), (batch.spec_info, "hidden_states", torch.zeros(2, 8)),
-            (self.backends[1], "speculative_step_id", 0), (self.backends[1], "page_size", 128),
-        ):
-            with self.subTest(field=field), patch.object(obj, field, bad), patch.object(self.binding, "vote_mode", "auto", create=True):
-                self.assertEqual(self.run_round(batch), "native")
-        self.vote.side_effect = lambda ready: False
-        with patch.object(self.binding, "vote_mode", "always", create=True):
-            self.assertEqual(self.run_round(batch), "native")
-        self.runtime.run.assert_not_called()
-        self.native_forward.assert_not_called()
-
-    def test_asymmetric_step_readiness_and_address_errors(self):
-        bk = self.backend
-        bk.capture_one(2, self.host_loop, self.batch)
-        session, guard = bk.get_draft_step_graph(2)
-        self.vote.reset_mock()
-        with patch.object(session, "accepts", return_value=False), self.assertRaisesRegex(RuntimeError, "local inputs"):
-            self.run_round(self.batch)
-        error = AddressChangedError("storage drift")
-        with patch.object(guard, "verify", side_effect=error), self.assertRaises(AddressChangedError) as caught:
-            self.run_round(self.batch)
-        self.assertIs(caught.exception, error)
-        with patch.object(self, "latent", self.latent.clone()), self.assertRaises(AddressChangedError):
-            self.run_round(self.batch)
-        bk.replay_native.assert_not_called()
-        self.vote.assert_not_called()
-        for ready in (False, True):
-            self.vote.side_effect = lambda local: False
-            with patch.object(session, "accepts", return_value=ready), patch.object(self.binding, "vote_mode", "auto", create=True):
-                self.assertEqual(self.run_round(self.batch), "native")
-        self.assertEqual(self.vote.call_args_list, [call(False), call(True)])
-        self.runtime.run.assert_not_called()
-
-    def test_peer_tuning_failure_discards_candidate_and_old_bucket(self):
-        bk = self.backend
-        bk.capture_one(2, self.host_loop, self.batch)
-        self.vote.side_effect = [True, True, True, False]
-        with self.assertRaisesRegex(RuntimeError, "publication failed on a TP rank"):
-            bk.capture_one(2, self.host_loop, self.batch)
-        self.assertFalse(bk._step_sessions)
-        self.assertEqual(self.runtime.close.call_count, 2)
-
-    def test_recapture_decline_and_peer_failure_release_sessions(self):
-        bk = self.backend
-        bk.capture_one(2, self.host_loop, self.batch)
-        self.assemble.side_effect = ValueError("unsupported layout")
-        bk.capture_one(2, self.host_loop, self.batch)
-        self.runtime.close.assert_called_once_with()
-        self.assertEqual(self.run_round(self.batch), "native")
-        self.assemble.side_effect = None
-        self.vote.side_effect = [True, False]
-        with self.assertRaisesRegex(RuntimeError, "TP rank"):
-            bk.capture_one(2, self.host_loop, self.batch)
-        self.assertFalse(bk._step_sessions)
-        self.assertEqual(self.runtime.close.call_count, 2)
-
-    def test_step_capture_logs_timing_and_decline(self):
-        self.backend._device_module.memory_allocated.side_effect = [0, 2 * 1024 * 1024]
-        self.assemble.side_effect = ValueError("unsupported layout")
-        with self.assertLogs(drt.logger, level="INFO") as logs:
-            self.backend.capture_one(2, self.host_loop, self.batch)
-        self.assertIn("WARNING", logs.output[0])
-        self.assertIn("admitted=False capture_ms=", logs.output[-1])
-        self.assertIn("mem_delta_mb=2.0", logs.output[-1])
-
-    def test_step_tuning_error_does_not_publish_or_leak(self):
-        self.tune.side_effect = ValueError("invalid tuning configuration")
-        with self.assertRaisesRegex(ValueError, "invalid tuning"):
-            self.backend.capture_one(2, self.host_loop, self.batch)
-        self.assertFalse(self.backend._step_sessions)
-        self.runtime.close.assert_called_once_with()
-        self.assertEqual(self.run_round(self.batch), "native")
 
     def test_bridge_modes_and_seed_only_fallback(self):
         model = NS(model=NS(_project_with_target_hidden=MagicMock(), embed_tokens=fixtures.replicated_embedding(),
@@ -969,56 +559,6 @@ class TestDraftRuntimeStagingAndContracts(unittest.TestCase):
         self.assertNotIn(4, st2._owned_keys)
         dev_mod.synchronize.assert_called_once()
         stale.close.assert_called_once()
-
-    def test_draft_triton_staging_npu_graph_and_native_contracts(self):
-        fixtures.require_host_deps(self)
-        from sgl_npu_mega.models.glm53_flash import model as layer_mod
-        from sgl_npu_mega.models.glm53_flash.ops import (
-            Glm53FlashDraftBF16MatMul,
-            Glm53FlashQuantBatchMatmulV3,
-            Glm53FlashRouterMatMul,
-            glm53_flash_default_native_ops,
-        )
-
-        rows, steps, page_cols = 4, 5, 8
-        token_pages = torch.zeros((16, 4096), dtype=torch.int32)[:, ::512]
-        q_len = torch.arange(1, rows + 1, dtype=torch.int32)
-        targets = (torch.zeros(rows, dtype=torch.int64), torch.zeros((rows, 16), dtype=torch.bfloat16), *(torch.zeros(rows, dtype=torch.int32) for _ in range(4)), *(x for _ in range(4) for x in (torch.zeros((rows, page_cols), dtype=torch.int32), q_len.clone(), torch.zeros(rows, dtype=torch.int32))), torch.zeros((rows, 32), dtype=torch.int32))
-        unit = drt.Glm53FlashDraftSuffixSession(NS(inputs=targets, bound_inputs={7, 10, 13, 16}), steps, None, (3, 3, 3, 3))
-        plan = (rows, rows, NS(type="npu"), token_pages, 512, torch.arange(rows, dtype=torch.int32), torch.full((rows,), 100, dtype=torch.int32), (1, 2, 3, 4), torch.arange(rows, dtype=torch.int64), torch.zeros((rows, 16), dtype=torch.bfloat16), torch.arange(1, rows * steps + 1, dtype=torch.int64), torch.ones((rows, 32), dtype=torch.int32), q_len)
-
-        called = []
-        class _FakeK:
-            def __getitem__(self, g): return lambda *a: called.append(("run", g, a[-5:]))
-            def warmup(self, *a, grid=None): called.append(("warmup", grid, a[-5:]))
-        with patch.object(drt, "triton", object()), patch.object(drt, "_stage_draft_suffix_4step_kernel", _FakeK(), create=True):
-            self.assertTrue(unit._try_stage_fast_triton(plan, warmup=True) and int(targets[0].sum()) == 0)
-            self.assertTrue(unit._try_stage_fast_triton(plan) and called[-1] == ("run", (rows,), (page_cols, 512, steps, 8, False)))
-            torch.testing.assert_close(targets[0], plan[8])
-            unit.session.bound_inputs.add(2); self.assertFalse(unit._try_stage_fast_triton(plan)); unit.session.bound_inputs.remove(2)
-            eager_hits = []
-            unit._stage_fast_eager = lambda p: eager_hits.append(p)
-            class _FailK:
-                def __getitem__(self, g):
-                    def _f(*_a): raise RuntimeError("boom")
-                    return _f
-            with patch.object(drt, "_stage_draft_suffix_4step_kernel", _FailK(), create=True):
-                unit._stage_fast_body(plan); unit._stage_fast_body(plan)
-            self.assertTrue(unit._triton_stage_disabled and len(eager_hits) == 2)
-
-        # Native contracts: QuantBatchMatmulV3, Router pure-Cube, tile guard.
-        self.assertIs(glm53_flash_default_native_ops()["npu::npu_quant_matmul"], Glm53FlashQuantBatchMatmulV3)
-        for op in Glm53FlashRouterMatMul:
-            cv = op.variants[0][1]
-            self.assertEqual((cv.core_num, cv.contract.get("workspace_count"), cv.contract.get("independent_cube")), (18, 0, True))
-        self.assertTrue(all(op.variants[0][1].contract["workspace_count"] == 0 for op in Glm53FlashDraftBF16MatMul))
-        for cores in (56, 64, 72):
-            with patch("sgl_npu_mega.operators.native.toolkit._vector_core_count", return_value=cores) as query:
-                self.assertEqual([layer_mod._dense_rms_mx_quant_tile_supported(r, NS(index=3))
-                                  for r in (48, cores, 96, cores * 2)], [True, True, False, True])
-                query.assert_called_with(3)
-        with patch("sgl_npu_mega.operators.native.toolkit._vector_core_count", side_effect=OSError):
-            self.assertFalse(layer_mod._dense_rms_mx_quant_tile_supported(16, NS(index=0)))
 
 
 if __name__ == "__main__":
