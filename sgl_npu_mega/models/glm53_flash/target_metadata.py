@@ -1,7 +1,7 @@
 """GLM-5.3-Flash pre-graph Triton metadata refresh and KDA state preseed kernels for Target Verify."""
 
-from functools import partial
 import logging
+from functools import partial
 
 import torch
 

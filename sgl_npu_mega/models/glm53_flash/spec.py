@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from functools import partial
 import logging
+from functools import partial
 
 from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 
 from sgl_npu_mega.integration.binding import open_role
 from sgl_npu_mega.integration.supported_models import GLM53_FLASH
 
-from .glm53_flash_sglang_bridge import accept
-from .glm53_flash_adapter import NextNBinding, build_runtime
+from .bridge import accept, build_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -44,12 +43,3 @@ def prepare_nextn(runner, cfg):
 
 TARGET = MegakernelSpec("target", prepare_target)
 NEXTN = MegakernelSpec("nextn", prepare_nextn)
-
-__all__ = [
-    "GLM53_FLASH",
-    "NEXTN",
-    "NextNBinding",
-    "TARGET",
-    "prepare_nextn",
-    "prepare_target",
-]

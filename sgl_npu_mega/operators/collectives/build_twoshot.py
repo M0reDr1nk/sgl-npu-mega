@@ -19,8 +19,6 @@ import shutil
 import subprocess
 import tempfile
 
-from sgl_npu_mega._env import env_flag
-
 from .build import _dependencies, _fingerprint, _valid_artifacts
 
 
@@ -78,7 +76,7 @@ def build_p2p_twoshot(home, cann):
                 stat = path.stat()
                 digest.update(f'{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}'.encode())
             root = cache / digest.hexdigest()[:24]
-            lockfree = env_flag('MK_CACHE_LOCKFREE', default=True)
+            lockfree = os.getenv('MK_CACHE_LOCKFREE', '1').strip().lower() not in ('0', 'off', 'false', 'no', 'n')
             if lockfree and _valid_artifacts(root, (bin_name,)):
                 return root / bin_name
             root.mkdir(exist_ok=True)

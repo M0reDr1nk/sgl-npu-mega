@@ -238,7 +238,6 @@ cd benchmark
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.zh.md) |
 | 环境变量清单 | [docs/envs_list.md](docs/envs_list.zh.md) |
 | CI 编排 | [docs/ci.md](docs/ci.zh.md) |
-| GLM-5.3-Flash 设计与接入 | [docs/glm53_flash_design.md](docs/glm53_flash_design.md) |
 | 性能与质量基准 | [benchmark/README.md](benchmark/README.zh.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.zh.md) |
 
 ## License

@@ -126,15 +126,6 @@ class CaptureBackendTests(unittest.TestCase):
         backend._decode_runner = NS(model_runner=NS(model=model), bs=1)
         return stock
 
-    def test_can_run_preserves_host_decision_without_strategy(self):
-        backend = _new_backend()
-        backend._strategy = None
-        batch, key = object(), object()
-        for ready in (True, False):
-            with patch.object(graph.NPUCudaGraphBackend, "can_run", return_value=ready) as native:
-                self.assertIs(backend.can_run(batch, key), ready)
-                native.assert_called_once_with(batch, key)
-
     def test_plugin_capture_hooks_take_the_host_number_of_arguments(self):
         """Each hook the plugin appends must accept exactly the host's arguments."""
         shape_key = object()

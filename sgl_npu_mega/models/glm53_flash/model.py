@@ -1,20 +1,25 @@
-"""Standalone MegaModel layers for GLM-5.3-Flash (mHC, KDA, MLA/KPool, Dense MLP, MoE, and DecoderLayer)."""
+"""GLM-5.3-Flash decoder layers and target model over borrowed host weights."""
 
 from __future__ import annotations
 
 import math
+from functools import partial
 
 import torch
 import torch.nn.functional as F
 
 from sgl_npu_mega.layers.mtp_decoder import rms_norm as _base_rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, native_mx_linear_weights
-from .glm53_flash_kda import AscendDecodeKDALayer, AscendVerifyKDALayer, _causal_update
-from .glm53_flash_kpool import apply_glm53_flash_draft_kpool_write, apply_glm53_flash_kpool_write
-from .glm53_flash_model_args import MAX_VERIFY_TOKENS
-from .glm53_flash_moe import MTP5_BS16_ROWS, Glm53FlashLocalMoE
-from .operators import cast_tensor
-from .operators.glm53_flash_moe_ops import extract_glm53_flash_mx_mlp_weights, forward_glm53_flash_fused_mx_mlp
+
+from .bridge import MAX_VERIFY_TOKENS
+from .cache import AscendDecodeKDALayer, AscendVerifyKDALayer, _causal_update, cast_tensor, mask_glm53_flash_kda
+from .kpool import apply_glm53_flash_draft_kpool_write, apply_glm53_flash_kpool_write
+from .moe import (
+    MTP5_BS16_ROWS,
+    Glm53FlashLocalMoE,
+    extract_glm53_flash_mx_mlp_weights,
+    forward_glm53_flash_fused_mx_mlp,
+)
 
 _SUPPORTED_KDA_QKV_B = frozenset(((3072, 8), (6144, 16), (12288, 32), (24576, 64)))
 
@@ -50,6 +55,7 @@ def _npu_sparse_mla(query, latent, indices, pages, query_lengths, kv_lengths, q_
     if capture is None:
         return torch_npu.npu_sparse_flash_attention(**arguments)[0]
     from bladert.graph.capture import UnsupportedNativeCapture
+
     from sgl_npu_mega.operators.native.sparse_flash_attention import sparse_flash_attention_rope0
 
     try:
@@ -181,8 +187,8 @@ class Glm53FlashMhc:
         if allow_dense_mxfp8 and self._dense_rms_mx_enabled and (
             hidden.shape[0] == MTP5_BS16_ROWS or _dense_rms_mx_quant_tile_supported(hidden.shape[0], hidden.device)
         ):
-            from bladert.graph.capture import UnsupportedNativeCapture
             import torch_npu
+            from bladert.graph.capture import UnsupportedNativeCapture
 
             try:
                 y_q, y_s, _ = torch_npu.npu_rms_norm_dynamic_mx_quant(
@@ -309,7 +315,7 @@ class Glm53FlashKDA:
         )
 
     def _project_qkvbfg(self, capture, hidden: torch.Tensor):
-        from .operators.glm53_flash_target_ops import record_glm53_flash_verify_split
+        from .ops import record_glm53_flash_verify_split
 
         if self.fused_qkvbfg_weight is not None and self.fused_split_sizes is not None:
             qkv, beta, f_a, g_a = record_glm53_flash_verify_split(capture, F.linear(hidden, self.fused_qkvbfg_weight), self.fused_split_sizes)
@@ -325,8 +331,12 @@ class Glm53FlashKDA:
 
     def forward(self, capture, hidden: torch.Tensor, bindings, tp_sum) -> torch.Tensor:
         from bladert.graph.capture import UnsupportedNativeCapture
-        from .operators.glm53_flash_kda_ops import mask_glm53_flash_kda, record_glm53_flash_kda_onorm, record_glm53_flash_recurrent_kda_fused
-        from .operators.glm53_flash_target_ops import record_glm53_flash_verify_split
+
+        from .ops import (
+            record_glm53_flash_kda_onorm,
+            record_glm53_flash_recurrent_kda_fused,
+            record_glm53_flash_verify_split,
+        )
 
         qkv, beta_in, a_in, g_in = self._project_qkvbfg(capture, hidden)
         batch_size, tokens, heads, dim = bindings.batch_size, bindings.tokens, self.heads, self.dim
@@ -379,14 +389,14 @@ class Glm53FlashMLA:
 
     @classmethod
     def validate_weights(cls, attn, layer_id):
-        from .glm53_flash_mtp import Glm53FlashDraftMLAProjections
+        from .mtp import Glm53FlashDraftMLAProjections
 
         indexer = cls.validate_indexer(attn, layer_id)
         _extract_linear_weights(indexer.wq_b)
         Glm53FlashDraftMLAProjections.validate_weights(attn)
 
     def __init__(self, attn, *, layer_id: int):
-        from .glm53_flash_mtp import Glm53FlashDraftMLAProjections
+        from .mtp import Glm53FlashDraftMLAProjections
 
         self.layer_id, self.scaling = layer_id, float(attn.scaling)
         self.mla_projections = Glm53FlashDraftMLAProjections(attn, max_rows=MAX_VERIFY_TOKENS, fused_qkv_split=True)
@@ -435,7 +445,7 @@ class Glm53FlashMLA:
         return cast_tensor(F.layer_norm(cast_tensor(key, weight.dtype), shape, weight, bias, self.k_norm_eps), key.dtype)
 
     def _project_key_gate(self, capture, hidden):
-        from .operators.glm53_flash_target_ops import record_glm53_flash_verify_split
+        from .ops import record_glm53_flash_verify_split
 
         if self.fused_wk_gate is not None:
             return record_glm53_flash_verify_split(capture, F.linear(hidden, self.fused_wk_gate), (128, 128))
@@ -443,7 +453,8 @@ class Glm53FlashMLA:
 
     def forward(self, capture, hidden: torch.Tensor, bindings, tp_sum) -> torch.Tensor:
         import torch_npu
-        from .operators.glm53_flash_kpool_ops import record_glm53_flash_kpool_read
+
+        from .ops import record_glm53_flash_kpool_read
 
         tokens = bindings.tokens
         q_lora, query, kv_update = self.mla_projections.prepare(hidden, need_index_query=True, capture=capture)
@@ -551,7 +562,103 @@ class Glm53FlashDecoderLayer:
         return (*self.mhc.borrowed_tensors, *self.attention.borrowed_tensors, *self.mlp.borrowed_tensors)
 
 
-__all__ = [
-    "Glm53FlashDecoderLayer", "Glm53FlashDenseMLP", "Glm53FlashKDA",
-    "Glm53FlashMLA", "Glm53FlashMhc", "Glm53FlashMoE", "detach_zero_offset",
-]
+class Glm53FlashMegaModel:
+    """45-layer Target MegaModel captured and replayed directly by ``Glm53FlashVerifyGraphStrategy``."""
+
+    def __init__(
+        self, *, layers: tuple[Glm53FlashDecoderLayer, ...], final_norm_weight: torch.Tensor,
+        final_norm_eps: float, final_norm_bias: torch.Tensor | None, lm_head_weight: torch.Tensor,
+        tp_sum, tp_size: int, tp_group_name: str | None, decode_mode: bool = False, vocab_shard=None,
+    ):
+        self.layers, self.final_norm_weight, self.final_norm_eps, self.final_norm_bias = layers, final_norm_weight, final_norm_eps, final_norm_bias
+        self.lm_head_weight, self.tp_sum, self.tp_size, self.tp_group_name = lm_head_weight, tp_sum, tp_size, tp_group_name
+        self.decode_mode, self.vocab_shard = decode_mode, vocab_shard
+        seen, borrowed = set(), []
+        for tensor in (*(t for layer in layers for t in layer.borrowed_tensors), final_norm_weight, final_norm_bias, lm_head_weight):
+            if isinstance(tensor, torch.Tensor) and id(tensor) not in seen:
+                seen.add(id(tensor)); borrowed.append(tensor)
+        self.borrowed_tensors = tuple(borrowed)
+
+    @classmethod
+    def from_sglang_model(cls, model, *, decode_mode: bool = False) -> Glm53FlashMegaModel:
+        inner = getattr(model, "model", None)
+        if inner is None or not (raw_layers := getattr(inner, "layers", None)):
+            raise ValueError("GLM-5.3-Flash MegaModel requires non-empty model.model.layers")
+        decoder_layers = tuple(Glm53FlashDecoderLayer(layer, layer_id=int(getattr(layer, "layer_id", idx))) for idx, layer in enumerate(raw_layers))
+        from .bridge import target_head_weight
+
+        final_norm, lm_head_weight = inner.norm, target_head_weight(model)
+
+        from sglang.srt.runtime_context import get_parallel
+
+        from .session import flash_tp_device_group
+        from .session import tp_sum as functional_tp_sum
+        from .target_graph import build_verify_vocab_shard
+
+        parallel = get_parallel()
+        tp_group = parallel.tp_group
+        tp_size = int(tp_group.world_size)
+        tp_group_name = None if tp_size <= 1 else flash_tp_device_group(tp_group).group_name
+        tp_sum_fn = (lambda v: v) if tp_size <= 1 else partial(functional_tp_sum, group_name=tp_group_name)
+        vocab_shard = None if decode_mode else build_verify_vocab_shard(model)
+        return cls(
+            layers=decoder_layers, final_norm_weight=final_norm.weight.detach(), final_norm_eps=float(final_norm.variance_epsilon),
+            final_norm_bias=_effective_norm_bias(final_norm), lm_head_weight=lm_head_weight,
+            tp_sum=tp_sum_fn, tp_size=tp_size, tp_group_name=tp_group_name, decode_mode=decode_mode, vocab_shard=vocab_shard,
+        )
+
+    def _embed(self, capture, bindings, input_ids: torch.Tensor) -> torch.Tensor:
+        if (embedding := bindings.embedding) is None:
+            raise RuntimeError("GLM-5.3-Flash MegaModel requires bindings.embedding")
+        return embedding(input_ids)
+
+    def supports_vocab_shard(self) -> bool:
+        return not self.decode_mode and self.vocab_shard is not None and self.tp_size > 1
+
+    def _lm_head(self, capture, bindings, final_hidden: torch.Tensor, *, use_vocab_shard: bool = False):
+        from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+        from .target_graph import pack_vocab_shards, vocab_gather
+
+        del bindings
+        retain_hidden = None if self.decode_mode else final_hidden
+        if retain_hidden is not None and hasattr(capture, "retain_output"):
+            capture.retain_output(retain_hidden)
+        local_logits = F.linear(final_hidden, self.lm_head_weight)
+        if use_vocab_shard and self.supports_vocab_shard():
+            return LogitsProcessorOutput(
+                next_token_logits=local_logits,
+                next_token_logits_vocab_shard=self.vocab_shard,
+                hidden_states=retain_hidden,
+            )
+        full_logits = pack_vocab_shards(local_logits, vocab_gather(local_logits, size=self.tp_size, group_name=self.tp_group_name), self.tp_size) if (self.tp_size > 1 and self.tp_group_name is not None) else local_logits
+        full_logits_fp32 = cast_tensor(full_logits, torch.float32)
+        return LogitsProcessorOutput(next_token_logits=full_logits_fp32, hidden_states=retain_hidden)
+
+    def forward(self, bindings, *, use_vocab_shard: bool = False):
+        """Run the complete 45-layer forward pass inside an active Blade capture."""
+        from bladert.graph.capture import UnsupportedNativeCapture, current_capture, layer_scope
+
+        if (capture := current_capture()) is None:
+            raise UnsupportedNativeCapture("GLM-5.3-Flash MegaModel forward requires an active Blade capture")
+        with layer_scope("embed"):
+            hidden = self._embed(capture, bindings, bindings._runner_slot("input_ids"))
+        residual = Glm53FlashMhc.expand_streams(hidden)
+        with layer_scope(f"layer_{self.layers[0].layer_id}"):
+            attn_in, h_res_a, h_post_a = self.layers[0].mhc.attn_pre(capture, residual)
+        last_idx = len(self.layers) - 1
+        for idx, layer in enumerate(self.layers):
+            with layer_scope(f"layer_{layer.layer_id}"):
+                attn_out = layer.attention.forward(capture, attn_in, bindings, self.tp_sum)
+                ffn_in, residual, h_res_f, h_post_f, dense_pre_quant = layer.mhc.attn_post_to_ffn_pre(
+                    capture, attn_out, residual, h_res_a, h_post_a, allow_dense_mxfp8=not layer.is_sparse_mlp,
+                )
+                ffn_out = layer.mlp.forward(capture, ffn_in, self.tp_sum) if layer.is_sparse_mlp else layer.mlp.forward(capture, ffn_in, self.tp_sum, pre_quant=dense_pre_quant)
+                if idx < last_idx:
+                    attn_in, residual, h_res_a, h_post_a = layer.mhc.ffn_post_to_next_attn_pre(capture, ffn_out, residual, h_res_f, h_post_f, self.layers[idx + 1].mhc)
+                else:
+                    residual = layer.mhc.apply_post(capture, ffn_out, residual, h_res_f, h_post_f)
+        with layer_scope("final_norm"):
+            final_hidden = _rms_norm(Glm53FlashMhc.contract_streams(residual), self.final_norm_weight, self.final_norm_eps, bias=self.final_norm_bias)
+        with layer_scope("lm_head"):
+            return self._lm_head(capture, bindings, final_hidden, use_vocab_shard=use_vocab_shard)

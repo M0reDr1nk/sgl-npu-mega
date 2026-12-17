@@ -86,20 +86,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
     ):
-        owner = getattr(self, "_p2p_owner", None)
-        with owner.capture() if owner is not None else nullcontext():
-            return self._capture_with_strategy(shape_key, forward_fn, capture_inputs, post_warmup_hook)
-
-    def _capture_with_strategy(self, shape_key, forward_fn, capture_inputs, post_warmup_hook):
         strategy = getattr(self, "_strategy", None)
         if strategy is not None:
-            return strategy.capture_one(
-                self, shape_key, forward_fn, capture_inputs, post_warmup_hook
-            )
+            owner = getattr(self, "_p2p_owner", None)
+            with owner.capture() if owner is not None else nullcontext():
+                return strategy.capture_one(self, shape_key, forward_fn, capture_inputs, post_warmup_hook)
         started = perf_counter()
         memory_before = self._device_module.memory_allocated()
         capture_native = partial(
-            super().capture_one, shape_key, forward_fn, capture_inputs, post_warmup_hook
+            self.capture_native, shape_key, forward_fn, capture_inputs, post_warmup_hook
         )
         batch = capture_inputs
         if capture_inputs is None:
@@ -407,7 +402,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         strategy = getattr(self, "_strategy", None)
         if strategy is not None:
             return strategy.can_run(self, forward_batch, shape_key)
-        return super().can_run(forward_batch, shape_key)
+        return self.can_run_native(forward_batch, shape_key)
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
         strategy = getattr(self, "_strategy", None)

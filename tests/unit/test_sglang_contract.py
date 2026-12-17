@@ -80,8 +80,8 @@ class PluginSurfaceTests(unittest.TestCase):
             {
                 "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
                 "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
-                "Glm5NextForConditionalGeneration": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:TARGET",
-                "Glm5NextForConditionalGenerationNextN": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:NEXTN",
+                "Glm5NextForConditionalGeneration": "sgl_npu_mega.models.glm53_flash.spec:TARGET",
+                "Glm5NextForConditionalGenerationNextN": "sgl_npu_mega.models.glm53_flash.spec:NEXTN",
                 "ExampleTarget": "example.spec:TARGET",
             },
         )
@@ -143,7 +143,7 @@ class PluginSurfaceTests(unittest.TestCase):
     def test_spec_module_exposes_target_and_nextn(self):
         binding = parse("sgl_npu_mega/integration/binding.py")
         gate = next(n for n in binding.body if isinstance(n, ast.FunctionDef) and n.name == "open_role")
-        for name in ("glm52/spec", "glm53_flash/glm53_flash_spec"):
+        for name in ("glm52/spec", "glm53_flash/spec"):
             spec = parse(f"sgl_npu_mega/models/{name}.py")
             self.assertLessEqual({"TARGET", "NEXTN"}, top_level_names(spec))
             for node in ast.walk(spec):
@@ -160,6 +160,67 @@ class PluginSurfaceTests(unittest.TestCase):
     def test_binding_surface(self):
         methods = class_methods(parse("sgl_npu_mega/integration/binding.py"), "Binding")
         self.assertLessEqual({"graph_backend", "target_route"}, methods)
+
+
+class RunnerPoolTests(unittest.TestCase):
+    def setUp(self):
+        import sgl_npu_mega.integration as integration
+
+        modules = {
+            "sglang.kernels.plugin_kernels.npu.spec": SimpleNamespace(Decline=Mock()),
+            "sglang.srt.environ": SimpleNamespace(envs=SimpleNamespace(SGLANG_ENABLE_OVERLAP_PLAN_STREAM=SimpleNamespace(get=lambda: False))),
+            "sglang.srt.runtime_context": SimpleNamespace(get_parallel=Mock()),
+            "sglang.srt.model_executor.runner.decode_cuda_graph_runner": SimpleNamespace(DecodeCudaGraphRunner=object),
+            "sglang.srt.speculative.eagle_draft_cuda_graph_runner": SimpleNamespace(EAGLEDraftCudaGraphRunner=object),
+        }
+        with patch.dict(sys.modules, modules), patch.dict(vars(integration)):
+            sys.modules.pop("sgl_npu_mega.integration.binding", None)
+            self.binding = importlib.import_module("sgl_npu_mega.integration.binding")
+
+    def test_dispatch_logging(self):
+        binding = self.binding.Binding("target", "fused", 5, Mock(), constraints=Mock())
+        binding.dispatch_log_every = 3
+        with patch.object(self.binding, "_current_rank", return_value=0) as rank:
+            for route in ("verify", "verify", "draft", "verify", "draft", "draft"):
+                binding.hit(route, shape=16)
+            self.assertEqual((binding.dispatch_counts, rank.call_count), ({"verify": 3, "draft": 3}, 3))
+
+    def test_host_weight_rollback(self):
+        import torch
+
+        binding = self.binding
+        model = torch.nn.Linear(2, 2)
+        model.register_buffer("scratch", torch.ones(2), persistent=False)
+        before = binding._weight_storages(model)
+        for replacement in (model.scratch.clone(), None):
+            model.scratch = replacement
+            with self.assertRaisesRegex(RuntimeError, "scratch"):
+                binding._assert_host_weights_intact(model, before)
+        runtime = binding.Binding("target", "fused", 5, Mock(), constraints=Mock(),
+                                  build_runtime=lambda m, **kw: (setattr(m, "weight", None), SimpleNamespace())[1])
+        with self.assertRaisesRegex(RuntimeError, "weight"):
+            runtime.build(model)
+        self.assertIsNone(runtime.runtime)
+
+    def test_pool_is_required_and_passed_by_identity_for_both_roles(self):
+        binding = self.binding
+        cfg = SimpleNamespace(speculative_num_steps=5, disaggregation_mode="null")
+        with (
+            patch.object(binding, "serving_config_failures", return_value=[]),
+            patch.object(binding, "mk_draft_enabled", return_value=True),
+            patch.object(binding, "draft_mode", return_value="fused"),
+            patch.object(binding, "Binding"),
+        ):
+            for role in ("target", "nextn"):
+                runner = SimpleNamespace(physical_slots=True, model=object())
+                accept = Mock(return_value=([], object()))
+                kwargs = dict(accept=accept, build_runtime=Mock(), constraints=Mock())
+                with self.subTest(role=role), self.assertRaisesRegex(AttributeError, "token_to_kv_pool"):
+                    binding.open_role(runner, cfg, role, **kwargs)
+                accept.assert_not_called()
+                runner.token_to_kv_pool = object()
+                binding.open_role(runner, cfg, role, **kwargs)
+                accept.assert_called_once_with(runner.model, runner.token_to_kv_pool, draft=role == "nextn")
 
 
 HOST_MODULES = {

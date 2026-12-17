@@ -8,12 +8,10 @@ import torch
 
 from sgl_npu_mega.integration.env import warmup_enabled
 
-if __package__:
-    from .graph_backend_fixtures import warmup_modules
-else:
-    from graph_backend_fixtures import warmup_modules
+from importlib import import_module
 
-graph, bridge = warmup_modules()
+fixtures = import_module(".graph_backend_fixtures", __package__) if __package__ else import_module("graph_backend_fixtures")
+graph, bridge = fixtures.warmup_modules()
 TargetRoute = graph.TargetRoute
 Glm52PackedDecodeBridge = bridge.Glm52PackedDecodeBridge
 NextNBridge = bridge.NextNBridge

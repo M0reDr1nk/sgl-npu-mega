@@ -78,7 +78,7 @@ class KPoolReadBinding:
 
     def refresh(self, metadata, positions):
         inputs = self._validate_inputs(metadata, positions, out=self.state)
-        from .glm53_flash_target_metadata import try_refresh_kpool_read_triton
+        from .target_metadata import try_refresh_kpool_read_triton
 
         if not try_refresh_kpool_read_triton(self, metadata, positions):
             self._prepare(positions, inputs, out=self.state)
@@ -264,7 +264,7 @@ class KPoolVerifyBinding:
 
     def refresh(self, plan, output_slots):
         self._validate_inputs(plan, output_slots)
-        from .glm53_flash_target_metadata import try_refresh_kpool_write_triton
+        from .target_metadata import try_refresh_kpool_write_triton
 
         if try_refresh_kpool_write_triton(self, plan, output_slots):
             return
@@ -284,7 +284,12 @@ def _kpool_softmax_ops(capture):
     if capture is None:
         return (lambda v, to_fp32: v.float() if to_fp32 else v.bfloat16(), torch.add, torch.sub, torch.mul,
                 torch.div, torch.maximum, torch.exp, lambda t, start, count: t[start:start + count])
-    from .operators.glm53_flash_kpool_ops import record_glm53_flash_kpool_binary, record_glm53_flash_kpool_cast, record_glm53_flash_kpool_exp, slice_glm53_flash_kpool_rows
+    from .ops import (
+        record_glm53_flash_kpool_binary,
+        record_glm53_flash_kpool_cast,
+        record_glm53_flash_kpool_exp,
+        slice_glm53_flash_kpool_rows,
+    )
 
     return (
         partial(record_glm53_flash_kpool_cast, capture),
@@ -307,7 +312,7 @@ def _reduce_kpool_fp32(k_rows, s_rows, ape, ops, ape_rows):
 def _pool_glm53_flash_fp32_online(keys, scores, ape, *, capture=None, ape_rows=None, ape_3d=None):
     rows, count, cols = scores.shape
     if capture is not None and ape_3d is not None and rows == 4 and cols == 128 and ape_3d.shape == (4, 1, 128) and ape_3d.dtype == torch.float32:
-        from .operators.glm53_flash_kpool_ops import record_glm53_flash_kpool_softmax_pool
+        from .ops import record_glm53_flash_kpool_softmax_pool
 
         return record_glm53_flash_kpool_softmax_pool(capture, keys, scores, ape_3d)
     ops = _kpool_softmax_ops(capture)
@@ -320,7 +325,7 @@ def _pool_glm53_flash_fp32_online(keys, scores, ape, *, capture=None, ape_rows=N
 def _write_ops(capture):
     if capture is None:
         return (lambda t, r: t.index_select(0, r)), _update_rows, None
-    from .operators.glm53_flash_kpool_ops import gather_glm53_flash_kpool_rows, scatter_glm53_flash_kpool_rows, update_glm53_flash_kpool_rows
+    from .ops import gather_glm53_flash_kpool_rows, scatter_glm53_flash_kpool_rows, update_glm53_flash_kpool_rows
 
     return partial(gather_glm53_flash_kpool_rows, capture), partial(update_glm53_flash_kpool_rows, capture), partial(scatter_glm53_flash_kpool_rows, capture)
 
@@ -392,7 +397,7 @@ def apply_glm53_flash_kpool_write(index, key, score, tail_key, tail_score, ape, 
 
 def add_glm53_flash_indexer_capture_ops(operators):
     """Add the KPool indexer projection limits ahead of generic MatMul."""
-    from .operators.glm53_flash_native_contracts import Glm53FlashDraftIndexerQueryMatMul, Glm53FlashDraftIndexerSmallMatMul
+    from .ops import Glm53FlashDraftIndexerQueryMatMul, Glm53FlashDraftIndexerSmallMatMul
 
     for name in ("aten::linear", "aten::matmul", "aten::mm", "aten::mm.dtype"):
         operators[name] = [Glm53FlashDraftIndexerQueryMatMul, *Glm53FlashDraftIndexerSmallMatMul, *operators[name]]

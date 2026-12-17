@@ -1,9 +1,9 @@
 """Serving admission policy and native-capture gating for the MegaKernel plugin."""
 
 from dataclasses import dataclass
-from functools import lru_cache
 import os
 import warnings
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -139,23 +139,20 @@ def serving_config_failures(
             f"return_hidden_states_mode={args.return_hidden_states_mode!r}"
         )
     algorithm = args.speculative_algorithm
-    if algorithm is not None:
-        steps = getattr(args, "speculative_num_steps", None) or 0
-        steps_ok = steps >= constraints.min_spec_steps and (
-            constraints.max_spec_steps is None or steps <= constraints.max_spec_steps
+    steps = getattr(args, "speculative_num_steps", None) or 0
+    if algorithm is not None and not (
+        algorithm in ("NEXTN", "EAGLE")
+        and args.speculative_eagle_topk == 1
+        and steps >= constraints.min_spec_steps
+        and (constraints.max_spec_steps is None or steps <= constraints.max_spec_steps)
+        and args.speculative_num_draft_tokens == steps + 1
+    ):
+        failures.append(
+            "speculative "
+            f"algorithm={algorithm!r} topk={args.speculative_eagle_topk} "
+            f"steps={args.speculative_num_steps} "
+            f"draft_tokens={args.speculative_num_draft_tokens}"
         )
-        if not (
-            algorithm in ("NEXTN", "EAGLE")
-            and args.speculative_eagle_topk == 1
-            and steps_ok
-            and args.speculative_num_draft_tokens == args.speculative_num_steps + 1
-        ):
-            failures.append(
-                "speculative "
-                f"algorithm={algorithm!r} topk={args.speculative_eagle_topk} "
-                f"steps={args.speculative_num_steps} "
-                f"draft_tokens={args.speculative_num_draft_tokens}"
-            )
     return failures
 
 

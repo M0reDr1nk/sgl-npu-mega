@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import re
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from hashlib import sha256
 from itertools import chain
-import json
-import logging
-import re
 from typing import Any
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
-from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into, tensor_layout_meta
+from sgl_npu_mega.integration.audit import directory
+from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
+
+from .cache import tensor_layout_meta
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +181,7 @@ def _capture_recorded_graph(
     static_fusion, default_native_ops=None, num_experts: int = 288, profile_label=None, shape=None,
 ):
     from bladert.graph.capture import UnsupportedNativeCapture
+
     from sgl_npu_mega.integration.policy import open_native_capture
 
     merged = {**(default_native_ops or {}), **(extra_native_ops or {})}
@@ -370,6 +374,7 @@ def prepare_collectives(
     """Prewarm and collectively admit AllReduce and optional vocab AllGather communicators across TP ranks."""
     import torch.distributed as dist
     from sglang.srt.runtime_context import get_parallel
+
     from sgl_npu_mega.integration.routing import all_admit
 
     parallel = get_parallel()
@@ -402,6 +407,7 @@ def prepare_collectives(
 
         provider_mod = importlib.import_module("sgl_npu_mega.operators.collectives.provider")
         from sglang.srt.layers.moe.utils import post_experts_reduction_group, post_experts_sum_is_one_all_reduce
+
         from sgl_npu_mega.operators.native.toolkit import _vector_core_count
 
         provider_type = provider_mod.NativeCollectives
@@ -520,6 +526,7 @@ def run_static_tuning(
     """Coordinate bucket agreement across TP ranks and run Blade's native static tuning."""
     import torch.distributed as dist
     from sglang.srt.runtime_context import get_parallel
+
     from sgl_npu_mega.integration.routing import all_admit
 
     vote, group = (all_admit if admit is None else admit), get_parallel().tp_group
@@ -541,3 +548,19 @@ def run_static_tuning(
     if post_warmup_hook is not None:
         post_warmup_hook()
     return True
+
+
+def write_json_binding(npu_binding, report: dict[str, object], *, suffix: str = "", shape_key=None) -> None:
+    """Write a model-defined JSON binding summary under ``MK_AUDIT_DIR``."""
+    if not getattr(npu_binding, "audit", None):
+        return
+    try:
+        if shape_key is not None:
+            raw = repr(shape_key)
+            # A digest distinguishes keys that collide after sanitizing or truncating.
+            safe = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:64] or "shape"
+            suffix += f"-{safe}-{sha256(raw.encode('utf-8')).hexdigest()[:16]}"
+        path = directory(npu_binding) / f"bind-{npu_binding.role}{suffix}.json"
+        path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    except Exception:
+        logger.exception("[sgl_npu_mega] audit write_json_binding failed")

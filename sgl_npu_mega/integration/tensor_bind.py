@@ -47,13 +47,6 @@ def tensor_meta(tensor: torch.Tensor) -> tuple[int, tuple[int, ...], torch.dtype
     return (tensor.data_ptr(), tuple(tensor.shape), tensor.dtype)
 
 
-def tensor_layout_meta(tensor: torch.Tensor | None):
-    """Include strides and device for contracts that bind an exact tensor view."""
-    if tensor is None:
-        return None
-    return tensor.data_ptr(), tensor.shape, tensor.stride(), tensor.dtype, tensor.device
-
-
 def copy_into(
     dst: torch.Tensor,
     src: torch.Tensor,

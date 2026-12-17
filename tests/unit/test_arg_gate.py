@@ -9,11 +9,13 @@ import sys
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+try:
     import bladert  # noqa: F401
     import torch_npu  # noqa: F401
-except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
+except Exception as exc:  # Optional host stack on CPU.
+    HOST_ERROR = str(exc)
+else:
+    HOST_ERROR = None
 
 from sgl_npu_mega.integration import arg_gate
 from sgl_npu_mega.integration.supported_models import SUPPORTED_MODELS
@@ -60,10 +62,27 @@ def _cfg(**overrides):
     return NS(**base)
 
 
+requires_host = unittest.skipIf(HOST_ERROR is not None, f"requires bladert, torch_npu: {HOST_ERROR}")
+
+
 class ArgGateTests(unittest.TestCase):
     def setUp(self):
         arg_gate.reset_for_tests()
         self.addCleanup(arg_gate.reset_for_tests)
+        if HOST_ERROR is not None:
+            host = NS(resolved_view=lambda args: args)
+            self.enterContext(patch.dict(sys.modules, {"sglang.srt.arg_groups.model_override_base": host}))
+
+    def test_flash_tp_and_speculative_limits(self):
+        model = NS(hf_config=NS(architectures=["Glm5NextForConditionalGeneration"]))
+        for tp in (1, 2, 4, 8, 3):
+            cfg = _cfg(page_size=512, kv_cache_dtype="bfloat16", tp_size=tp, _model_config=model)
+            self.assertEqual(bool(arg_gate._failures(cfg)), tp == 3)
+        for steps in (0, 1, 5, 7, 8):
+            cfg = _cfg(page_size=512, kv_cache_dtype="bfloat16", _model_config=model,
+                       speculative_algorithm="NEXTN", speculative_eagle_topk=1,
+                       speculative_num_steps=steps, speculative_num_draft_tokens=steps + 1)
+            self.assertEqual(bool(arg_gate._failures(cfg)), steps in (0, 8))
 
     def test_previous_runs_before_the_gate(self):
         # `previous` is what fixes the configuration the gate reads: a gate that
@@ -156,6 +175,7 @@ class ArgGateTests(unittest.TestCase):
         arg_gate._around(server_args, previous)
         previous.assert_called_once_with(server_args)
 
+    @requires_host
     def test_declarations_are_read_like_prepare_reads_them(self):
         # The raw record is not what `prepare` reads: resolution declares
         # page_size and the KV dtype over it. Reading the raw fields would
@@ -167,6 +187,7 @@ class ArgGateTests(unittest.TestCase):
         ]
         arg_gate._around(server_args, Mock())
 
+    @requires_host
     def test_real_record_fields_are_all_readable(self):
         from sglang.srt.server_args import ServerArgs
 
@@ -184,6 +205,7 @@ class ArgGateTests(unittest.TestCase):
         self.assertEqual(caught.output[0].count("\n  - "), 1)
         self.assertIn("tp_size=2, expected 8", caught.output[0])
 
+    @requires_host
     def test_host_mechanism_binds_the_wrapper(self):
         from sglang.srt.arg_groups import resolution_hooks
 
@@ -204,6 +226,7 @@ class ArgGateTests(unittest.TestCase):
         with self.assertLogs(arg_gate.logger, level="WARNING"):
             resolution_hooks.run_hook(handle_other_validations, _cfg(tp_size=2))
 
+    @requires_host
     def test_repeated_install_registers_once(self):
         from sglang.srt.arg_groups import resolution_hooks
 
@@ -242,6 +265,7 @@ class ArgGateTests(unittest.TestCase):
         with patch.dict(sys.modules, {"sglang.srt.arg_groups.resolution_hooks": None}):
             self.assertFalse(arg_gate.install_arg_gate())
 
+    @requires_host
     def test_unoverridable_step_degrades(self):
         with patch(
             "sglang.srt.arg_groups.resolution_hooks.register_resolution_hook",
@@ -249,6 +273,7 @@ class ArgGateTests(unittest.TestCase):
         ):
             self.assertFalse(arg_gate.install_arg_gate())
 
+    @requires_host
     def test_registration_installs_the_gate(self):
         from sgl_npu_mega import register
 
@@ -265,10 +290,10 @@ class ArgGateTests(unittest.TestCase):
             set(SUPPORTED_MODELS),
         )
 
+    @requires_host
     def test_supported_table_entry_is_the_glm52_spec_constraints(self):
         from sgl_npu_mega.models.glm52.spec import GLM52
-
-        from sgl_npu_mega.models.glm53_flash.glm53_flash_spec import GLM53_FLASH
+        from sgl_npu_mega.models.glm53_flash.spec import GLM53_FLASH
 
         self.assertIs(GLM52, SUPPORTED_MODELS["GlmMoeDsaForCausalLM"].constraints)
         for name in ("Glm5NextForConditionalGeneration", "Glm5NextForConditionalGenerationNextN"):
@@ -302,6 +327,7 @@ class ArgGateTests(unittest.TestCase):
                         root, ("torch", "bladert"), f"{path.name} imports {module}"
                     )
 
+    @requires_host
     def test_importing_and_installing_stays_torch_free(self):
         source = (
             "import sys;"

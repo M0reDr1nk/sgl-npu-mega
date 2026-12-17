@@ -1,11 +1,11 @@
 """GLM-5.3-Flash fused and stepwise Draft capture, staging, and replay."""
 
-from contextlib import contextmanager, nullcontext
+import logging
+from contextlib import contextmanager
 from functools import partial
 from itertools import chain
-import logging
-from types import SimpleNamespace
 from time import perf_counter
+from types import SimpleNamespace
 
 import torch
 
@@ -15,12 +15,11 @@ try:
 except ImportError:  # pragma: no cover
     triton = tl = None
 
-from sgl_npu_mega.integration.audit import write_json_binding
-from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
 from sgl_npu_mega.integration.routing import all_admit
-from sgl_npu_mega.models.glm53_flash.glm53_flash_session import _storage, _view, capture_draft_suffix
-from .glm53_flash_compat import static_tuning_enabled, use_flash_prepared_collectives
-from .glm53_flash_model_args import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
+from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
+
+from .bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash, static_tuning_enabled, use_flash_prepared_collectives
+from .session import _storage, _view, capture_draft_suffix, write_json_binding
 
 logger = logging.getLogger(__name__)
 _MAX_I32 = (1 << 31) - 1
@@ -122,9 +121,9 @@ def _suffix_p2p_device(worker, hidden):
 
 
 def _prepare_glm53_flash_draft_collectives(worker, hidden, *, stepwise=False, suffix_device=None):
-    from .glm53_flash_compat import flash_p2p_policy
-    from .glm53_flash_session import prepare_collectives
-    from .glm53_flash_target_logits import LOCAL_TOP1_SHARD_WIDTH
+    from .bridge import flash_p2p_policy
+    from .session import prepare_collectives
+    from .target_graph import LOCAL_TOP1_SHARD_WIDTH
 
     model, rows = worker.draft_runner.model, hidden.shape[0]
     head = model.lm_head
@@ -233,9 +232,15 @@ class Glm53FlashDraftCarriedAttentionInputs:
 
 
 def _assemble_glm53_flash_draft_components(outer, pool, attn_backend, rows: int, *, stepwise=False):
-    from .glm53_flash_embedding import ReplicatedEmbedding
-    from .glm53_flash_mtp import Glm53FlashDraftAttention, Glm53FlashDraftDecoder, Glm53FlashDraftMLA, Glm53FlashDraftMLAProjections, glm53_flash_draft_capture_ops
-    from .glm53_flash_target_logits import DraftLogits
+    from .bridge import ReplicatedEmbedding
+    from .mtp import (
+        Glm53FlashDraftAttention,
+        Glm53FlashDraftDecoder,
+        Glm53FlashDraftMLA,
+        Glm53FlashDraftMLAProjections,
+        glm53_flash_draft_capture_ops,
+    )
+    from .target_graph import DraftLogits
 
     native = outer.model
     attention = native.decoder.self_attn
@@ -273,7 +278,7 @@ class Glm53FlashDraftSuffixSession:
         metadata = attention_inputs(batch, capture=True)
         if steps < 2 or metadata is None or len(metadata) != len(slots) or not all(metadata) or not cache_writes:
             raise ValueError("GLM-5.3-Flash Draft suffix requires attention inputs and cache writes for its decoder")
-        from .operators.glm53_flash_native_contracts import glm53_flash_default_native_ops
+        from .ops import glm53_flash_default_native_ops
 
         session = capture_draft_suffix(
             embed, projection, decoder_step, logits, tokens, hidden, slots, step_inputs=metadata, borrowed=borrowed,
@@ -291,7 +296,7 @@ class Glm53FlashDraftSuffixSession:
         attention, projections, mla, decoder, logits, embed, operators = _assemble_glm53_flash_draft_components(
             dr.model, dr.token_to_kv_pool, worker.draft_attn_backend.attn_backends[0], batch.batch_size,
         )
-        from .glm53_flash_cache import DraftCacheGuard
+        from .cache import DraftCacheGuard
 
         guard = DraftCacheGuard(dr.token_to_kv_pool, attention.layer_id, mla.latent)
         unit = cls.capture(
@@ -656,7 +661,8 @@ class Glm53FlashDraftDecodeStrategy:
     def _capture_suffix(self, backend, runner, worker, shape_key, batch, *, post_warmup_hook=None):
         import torch.distributed as dist
         from bladert.graph.capture import UnsupportedNativeCapture
-        from .glm53_flash_session import _static_tuning_config, capture_phase, publish_session, run_static_tuning
+
+        from .session import _static_tuning_config, capture_phase, publish_session, run_static_tuning
 
         started = perf_counter()
         dev_mod = getattr(backend, "_device_module", None)
@@ -669,7 +675,7 @@ class Glm53FlashDraftDecodeStrategy:
             # The switch also selects the Draft query-length binding before capture.
             tuning_enabled = all_admit(_static_tuning_config(static_tuning_enabled, all_admit))
             try:
-                from .glm53_flash_sglang_bridge import DraftCapture
+                from .bridge import DraftCapture
 
                 unit = _record_draft(
                     self._npu_binding, DraftCapture(runner, batch, suffix_device, tuning_enabled), "draft_decode",
@@ -758,6 +764,7 @@ class Glm53FlashDraftStepStrategy:
 
     def _plan(self, runner, key, batch, *, capture=False):
         from sglang.srt.hardware_backend.npu.attention.ascend_dsa_backend import AscendDSAAttnBackend
+
         from sgl_npu_mega.integration.policy import window_fits
 
         worker, steps = runner.eagle_worker, self.binding.steps
@@ -810,9 +817,9 @@ class Glm53FlashDraftStepStrategy:
         return backends, metadata, batch.out_cache_loc.long()
 
     def _capture(self, worker, batch, plan):
-        from .glm53_flash_cache import DraftCacheGuard
-        from .glm53_flash_session import capture_static_session
-        from .operators.glm53_flash_native_contracts import glm53_flash_default_native_ops
+        from .cache import DraftCacheGuard
+        from .ops import glm53_flash_default_native_ops
+        from .session import capture_static_session
 
         dr, rows, seed = worker.draft_runner, batch.batch_size, batch.spec_info
         backends, metadata, slots = plan
@@ -853,7 +860,8 @@ class Glm53FlashDraftStepStrategy:
 
     def _capture_step(self, backend, shape_key, forward_fn, capture_inputs, post_warmup_hook):
         from bladert.graph.capture import UnsupportedNativeCapture
-        from .glm53_flash_session import capture_phase, run_static_tuning
+
+        from .session import capture_phase, run_static_tuning
 
         runner = backend._decode_runner
         from sgl_npu_mega.integration.graph_backend import capture_draft_batch
@@ -873,7 +881,7 @@ class Glm53FlashDraftStepStrategy:
             return
         unit = fatal = None
         try:
-            from .glm53_flash_sglang_bridge import DraftCapture
+            from .bridge import DraftCapture
 
             capture = DraftCapture(runner, capture_inputs, step_plan=plan, step_recorder=self._capture)
             unit = _record_draft(self.binding, capture, "draft_decode_step")

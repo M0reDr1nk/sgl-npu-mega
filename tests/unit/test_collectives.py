@@ -2,51 +2,20 @@
 
 """Capture contracts use the actual group and Torch tensor geometry."""
 
-from contextlib import nullcontext
-from importlib.util import module_from_spec, spec_from_file_location
-import sys
-from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
+from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import torch
 
-
-def _cpu_collectives():
-    """Load the real capture and provider code with isolated SDK import stubs."""
-    path = Path(__file__).resolve().parents[2] / "sgl_npu_mega/operators/collectives/__init__.py"
-    spec = spec_from_file_location("_cpu_ops.collectives", path)
-    module = module_from_spec(spec)
-    stubs = {
-        spec.name: module,
-        "_cpu_ops.native._helpers": NS(register=lambda name, handler: handler),
-        "_cpu_ops.native.toolkit": NS(_vector_core_count=Mock()),
-        "torch_npu": NS(),
-        "fcntl": NS(),
-        "bladert.graph.capture.node": NS(OpNode=NS(from_capture=Mock())),
-        "bladert.graph.capture.registry": NS(UnsupportedNativeCapture=type("UnsupportedNativeCapture", (RuntimeError,), {})),
-        "bladert.graph.compile.native_child": NS(native_kernel_bundle=Mock()),
-        "bladert.graph.compile.cache_paths": NS(CACHE_ROOT=Path(".")),
-        "bladert.graph.compile.native_resources": NS(child_vector_resources=Mock()),
-        "bladert.graph.compile.tiled_arguments": NS(tensor_layout=Mock()),
-        "bladert.graph.ops.tiled": NS(_toolkit=Mock()),
-    }
-    with patch.dict(sys.modules, stubs):
-        spec.loader.exec_module(module)
-    return module
-
-
-try:
-    import bladert  # noqa: F401
-    import torch_npu  # noqa: F401
-except ImportError:
-    collectives = _cpu_collectives()
-else:
-    from sgl_npu_mega.operators import collectives
-
+fixtures = import_module(".graph_backend_fixtures", __package__) if __package__ else import_module("graph_backend_fixtures")
+collectives = fixtures.collectives_module()
 collectives_provider = collectives.provider
 CollectiveKernel = collectives_provider.CollectiveKernel
 NativeCollectives = collectives_provider.NativeCollectives
@@ -80,6 +49,32 @@ class CollectiveCaptureTests(unittest.TestCase):
         self.assertIs(provider.reference_group, reference)
         reference._get_backend.assert_not_called()
         reduce.assert_not_called()
+
+    def test_collective_creation_votes_before_hccl_warmup(self):
+        provider = collectives_provider
+
+        group, agree = Mock(), Mock(return_value=False)
+        with (
+            patch.object(provider.NativeCollectives, "supports_group", return_value=True),
+            patch.object(torch, "npu", NS(current_device=lambda: 0), create=True),
+            patch.object(torch, "device"), patch.object(torch, "zeros"),
+            patch.object(provider, "_toolkit"), patch.object(provider, "_library"),
+            patch.object(provider, "build_sdk_hccl", side_effect=[OSError("SDK missing"), Path(".")]),
+            patch("torch.distributed.get_world_size", return_value=2),
+            patch("torch.distributed.all_reduce") as warmup,
+        ):
+            with self.assertRaises(OSError):
+                provider.NativeCollectives.create(group, agree=agree)
+            with self.assertRaises(NotImplementedError):
+                provider.NativeCollectives.create(group, agree=agree)
+            self.assertEqual(agree.call_args_list, [call("failed"), call("new")])
+            warmup.assert_not_called()
+            cached = NS(_aiv_group=None, domains={}, _p2p_state=None, _p2p_twoshot_state=None)
+            with patch.object(provider, "_PROVIDERS", {group: {0: cached}}):
+                self.assertIsNone(provider.NativeCollectives.create(group, agree=agree))
+                agree.return_value = True
+                self.assertIs(provider.NativeCollectives.create(group, agree=agree), cached)
+                self.assertIs(provider.NativeCollectives.create(group), cached)
 
     def test_twoshot_compile_failure_retains_sdk_log(self):
         build_p2p_twoshot = collectives_provider.build_p2p_twoshot
@@ -626,8 +621,6 @@ class CollectiveCaptureTests(unittest.TestCase):
             close.assert_not_called()
 
     def test_backend_releases_only_after_strategy_and_native_cleanup(self):
-        from importlib import import_module
-
         class Parent:
             def __init__(self, runner):
                 self._decode_runner = runner
@@ -712,135 +705,113 @@ class CollectiveCaptureTests(unittest.TestCase):
             self.assertEqual(provider._leaked_p2p_channels, [("_p2p_state", state)])
             self.assertIs(provider._p2p_state, False)
 
-    def test_disjoint_p2p_twoshot_policy_alignment_and_rollback(self):
+    def test_disjoint_p2p_twoshot_policy_alignment(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+        provider._eligible, provider.aiv_allreduce = Mock(return_value=True), False
+        group = object()
+        cores = self.enterContext(patch.object(collectives_provider, "_vector_core_count", return_value=64))
+        override = collectives_provider.override_p2p_max_bytes
+
+        def channel(path, address, regs):
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"kernel")
+            return dict(rank=0, local_ptr=None, peer_ptrs=[address + i * 256 for i in range(8)],
+                        imported_keys=[], artifact=path, entry="mk_" + path.stem, resources={"regs": regs})
+
+        def reduce(rows, width=4096):
+            return provider.prepare_all_reduce(torch.empty(rows, width, dtype=torch.bfloat16), group)
+
+        one, two = "mk_p2p_allreduce_bfloat16", "mk_p2p_allreduce_push_twoshot_bfloat16"
+        provider._p2p_domain, provider._p2p_metas = object(), {}
+        provider._p2p_twoshot_domain, provider._p2p_twoshot_metas = object(), {}
+        provider._p2p_state = channel(root / "p2p_allreduce_bfloat16.bin", 0x1000, 2)
+        provider._p2p_twoshot_state = channel(root / "isolated/p2p_allreduce_push_twoshot_bfloat16.bin", 0x9000, 3)
+        self.assertEqual(reduce(96).entry, one)
+        with override(192 << 10, p2p_twoshot_max_bytes=2 << 20):
+            k1, k2 = reduce(24), reduce(96)
+            self.assertEqual((k1.entry, reduce(48).entry, k2.entry), (one, two, two))
+            self.assertEqual((k2.fixed_vector_lanes, k2.sync_all), (True, False))
+            self.assertIsNot(k2.domain, k1.domain)
+            for shape in ((96, 4080), (320, 4096)):
+                with self.assertRaises(NotImplementedError):
+                    reduce(*shape)
+            with patch.object(provider, "_p2p_state", False), self.assertRaises(NotImplementedError):
+                reduce(24)  # Unavailable OneShot cannot spill into TwoShot.
+        with override(512 << 10, p2p_twoshot_max_bytes=2 << 20):
+            cores.return_value = 32
+            with self.assertRaises(NotImplementedError):
+                reduce(256)  # 32 KiB per core caps this device at 1 MiB.
+            self.assertEqual(reduce(128).entry, two)
+            provider.world, cores.return_value = 4, 64
+            self.assertEqual(reduce(192).entry, two)
+        self.assertEqual(collectives_provider.current_p2p_policy(), (None, 0, False))
+        self.assertEqual(reduce(96).entry, one)
+        cores.return_value = 72
+        with override(192 << 10), self.assertRaises(NotImplementedError):
+            reduce(24)
+
+    def test_twoshot_import_rollback_and_coordinated_release(self):
         import ctypes
 
-        group = object()
-        mk_msg = lambda r, c=4096: NS(dtype=torch.bfloat16, shape=(r, c), device=torch.device("cpu"), numel=lambda: r * c, element_size=lambda: 2)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            b1, b2 = root / "p2p_allreduce_bfloat16.bin", root / "isolated" / "p2p_allreduce_push_twoshot_bfloat16.bin"
-            b2.parent.mkdir(parents=True)
-            b1.write_bytes(b"1"); b2.write_bytes(b"2")
-            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
-            provider._eligible, provider.aiv_allreduce = Mock(return_value=True), False
-            provider._p2p_domain, provider._p2p_metas = object(), {}
-            provider._p2p_twoshot_domain, provider._p2p_twoshot_metas = object(), {}
-            provider._p2p_state = {"rank": 0, "local_ptr": None, "peer_ptrs": [0x1000 + i * 0x100 for i in range(8)], "imported_keys": [], "artifact": b1, "entry": "mk_p2p_allreduce_bfloat16", "resources": {"regs": 2}}
-            provider._p2p_twoshot_state = {"rank": 0, "local_ptr": None, "peer_ptrs": [0x9000 + i * 0x100 for i in range(8)], "imported_keys": [], "artifact": b2, "entry": "mk_p2p_allreduce_push_twoshot_bfloat16", "resources": {"regs": 3}}
-            m192, m384, m768 = mk_msg(24), mk_msg(48), mk_msg(96)
-            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
-                self.assertEqual(provider.prepare_all_reduce(m768, group).entry, "mk_p2p_allreduce_bfloat16")
-                with collectives_provider.override_p2p_max_bytes(192 * 1024, p2p_twoshot_max_bytes=2 * 1024 * 1024):
-                    k1, k2 = provider.prepare_all_reduce(m192, group), provider.prepare_all_reduce(m768, group)
-                    self.assertEqual((k1.entry, k2.entry, k2.fixed_vector_lanes, k2.sync_all), ("mk_p2p_allreduce_bfloat16", "mk_p2p_allreduce_push_twoshot_bfloat16", True, False))
-                    self.assertEqual(provider.prepare_all_reduce(m384, group).entry, "mk_p2p_allreduce_push_twoshot_bfloat16")
-                    self.assertIsNot(k2.domain, k1.domain)
-                    for bad in (mk_msg(96, 4080), mk_msg(320)):
-                        with self.assertRaises(NotImplementedError):
-                            provider.prepare_all_reduce(bad, group)
-                    # Unavailable OneShot must not spill <=192 KiB payloads into TwoShot.
-                    saved, provider._p2p_state = provider._p2p_state, False
-                    with self.assertRaises(NotImplementedError):
-                        provider.prepare_all_reduce(m192, group)
-                    provider._p2p_state = saved
-            # Core-count-aware 32 KiB/core cap (32 cores => max 1 MiB) and TP4 1536 KiB stride.
-            with patch.object(collectives_provider, "_vector_core_count", return_value=32), collectives_provider.override_p2p_max_bytes(512 * 1024, p2p_twoshot_max_bytes=2 * 1024 * 1024):
-                with self.assertRaises(NotImplementedError):
-                    provider.prepare_all_reduce(mk_msg(256), group)
-                self.assertEqual(provider.prepare_all_reduce(mk_msg(128), group).entry, "mk_p2p_allreduce_push_twoshot_bfloat16")
-            provider.world = 4
-            with patch.object(collectives_provider, "_vector_core_count", return_value=64), collectives_provider.override_p2p_max_bytes(512 * 1024, p2p_twoshot_max_bytes=2 * 1024 * 1024):
-                self.assertEqual(provider.prepare_all_reduce(mk_msg(192), group).entry, "mk_p2p_allreduce_push_twoshot_bfloat16")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        artifact = root / "p2p_allreduce_push_twoshot_bfloat16.bin"
+        artifact.write_bytes(b"kernel")
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+        provider.world, provider._p2p_state = 2, None
+        group, events, lib = object(), [], provider._library
+        lib.mk_p2p_malloc = Mock(side_effect=lambda size, out: setattr(out._obj, "value", 0x5000) or 0)
+        lib.mk_p2p_memset = lib.mk_p2p_set_import_pids = lib.mk_p2p_enable_peer = Mock(return_value=0)
+        lib.mk_p2p_export = Mock(side_effect=lambda p, s, b, n: setattr(b, "value", b"key0") or 0)
+        lib.mk_p2p_get_bare_tgid = Mock(side_effect=lambda out: setattr(out._obj, "value", 1234) or 0)
+        lib.mk_p2p_import = Mock(side_effect=lambda key, out: setattr(out._obj, "value", 0x6000) or 0)
+        lib.mk_p2p_close = Mock(side_effect=lambda key: events.append("close") or 0)
+        lib.mk_p2p_free = Mock(side_effect=lambda ptr: events.append("free") or 0)
 
-            # No per-model limit may leak into the default path.
-            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
-                self.assertEqual(collectives_provider.current_p2p_policy(), (None, 0, False))
-                self.assertEqual(provider.prepare_all_reduce(m768, group).entry, "mk_p2p_allreduce_bfloat16")
+        def gather(out, local, group=None):
+            events.append("vote")
+            out[:] = [local, next(peers)]
 
-            # OneShot must reject devices with >64 AIV cores (72-AIV flag slot aliasing guard).
-            with (patch.object(collectives_provider, "_vector_core_count", return_value=72),
-                  collectives_provider.override_p2p_max_bytes(192 * 1024)):
-                with self.assertRaises(NotImplementedError):
-                    provider.prepare_all_reduce(m192, group)
-
-            # Phase-3 import failure coordinates close -> all_gather(close_ok) -> free; close_p2p_channels is idempotent.
-            events, idx = [], [0]
-            provider.world, provider._p2p_twoshot_state = 2, None
-            provider._library.mk_p2p_malloc = Mock(side_effect=lambda sz, out: (setattr(out._obj, "value", 0x5000), 0)[1])
-            provider._library.mk_p2p_memset = provider._library.mk_p2p_set_import_pids = provider._library.mk_p2p_enable_peer = Mock(return_value=0)
-            provider._library.mk_p2p_export = Mock(side_effect=lambda p, s, b, n: (setattr(b, "value", b"key0"), 0)[1])
-            provider._library.mk_p2p_get_bare_tgid = Mock(side_effect=lambda out: (setattr(out._obj, "value", 1234), 0)[1])
-            provider._library.mk_p2p_import = Mock(side_effect=lambda k, out: (setattr(out._obj, "value", 0x6000), 0)[1])
-            provider._library.mk_p2p_close = Mock(side_effect=lambda k: (events.append("close"), 0)[1])
-            provider._library.mk_p2p_free = Mock(side_effect=lambda p: (events.append("free"), 0)[1])
-            def fake_ag(out, obj, group=None):
-                i = idx[0]; idx[0] += 1
-                if i == 0:
-                    out[0], out[1] = obj, (True, 1235, 1, b"key1")
-                elif i == 1:
-                    out[0], out[1] = obj, True
-                elif i == 2:
-                    out[0], out[1] = obj, False
-                else:
-                    events.append("ag_close")
-                    out[0], out[1] = obj, True
-            fake_npu = NS(device=lambda _d: nullcontext())
-            with (
-                patch.object(collectives_provider, "build_p2p_twoshot", return_value=b2),
-                patch.object(collectives_provider, "_toolkit", return_value=root),
-                patch.object(collectives_provider, "child_vector_resources", return_value={"aiv_type": 1}),
-                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
-                patch.object(collectives_provider.dist, "get_rank", return_value=0),
-                patch.object(collectives_provider.dist, "all_gather_object", side_effect=fake_ag),
-            ):
-                self.assertIsNone(provider._ensure_p2p_twoshot(group))
-                self.assertTrue(provider._p2p_twoshot_state is False and events == ["close", "ag_close", "free"])
-                for failure in ("close", "free"):
-                    idx[0], provider._p2p_twoshot_state = 0, None
-                    with (
-                        patch.object(provider._library, "mk_p2p_" + failure, side_effect=OSError(failure)),
-                        self.assertLogs(collectives_provider.logger, level="ERROR"),
-                    ):
+        enter = self.enterContext
+        enter(patch.object(collectives_provider, "build_p2p_twoshot", return_value=artifact))
+        enter(patch.object(collectives_provider, "_toolkit", return_value=root))
+        enter(patch.object(collectives_provider, "child_vector_resources", return_value={"aiv_type": 1}))
+        enter(patch.object(torch, "npu", NS(device=lambda _: nullcontext()), create=True))
+        enter(patch.object(collectives_provider.dist, "get_rank", return_value=0))
+        enter(patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather))
+        for failure in (None, "close", "free"):
+            events.clear()
+            peers = iter(((True, 1235, 1, b"key1"), True, False, True))
+            provider._p2p_twoshot_state = None
+            with self.subTest(failure=failure):
+                if failure:
+                    with (patch.object(lib, "mk_p2p_" + failure, side_effect=OSError(failure)),
+                          self.assertLogs(collectives_provider.logger, level="ERROR")):
                         self.assertIsNone(provider._ensure_p2p_twoshot(group))
-                    self.assertIs(provider._p2p_twoshot_state, False)
-                    self.assertEqual(idx[0], 4)
                     attr, leaked = provider._leaked_p2p_channels[-1]
                     self.assertEqual(attr, "_p2p_twoshot_state")
                     self.assertEqual(leaked["imported_keys"], [b"key1"] if failure == "close" else [])
                     self.assertEqual(leaked["local_ptr"].value, 0x5000)
-            events.clear()
-            provider._p2p_state = None
-            provider._p2p_twoshot_state = {"local_ptr": ctypes.c_void_p(0x7000), "imported_keys": [b"peer1"]}
-            def fake_release_ag(out, obj, group=None):
-                events.append("ag")
-                out[0], out[1] = obj, True
-            with (
-                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
-                patch.object(collectives_provider.dist, "is_initialized", return_value=True),
-                patch.object(collectives_provider.dist, "all_gather_object", side_effect=fake_release_ag),
-            ):
-                provider.close_p2p_channels(group); provider.close_p2p_channels(group)
-            self.assertTrue(provider._p2p_twoshot_state is None and events == ["close", "ag", "free", "ag"])
+                else:
+                    self.assertIsNone(provider._ensure_p2p_twoshot(group))
+                    self.assertEqual(events, ["vote"] * 3 + ["close", "vote", "free"])
+                self.assertIs(provider._p2p_twoshot_state, False)
+                self.assertEqual(events.count("vote"), 4)
 
-            # Close failure on any rank must skip mk_p2p_free, mark channel permanently unusable (False), and record leak.
+        enter(patch.object(collectives_provider.dist, "is_initialized", return_value=True))
+        for agreed in (True, False):
             events.clear()
+            peers = iter((agreed, agreed))
             provider._leaked_p2p_channels = []
-            provider._p2p_twoshot_state = {"local_ptr": ctypes.c_void_p(0x8000), "imported_keys": [b"peer1"]}
-            provider._library.mk_p2p_close = Mock(side_effect=lambda k: (events.append("close"), 0)[1])
-            def fake_peer_close_fail(out, obj, group=None):
-                events.append("ag")
-                out[0], out[1] = obj, False
-            with (
-                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
-                patch.object(collectives_provider.dist, "is_initialized", return_value=True),
-                patch.object(collectives_provider.dist, "all_gather_object", side_effect=fake_peer_close_fail),
-            ):
-                provider.close_p2p_channels(group)
-            self.assertIs(provider._p2p_twoshot_state, False)
-            self.assertEqual(events, ["close", "ag", "ag"])
-            self.assertEqual(len(provider._leaked_p2p_channels), 1)
-            self.assertEqual(provider._leaked_p2p_channels[0][1]["local_ptr"].value, 0x8000)
+            state = {"local_ptr": ctypes.c_void_p(0x8000), "imported_keys": [b"peer1"]}
+            provider._p2p_twoshot_state = state
+            provider.close_p2p_channels(group)
+            provider.close_p2p_channels(group)
+            self.assertIs(provider._p2p_twoshot_state, None if agreed else False)
+            self.assertEqual(events, ["close", "vote", "free", "vote"] if agreed else ["close", "vote", "vote"])
+            if not agreed:
+                self.assertEqual(provider._leaked_p2p_channels, [("_p2p_twoshot_state", state)])
+                self.assertEqual(state["local_ptr"].value, 0x8000)
 
     def test_use_prepared_collectives_blocks_rank_local_initialization(self):
         group = Mock()

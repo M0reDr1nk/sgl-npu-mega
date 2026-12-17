@@ -150,6 +150,9 @@ if (( use_spec )); then
     --speculative-num-steps "$n" --speculative-num-draft-tokens "$((n+1))" "${draft_args[@]}")
 fi
 
+# Concurrency and the captured batch sizes travel together: a batch size that
+# is served but never captured runs eager, which is an order of magnitude
+# slower and not comparable to the captured lane.
 max_running=${MAX_RUNNING_REQUESTS:-1}
 graph_bs=${CUDA_GRAPH_BS:-1}
 radix=()

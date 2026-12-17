@@ -29,7 +29,7 @@ The shared runtime checks current PD handoffs. The GLM-5.3-Flash step planner co
 - `StaticSession` rejects unrecorded writes and missing dependencies. BladeRT automatic coarse capture handles `aten::where.self` and `aten::gather` through CANN export. A failed export can leave an eager result without a recorded producer, so the dependency check must remain enabled.
 - TP ranks compare plans and binary SHA-256 digests over the CPU group. Unsupported layouts decline collectively. Unclassified capture failures abort publication. Invalid tuning settings fail across ranks. Inconsistent settings or missing capabilities disable tuning.
 - The model normally limits OneShot to 192 KiB, subject to a 248 KiB per-core UB budget. Aligned TP8 Verify and Draft shapes can lower that threshold, including the 192 KiB BS4 Verify reduction on 64 lanes. TwoShot uses a separate 9 MiB channel and supports aligned payloads up to 2 MiB. Graph owners coordinate peer closure before freeing exported storage. Failed releases disable the channel and retain the handles.
-- Narrow projections use Cube kernels. Direct MoE routing handles eligible shapes up to 512 routes, with `MoeInitRoutingV3` as fallback. Standard CANN capability checks inspect OPP metadata for fused KDA and quantization kernels. The PoolKeyIndexer overlay applies only to a recognized flag-drain issue.
+- Narrow projections use Cube kernels. Every batch uses CANN `MoeInitRoutingV3`. Verify projections and packed Draft top-1 gathers use CANN Slice. PoolKeyIndexer uses the installed CANN operator. Capability checks inspect OPP metadata for fused KDA and quantization kernels.
 
 ## Launch and historical measurements
 
@@ -49,4 +49,4 @@ The following results come from the 2026-12-15 comparison of `ddae295a` and Nati
 | Mean acceptance length | 3.173, with no Verify or Draft fallback on any rank |
 | GSM8K | 125/128 (97.66%, no unparsed answers), 97.04% on all 1,319 questions versus 96.82% for Native |
 
-See the [environment list](envs_list.md) for `SGLANG_NPU_MK_DRAFT_DECODE`, `SGLANG_NPU_FUSE_DRAFT_DECODE`, `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` and `MK_PKI_FLAG_DRAIN`.
+See the [environment list](envs_list.md) for `SGLANG_NPU_MK_DRAFT_DECODE`, `SGLANG_NPU_FUSE_DRAFT_DECODE` and `SGLANG_GLM53_FLASH_MK_STATIC_TUNING`.

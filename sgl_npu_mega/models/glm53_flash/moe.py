@@ -1,18 +1,66 @@
-"""GLM-5.3-Flash TP-local MoE executor (shared by Verify and Draft) and Verify MoE capture contracts."""
-
-from types import SimpleNamespace
+"""GLM-5.3-Flash MXFP8 projections, local experts and native MoE capture."""
 
 import torch
 
-from sgl_npu_mega.layers.quant_linear import native_mxfp8_expert_weights
-from .glm53_flash_model_args import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
-from .operators import cast_tensor
-from .operators.glm53_flash_moe_ops import extract_glm53_flash_mx_mlp_weights, forward_glm53_flash_fused_mx_mlp
+from sgl_npu_mega.layers.quant_linear import (
+    mx_linear,
+    mxfp8_projection,
+    native_mx_linear_weights,
+    native_mxfp8_expert_weights,
+)
 
-# Built-in CANN MoeInitRoutingV3 outperforms direct route at BS16 (768 routes); keep AscendC for <=512 routes.
-_DIRECT_ROUTE_MAX_ROUTES = 512
+from .bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
+from .cache import cast_tensor
+
+
+def extract_glm53_flash_mx_mlp_weights(mlp):
+    gate_up, down = getattr(mlp, "gate_up_proj", None), getattr(mlp, "down_proj", None)
+    if getattr(mlp, "swiglu_limit", None) != 10.0 or gate_up is None or down is None or getattr(gate_up, "bias", None) is not None or getattr(down, "bias", None) is not None:
+        return None
+    try:
+        w_gu, s_gu = native_mx_linear_weights(gate_up)
+        w_down, s_down = native_mx_linear_weights(down)
+    except (AttributeError, ValueError):
+        return None
+    if w_gu.device != w_down.device or w_gu.shape[1] % 128 != 0 or w_down.shape[0] * 2 != w_gu.shape[1]:
+        return None
+    return (gate_up, down, gate_up.weight, gate_up.weight_scale_inv, down.weight, down.weight_scale_inv, w_gu, s_gu, w_down, s_down)
+
+
+def forward_glm53_flash_fused_mx_mlp(capture, mlp, hidden, *, extracted=None, pre_quant=None):
+    from bladert.graph.capture import UnsupportedNativeCapture
+
+    from sgl_npu_mega.operators.native.swiglu_mx_quant import record_swiglu_mx_quant, supports_swiglu_mx_quant
+
+    extracted = extract_glm53_flash_mx_mlp_weights(mlp) if extracted is None else extracted
+    if extracted is None:
+        return None
+    gu_m, dn_m, w_gu_o, s_gu_o, w_dn_o, s_dn_o, w_gu, s_gu, w_dn, s_dn = extracted
+    if (
+        gu_m.weight is not w_gu_o or gu_m.weight_scale_inv is not s_gu_o or dn_m.weight is not w_dn_o or dn_m.weight_scale_inv is not s_dn_o
+        or not isinstance(hidden, torch.Tensor) or hidden.device.type != "npu" or hidden.device != w_gu.device
+        or hidden.dtype != torch.bfloat16 or hidden.ndim != 2 or not 1 <= hidden.shape[0] <= 128
+        or hidden.shape[1] != w_gu.shape[0] or not hidden.is_contiguous()
+        or (pre_quant is None and not supports_swiglu_mx_quant())
+    ):
+        return None
+    if pre_quant is not None:
+        x_q, x_s = pre_quant
+        if x_q.device != w_gu.device or x_s.device != w_gu.device or x_q.dtype != torch.float8_e4m3fn or x_q.shape != hidden.shape or x_s.shape != (hidden.shape[0], hidden.shape[1] // 64, 2):
+            return None
+        gate_up = mxfp8_projection(x_q, w_gu, x_s, s_gu, torch.bfloat16)
+    else:
+        gate_up = mx_linear(hidden, w_gu, s_gu)
+    try:
+        act_q, act_s = record_swiglu_mx_quant(capture, gate_up, clamp_limit=float(mlp.swiglu_limit))
+    except UnsupportedNativeCapture:
+        if callable(act_fn := getattr(mlp, "act_fn", None)):
+            return mx_linear(act_fn(gate_up), w_dn, s_dn)
+        raise
+    return mxfp8_projection(act_q, w_dn, act_s, s_dn, torch.bfloat16)
+
+
 MTP5_BS16_ROWS = 16 * (5 + 1)
-_SHARED_ROUTE_ROWS = frozenset(bs * (steps + 1) for bs in (1, 2, 4, 8, 16) for steps in range(3, 8))
 
 
 def _unquantized_gate(gate):
@@ -127,30 +175,18 @@ class Glm53FlashLocalMoE:
             k_group=topk_cfg.topk_group if use_grouped else 1, group_count=topk_cfg.num_expert_group if use_grouped else 1,
             group_select_mode=1 if use_grouped else 0, renorm=0, norm_type=1, out_flag=False, routed_scaling_factor=float(scale), eps=1e-20,
         )
-        routed = shared_pre_quant = None
-        if quant_mode == 3 and group_list_type == 1 and topk_ids.numel() <= _DIRECT_ROUTE_MAX_ROUTES:
-            from sgl_npu_mega.operators.ascendc.moe_init_routing import ASCENDC_OPS, _within_direct_window, try_direct_route
-
-            num_experts = experts.moe_runner_config.num_experts
-            if ASCENDC_OPS is not None and self._shared_mx_weights is not None and _within_direct_window(hidden, topk_ids, num_experts, capture, max_routes=_DIRECT_ROUTE_MAX_ROUTES):
-                shared_pre_quant = _route_quant(hidden)
-            direct = try_direct_route(
-                hidden, topk_ids, num_experts, capture, pre_quant=shared_pre_quant, max_routes=_DIRECT_ROUTE_MAX_ROUTES,
-                share_rows=hidden.shape[1] == ModelArgsGLM5_3Flash.hidden_size and hidden.shape[0] in _SHARED_ROUTE_ROWS,
-            )
-            if direct is not None:
-                routed = SimpleNamespace(hidden_states=direct[0], expanded_row_idx=direct[1], expert_tokens=direct[2], scale=direct[3])
+        shared_pre_quant = None
         if (
-            routed is None and capture is not None and quant_mode == 3 and group_list_type == 1
+            capture is not None and quant_mode == 3 and group_list_type == 1
             and hidden.shape[0] == MTP5_BS16_ROWS and self._shared_mx_weights is not None
         ):
-            # Use the direct path's full-mantissa scales for both expert branches.
+            # Reuse the quantized input for both expert branches at 96 rows.
             shared_pre_quant = _route_quant(hidden)
             routed = npu_moe_init_routing(
                 shared_pre_quant[0], topk_ids, experts.moe_runner_config.num_experts,
                 quant_mode=3, scale=shared_pre_quant[1], active_num=topk_ids.numel(),
             )
-        elif routed is None:
+        else:
             routed = npu_moe_init_routing(hidden, topk_ids, experts.moe_runner_config.num_experts, quant_mode=quant_mode, active_num=topk_ids.numel())
         # Run shared experts after routing to avoid overlapping workspace lifetimes and keep BS16 within the 960 MiB shared arena.
         shared = self._forward_shared(capture, hidden, pre_quant=shared_pre_quant)
@@ -190,11 +226,16 @@ def glm53_flash_verify_moe_ops(rows):
     from sgl_npu_mega.operators.native.clipped_swiglu import LazyClippedSwiglu
     from sgl_npu_mega.operators.native.matmul_v3 import MatMulV3
     from sgl_npu_mega.operators.native.swiglu_group_quant import swiglu_group_quant
-    from .operators.glm53_flash_native_contracts import (
-        Glm53FlashFinalize, Glm53FlashGroupedMatmul, Glm53FlashMoeGatingTopK,
-        Glm53FlashPreQuantRoute, Glm53FlashRoute, Glm53FlashRouterMatMul,
+
+    from .ops import (
+        Glm53FlashFinalize,
+        Glm53FlashGroupedMatmul,
+        Glm53FlashMoeGatingTopK,
+        Glm53FlashPreQuantRoute,
+        Glm53FlashRoute,
+        Glm53FlashRouterMatMul,
+        Glm53FlashVerifyMatMul,
     )
-    from .operators.glm53_flash_target_ops import Glm53FlashVerifyMatMul
 
     ops = {
         "npu::npu_clipped_swiglu": LazyClippedSwiglu(max_gate_up=24576),

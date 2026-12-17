@@ -13,7 +13,8 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .audit import DispatchTracker, write_binding
+from .audit import _current_rank, write_binding
+from .env import env_int
 from .pd_decode import install_handoff_hook
 from .policy import (
     ModelConstraints,
@@ -172,13 +173,21 @@ class Binding:
                 "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
             )
         self._build_runtime = build_runtime
-        # Debug-only route audit; never enable during timing runs.
+        self.hits = set()
+        # Debug-only binding audit; never enable during timing runs.
         self.audit = os.getenv("MK_AUDIT_DIR")
         # Debug-only per-dispatch counter; 0 keeps hot-path work at one dict update.
-        self._dispatch_tracker = DispatchTracker()
-        self.hits = self._dispatch_tracker.hits
-        self.dispatch_counts = self._dispatch_tracker.counts
-        self.dispatch_log_every = self._dispatch_tracker.log_every
+        self.dispatch_counts = {}
+        raw_log_every = os.getenv("MK_DISPATCH_LOG_EVERY") or "0"
+        try:
+            self.dispatch_log_every = env_int(
+                "MK_DISPATCH_LOG_EVERY", default=0, minimum=0, strict=True
+            )
+        except ValueError:
+            raise ValueError(
+                "MK_DISPATCH_LOG_EVERY must be a non-negative "
+                f"integer, got {raw_log_every!r}"
+            ) from None
 
     @property
     def mode(self) -> str:
@@ -187,8 +196,20 @@ class Binding:
 
     def hit(self, route, *, shape=None):
         """Count and log dispatches for one route."""
-        self._dispatch_tracker.log_every = self.dispatch_log_every
-        self._dispatch_tracker.hit(route, shape=shape, steps=self.steps)
+        counts = self.dispatch_counts
+        counts[route] = counts.get(route, 0) + 1
+        periodic = self.dispatch_log_every and sum(counts.values()) % self.dispatch_log_every == 0
+        if not periodic and route in self.hits:
+            return
+        rank = _current_rank()
+        if periodic:
+            logger.info("Ascend MK dispatch counts rank=%s %s", rank, dict(counts))
+        if route not in self.hits:
+            self.hits.add(route)
+            if shape is None:
+                logger.info("Ascend MK dispatch=%s N=%s rank=%s", route, self.steps, rank)
+            else:
+                logger.info("Ascend MK dispatch=%s shape=%s N=%s rank=%s", route, shape, self.steps, rank)
 
     def build(self, model):
         """Build the MegaKernel runtime and verify host weight storage stayed intact."""
@@ -220,15 +241,13 @@ class Binding:
         return NpuEagleDraftRuntime(worker, self)
 
     def graph_backend(self, runner, enable_memory_saver):
-        """Return a graph backend when this runner and mode are eligible."""
-        if enable_memory_saver:
-            return None
+        """Return a ``MegaGraphBackend`` when this runner and mode are eligible."""
         expected = (
             DecodeCudaGraphRunner
             if self.role == "target"
             else EAGLEDraftCudaGraphRunner
         )
-        if not isinstance(runner, expected):
+        if not isinstance(runner, expected) or enable_memory_saver:
             return None
         from .graph_backend import MegaGraphBackend
 

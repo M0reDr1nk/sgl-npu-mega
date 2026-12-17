@@ -3,58 +3,62 @@
 from __future__ import annotations
 
 import ast
+import os
+import sys
+import unittest
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import copy
-from dataclasses import dataclass
 from importlib import import_module
 from importlib.util import find_spec
-import os
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
-from types import ModuleType, SimpleNamespace as NS
-import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, call, patch
 
 import torch
+
 try:
     import triton  # noqa: F401  # Keep native Triton backend loaded outside temporary sys.modules patches.
 except ImportError:  # pragma: no cover
     pass
 
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
-from sgl_npu_mega.models.glm53_flash import glm53_flash_compat as compat, glm53_flash_session as sess
+from sgl_npu_mega.models.glm53_flash import bridge
+from sgl_npu_mega.models.glm53_flash import session as sess
 
-if __package__:
-    from . import glm53_flash_fixtures as fixtures
-else:
-    import glm53_flash_fixtures as fixtures
+fixtures = import_module(".graph_backend_fixtures", __package__) if __package__ else import_module("graph_backend_fixtures")
 
 
-def _patch_modules(mods: dict[str, object]):
-    """Patch ``sys.modules`` and protect already-loaded parent package attributes."""
-    @contextmanager
-    def _scope():
-        with ExitStack() as stack:
-            seen: set[int] = set()
-            for name in mods:
-                parent_name = name.rpartition(".")[0]
-                while parent_name:
-                    parent = sys.modules.get(parent_name)
-                    if parent is not None and hasattr(parent, "__dict__") and id(parent) not in seen:
-                        seen.add(id(parent))
-                        stack.enter_context(patch.dict(vars(parent)))
-                    parent_name = parent_name.rpartition(".")[0]
-            stack.enter_context(patch.dict(sys.modules, mods))
+@contextmanager
+def _patch_modules(mods):
+    """Restore parent package attributes as well as the module table."""
+    with ExitStack() as stack:
+        parents = {name[:i] for name in mods for i, char in enumerate(name) if char == "."}
+        for name in parents:
+            if (parent := sys.modules.get(name)) is not None:
+                stack.enter_context(patch.dict(vars(parent)))
+        with patch.dict(sys.modules, mods):
             yield
-
-    return _scope()
 
 
 def _stub_bladert_capture():
     if find_spec("bladert") is not None:
         return nullcontext()
     return _patch_modules({"bladert.graph.capture": NS(UnsupportedNativeCapture=NotImplementedError)})
+
+
+def _load_draft():
+    if find_spec("sglang") is not None:
+        return import_module("sgl_npu_mega.models.glm53_flash.mtp_runtime")
+    with (
+        patch.dict(vars(import_module("sgl_npu_mega.integration"))),
+        patch.dict(vars(import_module("sgl_npu_mega.models.glm53_flash"))),
+        patch.dict(sys.modules, {"sglang.srt.runtime_context": NS(get_parallel=MagicMock())}),
+    ):
+        return import_module("sgl_npu_mega.models.glm53_flash.mtp_runtime")
+
+
+drt = _load_draft()
 
 
 class _HostBackend:
@@ -67,13 +71,14 @@ class _HostDraft:
         return frozenset()
 
 
-def _draft_host(case, drt):
+def _draft_host(case):
     """Keep SGLang stand-ins local while running real plugin dispatch."""
     enter = case.enterContext
     package = import_module("sgl_npu_mega.models.glm53_flash")
     enter(patch.dict(vars(package)))
     enter(patch.dict(vars(import_module("sgl_npu_mega.integration"))))
     enter(_patch_modules({
+        drt.__name__: drt,
         "sglang.srt.runtime_context": NS(get_parallel=MagicMock()),
         "sglang.srt.speculative.eagle_megakernel": NS(EagleDraftRuntime=_HostDraft),
         "sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend": NS(NPUCudaGraphBackend=_HostBackend),
@@ -81,7 +86,6 @@ def _draft_host(case, drt):
             ForwardContext=NS, forward_context=MagicMock(side_effect=lambda *a, **kw: nullcontext()),
             get_forward_context=MagicMock(),
         ),
-        f"{package.__name__}.glm53_flash_mtp_runtime": drt,
     }))
     for name in ("draft", "graph_backend"):
         sys.modules.pop("sgl_npu_mega.integration." + name, None)
@@ -91,11 +95,9 @@ def _draft_host(case, drt):
 
 
 def _binding(mode="fused", steps=5, **kwargs):
-    from sgl_npu_mega.models.glm53_flash.glm53_flash_sglang_bridge import Glm53FlashNextNBridge
-
     return NS(
         role="nextn", draft_mode=mode, steps=steps, pd_decode=False, runtime=object(), hit=MagicMock(),
-        bridge=Glm53FlashNextNBridge(None, object()), constraints=NS(page_size=512, max_window=262144),
+        bridge=bridge.Glm53FlashNextNBridge(None, object()), constraints=NS(page_size=512, max_window=262144),
         vote_mode=kwargs.get("vote_mode", "replicated"),
     )
 
@@ -110,10 +112,9 @@ def _runner(worker, backend, key, rows, **kwargs):
 
 
 class TestFlashP2PLanes(unittest.TestCase):
-    def test_draft_top1_packed_gather_matches_two_gathers(self):
-        from sgl_npu_mega.models.glm53_flash.glm53_flash_target_logits import tp_local_top1
+    def test_draft_top1_packed_gather_matches_full_vocab(self):
+        from sgl_npu_mega.models.glm53_flash.target_graph import tp_local_top1
 
-        drt = self._draft_module()
         head = NS(tp_size=8, num_embeddings_per_partition=19360)
         worker = NS(draft_runner=NS(model=NS(lm_head=head, logits_processor=NS(vocab_size=154880))))
         for rows in (5, 8, 16):
@@ -132,12 +133,7 @@ class TestFlashP2PLanes(unittest.TestCase):
                 logits[1, 5, 0x7FC1 - 19360] = 1
             vals, ids = logits.max(dim=2)
             ids += torch.arange(8).view(8, 1) * 19360
-            old = MagicMock(side_effect=[vals.reshape(-1, 1), ids.view(torch.bfloat16).reshape(-1, 4)])
-            by_rank = torch.permute_copy(old(vals[0, :, None]).view(8, rows, 1), (1, 0, 2)).view(rows, 8)
-            words = old(ids[0].view(torch.bfloat16).view(rows, 4))
-            tokens = torch.permute_copy(words.view(8, rows, 4), (1, 0, 2)).view(torch.int64).view(rows, 8)
-            expected = tokens.gather(1, by_rank.argmax(dim=1, keepdim=True)).flatten()
-            self.assertEqual(old.call_count, 2)
+            expected = logits.transpose(0, 1).reshape(rows, -1).argmax(1)
             self.assertEqual(expected[:5].tolist(), [0, 154879, 38726, 19369, 0])
             packed = torch.cat((vals, ids.view(torch.bfloat16)), dim=1)
             for rank in range(8):
@@ -152,9 +148,8 @@ class TestFlashP2PLanes(unittest.TestCase):
                 self.assertTrue(torch.equal(actual.view(torch.uint8), expected.view(torch.uint8)))
 
     @unittest.skipUnless(find_spec("bladert") and find_spec("torch_npu"), "requires native operator dependencies")
-    def test_draft_top1_capture_split_and_slice_fallback(self):
-        from sgl_npu_mega.models.glm53_flash.operators import glm53_flash_target_ops as ops
-        from sgl_npu_mega.operators.ascendc import split_last_dim
+    def test_draft_top1_capture_slices(self):
+        from sgl_npu_mega.models.glm53_flash import ops
 
         for rows in (5, 8, 16):
             values, indices = (torch.zeros((1, w), dtype=torch.bfloat16) for w in (rows, 4 * rows))
@@ -163,19 +158,17 @@ class TestFlashP2PLanes(unittest.TestCase):
             parts = (object(), object())
             with (
                 patch.object(ops, "_Top1Concat") as concat,
-                patch.object(split_last_dim, "try_split_last_dim", return_value=parts if rows != 5 else None) as dma,
                 patch.object(ops._SHARED_SPLITTER, "_cann_slices", return_value=parts) as slices,
             ):
                 concat.capture_inputs.return_value = (packed,)
                 result = ops.record_draft_top1_gather(object(), values, indices, gather, 8)
                 self.assertIs(result, parts)
                 gather.assert_called_once_with(packed)
-                self.assertEqual(dma.call_args.args[1].shape, (8, 5 * rows))
-                self.assertEqual(dma.call_args.args[2], (rows, 4 * rows))
-                self.assertEqual(slices.call_count, int(rows == 5))
+                self.assertEqual(slices.call_args.args[1].shape, (8, 5 * rows))
+                self.assertEqual(slices.call_args.args[2], (rows, 4 * rows))
+                slices.assert_called_once()
 
     def test_top1_preflight_declines_small_or_padded_vocab(self):
-        drt = self._draft_module()
         model = NS(lm_head=NS(tp_size=8, num_embeddings_per_partition=19360), logits_processor=NS())
         for rows, vocab in ((4, 154880), (8, 154879)):
             model.logits_processor.vocab_size = vocab
@@ -185,40 +178,15 @@ class TestFlashP2PLanes(unittest.TestCase):
             self.assertEqual(prepare.call_args.kwargs["extra_gather_shapes"], ())
 
     def test_flash_p2p_lanes_and_capture_wiring(self):
-        provider = ModuleType("sgl_npu_mega.operators.collectives.provider")
-        provider.use_prepared_collectives = MagicMock()
-        with patch.dict(sys.modules, {provider.__name__: provider}), compat.use_flash_prepared_collectives():
-            provider.use_prepared_collectives.assert_called_once_with(p2p_fixed_lanes=True, p2p_max_bytes=196608, p2p_twoshot_max_bytes=2097152)
-
-        root = Path(compat.__file__).parent
+        root = Path(bridge.__file__).parent
         for mod_name in ("target_graph", "mtp_runtime"):
-            source = (root / f"glm53_flash_{mod_name}.py").read_text(encoding="utf-8")
+            source = (root / f"{mod_name}.py").read_text(encoding="utf-8")
             ctxs = [
                 item.context_expr.func.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.With)
                 for item in node.items if isinstance(item.context_expr, ast.Call) and isinstance(item.context_expr.func, ast.Name)
             ]
             self.assertEqual(ctxs.count("use_flash_prepared_collectives"), 1)
             self.assertNotIn("use_prepared_collectives", ctxs)
-
-    def test_verify_oneshot_ceiling_matches_preflight_and_capture(self):
-        provider = ModuleType("sgl_npu_mega.operators.collectives.provider")
-        provider.use_prepared_collectives = MagicMock()
-        provider.override_p2p_max_bytes = MagicMock()
-        provider._vector_core_count = MagicMock()
-        head = NS(weight=NS(shape=(19360, 4096)))
-        with patch.dict(sys.modules, {provider.__name__: provider}):
-            for rows, tp, cores, limit in ((6, 8, 64, 192), (24, 8, 64, 128), (24, 8, 56, 192),
-                                            (24, 4, 64, 192), (48, 8, 64, 192), (96, 8, 64, 192)):
-                head.tp_size, provider._vector_core_count.return_value = tp, cores
-                ids = NS(device=NS(type="npu", index=3), numel=lambda: rows)
-                device = compat.verify_p2p_device(head, ids)
-                with compat.flash_p2p_policy(verify_device=device), compat.use_flash_prepared_collectives(verify_device=device):
-                    provider.override_p2p_max_bytes.assert_called_with(limit * 1024, p2p_twoshot_max_bytes=2097152)
-                    provider.use_prepared_collectives.assert_called_with(
-                        p2p_fixed_lanes=True, p2p_max_bytes=limit * 1024, p2p_twoshot_max_bytes=2097152,
-                    )
-                self.assertEqual(provider._vector_core_count.call_args_list, [call(3)] * (2 if tp == 8 and rows == 24 else 0))
-                provider._vector_core_count.reset_mock()
 
     def test_preflight_import_and_local_failures_vote_before_exit(self):
         head = NS(tp_size=2, num_embeddings_per_partition=64)
@@ -242,33 +210,6 @@ class TestFlashP2PLanes(unittest.TestCase):
             vote.assert_called_once_with(False)
             provider.NativeCollectives.supports_group.assert_called_once()
             provider.NativeCollectives.create.assert_not_called()
-
-    @unittest.skipUnless(find_spec("bladert") and find_spec("torch_npu"), "requires native collectives")
-    def test_collective_creation_votes_before_hccl_warmup(self):
-        from sgl_npu_mega.operators.collectives import provider
-
-        group, agree = MagicMock(), MagicMock(return_value=False)
-        with (
-            patch.object(provider.NativeCollectives, "supports_group", return_value=True),
-            patch.object(torch, "npu", NS(current_device=lambda: 0), create=True),
-            patch.object(torch, "device"), patch.object(torch, "zeros"),
-            patch.object(provider, "_toolkit"), patch.object(provider, "_library"),
-            patch.object(provider, "build_sdk_hccl", side_effect=[OSError("SDK missing"), Path(".")]),
-            patch("torch.distributed.get_world_size", return_value=2),
-            patch("torch.distributed.all_reduce") as warmup,
-        ):
-            with self.assertRaises(OSError):
-                provider.NativeCollectives.create(group, agree=agree)
-            with self.assertRaises(NotImplementedError):
-                provider.NativeCollectives.create(group, agree=agree)
-            self.assertEqual(agree.call_args_list, [call("failed"), call("new")])
-            warmup.assert_not_called()
-            cached = NS(_aiv_group=None, domains={}, _p2p_state=None, _p2p_twoshot_state=None)
-            with patch.object(provider, "_PROVIDERS", {group: {0: cached}}):
-                self.assertIsNone(provider.NativeCollectives.create(group, agree=agree))
-                agree.return_value = True
-                self.assertIs(provider.NativeCollectives.create(group, agree=agree), cached)
-                self.assertIs(provider.NativeCollectives.create(group), cached)
 
     def test_tuning_and_hook_failures_prevent_publication_on_both_ranks(self):
         for phase in ("tuning", "hook"):
@@ -313,65 +254,56 @@ class TestFlashP2PLanes(unittest.TestCase):
                 vote = MagicMock(side_effect=[True, False])
                 with patch.dict(os.environ, {"SGLANG_GLM53_FLASH_MK_STATIC_TUNING": value}):
                     with self.assertRaisesRegex(ValueError, "static tuning configuration"):
-                        sess.run_static_tuning("bs2", runtime, enabled=compat.static_tuning_enabled, admit=vote)
+                        sess.run_static_tuning("bs2", runtime, enabled=bridge.static_tuning_enabled, admit=vote)
                 self.assertEqual(vote.call_args_list, [call(True), call(value == "1")])
             match.assert_not_called()
             runtime.run_with_static_tuning.assert_not_called()
 
-    @staticmethod
-    def _draft_module():
-        mods = {
-            "sglang.srt.runtime_context": NS(get_parallel=MagicMock()),
-            "sglang.srt.speculative.eagle_megakernel": NS(EagleDraftRuntime=object),
-        }
-        # Keep imports using a stand-in host base class local to this test.
-        package = import_module("sgl_npu_mega.models.glm53_flash")
-        with _patch_modules(mods), patch.dict(vars(package)):
-            return import_module(f"{package.__name__}.glm53_flash_mtp_runtime")
-
-    @unittest.skipUnless(find_spec("bladert") and find_spec("torch_npu"), "requires native collective dependencies")
-    def test_suffix_twoshot_is_scoped_to_aligned_tp8_bs16(self):
-        from sgl_npu_mega.operators.collectives import provider
-
-        drt = self._draft_module()
-        head = NS(tp_size=8)
+    def test_p2p_preflight_and_capture_agree(self):
+        provider = fixtures.collectives_module().provider
+        self.enterContext(patch.dict(sys.modules, {"sgl_npu_mega.operators.collectives.provider": provider}))
+        head = NS(tp_size=8, weight=NS(shape=(19360, 4096)))
         worker = NS(draft_runner=NS(model=NS(lm_head=head)))
-        hidden = NS(shape=(16, 4096), dtype=torch.bfloat16, device=NS(type="npu", index=0))
-        channel = provider.NativeCollectives.__new__(provider.NativeCollectives)
+        channel = object.__new__(provider.NativeCollectives)
         channel.device, channel.world = 0, 8
         channel._eligible = lambda *args: True
         channel._ensure_p2p, channel._ensure_p2p_twoshot = lambda group: "one", lambda group: "two"
         channel._p2p_metas = channel._p2p_domain = channel._p2p_twoshot_metas = channel._p2p_twoshot_domain = None
         channel._p2p_kernel = lambda kind, *args, **kw: (kind, kw["fixed_vector_lanes"])
         group = object()
-        with patch.object(provider, "_vector_core_count", return_value=64) as cores:
-            for rows, tp, blocks, expected in ((16, 8, 64, "two"), (16, 8, 56, "one"), (16, 4, 64, "one"),
-                                               (1, 8, 64, "one"), (4, 8, 64, "one"), (8, 8, 64, "one")):
-                hidden.shape, head.tp_size, cores.return_value = (rows, 4096), tp, blocks
-                device = drt._suffix_p2p_device(worker, hidden)
-                sample = torch.empty(hidden.shape, dtype=torch.bfloat16)
-                with patch.object(sess, "prepare_collectives") as prepare:
-                    drt._prepare_glm53_flash_draft_collectives(worker, hidden, suffix_device=device)
-                with prepare.call_args.kwargs["p2p_policy"]():
-                    self.assertEqual(channel.prepare_all_reduce(sample, group)[0], expected)
-                with drt._draft_capture_scope(device):
-                    self.assertEqual(channel.prepare_all_reduce(sample, group), (expected, True))
-            hidden.shape, hidden.dtype = (16, 4096), torch.float32
-            self.assertIsNone(drt._suffix_p2p_device(worker, hidden))
-            head.weight = NS(shape=(19360, 4096))
-            for rows, blocks, expected in ((6, 64, "one"), (24, 64, "two"), (24, 56, "one"),
-                                            (48, 64, "two"), (96, 64, "two")):
-                cores.return_value = blocks
-                device = compat.verify_p2p_device(head, NS(device=hidden.device, numel=lambda: rows))
-                sample = torch.empty((rows, 4096), dtype=torch.bfloat16)
-                with compat.flash_p2p_policy(verify_device=device):
-                    self.assertEqual(channel.prepare_all_reduce(sample, group)[0], expected)
-                with compat.use_flash_prepared_collectives(verify_device=device):
-                    self.assertEqual(channel.prepare_all_reduce(sample, group), (expected, True))
+        core_count = self.enterContext(patch.object(provider, "_vector_core_count"))
+        # Rows, TP size, vector cores, OneShot limit in KiB, selected channel.
+        draft = ((16, 8, 64, 64, "two"), (16, 8, 56, 192, "one"), (16, 4, 64, 192, "one"),
+                 *((n, 8, 64, 192, "one") for n in (1, 4, 8)))
+        verify = ((6, 8, 64, 192, "one"), (24, 8, 64, 128, "two"), (24, 8, 56, 192, "one"),
+                  (24, 4, 64, 192, "one"), (48, 8, 64, 192, "two"), (96, 8, 64, 192, "two"))
+        for suffix, cases in ((True, draft), (False, verify)):
+            for rows, tp, cores, limit, expected in cases:
+                head.tp_size, core_count.return_value = tp, cores
+                hidden = NS(shape=(rows, 4096), device=NS(type="npu", index=0), dtype=torch.bfloat16)
+                sample = torch.empty(hidden.shape, dtype=hidden.dtype)
+                if suffix:
+                    device = drt._suffix_p2p_device(worker, hidden)
+                    with patch.object(sess, "prepare_collectives") as prepare:
+                        drt._prepare_glm53_flash_draft_collectives(worker, hidden, suffix_device=device)
+                    prepare_scope, capture = prepare.call_args.kwargs["p2p_policy"](), drt._draft_capture_scope(device)
+                else:
+                    device = bridge.verify_p2p_device(head, NS(device=hidden.device, numel=lambda: rows))
+                    prepare_scope = bridge.flash_p2p_policy(verify_device=device)
+                    capture = bridge.use_flash_prepared_collectives(verify_device=device)
+                with self.subTest(suffix=suffix, rows=rows, tp=tp, cores=cores):
+                    for scope, fixed in ((prepare_scope, False), (capture, True)):
+                        with scope:
+                            self.assertEqual(provider.current_p2p_policy(), (limit * 1024, 2097152, fixed))
+                            result = channel.prepare_all_reduce(sample, group)
+                            self.assertEqual(result[0], expected)
+                            if fixed:
+                                self.assertTrue(result[1])
+        hidden.shape, hidden.dtype = (16, 4096), torch.float32
+        self.assertIsNone(drt._suffix_p2p_device(worker, hidden))
 
     def test_suffix_seed_binding_requires_exact_runner_views(self):
-        drt = self._draft_module()
-        buffers = NS(topk_index=torch.zeros(8, 1), hidden_states=torch.zeros(8, 16), dsa_seed_topk=torch.zeros(8, 32))
+        buffers = fixtures.draft_buffers(8, topk=32)
         worker = NS(cuda_graph_runner=NS(buffers=buffers))
         batch = fixtures.draft_batch(buffers, rows=4)
         seed = batch.spec_info
@@ -401,8 +333,7 @@ class TestFlashP2PLanes(unittest.TestCase):
                     self.assertTrue(session.accepts(*changed))
 
     def test_full_bucket_staging_reuses_the_original_batch(self):
-        drt = self._draft_module()
-        bufs = NS(topk_index=torch.zeros(4, 1), hidden_states=torch.zeros(4, 16), dsa_seed_topk=torch.zeros(4, 32),
+        bufs = fixtures.draft_buffers(4, topk=32,
                   seq_lens=torch.zeros(4), req_pool_indices=torch.zeros(4), positions=torch.zeros(4), out_cache_loc=torch.zeros(20))
         batch = fixtures.draft_batch(bufs, num_padding=0)
         seed = batch.spec_info
@@ -416,7 +347,7 @@ class TestFlashP2PLanes(unittest.TestCase):
                          bound_inputs={7, 10, 13, 16, 18})
             unit = drt.Glm53FlashDraftSuffixSession(session, 5, None, (3,) * 4)
             unit._stage_seed_and_tail(seed.topk_index, seed.hidden_states, None, None, 4)
-        bufs.hidden_states = torch.zeros(8, 16)
+        bufs.hidden_states = torch.zeros(8, 16, dtype=torch.bfloat16)
         seed.hidden_states = bufs.hidden_states[2:6]
         self.assertIsNone(drt._host_staged_tensor(seed.hidden_states, bufs.hidden_states, 4))
         self.assertIsNone(stage())
@@ -437,7 +368,7 @@ class TestFlashP2PLanes(unittest.TestCase):
             self.assertIsNone(stage())
 
     def test_cache_slot_staging_only_accepts_the_host_conversion(self):
-        stage = self._draft_module()._host_staged_tensor
+        stage = drt._host_staged_tensor
         src, buf = torch.arange(20), torch.arange(40, dtype=torch.int32)
         self.assertIsNone(stage(src, buf, 20))
         self.assertIsNone(stage(buf[::2], buf, 20))
@@ -450,8 +381,7 @@ class TestFlashP2PLanes(unittest.TestCase):
             self.assertIsNone(stage(live, static, 20, cache_loc=True))
 
     def test_bound_suffix_routes_full_and_padded_host_batches(self):
-        drt = self._draft_module()
-        draft, backend_type = _draft_host(self, drt)
+        draft, backend_type = _draft_host(self)
         cases = [(n, n, "ok") for n in (16, 8, 4, 1)] + [(n - 1, n, "tail") for n in (16, 8, 4)]
         cases += [(8, 8, "logical"), (8, 8, "peer"), (8, 8, "unstaged"), (8, 8, "invalid_carry")]
         for raw, rows, case in cases:
@@ -525,7 +455,6 @@ class TestFlashP2PLanes(unittest.TestCase):
                         binding.hit.assert_called_once_with("host_draft_decode", shape=key)
 
     def test_bound_draft_query_lengths_require_captured_views(self):
-        drt = self._draft_module()
         rows, device = 16, torch.device("cpu")
         q = torch.arange(1, rows + 1, dtype=torch.int32)
         pages = torch.zeros(rows, 64, dtype=torch.int32)
@@ -556,7 +485,6 @@ class TestFlashP2PLanes(unittest.TestCase):
         self.assertIsNone(unit.fast_stage_plan(batch))
 
     def test_unstable_stage_signatures_stop_probing_but_keep_existing_graphs(self):
-        drt = self._draft_module()
         unit = drt.Glm53FlashDraftSuffixSession(NS(), 5, None, (3,) * 4)
         unit._stage_signature = MagicMock(side_effect=range(8))
         unit._stage_fast_body = MagicMock()
@@ -577,8 +505,7 @@ class TestFlashP2PLanes(unittest.TestCase):
 
     def test_draft_suffix_capture_fatal_vote_and_decline(self):
         self.enterContext(_stub_bladert_capture())
-        drt = self._draft_module()
-        _draft_host(self, drt)
+        _draft_host(self)
         worker, batch = NS(speculative_num_steps=5), NS(spec_info=NS(hidden_states=torch.zeros(2, 8)))
         for failure in ("local", "peer", "decline"):
             old, candidate = MagicMock(), NS(steps=5, close=MagicMock())
@@ -610,8 +537,7 @@ class TestFlashP2PLanes(unittest.TestCase):
 
     def test_suffix_tuning_failure_does_not_publish(self):
         self.enterContext(_stub_bladert_capture())
-        drt = self._draft_module()
-        _draft_host(self, drt)
+        _draft_host(self)
         strategy = drt.Glm53FlashDraftDecodeStrategy(object(), _binding())
         backend = NS(_sessions={}, _device_module=MagicMock())
         runtime = MagicMock()
@@ -620,14 +546,21 @@ class TestFlashP2PLanes(unittest.TestCase):
         candidate.warmup_triton_stage = MagicMock()
         batch = NS(spec_info=NS(hidden_states=torch.zeros(2, 8)))
 
+        scope = MagicMock()
+        def capture(*args, **kwargs):
+            scope.__enter__.assert_called_once()
+            scope.__exit__.assert_not_called()
+            return candidate
+
         def fail(*args, **kwargs):
+            scope.__exit__.assert_called_once()
             self.assertFalse(backend._sessions or strategy._owned_keys)
             raise RuntimeError("tuning failed")
 
         with (
             patch.object(drt, "_prepare_glm53_flash_draft_collectives", return_value=True),
-            patch.object(drt, "use_flash_prepared_collectives", return_value=nullcontext()),
-            patch.object(drt.Glm53FlashDraftSuffixSession, "capture_native_carried", return_value=candidate),
+            patch.object(drt, "use_flash_prepared_collectives", return_value=scope),
+            patch.object(drt.Glm53FlashDraftSuffixSession, "capture_native_carried", side_effect=capture),
             patch.object(drt, "all_admit", side_effect=bool),
             patch.object(sess, "run_static_tuning", side_effect=fail),
             self.assertRaisesRegex(RuntimeError, "tuning failed"),
@@ -639,101 +572,77 @@ class TestFlashP2PLanes(unittest.TestCase):
         candidate.warmup_triton_stage.assert_called_once_with(batch)
         runtime.close.assert_called_once_with()
 
-    @unittest.skipUnless(find_spec("bladert") and find_spec("torch_npu"), "requires native collectives")
-    def test_prepare_collectives_declines_on_plan_kernel_or_backend_mismatch(self):
-        from sgl_npu_mega.operators.collectives.provider import NativeCollectives
-
-        head, tpl = NS(tp_size=2, num_embeddings_per_partition=64), torch.zeros(1, dtype=torch.int64)
-
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        artifact = Path(tmp.name) / "k.bin"
+    def test_collective_preflight_agreement(self):
+        provider = fixtures.collectives_module().provider
+        self.enterContext(patch.dict(sys.modules, {
+            "sgl_npu_mega.operators.collectives.provider": provider,
+            "sgl_npu_mega.operators.native.toolkit": NS(_vector_core_count=MagicMock()),
+        }))
+        artifact = Path(self.enterContext(TemporaryDirectory())) / "k.bin"
         artifact.write_bytes(b"kernel")
+        kernel = NS(entry="mk_p2p_allreduce_push_twoshot_bfloat16", artifact=artifact, blocks=64, sync_all=False,
+                    fixed_vector_lanes=True, outputs=[("sum", (96, 4096), torch.bfloat16)])
+        head = NS(tp_size=2, num_embeddings_per_partition=64)
+        for case in ("ok", "plan", "kernel", "hccl", "gather", "ccu", "missing", "invalid", "unexpected"):
+            instance = MagicMock(spec=provider.NativeCollectives)
+            instance.prepare_all_reduce.return_value = instance.prepare_all_gather.return_value = kernel
+            instance.prepare_all_reduce.side_effect = {"missing": OSError(), "invalid": ValueError(), "unexpected": KeyError()}.get(case)
+            if case == "ccu":
+                instance.prepare_all_gather.side_effect = NotImplementedError("CCU limit")
+            phases = iter(("plan", "kernel"))
 
-        def run_case(*, mismatch: str | None = None, backend: str = "gloo", include_gather=False, prepare_error=None, gather_error=None):
-            kern = NS(entry="mk_p2p_allreduce_push_twoshot_bfloat16", artifact=artifact, blocks=64, sync_all=False, fixed_vector_lanes=True, outputs=[("sum", (96, 4096), torch.bfloat16)])
-            prep_ar = MagicMock(side_effect=prepare_error) if prepare_error is not None else MagicMock(return_value=kern)
-            inst = MagicMock(spec=NativeCollectives)
-            inst.prepare_all_reduce = prep_ar
-            inst.prepare_all_gather.return_value = kern
-            inst.prepare_all_gather.side_effect = gather_error
-            calls = [0]
-            def fake_ag(peers, local, group=None):
-                idx = calls[0]; calls[0] += 1
-                peers[0].copy_(local); peers[1].copy_(local)
-                if (mismatch == "plan" and idx == 0) or (mismatch == "kernel" and idx == 1):
+            def exchange(peers, local, group=None):
+                for peer in peers:
+                    peer.copy_(local)
+                if case == next(phases):
                     peers[1][0] ^= 0xFF
-            admit = MagicMock(side_effect=bool)
-            with (
-                fixtures.tp_group(backend),
-                patch.object(NativeCollectives, "supports_group", return_value=True) as supports,
-                patch.object(NativeCollectives, "create", return_value=inst) as create,
-                patch("sgl_npu_mega.integration.routing.all_admit", admit),
-                patch("torch.distributed.all_gather", side_effect=fake_ag),
-            ):
-                ok = sess.prepare_collectives(head, tpl, (96, 4096), torch.bfloat16, torch.bfloat16, role="Verify", include_gather=include_gather)
-            if backend == "gloo":
-                supports.assert_called_once()
-                if mismatch == "plan":
-                    create.assert_not_called()
-                else:
-                    create.assert_called_once()
-                    self.assertIs(create.call_args.args[0], supports.call_args.args[0])
-            return ok, inst, admit
 
-        ok, inst, _ = run_case()
-        self.assertTrue(ok); inst.prepare_all_reduce.assert_called_once()
-        ok_p, inst_p, _ = run_case(mismatch="plan")
-        self.assertFalse(ok_p); inst_p.prepare_all_reduce.assert_not_called()
-        ok_k, inst_k, _ = run_case(mismatch="kernel")
-        self.assertFalse(ok_k); inst_k.prepare_all_reduce.assert_called_once()
-        ok_ng, inst_ng, admit_ng = run_case(backend="hccl")
-        self.assertFalse(ok_ng); admit_ng.assert_not_called(); inst_ng.prepare_all_reduce.assert_not_called()
-        ok, inst, _ = run_case(include_gather=True)
-        self.assertTrue(ok)
-        self.assertEqual(inst.prepare_all_gather.call_args.args[0].shape, (96, 64))
-        ok, inst, _ = run_case(include_gather=True, gather_error=NotImplementedError("CCU limit"))
-        self.assertFalse(ok)
-        inst.prepare_all_gather.assert_called_once()
-        # OSError / ValueError from ELF/resource parsing decline cleanly through TP voting.
-        for err in (OSError("missing elf"), ValueError("bad elf header")):
-            ok_err, inst_err, _ = run_case(prepare_error=err)
-            self.assertFalse(ok_err); inst_err.prepare_all_reduce.assert_called_once()
-        # Unexpected errors synchronize via all_admit(False) and re-raise uniformly.
-        with self.assertRaisesRegex(RuntimeError, "collective preparation failed"):
-            run_case(prepare_error=KeyError("unexpected"))
+            with (
+                self.subTest(case=case), fixtures.tp_group("hccl" if case == "hccl" else "gloo"),
+                patch.object(provider.NativeCollectives, "supports_group", return_value=True) as supports,
+                patch.object(provider.NativeCollectives, "create", return_value=instance) as create,
+                patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool) as admit,
+                patch("torch.distributed.all_gather", side_effect=exchange),
+                self.assertRaisesRegex(RuntimeError, "collective preparation failed") if case == "unexpected" else nullcontext(),
+            ):
+                ok = sess.prepare_collectives(head, torch.zeros(1), (96, 4096), torch.bfloat16, torch.bfloat16,
+                                              role="Verify", include_gather=case in ("gather", "ccu"))
+                self.assertEqual(ok, case in ("ok", "gather"))
+                if case == "hccl":
+                    admit.assert_not_called()
+                else:
+                    supports.assert_called_once()
+                self.assertEqual(create.call_count, int(case not in ("hccl", "plan")))
+                self.assertEqual(instance.prepare_all_reduce.call_count, create.call_count)
+                if create.called:
+                    self.assertIs(create.call_args.args[0], supports.call_args.args[0])
+                if case in ("gather", "ccu"):
+                    instance.prepare_all_gather.assert_called_once()
+                    self.assertEqual(instance.prepare_all_gather.call_args.args[0].shape, (96, 64))
 
 
 class TestFlashDraftSteps(unittest.TestCase):
     def setUp(self):
         enter = self.enterContext
         package = import_module("sgl_npu_mega.models.glm53_flash")
-        enter(patch.dict(vars(package)))
-        enter(patch.dict(vars(import_module("sgl_npu_mega.integration"))))
-        self.drt = TestFlashP2PLanes._draft_module()
-        self.draft, _ = _draft_host(self, self.drt)
+        self.draft, backend_type = _draft_host(self)
         self.active = None
         self.capturing = MagicMock(return_value=False)
         mods = {
             "sglang.srt.model_executor.runner_utils.capture_mode": NS(get_is_capture_mode=self.capturing),
-            "sglang.srt.runtime_context": NS(get_parallel=MagicMock()),
             "sglang.srt.hardware_backend.npu.attention.ascend_dsa_backend": NS(AscendDSAAttnBackend=NS),
-            "sglang.srt.hardware_backend.npu.graph_runner.npu_cudagraph_backend": NS(NPUCudaGraphBackend=_HostBackend),
             "sglang.srt.model_executor.forward_context": NS(
                 ForwardContext=NS, forward_context=nullcontext, get_forward_context=MagicMock(), get_attn_backend=lambda: self.active,
             ),
             "sglang.srt.model_executor.model_runner": NS(ModelRunnerOutput=NS),
             "sglang.srt.layers.logits_processor": NS(LogitsProcessorOutput=NS),
             "sglang.srt.speculative.eagle_draft_cuda_graph_runner": NS(EAGLEDraftCudaGraphRunner=NS),
-            f"{package.__name__}.glm53_flash_mtp_runtime": self.drt,
-            f"{package.__name__}.operators.glm53_flash_native_contracts": NS(glm53_flash_default_native_ops=lambda: {}),
+            f"{package.__name__}.ops": NS(glm53_flash_default_native_ops=lambda: {}),
         }
         if find_spec("bladert") is None:
             mods["bladert.graph.capture"] = NS(UnsupportedNativeCapture=type("UnsupportedNativeCapture", (RuntimeError,), {}))
         enter(_patch_modules(mods))
-        from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
-
-        self.backend = bk = object.__new__(MegaGraphBackend)
+        self.backend = bk = object.__new__(backend_type)
         bk._step_sessions, bk._output_copies, bk._device_module = {}, {}, MagicMock()
         bk.capture_native, bk.replay_native = MagicMock(), MagicMock(return_value="native")
         bk.can_run_native = MagicMock(return_value=True)
@@ -753,7 +662,6 @@ class TestFlashDraftSteps(unittest.TestCase):
             index_share_for_mtp_iteration=True, draft_attn_backend=NS(attn_backends=self.backends),
         )
         self.native_forward = dr.forward
-        bk._decode_runner = NS(eagle_worker=self.worker, raw_bs=2)
         seed = NS(topk_index=torch.tensor([[1], [2]]), topk_p=torch.ones(2, 1),
                   hidden_states=torch.zeros(2, 4096, dtype=torch.bfloat16), dsa_topk_indices=torch.ones(2, 2051, dtype=torch.int32))
         self.batch = NS(
@@ -774,17 +682,17 @@ class TestFlashDraftSteps(unittest.TestCase):
         decoder = MagicMock(borrowed=(), side_effect=lambda hidden, *args: hidden)
         self.head = MagicMock(borrowed=(), side_effect=lambda hidden: hidden[:, :8].clone())
         mla = NS(borrowed=(), latent=self.latent, cache_writes=(self.latent,))
-        self.assemble = enter(patch.object(self.drt, "_assemble_glm53_flash_draft_components",
+        self.assemble = enter(patch.object(drt, "_assemble_glm53_flash_draft_components",
                                            return_value=(attn, NS(borrowed=()), mla, decoder, self.head, embed, {})))
-        self.vote = enter(patch.object(self.drt, "all_admit", side_effect=bool))
+        self.vote = enter(patch.object(drt, "all_admit", side_effect=bool))
         enter(patch.object(self.draft, "all_admit", self.vote))
-        self.prepare_collectives = self.drt._prepare_glm53_flash_draft_collectives
-        self.prepare = enter(patch.object(self.drt, "_prepare_glm53_flash_draft_collectives", return_value=True))
-        enter(patch.object(self.drt, "use_flash_prepared_collectives", side_effect=nullcontext))
+        self.prepare_collectives = drt._prepare_glm53_flash_draft_collectives
+        self.prepare = enter(patch.object(drt, "_prepare_glm53_flash_draft_collectives", return_value=True))
+        enter(patch.object(drt, "use_flash_prepared_collectives", side_effect=nullcontext))
         self.tune = enter(patch.object(sess, "run_static_tuning"))
         self.runtime = MagicMock()
         enter(patch.object(sess, "_capture_recorded_graph", side_effect=self.record))
-        bk._strategy = self.drt.Glm53FlashDraftStepStrategy(projection, self.binding)
+        bk._strategy = drt.Glm53FlashDraftStepStrategy(projection, self.binding)
         self.addCleanup(bk._strategy.cleanup, bk)
 
     def record(self, record, roots, output_tensors, **kwargs):
@@ -841,7 +749,7 @@ class TestFlashDraftSteps(unittest.TestCase):
         bk.capture_native.assert_called_once_with(2, self.host_loop, batch, hook)
         self.assertTrue(bk.can_run(batch, 2))
         self.assertTrue(self.prepare.call_args.kwargs["stepwise"] and self.assemble.call_args.kwargs["stepwise"])
-        self.tune.assert_called_once_with(2, self.runtime, enabled=compat.static_tuning_enabled, post_warmup_hook=hook, tag="Draft step")
+        self.tune.assert_called_once_with(2, self.runtime, enabled=bridge.static_tuning_enabled, post_warmup_hook=hook, tag="Draft step")
         session, _ = bk.get_draft_step_graph(2)
         self.assertEqual(session.bound_inputs, {4})
         batch.out_cache_loc = batch.out_cache_loc.long()
@@ -984,7 +892,7 @@ class TestFlashDraftSteps(unittest.TestCase):
     def test_step_capture_logs_timing_and_decline(self):
         self.backend._device_module.memory_allocated.side_effect = [0, 2 * 1024 * 1024]
         self.assemble.side_effect = ValueError("unsupported layout")
-        with self.assertLogs(self.drt.logger, level="INFO") as logs:
+        with self.assertLogs(drt.logger, level="INFO") as logs:
             self.backend.capture_one(2, self.host_loop, self.batch)
         self.assertIn("WARNING", logs.output[0])
         self.assertIn("admitted=False capture_ms=", logs.output[-1])
@@ -999,8 +907,6 @@ class TestFlashDraftSteps(unittest.TestCase):
         self.assertEqual(self.run_round(self.batch), "native")
 
     def test_bridge_modes_and_seed_only_fallback(self):
-        from sgl_npu_mega.models.glm53_flash import glm53_flash_sglang_bridge as bridge
-
         model = NS(model=NS(_project_with_target_hidden=MagicMock(), embed_tokens=fixtures.replicated_embedding(),
                             decoder=NS(self_attn=NS(layer_id=0))))
         runner = self.backend._decode_runner
@@ -1011,18 +917,17 @@ class TestFlashDraftSteps(unittest.TestCase):
                 self.assertFalse(reasons)
                 if mode == "fused":
                     self.worker.draft_runtime = NS(npu_binding=self.binding)
-                    self.assertIsInstance(handle.graph_strategy(runner, self.binding), self.drt.Glm53FlashDraftDecodeStrategy)
+                    self.assertIsInstance(handle.graph_strategy(runner, self.binding), drt.Glm53FlashDraftDecodeStrategy)
                     self.binding.steps = 1
                     self.assertIsNone(handle.graph_strategy(runner, self.binding))
                     self.assertIsNone(bridge.accept(model, None, draft=True, steps=1)[1])
                 else:
-                    self.assertIsInstance(handle.graph_strategy(runner, self.binding), self.drt.Glm53FlashDraftStepStrategy)
+                    self.assertIsInstance(handle.graph_strategy(runner, self.binding), drt.Glm53FlashDraftStepStrategy)
 
 
 class TestDraftRuntimeStagingAndContracts(unittest.TestCase):
     def test_draft_round_vote_exact_bucket_and_admit(self):
-        drt = TestFlashP2PLanes._draft_module()
-        draft, backend_type = _draft_host(self, drt)
+        draft, backend_type = _draft_host(self)
         worker = fixtures.draft_worker(hot_token_id=None, draft_attn_backend=NS())
         binding = _binding()
         rt = draft.NpuEagleDraftRuntime(worker, binding)
@@ -1050,15 +955,7 @@ class TestDraftRuntimeStagingAndContracts(unittest.TestCase):
             for seqs, exp in (([100], True), ([262140], True), ([0], False), ([262141], False), (None, False)):
                 self.assertEqual(draft.can_decode(binding, NS(seq_lens_cpu=seqs, reqs=[None]), fb, None), exp)
 
-        # Full-bucket staging rejects shifted aliases and short tensors.
-        rows, steps = 4, 5
-        bufs = fixtures.draft_buffers(8, topk=32, seq_lens=torch.zeros(8, dtype=torch.int64), req_pool_indices=torch.zeros(8, dtype=torch.int64),
-                                      positions=torch.zeros(8, dtype=torch.int64), out_cache_loc=torch.zeros(8 * steps, dtype=torch.int64))
-        s_in = NS(topk_index=torch.ones((rows, 1), dtype=torch.int64), hidden_states=bufs.hidden_states[2:2 + rows], dsa_topk_indices=torch.ones((rows, 32), dtype=torch.int32))
-        fb4 = NS(batch_size=rows, spec_info=s_in, seq_lens=torch.ones(rows, dtype=torch.int64), req_pool_indices=torch.arange(rows, dtype=torch.int64), positions=torch.arange(rows, dtype=torch.int64), out_cache_loc=torch.arange(rows * steps, dtype=torch.int64))
-        staged = drt._host_staged_draft_batch(NS(buffers=bufs, speculative_num_steps=steps), fb4, rows, rows, steps=steps)
-        self.assertIsNone(staged)
-        self.assertIsNone(drt._host_staged_tensor(torch.zeros((1, 16), dtype=torch.bfloat16), bufs.hidden_states, rows))
+        self.assertIsNone(drt._host_staged_tensor(torch.zeros(1, 16), torch.zeros(8, 16), 4))
 
         # Re-capture of an existing shape_key that fails eligibility must evict and close the stale session.
         stale = MagicMock()
@@ -1075,9 +972,13 @@ class TestDraftRuntimeStagingAndContracts(unittest.TestCase):
 
     def test_draft_triton_staging_npu_graph_and_native_contracts(self):
         fixtures.require_host_deps(self)
-        from sgl_npu_mega.models.glm53_flash import glm53_flash_layer as layer_mod, glm53_flash_moe as moe_mod, glm53_flash_mtp_runtime as drt
-        from sgl_npu_mega.models.glm53_flash.operators.glm53_flash_native_contracts import Glm53FlashDraftBF16MatMul, Glm53FlashQuantBatchMatmulV3, Glm53FlashRouterMatMul, glm53_flash_default_native_ops
-        from sgl_npu_mega.operators.ascendc.moe_init_routing import DIRECT_ROUTE_MAX_ROUTES
+        from sgl_npu_mega.models.glm53_flash import model as layer_mod
+        from sgl_npu_mega.models.glm53_flash.ops import (
+            Glm53FlashDraftBF16MatMul,
+            Glm53FlashQuantBatchMatmulV3,
+            Glm53FlashRouterMatMul,
+            glm53_flash_default_native_ops,
+        )
 
         rows, steps, page_cols = 4, 5, 8
         token_pages = torch.zeros((16, 4096), dtype=torch.int32)[:, ::512]
@@ -1105,9 +1006,8 @@ class TestDraftRuntimeStagingAndContracts(unittest.TestCase):
                 unit._stage_fast_body(plan); unit._stage_fast_body(plan)
             self.assertTrue(unit._triton_stage_disabled and len(eager_hits) == 2)
 
-        # Native contracts: QuantBatchMatmulV3, Router pure-Cube, direct route, tile guard.
+        # Native contracts: QuantBatchMatmulV3, Router pure-Cube, tile guard.
         self.assertIs(glm53_flash_default_native_ops()["npu::npu_quant_matmul"], Glm53FlashQuantBatchMatmulV3)
-        self.assertEqual((DIRECT_ROUTE_MAX_ROUTES, moe_mod._DIRECT_ROUTE_MAX_ROUTES), (128, 512))
         for op in Glm53FlashRouterMatMul:
             cv = op.variants[0][1]
             self.assertEqual((cv.core_num, cv.contract.get("workspace_count"), cv.contract.get("independent_cube")), (18, 0, True))

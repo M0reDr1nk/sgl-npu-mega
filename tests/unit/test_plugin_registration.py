@@ -8,7 +8,6 @@ try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
 except Exception as exc:  # pragma: no cover - depends on the runner
     raise unittest.SkipTest(f"requires sglang.kernels.plugin_kernels.npu.spec, sglang.srt.plugins: {exc}") from exc
 
-import unittest
 import tomllib
 from importlib.metadata import EntryPoint, EntryPoints
 from pathlib import Path
@@ -19,7 +18,7 @@ from unittest.mock import patch
 class PluginRegistrationTests(unittest.TestCase):
     def test_entry_points_follow_the_host_discovery_contract(self):
         root = Path(__file__).resolve().parents[2]
-        config = tomllib.loads((root / "pyproject.toml").read_text())
+        config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
         points = config["project"]["entry-points"]
         group = "sglang.srt.plugins"
         self.assertNotIn("sglang.srt.npu_megakernels", points)
@@ -49,8 +48,8 @@ class PluginRegistrationTests(unittest.TestCase):
             for architecture, role, module_path, attribute in (
                 ("GlmMoeDsaForCausalLM", "target", "glm52.spec", "TARGET"),
                 ("GlmMoeDsaForCausalLMNextN", "nextn", "glm52.spec", "NEXTN"),
-                ("Glm5NextForConditionalGeneration", "target", "glm53_flash.glm53_flash_spec", "TARGET"),
-                ("Glm5NextForConditionalGenerationNextN", "nextn", "glm53_flash.glm53_flash_spec", "NEXTN"),
+                ("Glm5NextForConditionalGeneration", "target", "glm53_flash.spec", "TARGET"),
+                ("Glm5NextForConditionalGenerationNextN", "nextn", "glm53_flash.spec", "NEXTN"),
             ):
                 expected = spec.MegakernelSpec(role, lambda resources, cfg: None)
                 with patch.object(spec, "import_module", return_value=SimpleNamespace(
