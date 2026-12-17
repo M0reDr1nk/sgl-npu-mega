@@ -29,8 +29,7 @@ import torch.distributed as dist
 import torch_npu
 
 from ..native.toolkit import _vector_core_count
-from .build import build_sdk_hccl
-from .build_twoshot import build_p2p_twoshot
+from .build import build_p2p_twoshot, build_sdk_hccl
 from bladert.graph.compile.native_resources import child_vector_resources
 from bladert.graph.compile.tiled_arguments import tensor_layout
 from bladert.graph.ops.tiled import _toolkit
