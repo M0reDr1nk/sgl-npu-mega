@@ -116,14 +116,14 @@ class PluginSurfaceTests(unittest.TestCase):
             "sglang.srt.speculative.eagle_draft_cuda_graph_runner": Mock(),
         }
         with patch.dict(vars(integration)), patch.dict(sys.modules, host):
-            from sgl_npu_mega.integration import audit, binding
+            from sgl_npu_mega.integration import binding
 
         bridge = SimpleNamespace(binding_layout=Mock(return_value={"model": "example"}))
         with (
             TemporaryDirectory() as directory,
             patch.dict(os.environ, MK_AUDIT_DIR=directory),
             patch.object(binding, "check_tp_routing"),
-            patch.object(audit, "_current_rank", return_value=2),
+            patch.object(binding, "get_parallel", return_value=SimpleNamespace(tp_rank=2)),
         ):
             provider = binding.Binding(
                 "target", "stepwise", 7, object(), build_runtime=Mock(), constraints=Mock()

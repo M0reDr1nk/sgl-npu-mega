@@ -9,11 +9,11 @@ from sglang.srt.environ import envs
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
+from sglang.srt.runtime_context import get_parallel
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .audit import _current_rank, write_binding
 from .env import env_int
 from .pd_decode import install_handoff_hook
 from .policy import (
@@ -27,6 +27,16 @@ from .policy import (
 from .routing import TargetRoute, agree_target_route, all_admit, check_tp_routing
 
 logger = logging.getLogger(__name__)
+
+
+def _current_rank() -> int:
+    try:
+        return int(get_parallel().tp_rank)
+    except Exception:
+        import torch.distributed as dist
+
+        return int(dist.get_rank()) if dist.is_available() and dist.is_initialized() else 0
+
 
 __all__ = [
     "Binding",
@@ -227,10 +237,28 @@ class Binding:
                     "Online weight updates are not supported with the Ascend NPU megakernel."
                 )
             if self.audit:
-                write_binding(self)
+                self._write_audit()
         except Exception:
             self.runtime = None
             raise
+
+    def _write_audit(self):
+        import json
+        from pathlib import Path
+
+        snapshot = getattr(self.bridge, "binding_layout", None)
+        if snapshot is None:
+            return
+
+        report = snapshot(self.runtime)
+        try:
+            directory = Path(self.audit) / f"tp{_current_rank()}"
+            directory.mkdir(exist_ok=True, parents=True)
+            (directory / f"bind-{self.role}.json").write_text(
+                json.dumps(report, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            logger.exception("[sgl_npu_mega] binding audit failed")
 
     def draft_runtime(self, worker):
         """Create the draft runtime wrapper, installing the PD handoff hook if needed."""

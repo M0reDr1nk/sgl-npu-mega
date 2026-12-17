@@ -9,22 +9,19 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 import torch
 
 from sgl_npu_mega.models.glm53_flash import (
     glm53_flash_cache as cache,
-    glm53_flash_model as model,
     glm53_flash_session as session,
-    glm53_flash_target_graph as target_graph,
     glm53_flash_target_metadata as target_metadata,
 )
 
 ASCENDC = Path(__file__).resolve().parents[2] / "sgl_npu_mega/operators/ascendc"
 KERNEL = ASCENDC / "src/kda_conv_recurrent_onorm/register/op_kernel"
-SWITCH = "SGLANG_GLM53_FLASH_MK_FUSE_KDA"
 
 
 @pytest.fixture(scope="module")
@@ -166,20 +163,6 @@ def test_chain(simulate, batch, width, padded, beta_dtype):
     torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
 
 
-def test_default_on_and_opt_out(monkeypatch):
-    for value in (None, "0", "true", "1"):
-        if value is None:
-            monkeypatch.delenv(SWITCH, raising=False)
-        else:
-            monkeypatch.setenv(SWITCH, value)
-        for batch in (0, 1, 2, 3, 4, 6, 8, 16):
-            for width in (1, 4, 5, 6, 8):
-                assert not target_graph._fuse_kda(batch, width, True)
-                assert target_graph._fuse_kda(batch, width, False) == (
-                    value in (None, "1") and batch >= 1 and width in (4, 6, 8)
-                )
-
-
 @pytest.mark.parametrize("field,index,value", [(8, 0, 1), (11, 0, -1), (11, -1, 6)])
 def test_single_request_rejects_out_of_range_slots(simulate, field, index, value):
     inputs = _case(1, 6, torch.float32, False)
@@ -205,40 +188,6 @@ def test_independent_guards_and_permuted_snapshots(simulate):
     assert torch.equal(conv, history)
     torch.testing.assert_close(pool, snapshots, rtol=2e-5, atol=2e-6)
     torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
-
-
-@pytest.mark.parametrize("batch,decode,enabled,available", [
-    (1, True, True, True), (1, False, False, True), (1, False, True, False),
-    (1, False, True, True), (2, False, True, True), (4, True, True, True), (4, False, False, True),
-    (4, False, True, False), (4, False, True, True), (8, False, True, True),
-])
-def test_forward_dispatch(batch, decode, enabled, available):
-    width = 1 if decode else 6
-    eligible = enabled and not decode
-    tokens = batch * width
-    x = torch.zeros(tokens, 3072, dtype=torch.bfloat16)
-    y = torch.ones(tokens, 8, 128, dtype=torch.bfloat16)
-    core = NS(heads=8, dim=128, layer_id=0, conv_weight_t=None, o_norm_weight_bf16=None,
-              o_weight=None, o_scale=None, _project_qkvbfg=lambda *_: (x, y[:, :, 0], y, y))
-    layer = NS(conv=[torch.empty(batch, width + 2, 3072, dtype=torch.bfloat16)],
-               temporal=torch.empty(batch, 8, 128, 128), intermediate_ssm=torch.empty(batch, width, 8, 128, 128))
-    metadata = NS(query_start=None, conv_slots=None, accepted=None, bounds=None, indices=None, invalid=None)
-    bindings = NS(batch_size=batch, tokens=tokens, kda=metadata, kda_fused_params={0: (None, None, -5.0)},
-                  linear=NS(state_layer_cache=lambda _: layer), decode_mode=decode, fuse_kda=enabled, kda_preseed=True)
-    ops = NS(try_record_glm53_flash_kda_chain=Mock(return_value=y if available else None),
-             record_glm53_flash_kda_onorm=Mock(), record_glm53_flash_verify_split=Mock(),
-             record_glm53_flash_recurrent_kda_fused=Mock())
-    stubs = {"bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError), model.__package__ + ".glm53_flash_ops": ops}
-    with (patch.dict(sys.modules, stubs), patch.object(model, "_apply_linear", side_effect=lambda t, *_: t),
-          patch.object(model, "_causal_update", side_effect=RuntimeError("native convolution")) as native):
-        if eligible and available:
-            actual = model.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
-            assert torch.equal(actual, y.flatten(1))
-            native.assert_not_called()
-        else:
-            with pytest.raises(RuntimeError, match="native convolution"):
-                model.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
-        assert ops.try_record_glm53_flash_kda_chain.call_count == int(eligible)
 
 
 @pytest.fixture

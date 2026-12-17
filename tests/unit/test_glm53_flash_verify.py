@@ -9,6 +9,7 @@ import pkgutil
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
@@ -37,12 +38,57 @@ from sgl_npu_mega.models.glm53_flash import (
     glm53_flash_bridge as bridge,
     glm53_flash_cache as cache_mod,
     glm53_flash_kpool as kpool,
+    glm53_flash_model as model_mod,
     glm53_flash_session as session_mod,
     glm53_flash_target_graph as verify_mod,
     glm53_flash_target_metadata as meta_mod,
 )
 
 fixtures = importlib.import_module(".graph_backend_fixtures", __package__) if __package__ else importlib.import_module("graph_backend_fixtures")
+
+
+def _require_host_deps(case) -> None:
+    if os.environ.get("ASCEND_RT_VISIBLE_DEVICES") == "":
+        case.skipTest("SGLang NPU imports require visible devices")
+    for dep in ("bladert", "sglang", "torch_npu"):
+        if find_spec(dep) is None:
+            case.skipTest(f"requires {dep}")
+
+
+def _hybrid_backend(pool, **linear):
+    return NS(full_attn_backend=NS(token_to_kv_pool=pool), linear_attn_backend=NS(**linear))
+
+
+def _physical_pool(*, wrapped=True, compressed=True):
+    def buffers(*shape):
+        return [torch.empty(shape, dtype=torch.bfloat16) for _ in range(2)]
+
+    kv = NS(
+        k_buffer=buffers(1, 512, 1, 512), start_layer=3, layer_transfer_counter=None,
+        dtype=torch.bfloat16, store_dtype=torch.bfloat16, kpool_use_compress=compressed,
+        indexer_layer_id_to_slot={3: 1, 4: 0}, index_k_buffer=buffers(4, 128),
+        _compress_tail_k=buffers(2, 10, 128), _compress_tail_score=buffers(2, 10, 128),
+    )
+    if compressed:
+        kv.physical_page_size = 128
+    kv._kv_local_offset = lambda layer: layer - kv.start_layer
+
+    def get_kv(layer):
+        raw = kv.k_buffer[kv._kv_local_offset(layer)]
+        return (raw.view(-1, kv.physical_page_size, 1, 512) if kv.kpool_use_compress else raw), None
+
+    kv.get_kv_buffer = MagicMock(side_effect=get_kv)
+    kv.get_index_k_buffer = MagicMock(side_effect=lambda i: kv.index_k_buffer[kv.indexer_layer_id_to_slot[i]])
+    kv.get_compress_tail_buffers = MagicMock(side_effect=lambda i: (
+        kv._compress_tail_k[i - kv.start_layer], kv._compress_tail_score[i - kv.start_layer],
+    ))
+    if not wrapped:
+        return kv, kv
+    pool = NS(full_kv_pool=kv, full_attention_layer_id_mapping={7: 4, 11: 3}, layer_transfer_counter=None)
+    pool.get_kv_buffer = MagicMock(side_effect=lambda i: pool.full_kv_pool.get_kv_buffer(pool.full_attention_layer_id_mapping[i]))
+    router = pool.layer_router = NS(_pool=pool, _layers={i: NS(view=kv, view_layer_id=j) for i, j in pool.full_attention_layer_id_mapping.items()})
+    router.read = MagicMock(side_effect=lambda i: router._layers[i])
+    return pool, kv
 
 
 class FlashAdmissionAndCompatTests(unittest.TestCase):
@@ -60,7 +106,7 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
             layer_router=NS(read=lambda i: NS(view=view, view_layer_id=i)),
         )
         self.state = NS(conv=[torch.zeros(2)], temporal=torch.zeros(3), intermediate_ssm=torch.zeros(4))
-        self.backend = fixtures.hybrid_backend(self.pool, req_to_token_pool=NS(mamba_map={0: 0}), state_layer_cache=lambda _: self.state)
+        self.backend = _hybrid_backend(self.pool, req_to_token_pool=NS(mamba_map={0: 0}), state_layer_cache=lambda _: self.state)
 
     def test_admission_layout_and_declines(self):
         for decode in (False, True):
@@ -88,7 +134,7 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
             self.assertIn("layer 7", bridge.accept(NS(model=inner), self.pool, draft=True, steps=5)[0][0])
 
     def test_nextn_accepts_compressed_128_physical_kv_pages(self):
-        pool, _ = fixtures.physical_pool(wrapped=False)
+        pool, _ = _physical_pool(wrapped=False)
         inner = NS(decoder=NS(self_attn=NS(layer_id=3)), _project_with_target_hidden=Mock(),
                    embed_tokens=fixtures.replicated_embedding())
         with (
@@ -212,7 +258,7 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
             dg.verify(self.pool)
 
     def test_binding_audit_preserves_legacy_name_and_distinct_shapes(self):
-        with TemporaryDirectory() as root, patch("sgl_npu_mega.models.glm53_flash.glm53_flash_session.directory", return_value=Path(root)):
+        with TemporaryDirectory() as root, patch("sgl_npu_mega.models.glm53_flash.glm53_flash_session._audit_directory", return_value=Path(root)):
             binding = NS(audit=root, role="target")
             write_json_binding(binding, {"legacy": True}, suffix="-verify")
             legacy = Path(root) / "bind-target-verify.json"
@@ -245,7 +291,7 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
 
 class FlashHostGraphAndSharedLayerTests(unittest.TestCase):
     def setUp(self):
-        fixtures.require_host_deps(self)
+        _require_host_deps(self)
 
     def test_host_package_imports_and_open_role(self):
         import sgl_npu_mega.models.glm53_flash as pkg
@@ -518,7 +564,7 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
             slots["positions"].buffer = slots["positions"].buffer.clone(); self.assertFalse(b.try_fast_refresh())
 
         # TargetCacheGuard fast path catches _kv_local_offset drift and same-ptr dtype rebinding.
-        pool, _ = fixtures.physical_pool(wrapped=False)
+        pool, _ = _physical_pool(wrapped=False)
         kv0 = pool.k_buffer[0]
         pool.full_attention_layer_id_mapping = {3: 0}
         pool.layer_router = NS(read=lambda _: NS(view=pool, view_layer_id=3))
@@ -561,6 +607,125 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
             # Without artifacts.json, signature still hashes actual file bytes.
             (Path(d1) / "artifacts.json").unlink()
             self.assertEqual(session_mod._artifact_signature(Path(d1) / "k.bin"), ("k.bin", sha256(b"tampered").hexdigest()))
+
+    def test_tuning_and_hook_failures_prevent_publication_on_both_ranks(self):
+        for phase in ("tuning", "hook"):
+            for local_failure in (False, True):
+                backend = NS(_sessions={}, _device_module=MagicMock())
+                owned, close, runtime, hook = set(), MagicMock(), MagicMock(), MagicMock()
+                if local_failure:
+                    (hook if phase == "hook" else runtime.run_with_static_tuning).side_effect = RuntimeError(phase)
+                vote = MagicMock(side_effect=[True, True, True, phase != "tuning", False])
+                with (
+                    self.subTest(phase=phase, local_failure=local_failure),
+                    fixtures.tp_group(), patch.object(session_mod, "_tp_hashes_match", return_value=True),
+                    self.assertRaises(RuntimeError),
+                    session_mod.publish_session(backend, 1, runtime, owned, close, vote),
+                ):
+                    session_mod.run_static_tuning(1, runtime, post_warmup_hook=hook, admit=vote)
+                self.assertFalse(backend._sessions or owned)
+                close.assert_called_once_with()
+                backend._device_module.synchronize.assert_called_once_with()
+                self.assertEqual(hook.call_count, int(phase == "hook"))
+                self.assertEqual(vote.call_count, 5)
+
+    def test_collective_preflight_agreement(self):
+        provider = fixtures.collectives_module().provider
+        self.enterContext(patch.dict(sys.modules, {
+            "sgl_npu_mega.operators.collectives.provider": provider,
+            "sgl_npu_mega.operators.native.toolkit": NS(_vector_core_count=MagicMock()),
+        }))
+        artifact = Path(self.enterContext(TemporaryDirectory())) / "k.bin"
+        artifact.write_bytes(b"kernel")
+        kernel = NS(entry="mk_p2p_allreduce_push_twoshot_bfloat16", artifact=artifact, blocks=64, sync_all=False,
+                    fixed_vector_lanes=True, outputs=[("sum", (96, 4096), torch.bfloat16)])
+        head = NS(tp_size=2, num_embeddings_per_partition=64)
+        for case in ("ok", "plan", "kernel", "hccl", "gather", "ccu", "missing", "invalid", "unexpected"):
+            instance = MagicMock(spec=provider.NativeCollectives)
+            instance.prepare_all_reduce.return_value = instance.prepare_all_gather.return_value = kernel
+            instance.prepare_all_reduce.side_effect = {"missing": OSError(), "invalid": ValueError(), "unexpected": KeyError()}.get(case)
+            if case == "ccu":
+                instance.prepare_all_gather.side_effect = NotImplementedError("CCU limit")
+            phases = iter(("plan", "kernel"))
+
+            def exchange(peers, local, group=None):
+                for peer in peers:
+                    peer.copy_(local)
+                if case == next(phases):
+                    peers[1][0] ^= 0xFF
+
+            with (
+                self.subTest(case=case), fixtures.tp_group("hccl" if case == "hccl" else "gloo"),
+                patch.object(provider.NativeCollectives, "supports_group", return_value=True) as supports,
+                patch.object(provider.NativeCollectives, "create", return_value=instance) as create,
+                patch("sgl_npu_mega.integration.routing.all_admit", side_effect=bool) as admit,
+                patch("torch.distributed.all_gather", side_effect=exchange),
+                self.assertRaisesRegex(RuntimeError, "collective preparation failed") if case == "unexpected" else nullcontext(),
+            ):
+                ok = session_mod.prepare_collectives(head, torch.zeros(1), (96, 4096), torch.bfloat16, torch.bfloat16,
+                                                     role="Verify", include_gather=case in ("gather", "ccu"))
+                self.assertEqual(ok, case in ("ok", "gather"))
+                if case == "hccl":
+                    admit.assert_not_called()
+                else:
+                    supports.assert_called_once()
+                self.assertEqual(create.call_count, int(case not in ("hccl", "plan")))
+                self.assertEqual(instance.prepare_all_reduce.call_count, create.call_count)
+                if create.called:
+                    self.assertIs(create.call_args.args[0], supports.call_args.args[0])
+                if case in ("gather", "ccu"):
+                    instance.prepare_all_gather.assert_called_once()
+                    self.assertEqual(instance.prepare_all_gather.call_args.args[0].shape, (96, 64))
+
+    def test_fused_kda_default_on_and_opt_out(self):
+        for value in (None, "0", "true", "1"):
+            env = {k: v for k, v in os.environ.items() if k != "SGLANG_GLM53_FLASH_MK_FUSE_KDA"}
+            if value is not None:
+                env["SGLANG_GLM53_FLASH_MK_FUSE_KDA"] = value
+            with self.subTest(value=value), patch.dict(os.environ, env, clear=True):
+                for batch in (0, 1, 2, 3, 4, 6, 8, 16):
+                    for width in (1, 4, 5, 6, 8):
+                        self.assertFalse(verify_mod._fuse_kda(batch, width, True))
+                        self.assertEqual(
+                            verify_mod._fuse_kda(batch, width, False),
+                            value in (None, "1") and batch >= 1 and width in (4, 6, 8),
+                        )
+
+    def test_fused_kda_forward_dispatch(self):
+        cases = (
+            (1, True, True, True), (1, False, False, True), (1, False, True, False),
+            (1, False, True, True), (2, False, True, True), (4, True, True, True),
+            (4, False, False, True), (4, False, True, False), (4, False, True, True),
+            (8, False, True, True),
+        )
+        for batch, decode, enabled, available in cases:
+            with self.subTest(batch=batch, decode=decode, enabled=enabled, available=available):
+                width = 1 if decode else 6
+                eligible = enabled and not decode
+                tokens = batch * width
+                x = torch.zeros(tokens, 3072, dtype=torch.bfloat16)
+                y = torch.ones(tokens, 8, 128, dtype=torch.bfloat16)
+                core = NS(heads=8, dim=128, layer_id=0, conv_weight_t=None, o_norm_weight_bf16=None,
+                          o_weight=None, o_scale=None, _project_qkvbfg=lambda *_: (x, y[:, :, 0], y, y))
+                layer = NS(conv=[torch.empty(batch, width + 2, 3072, dtype=torch.bfloat16)],
+                           temporal=torch.empty(batch, 8, 128, 128), intermediate_ssm=torch.empty(batch, width, 8, 128, 128))
+                metadata = NS(query_start=None, conv_slots=None, accepted=None, bounds=None, indices=None, invalid=None)
+                bindings = NS(batch_size=batch, tokens=tokens, kda=metadata, kda_fused_params={0: (None, None, -5.0)},
+                              linear=NS(state_layer_cache=lambda _: layer), decode_mode=decode, fuse_kda=enabled, kda_preseed=True)
+                ops = NS(try_record_glm53_flash_kda_chain=Mock(return_value=y if available else None),
+                         record_glm53_flash_kda_onorm=Mock(), record_glm53_flash_verify_split=Mock(),
+                         record_glm53_flash_recurrent_kda_fused=Mock())
+                stubs = {"bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError), model_mod.__package__ + ".glm53_flash_ops": ops}
+                with (patch.dict(sys.modules, stubs), patch.object(model_mod, "_apply_linear", side_effect=lambda t, *_: t),
+                      patch.object(model_mod, "_causal_update", side_effect=RuntimeError("native convolution")) as native):
+                    if eligible and available:
+                        actual = model_mod.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
+                        self.assertTrue(torch.equal(actual, y.flatten(1)))
+                        native.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "native convolution"):
+                            model_mod.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
+                    self.assertEqual(ops.try_record_glm53_flash_kda_chain.call_count, int(eligible))
 
 
 if __name__ == "__main__":

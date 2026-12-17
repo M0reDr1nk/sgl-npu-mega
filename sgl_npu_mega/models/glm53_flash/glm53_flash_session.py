@@ -11,13 +11,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from hashlib import sha256
 from itertools import chain
+from pathlib import Path
 from typing import Any
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
-from sgl_npu_mega.integration.audit import directory
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
 
 from .glm53_flash_cache import tensor_layout_meta
@@ -26,6 +26,23 @@ logger = logging.getLogger(__name__)
 
 current_verify_graph_bindings: ContextVar = ContextVar("mega_verify_graph_bindings", default=None)
 native_verify_warmup: ContextVar[bool] = ContextVar("mega_native_verify_warmup", default=False)
+
+
+def _current_rank() -> int:
+    try:
+        from sglang.srt.runtime_context import get_parallel
+
+        return int(get_parallel().tp_rank)
+    except Exception:
+        import torch.distributed as dist
+
+        return int(dist.get_rank()) if dist.is_available() and dist.is_initialized() else 0
+
+
+def _audit_directory(npu_binding) -> Path:
+    path = Path(npu_binding.audit) / f"tp{_current_rank()}"
+    path.mkdir(exist_ok=True, parents=True)
+    return path
 
 _OPAQUE_NATIVE_LAUNCHES = frozenset((
     "npu::causal_conv1d", "npu::npu_recurrent_gated_delta_rule", "npu::swiglu_group_quant",
@@ -162,7 +179,6 @@ def _record_profile_graph(runtime, capture_nodes, *, model_label: str, device_id
     if not isinstance(graph_id := getattr(runtime, "graph_id", None), int):
         return
     try:
-        from sgl_npu_mega.integration.audit import _current_rank
         from sgl_npu_mega.integration.graph_registry import dump_dag_nodes_to_file, record_graph
 
         rank = _current_rank()
@@ -560,7 +576,7 @@ def write_json_binding(npu_binding, report: dict[str, object], *, suffix: str = 
             # A digest distinguishes keys that collide after sanitizing or truncating.
             safe = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:64] or "shape"
             suffix += f"-{safe}-{sha256(raw.encode('utf-8')).hexdigest()[:16]}"
-        path = directory(npu_binding) / f"bind-{npu_binding.role}{suffix}.json"
+        path = _audit_directory(npu_binding) / f"bind-{npu_binding.role}{suffix}.json"
         path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     except Exception:
         logger.exception("[sgl_npu_mega] audit write_json_binding failed")
