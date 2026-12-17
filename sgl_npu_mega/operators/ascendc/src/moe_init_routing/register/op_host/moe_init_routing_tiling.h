@@ -5,10 +5,8 @@
 
 namespace mk::operators {
 
-// Direct routing ranks every route against every other route, so the cost is
-// quadratic in `routes`. Keep the same small-batch window as the captured
-// fallback it replaces.
-constexpr uint32_t kMoeInitRoutingMaxRoutes = 128;
+// Capacity of the in-UB stable counting sort.
+constexpr uint32_t kMoeInitRoutingMaxRoutes = 512;
 // Expert counts are produced four at a time; one group is 32 aligned bytes.
 constexpr uint32_t kMoeInitRoutingGroupTile = 4;
 // The kernel copies MX scale bytes verbatim; width / 32 bytes per row.
@@ -26,6 +24,7 @@ struct MoeInitRoutingTilingData {
     uint32_t blocks;      // vector cores that receive a repeated tile
     uint32_t scaleBytes;  // width / 32, E8M0 bytes per activation row
     uint32_t groupTile;   // experts per count group
+    uint32_t shareRows;   // reuse activation loads across aligned routes of a token
 };
 #pragma pack()
 

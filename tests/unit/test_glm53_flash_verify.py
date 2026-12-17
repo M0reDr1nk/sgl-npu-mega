@@ -47,6 +47,27 @@ from sgl_npu_mega.models.glm53_flash import (
 fixtures = importlib.import_module(".graph_backend_fixtures", __package__) if __package__ else importlib.import_module("graph_backend_fixtures")
 
 
+def test_target_verify_limits_direct_moe_to_small_batches(monkeypatch):
+    capture = object()
+    hidden = torch.ones((1, 4096), dtype=torch.bfloat16)
+    streams = model_mod.Glm53FlashMhc.expand_streams(hidden)
+    mega = object.__new__(model_mod.Glm53FlashMegaModel)
+    mega._embed, mega._lm_head, mega.tp_sum = Mock(return_value=hidden), Mock(), Mock()
+    mega.final_norm_weight, mega.final_norm_eps, mega.final_norm_bias = torch.ones(4096), 1e-6, None
+    mhc = NS(attn_pre=Mock(return_value=(hidden, None, None)), apply_post=Mock(return_value=streams),
+             attn_post_to_ffn_pre=Mock(return_value=(hidden, streams, None, None, None)))
+    mlp = Mock()
+    mega.layers = (NS(layer_id=3, is_sparse_mlp=True, mhc=mhc, attention=Mock(), mlp=mlp),)
+    monkeypatch.setitem(sys.modules, "bladert.graph.capture", NS(
+        current_capture=lambda: capture, layer_scope=lambda _: nullcontext(), UnsupportedNativeCapture=UnsupportedNativeCapture,
+    ))
+    monkeypatch.setattr(model_mod, "_rms_norm", lambda *args, **kwargs: hidden)
+    for batch, decode, allowed in ((8, False, True), (16, False, False), (16, True, True)):
+        mega.decode_mode = decode
+        mega.forward(NS(batch_size=batch, _runner_slot=Mock()))
+        mlp.forward.assert_called_with(capture, hidden, mega.tp_sum, allow_direct=allowed)
+
+
 def _require_host_deps(case) -> None:
     if os.environ.get("ASCEND_RT_VISIBLE_DEVICES") == "":
         case.skipTest("SGLang NPU imports require visible devices")

@@ -358,18 +358,26 @@ class Glm53FlashKDA:
                 raise UnsupportedNativeCapture("GLM-5.3-Flash Verify KDA requires batched Triton or eager preseed")
             cache = AscendVerifyKDALayer.from_native_cache(layer_cache)
             conv_buf, state_pool = detach_zero_offset(cache.conv), detach_zero_offset(cache.temporal_scratch.flatten(0, 1))
+            direct = getattr(bindings, "kda_direct_state", False)
             if (
                 getattr(bindings, "fuse_kda", False) and batch_size >= 1
                 and (heads, dim) == (8, 128) and fused_params[2] == -5.0
             ):
                 from .glm53_flash_ops import try_record_glm53_flash_kda_chain
 
-                normed = try_record_glm53_flash_kda_chain(
+                args = (
                     capture, qkv, beta_in, a_in, g_in, self.conv_weight_t, self.o_norm_weight_bf16,
                     fused_params, metadata, conv_buf, state_pool,
                 )
+                normed = try_record_glm53_flash_kda_chain(
+                    *args, temporal=detach_zero_offset(cache.temporal),
+                ) if direct else None
+                if normed is None:
+                    bindings.kda_preseed_required = True
+                    normed = try_record_glm53_flash_kda_chain(*args)
                 if normed is not None:
                     return tp_sum(_apply_linear(normed.reshape(tokens, heads * dim), self.o_weight, self.o_scale))
+            bindings.kda_preseed_required = True
 
         conv = _causal_update(qkv.contiguous(), self.conv_weight_t, conv_buf, metadata.query_start, metadata.conv_slots, metadata.accepted)
         plane = heads * dim
@@ -471,7 +479,7 @@ class Glm53FlashMLA:
     def forward(self, capture, hidden: torch.Tensor, bindings, tp_sum) -> torch.Tensor:
         import torch_npu
 
-        from .glm53_flash_ops import record_glm53_flash_kpool_read
+        from .glm53_flash_ops import record_glm53_flash_kpool_read, try_record_dsa_masked_scatter
 
         tokens = bindings.tokens
         q_lora, query, kv_update = self.mla_projections.prepare(hidden, need_index_query=True, capture=capture)
@@ -487,12 +495,12 @@ class Glm53FlashMLA:
         index_k_cache = detach_zero_offset(index_view.get_index_k_buffer(index_layer))
         tail_key, tail_score = (detach_zero_offset(t) for t in index_view.get_compress_tail_buffers(index_layer))
         if bindings.decode_mode:
-            apply_glm53_flash_draft_kpool_write(
+            index_k_cache, _, _ = apply_glm53_flash_draft_kpool_write(
                 (index_k_cache, tail_key, tail_score), key, gate_score, self.ape, bindings.kpool.addresses,
                 capture=capture, slot_buffers=bindings.kpool.slot_buffers, ape_rows=self.ape_rows,
             )
         else:
-            apply_glm53_flash_kpool_write(
+            index_k_cache = apply_glm53_flash_kpool_write(
                 index_k_cache, key, gate_score, tail_key, tail_score, self.ape, bindings.kpool.addresses,
                 capture=capture, ape_rows=self.ape_rows, ape_3d=self.ape_3d,
                 vectorized_buffers=bindings.kpool.vectorized_buffers,
@@ -503,9 +511,17 @@ class Glm53FlashMLA:
         )
         kv_cache, _ = pool.get_kv_buffer(self.layer_id)
         kv_cache_clean = detach_zero_offset(kv_cache)
-        written_kv = torch_npu.npu_scatter_nd_update_(
-            kv_cache_clean.view(-1, 1, 512), _index_cast(bindings, bindings._output_slots(), torch.int64).view(tokens, 1), kv_update,
-        )
+        output_slots = bindings._output_slots()
+        written_kv = None
+        if (kv_mask := getattr(bindings, "dsa_kv_mask", None)) is not None:
+            written_kv = try_record_dsa_masked_scatter(
+                capture, kv_cache_clean.view(-1, 512), output_slots, kv_mask, kv_update.view(tokens, 512),
+                protect_zero=True,
+            )
+        if written_kv is None:
+            written_kv = torch_npu.npu_scatter_nd_update_(
+                kv_cache_clean.view(-1, 1, 512), _index_cast(bindings, output_slots, torch.int64).view(tokens, 1), kv_update,
+            )
         full_md = bindings.full.forward_metadata
         latent = _npu_sparse_mla(
             query, written_kv.view_as(kv_cache_clean), topk_indices.unsqueeze(1), full_md.block_tables,
@@ -555,12 +571,12 @@ class Glm53FlashMoE:
     def borrowed_tensors(self) -> tuple[torch.Tensor, ...]:
         return self.local_moe.borrowed
 
-    def forward(self, capture, hidden: torch.Tensor, tp_sum) -> torch.Tensor:
+    def forward(self, capture, hidden: torch.Tensor, tp_sum, *, allow_direct=True) -> torch.Tensor:
         del capture
         from sglang.srt.layers.moe.moe_runner.base import moe_output_buffer_ctx
 
         with moe_output_buffer_ctx(None):
-            return tp_sum(self.local_moe(hidden))
+            return tp_sum(self.local_moe(hidden, allow_direct=allow_direct))
 
 
 class Glm53FlashDecoderLayer:
@@ -664,13 +680,19 @@ class Glm53FlashMegaModel:
         with layer_scope(f"layer_{self.layers[0].layer_id}"):
             attn_in, h_res_a, h_post_a = self.layers[0].mhc.attn_pre(capture, residual)
         last_idx = len(self.layers) - 1
+        allow_direct_route = self.decode_mode or bindings.batch_size <= 8
         for idx, layer in enumerate(self.layers):
             with layer_scope(f"layer_{layer.layer_id}"):
                 attn_out = layer.attention.forward(capture, attn_in, bindings, self.tp_sum)
                 ffn_in, residual, h_res_f, h_post_f, dense_pre_quant = layer.mhc.attn_post_to_ffn_pre(
                     capture, attn_out, residual, h_res_a, h_post_a, allow_dense_mxfp8=not layer.is_sparse_mlp,
                 )
-                ffn_out = layer.mlp.forward(capture, ffn_in, self.tp_sum) if layer.is_sparse_mlp else layer.mlp.forward(capture, ffn_in, self.tp_sum, pre_quant=dense_pre_quant)
+                if layer.is_sparse_mlp:
+                    ffn_out = layer.mlp.forward(
+                        capture, ffn_in, self.tp_sum, allow_direct=allow_direct_route,
+                    )
+                else:
+                    ffn_out = layer.mlp.forward(capture, ffn_in, self.tp_sum, pre_quant=dense_pre_quant)
                 if idx < last_idx:
                     attn_in, residual, h_res_a, h_post_a = layer.mhc.ffn_post_to_next_attn_pre(capture, ffn_out, residual, h_res_f, h_post_f, self.layers[idx + 1].mhc)
                 else:

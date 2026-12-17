@@ -50,9 +50,9 @@ __aicore__ inline DataCopyParams Rows(uint16_t count, uint32_t stride, bool stor
     return DataCopyParams{count, ROW / 32, uint16_t(store ? 0 : gap), uint16_t(store ? gap : 0)};
 }
 
-template <typename Beta>
+template <typename Beta, bool Direct = false>
 __aicore__ inline void Run(__gm__ const uint64_t *args, const __gm__ KdaChainTiling *tiling,
-                           uint16_t lane, uint16_t lanes)
+                           uint16_t lane, uint16_t lanes, uint32_t temporalSlots = 0)
 {
     const uint32_t width = tiling->width;
     auto x = Global<BF>(args, 0);
@@ -70,9 +70,16 @@ __aicore__ inline void Run(__gm__ const uint64_t *args, const __gm__ KdaChainTil
     auto invalid = Global<uint8_t>(args, 12);
     auto conv = Global<BF>(args, 13);
     auto state = Global<float>(args, 14);
-    auto normed = Global<BF>(args, 15);
-    auto convRef = Global<BF>(args, 16);
-    auto stateRef = Global<float>(args, 17);
+    auto initial = state;
+    auto sourceSlots = slots;
+    if constexpr (Direct) {
+        initial = Global<float>(args, 15);
+        sourceSlots = Global<int64_t>(args, 16);
+    }
+    const uint32_t output = Direct ? 17 : 15;
+    auto normed = Global<BF>(args, output);
+    auto convRef = Global<BF>(args, output + 1);
+    auto stateRef = Global<float>(args, output + 2);
 
     auto banks = Local<float>(0, 2 * MATRIX);
     auto raw = Local<BF>(RAW, 3 * (W + 3) * D);
@@ -98,12 +105,24 @@ __aicore__ inline void Run(__gm__ const uint64_t *args, const __gm__ KdaChainTil
             valid = index < tiling->stateSlots;
             offsets[t] = (uint64_t(index) * HEADS + h) * MATRIX;
         }
+        uint64_t initialOffset = 0;
+        if (valid) {
+            if constexpr (Direct) {
+                const int64_t source = sourceSlots.GetValue(b);
+                valid = source >= 0 && source < temporalSlots;
+                if (valid) {
+                    initialOffset = (uint64_t(source) * HEADS + h) * MATRIX;
+                }
+            } else {
+                initialOffset = offsets[0];
+            }
+        }
         if (valid) {
             const int32_t count = accepted.GetValue(b);
             const uint32_t start = count <= 1 ? 0 : (uint32_t(count) > width ? width - 1 : count - 1);
             const uint64_t history = uint64_t(slot) * (width + 2) * CHANNELS + h * D;
-            // Fixed-width Verify preseed places the initial state in snapshot zero.
-            DataCopy(banks, state[offsets[0]], MATRIX);
+            // Direct Verify reads the committed state without staging a scratch snapshot.
+            DataCopy(banks, initial[initialOffset], MATRIX);
             for (uint32_t p = 0; p < 3; ++p) {
                 const uint32_t ch = p * PLANE + h * D, pos = p * (W + 3) * D;
                 DataCopy(raw[pos], conv[history + start * CHANNELS + p * PLANE], Rows(3, CHANNELS, false));

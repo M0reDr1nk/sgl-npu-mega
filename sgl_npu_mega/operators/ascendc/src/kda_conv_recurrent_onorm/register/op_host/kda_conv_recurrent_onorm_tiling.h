@@ -16,4 +16,9 @@ struct KdaChainTiling {
     uint32_t stateSlots;
     uint32_t betaFp32;
 };
+
+struct KdaChainDirectTiling {
+    KdaChainTiling chain;
+    uint32_t temporalSlots;
+};
 }  // namespace mk::operators

@@ -324,13 +324,14 @@ _MUL_BF16 = a5_op("Mul", {
 }, coarse={"vector": "*"}, torch_attributes=())
 
 
-def try_record_glm53_flash_kda_chain(capture, qkv, beta, gate, g, weight, norm, params, metadata, conv, state):
+def try_record_glm53_flash_kda_chain(capture, qkv, beta, gate, g, weight, norm, params, metadata, conv, state, *, temporal=None):
     """Lazy registration keeps native-only installs and other graphs independent of the payload."""
     from sgl_npu_mega.operators.ascendc.kda_conv_recurrent_onorm import try_kda_conv_recurrent_onorm
 
     return try_kda_conv_recurrent_onorm(
         capture, qkv, beta, gate, g, weight, norm, params[0], params[1], metadata.conv_slots,
         metadata.accepted, metadata.bounds, metadata.indices, metadata.invalid, conv, state,
+        source=None if temporal is None else (temporal, metadata.source),
     )
 
 
@@ -578,7 +579,19 @@ def scatter_glm53_flash_kpool_rows(capture, table, rows, values):
     return result.view_as(table)
 
 
+def try_record_dsa_masked_scatter(capture, table, rows, valid, values, *, protect_zero=False):
+    from .glm53_flash_compat import dsa_masked_scatter_enabled
+
+    if capture is None or not dsa_masked_scatter_enabled():
+        return None
+    from sgl_npu_mega.operators.ascendc.dsa_masked_scatter import try_dsa_masked_scatter
+
+    return try_dsa_masked_scatter(capture, table, rows, valid, values, protect_zero=protect_zero)
+
+
 def update_glm53_flash_kpool_rows(capture, table, rows, valid, values, *, previous=None):
+    if (written := try_record_dsa_masked_scatter(capture, table, rows, valid, values)) is not None:
+        return written
     previous = gather_glm53_flash_kpool_rows(capture, table, rows) if previous is None else previous
     if capture is None:
         return table.index_copy_(0, rows, torch.where(valid, values, previous))

@@ -17,6 +17,7 @@ from torch.nn import functional as F
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
 
 from .glm53_flash_cache import tensor_layout_meta
+from .glm53_flash_compat import dsa_masked_scatter_enabled, kda_direct_state_enabled
 from .glm53_flash_session import FlashGraphStrategy, run_static_tuning
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,12 @@ def vocab_gather(value, *, size, group_name):
     return torch.ops._c10d_functional.wait_tensor(torch.ops._c10d_functional.all_gather_into_tensor(value, size, group_name))
 
 
+def local_top1_eligible(tp_size, partition, vocab_size, shard_width):
+    return tp_size in (2, 4, 8) and partition is not None and partition > 0 and tp_size * partition == vocab_size and (
+        shard_width is None or partition == shard_width
+    )
+
+
 def tp_local_top1(local_logits, rank_offset, gather, tp_size):
     """TP-sharded local Top1 reduction replacing full-vocab AllGather + ArgMax with bitwise tie-breaking parity."""
     rows = local_logits.shape[0]
@@ -62,8 +69,12 @@ def tp_local_top1(local_logits, rank_offset, gather, tp_size):
         from .glm53_flash_ops import record_draft_top1_gather
 
         vals, ids = record_draft_top1_gather(capture, values, indices, gather, tp_size)
-    vals_by_rank = torch.permute_copy(vals.view(tp_size, rows, 1), (1, 0, 2)).view(rows, tp_size)
-    idx_by_rank = torch.permute_copy(ids.view(tp_size, rows, 4), (1, 0, 2)).view(torch.int64).view(rows, tp_size)
+    if rows == 1:
+        vals_by_rank = vals.view(1, tp_size)
+        idx_by_rank = ids.view(torch.int64).view(1, tp_size)
+    else:
+        vals_by_rank = torch.permute_copy(vals.view(tp_size, rows, 1), (1, 0, 2)).view(rows, tp_size)
+        idx_by_rank = torch.permute_copy(ids.view(tp_size, rows, 4), (1, 0, 2)).view(torch.int64).view(rows, tp_size)
     return torch.gather(idx_by_rank, 1, vals_by_rank.argmax(dim=1, keepdim=False).view(rows, 1)).view(rows)
 
 
@@ -126,8 +137,8 @@ class DraftLogits:
         )
         self.local_top1_offset = (
             torch.full((max_rows, 1), start, dtype=torch.int64, device=weight.device)
-            if local_top1_enabled and head.tp_size > 1 and head.tp_size * partition == vocab_size
-            and (local_top1_shard_width is None or partition == local_top1_shard_width) else None
+            if local_top1_enabled and gather is not None
+            and local_top1_eligible(head.tp_size, partition, vocab_size, local_top1_shard_width) else None
         )
 
     @property
@@ -151,7 +162,7 @@ class DraftLogits:
         return local[:, :self.vocab_size] if self.tp_size == 1 or self.gather is None else pack_vocab_shards(local, self.gather(local), self.tp_size)[:, :self.vocab_size]
 
     def select(self, hidden):
-        if self.local_top1_offset is not None and hidden.ndim == 2 and hidden.shape[1] == self.weight.shape[1] and 4 < hidden.shape[0] <= self.max_rows and hidden.dtype == self.weight.dtype and hidden.device == self.weight.device:
+        if self.local_top1_offset is not None and hidden.ndim == 2 and hidden.shape[1] == self.weight.shape[1] and 1 <= hidden.shape[0] <= self.max_rows and hidden.dtype == self.weight.dtype and hidden.device == self.weight.device:
             return tp_local_top1(F.linear(hidden, self.weight), self.local_top1_offset, self.gather, self.tp_size)
         logits = self(hidden)
         rows = logits.shape[0]
@@ -288,6 +299,12 @@ class VerifyGraphBindings:
 
         width = self.tokens // self.batch_size
         self.fuse_kda = _fuse_kda(self.batch_size, width, decode_mode)
+        self.kda_direct_state = False
+        if self.fuse_kda and kda_direct_state_enabled() and inputs[0].device.type == "npu":
+            from sgl_npu_mega.operators.ascendc.kda_conv_recurrent_onorm import kda_direct_payload_available
+
+            self.kda_direct_state = kda_direct_payload_available()
+        self.kda_preseed_required = not decode_mode and not self.kda_direct_state
         self.kda_plan = KdaDecodeMetadataPlan(inputs[0], self.batch_size, slot_counts[0]) if decode_mode else KdaVerifyMetadataPlan(inputs[0], self.batch_size, width, *slot_counts)
         working, query, scratch = self._kda_inputs(inputs)
         self.kda = self.kda_plan(working, scratch, query)
@@ -332,7 +349,13 @@ class VerifyGraphBindings:
             borrowed = (*borrowed, *self.kpool.roots, *self.kpool_read.roots)
 
         fused_kda = tuple(t for a, b, _ in self.kda_fused_params.values() for t in (a, b))
-        self.borrowed = _dedup_tensors(borrowed, self.kda, (self.kda_zero,), fused_kda, extra_borrowed)
+        # Physical KV validity is per token. The scatter checks the reserved
+        # slot directly, so it does not depend on the request-level KPool mask.
+        self.dsa_kv_mask = (
+            torch.ones(self.tokens, dtype=torch.uint8, device=inputs[0].device)
+            if not self.decode_mode and self.kpool is not None and dsa_masked_scatter_enabled() else None
+        )
+        self.borrowed = _dedup_tensors(borrowed, self.kda, (self.kda_zero, self.dsa_kv_mask), fused_kda, extra_borrowed)
         self._index_cast_cache = {}
         self._refresh_graph = self._refresh_graph_sig = self._refresh_warmup_sig = self._fast_replay_cache = None
         self._refresh_graph_disabled = False
@@ -732,6 +755,11 @@ class Glm53FlashVerifyGraphStrategy(FlashGraphStrategy):
                     shape={"input_ids": list(batch.input_ids.shape), "batch_size": bindings.batch_size,
                            "num_tokens": bindings.tokens},
                 )
+                if getattr(bindings, "kda_direct_state", False) and bindings.kda_preseed_required:
+                    # A bucket with any legacy layer still needs a seed before tuning its graph.
+                    from .glm53_flash_target_metadata import preseed_kda_states
+
+                    preseed_kda_states(bindings, disjoint_padding=True)
         except (UnsupportedNativeCapture, ValueError, AttributeError) as exc:
             logger.warning("[sgl_npu_mega] GLM-5.3-Flash Verify GraphUnit declined shape=%s: %s", shape_key, exc, exc_info=True)
         except Exception as exc:  # noqa: BLE001 - synchronize failure before re-raising across TP ranks.

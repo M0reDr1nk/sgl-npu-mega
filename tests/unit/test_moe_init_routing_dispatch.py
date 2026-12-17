@@ -2,15 +2,6 @@
 
 from __future__ import annotations
 
-import unittest
-
-try:  # host / NPU-only dependencies: the CPU unit gate must skip, not fail
-    import bladert  # noqa: F401
-    import torch_npu  # noqa: F401
-except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
-
-
 import importlib.util
 import sys
 import types
@@ -23,7 +14,12 @@ MODULE_PATH = ROOT / "sgl_npu_mega" / "operators" / "ascendc" / "moe_init_routin
 
 
 def test_native_routing_reuses_scratch_and_keeps_inverse_map():
-    from sgl_npu_mega.operators.native.moe_init_routing_v3 import MoeInitRoutingV3
+    try:
+        from sgl_npu_mega.operators.native.moe_init_routing_v3 import MoeInitRoutingV3
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("bladert", "torch_npu"):
+            raise
+        raise unittest.SkipTest(f"requires {exc.name}") from exc
 
     assert len(MoeInitRoutingV3) == 2
     for route in MoeInitRoutingV3:
@@ -169,6 +165,15 @@ class DirectRouteWindowTests(unittest.TestCase):
                 hidden, ids, experts = self._inputs(rows, 6144, topk)
                 self.assertFalse(self._within(hidden, ids, experts))
 
+    def test_flash_opt_in_covers_verify_up_to_512_routes_only(self):
+        for rows, eligible in ((1, True), (6, True), (24, True), (48, True),
+                               (64, True), (65, False), (96, False)):
+            with self.subTest(rows=rows):
+                hidden, ids, experts = self._inputs(rows, 4096, 8, experts=288)
+                self.assertEqual(self.module._within_direct_window(
+                    hidden, ids, experts, _Capture(), max_routes=512,
+                ), eligible)
+
     def test_rejects_shape_and_metadata_outside_the_contract(self):
         cases = (
             (self._inputs(8, 1025, 8), None),
@@ -208,6 +213,26 @@ class DirectRouteWindowTests(unittest.TestCase):
                 self.module.try_direct_route(hidden, ids, experts, _Capture())
             )
         missing.assert_called_once()
+
+    def test_post_quant_failure_does_not_append_an_sdk_fallback(self):
+        hidden, ids, experts = self._inputs(6, 4096, 8, experts=288)
+        quantized = object()
+        scale = Mock(dtype=self.module.torch.uint8)
+        quantize = Mock(return_value=(quantized, scale))
+        failed_route = Mock(side_effect=RuntimeError("capture rejected"))
+        torch_npu = types.SimpleNamespace(npu_dynamic_mx_quant=quantize)
+        torch_ops = types.SimpleNamespace(mk_ascendc=types.SimpleNamespace(moe_init_routing=failed_route))
+        with (
+            patch.object(self.module, "ASCENDC_OPS", object()),
+            patch.object(self.module, "_vector_blocks", return_value=8),
+            patch.object(self.module.torch, "ops", torch_ops, create=True),
+            patch.dict(sys.modules, {"torch_npu": torch_npu}),
+            self.assertRaisesRegex(RuntimeError, "capture rejected"),
+        ):
+            self.module.try_direct_route(hidden, ids, experts, _Capture(), share_rows=True, max_routes=512)
+        quantize.assert_called_once_with(hidden, dst_type=self.module.torch.float8_e4m3fn, scale_alg=1)
+        scale.view.assert_called_once_with(6, 64, 2)
+        failed_route.assert_called_once_with(quantized, scale.view.return_value, ids, 288, 8, 1)
 
     def test_missing_payload_warns_once_and_keeps_serving(self):
         hidden, ids, experts = self._inputs(8, 6144, 8)

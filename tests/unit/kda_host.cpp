@@ -146,3 +146,14 @@ extern "C" EXPORT void simulate(uint64_t *args, mk::operators::KdaChainTiling *t
         else mk::operators::kda::Run<bfloat16_t>(args, tiling, lane, blocks);
     }
 }
+
+extern "C" EXPORT void simulate_direct(uint64_t *args, mk::operators::KdaChainDirectTiling *tiling) {
+    const auto blocks = mk::operators::kdaChainBlocks(tiling->chain.batch);
+    for (uint16_t lane = 0; lane < blocks; ++lane) {
+        if (tiling->chain.betaFp32) {
+            mk::operators::kda::Run<float, true>(args, &tiling->chain, lane, blocks, tiling->temporalSlots);
+        } else {
+            mk::operators::kda::Run<bfloat16_t, true>(args, &tiling->chain, lane, blocks, tiling->temporalSlots);
+        }
+    }
+}

@@ -102,9 +102,12 @@ class StaticSession:
     outputs: tuple[torch.Tensor, ...]
     runtime: Any
     bound_inputs: frozenset[int] = frozenset()
+    input_aliases: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self):
         self.bound_views = {i: _view(self.inputs[i]) for i in self.bound_inputs}
+        skipped = self.bound_inputs.union(i for i, _ in self.input_aliases)
+        self._copied_inputs = tuple(i for i in range(len(self.inputs)) if i not in skipped)
 
     def verify_bound(self, index, value):
         if index in self.bound_views and (
@@ -115,18 +118,20 @@ class StaticSession:
     def accepts(self, *inputs) -> bool:
         for i in self.bound_inputs:
             self.verify_bound(i, inputs[i] if i < len(inputs) else None)
-        return len(inputs) == len(self.inputs) and all(
-            (src.shape, src.dtype, src.device) == (dst.shape, dst.dtype, dst.device)
-            for i, (src, dst) in enumerate(zip(inputs, self.inputs, strict=True))
+        return (
+            len(inputs) == len(self.inputs)
+            and all((src.shape, src.dtype, src.device) == (dst.shape, dst.dtype, dst.device)
+                    for src, dst in zip(inputs, self.inputs, strict=True))
+            and all(inputs[i] is inputs[owner] or _view(inputs[i]) == _view(inputs[owner])
+                    for i, owner in self.input_aliases)
         )
 
     def stage(self, *inputs):
         """Validate and copy local inputs before a potentially collective launch."""
         if not self.accepts(*inputs):
             raise ValueError("StaticSession replay input differs from the captured contract")
-        for i, (src, dst) in enumerate(zip(inputs, self.inputs, strict=True)):
-            if i not in self.bound_inputs:
-                copy_into(dst, src, str(i), prefix="StaticSession")
+        for i in self._copied_inputs:
+            copy_into(self.inputs[i], inputs[i], str(i), prefix="StaticSession")
 
     def replay(self, *inputs):
         self.stage(*inputs)
@@ -322,23 +327,30 @@ def _capture_recorded_graph(
 def capture_static_session(
     forward, input_templates, *, extra_native_ops=None, default_native_ops=None, borrowed=(),
     required_writes=(), bound_inputs=(), num_spec_steps=1, static_fusion: bool = False,
-    num_experts: int = 288, profile_label: str = "DRAFT",
+    num_experts: int = 288, profile_label: str = "DRAFT", input_aliases=(),
 ) -> StaticSession:
     """Capture private input slots and explicitly bound views."""
     bound_inputs = frozenset(bound_inputs)
     if any(not 0 <= i < len(input_templates) for i in bound_inputs):
         raise ValueError("invalid bound capture input indices")
-    inputs = tuple(
-        tpl if i in bound_inputs else torch.zeros_like(tpl, memory_format=torch.contiguous_format)
-        for i, tpl in enumerate(input_templates)
-    )
+    aliases = dict(input_aliases)
+    inputs = []
+    for i, tpl in enumerate(input_templates):
+        if i in aliases:
+            owner = aliases[i]
+            if not 0 <= owner < i or i in bound_inputs or owner in bound_inputs or tpl is not input_templates[owner]:
+                raise ValueError("invalid read-only capture input alias")
+            inputs.append(inputs[owner])
+        else:
+            inputs.append(tpl if i in bound_inputs else torch.zeros_like(tpl, memory_format=torch.contiguous_format))
+    inputs = tuple(inputs)
     runtime, outputs = _capture_recorded_graph(
         lambda capture: forward(capture, *inputs), (*inputs, *borrowed), iter,
         device_id=inputs[0].device.index, extra_native_ops=extra_native_ops, default_native_ops=default_native_ops,
         required_writes=required_writes, static_fusion=static_fusion, num_experts=num_experts, profile_label=profile_label,
         shape={"input_ids": list(inputs[0].shape), "batch_size": inputs[0].numel(), "num_spec_steps": num_spec_steps},
     )
-    return StaticSession(inputs, outputs, runtime, bound_inputs)
+    return StaticSession(inputs, outputs, runtime, bound_inputs, tuple(input_aliases))
 
 
 def capture_bound_verify(
@@ -382,6 +394,7 @@ def capture_draft_suffix(
     embed, projection, decoder_step, logits, tokens, hidden, write_slots, *,
     step_inputs, borrowed, cache_writes, extra_native_ops=None, default_native_ops=None,
     select_token=None, carried_indices=None, static_query_lengths=None, bind_seed=False, num_experts: int = 288,
+    share_pages=False,
 ) -> StaticSession:
     """Compile a multi-step fused Draft Suffix into a single ``StaticSession``."""
     from .glm53_flash_mtp_decoder import run_draft_suffix
@@ -400,6 +413,10 @@ def capture_draft_suffix(
         )
 
     inputs = (tokens, hidden, *write_slots, *chain.from_iterable(step_inputs))
+    first_page = 2 + steps
+    input_aliases = ()
+    if share_pages and metadata_counts == (3,) * steps and all(meta[0] is step_inputs[0][0] for meta in step_inputs):
+        input_aliases = tuple((first_page + 3 * i, first_page) for i in range(1, steps))
     bound_inputs = tuple(i for i in range(2 + steps, len(inputs)) if inputs[i] is static_query_lengths)
     if carried_indices is not None:
         inputs = (*inputs, carried_indices)
@@ -408,7 +425,7 @@ def capture_draft_suffix(
     return capture_static_session(
         forward, inputs, extra_native_ops=extra_native_ops, default_native_ops=default_native_ops,
         borrowed=borrowed, required_writes=cache_writes, static_fusion=True, num_experts=num_experts,
-        bound_inputs=bound_inputs, num_spec_steps=steps + 1,
+        bound_inputs=bound_inputs, num_spec_steps=steps + 1, input_aliases=input_aliases,
     )
 
 

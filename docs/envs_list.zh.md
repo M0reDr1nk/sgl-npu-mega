@@ -79,6 +79,13 @@ GLM-5.3-Flash 使用 `SGLANG_NPU_MK_STAGE_PREWARM` 预编译 Verify 和融合 Dr
 | `MK_AUDIT_DIR` | 未设置 | 读 `integration/binding.py` | 构建 binding 时按 TP rank 和 role 写出权重与 KV 绑定布局的 JSON 文件。 |
 | `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | 读 `models/glm53_flash/glm53_flash_bridge.py` | 严格布尔开关，控制 GLM-5.3-Flash Target 与 Draft 静态图是否在发布阶段执行静调；非法值会在 TP 间失败中止。 |
 | `SGLANG_GLM53_FLASH_MK_FUSE_KDA` | `1` | 读 `models/glm53_flash/glm53_flash_target_graph.py` | 设为 `1`（默认）在 `width in (4, 6, 8)` 的 Target Verify 中启用 `kda_conv_recurrent_onorm` 融合算子；捕获前设为 `0` 回退原生链。 |
+| `SGLANG_GLM53_FLASH_MK_DRAFT_LOCAL_TOP1` | `1` | `models/glm53_flash/glm53_flash_compat.py` | Draft Suffix 对 1–16 行、按 rank 顺序且无 padding 的 TP 词表分片，预注册并使用 BF16 小包 AllGather。设为 `0` 时收集全词表。 |
+| `SGLANG_GLM53_FLASH_MK_DIRECT_ROUTE` | `0` | `models/glm53_flash/glm53_flash_compat.py` | 在 Target 和 Draft 的 MK 捕获中启用 AscendC 路由，要求 group-list type 1、quant mode 3 且至多 512 routes。Target Verify 另要求 batch size 不超过 8。其他形状或缺少算子时使用 SDK 路由。 |
+| `SGLANG_GLM53_FLASH_MK_DSA_MASKED_SCATTER` | `0` | `models/glm53_flash/glm53_flash_compat.py` | 捕获带原位别名的 DSA KPool 掩码更新，并保护 Verify 的物理 KV slot 0。缺少算子或形状不受支持时使用原缓存更新。 |
+| `SGLANG_GLM53_FLASH_MK_KDA_DIRECT_STATE` | `0` | `models/glm53_flash/glm53_flash_compat.py` | 让融合 Target Verify KDA 直接读取已提交的循环状态。仅当桶内所有 KDA 层都使用直读核时跳过 preseed。需要 `SGLANG_GLM53_FLASH_MK_FUSE_KDA=1` 和直读核产物。 |
+| `SGLANG_GLM53_FLASH_MK_SHARE_DRAFT_PAGES` | `0` | `models/glm53_flash/glm53_flash_compat.py` | Draft Suffix 捕获的各步使用同一张只读页表时共享页表。通用 metadata staging 会校验重放时的共享视图。 |
+
+在启动前统一设置所有 TP rank 的 GLM-5.3-Flash 性能开关，让捕获和 staging 使用同一套配置。这些开关采用严格布尔解析。
 
 dump 的构建能力校验见 `MK_DUMP_ENABLE`；完整操作说明见 [debug.md](debug.zh.md)。
 

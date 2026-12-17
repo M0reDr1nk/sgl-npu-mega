@@ -374,6 +374,7 @@ def apply_glm53_flash_kpool_write(index, key, score, tail_key, tail_score, ape, 
     gather, update = _write_ops(capture)
     batch, width = addresses.tail_rows.shape
     pool_size, cand_pools, cols = addresses.pool_rows.shape[1], addresses.pool_rows.shape[2], key.shape[-1]
+    index_shape = index.shape
     index, tail_key, tail_score = index.view(-1, cols), tail_key.view(-1, cols), tail_score.view(-1, cols)
     key_2d, score_2d = key.view(batch * width, cols), score.view(batch * width, cols)
     if vectorized_buffers is not None:
@@ -383,8 +384,7 @@ def apply_glm53_flash_kpool_write(index, key, score, tail_key, tail_score, ape, 
         tail_score = update(tail_score, vb.tail_rows, vb.active, score_2d)
         shape = (pool_size, batch * cand_pools, cols)
         pooled = _pool_glm53_flash_fp32_online(gather(tail_key, vb.pool_rows).view(shape), gather(tail_score, vb.pool_rows).view(shape), ape, capture=capture, ape_rows=ape_rows, ape_3d=ape_3d)
-        update(index, vb.cache_rows, vb.completed, pooled)
-        return
+        return update(index, vb.cache_rows, vb.completed, pooled).view(index_shape)
     for req in range(batch):
         tail_key = update(tail_key, addresses.tail_rows[req], addresses.active[req], key_2d[req * width:(req + 1) * width])
         tail_score = update(tail_score, addresses.tail_rows[req], addresses.active[req], score_2d[req * width:(req + 1) * width])
@@ -392,6 +392,7 @@ def apply_glm53_flash_kpool_write(index, key, score, tail_key, tail_score, ape, 
         pooled = _pool_glm53_flash_fp32_online(gather(tail_key, p_rows).view(shape), gather(tail_score, p_rows).view(shape), ape, capture=None, ape_rows=ape_rows)
         for p in range(cand_pools):
             index = update(index, addresses.cache_rows[req, p:p + 1], addresses.completed[req, p], pooled[p:p + 1])
+    return index.view(index_shape)
 
 
 def add_glm53_flash_indexer_capture_ops(operators):

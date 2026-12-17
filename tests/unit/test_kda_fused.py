@@ -33,17 +33,22 @@ def simulate(tmp_path_factory):
     flags = [] if os.name == "nt" else ["-fPIC"]
     subprocess.run([*compiler, "-std=c++17", "-O2", "-shared", *flags, "-I", str(KERNEL),
                     str(Path(__file__).with_name("kda_host.cpp")), "-o", str(library)], check=True)
-    run = ctypes.CDLL(str(library)).simulate
-    run.argtypes = (ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32))
-    run.restype = None
+    host = ctypes.CDLL(str(library))
+    for run in (host.simulate, host.simulate_direct):
+        run.argtypes = (ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32))
+        run.restype = None
 
-    def invoke(inputs):
+    def invoke(inputs, source=()):
         out = torch.full_like(inputs[2], torch.nan)
         conv, state = inputs[-2:]
         batch = inputs[8].numel()
-        tiling = (ctypes.c_uint32 * 5)(batch, len(out) // batch, len(conv), len(state), inputs[1].dtype == torch.float32)
-        pointers = (ctypes.c_uint64 * 18)(*(x.data_ptr() for x in (*inputs, out, conv, state)))
-        run(pointers, tiling)
+        params = (batch, len(out) // batch, len(conv), len(state), inputs[1].dtype == torch.float32)
+        if source:
+            params = (*params, len(source[0]))
+        tiling = (ctypes.c_uint32 * len(params))(*params)
+        tensors = (*inputs, *source, out, conv, state)
+        pointers = (ctypes.c_uint64 * len(tensors))(*(x.data_ptr() for x in tensors))
+        (host.simulate_direct if source else host.simulate)(pointers, tiling)
         return out
 
     return invoke
@@ -163,6 +168,49 @@ def test_chain(simulate, batch, width, padded, beta_dtype):
     torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
 
 
+@pytest.mark.parametrize("batch,width,beta_dtype,padded", [
+    (1, 6, torch.float32, False), (4, 4, torch.bfloat16, True),
+    (4, 6, torch.float32, True), (8, 8, torch.bfloat16, True), (16, 6, torch.float32, True),
+])
+def test_direct_state_matches_preseed_across_replays(simulate, batch, width, beta_dtype, padded):
+    legacy = _case(batch, width, beta_dtype, padded)
+    oneshot = (*legacy[:-2], legacy[-2].clone(), legacy[-1].clone())
+    slots = torch.arange(batch) + 2
+    dest = legacy[11][::width].long()
+    valid = ~legacy[12]
+    temporal = torch.zeros((batch + 3, *legacy[-1].shape[1:]))
+    temporal[slots[valid]] = legacy[-1][dest[valid]]
+    # Padding may have an invalid source and must leave its scratch untouched.
+    slots[~valid] = -1
+    seed = NS(batch_size=batch, kda=NS(valid=valid, source=slots.clamp_min(0), dest=dest),
+              kda_preseed_pairs=((temporal, legacy[-1]),))
+    for round_id in range(3):
+        # Poison each active scratch initial slot to rule out accidental scratch loads.
+        oneshot[-1][dest[valid]] = float("nan")
+        target_metadata.preseed_kda_states(seed, disjoint_padding=True)
+        expected = simulate(legacy)
+        actual = simulate(oneshot, (temporal, slots))
+        assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+        assert torch.equal(oneshot[-2].view(torch.uint8), legacy[-2].view(torch.uint8))
+        assert torch.equal(oneshot[-1].view(torch.uint8), legacy[-1].view(torch.uint8))
+        # Commit the accepted snapshot to the persistent slot before the next replay.
+        # A negative step leaves the persistent slot unchanged.
+        last_step = (torch.arange(batch) + round_id) % (width + 1) - 1
+        commit = valid & (last_step >= 0)
+        index = legacy[11].view(batch, width)[torch.arange(batch)[commit], last_step[commit]]
+        temporal[slots[commit]] = legacy[-1][index.long()]
+        legacy[9].copy_(last_step + 1)
+
+
+@pytest.mark.parametrize("source", [-1, 1])
+def test_direct_state_rejects_invalid_source(simulate, source):
+    inputs = _case(1, 6, torch.bfloat16, False)
+    history, snapshots = (tensor.clone() for tensor in inputs[-2:])
+    assert not simulate(inputs, (snapshots[:1], torch.tensor([source]))).count_nonzero()
+    assert torch.equal(inputs[-2], history)
+    assert torch.equal(inputs[-1], snapshots)
+
+
 @pytest.mark.parametrize("field,index,value", [(8, 0, 1), (11, 0, -1), (11, -1, 6)])
 def test_single_request_rejects_out_of_range_slots(simulate, field, index, value):
     inputs = _case(1, 6, torch.float32, False)
@@ -230,6 +278,30 @@ def test_capture_contract(wrapper_module):
         broken.outputs = node.outputs[:i] + node.outputs[i+1:]
         with pytest.raises(ValueError, match="required cache write"):
             session._check_recorded_dependencies([broken], args, [], args[-2:])
+
+
+def test_direct_capture_borrows_committed_state_and_keeps_scratch_writes(wrapper_module):
+    args = _case(1, 6, torch.bfloat16, False)
+    temporal = torch.empty((4, 8, 128, 128), dtype=torch.float32)
+    slots = torch.tensor([3])
+    op = wrapper_module.KdaConvRecurrentOnormDirectOp()
+    captured = op.capture(*args, temporal, slots)
+    captured.native_tensor_lists, captured.native_compile, captured.op_name = (), None, op.kernel
+    assert captured.inputs[15] is temporal and captured.inputs[16] is slots
+    session._check_recorded_dependencies([captured], (*args, temporal, slots), captured.outputs[:1], args[-2:])
+    with pytest.raises(ValueError, match="required cache write"):
+        session._check_recorded_dependencies([captured], (*args, temporal, slots), [], (temporal,))
+
+
+def test_preseed_launch_gate_covers_warmup_and_legacy_reentry():
+    binding = NS(batch_size=4, kda_preseed_required=False, kda_preseed_pairs=[])
+    with patch.object(target_metadata, "_preseed_kda_states_eager") as eager:
+        target_metadata.preseed_kda_states(binding, warmup=True)
+        target_metadata.preseed_kda_states(binding, disjoint_padding=True)
+        eager.assert_not_called()
+        binding.kda_preseed_required = True
+        target_metadata.preseed_kda_states(binding, disjoint_padding=True)
+        eager.assert_called_once_with(binding, disjoint_padding=True)
 
 
 def test_blade_cache_descriptors(wrapper_module):

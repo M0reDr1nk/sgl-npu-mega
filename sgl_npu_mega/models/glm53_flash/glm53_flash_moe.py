@@ -10,6 +10,7 @@ from sgl_npu_mega.layers.quant_linear import (
 
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
 from .glm53_flash_cache import cast_tensor
+from .glm53_flash_compat import direct_route_enabled
 
 
 def native_mxfp8_expert_weights(
@@ -134,6 +135,7 @@ class Glm53FlashLocalMoE:
     def __init__(self, moe, *, max_rows=MAX_SERVING_BATCH_SIZE):
         weights = self.validate_weights(moe)
         self.moe, self.max_rows, self.device = moe, max_rows, weights[0].device
+        self.direct_route = direct_route_enabled()
         raw_bias = getattr(getattr(getattr(moe, "topk", None), "topk_config", None), "correction_bias", None)
         self._correction_bias_fp32 = (
             (raw_bias.detach() if raw_bias.dtype == torch.float32 else raw_bias.detach().to(torch.float32).contiguous())
@@ -164,7 +166,7 @@ class Glm53FlashLocalMoE:
                 return fused
         return self.moe._forward_shared_experts(hidden)
 
-    def _forward_fused_finalize(self, hidden, *, capture):
+    def _forward_fused_finalize(self, hidden, *, capture, allow_direct=True):
         """Fold routed_scaling_factor into MoeGatingTopK and fuse shared_experts via MoeFinalizeRoutingV2 skip1."""
         moe = self.moe
         scale, gate, topk, experts = (getattr(moe, n, None) for n in ("routed_scaling_factor", "gate", "topk", "experts"))
@@ -195,7 +197,8 @@ class Glm53FlashLocalMoE:
         if tp_all_gather or bias is None:
             return None
 
-        router_logits = _router_logits(gate, hidden, experts.moe_runner_config.num_experts)
+        num_experts = experts.moe_runner_config.num_experts
+        router_logits = _router_logits(gate, hidden, num_experts)
         bias = self._correction_bias_fp32 if (self._correction_bias_fp32 is not None and self._correction_bias_fp32.device == bias.device) else cast_tensor(bias, torch.float32)
         use_grouped = bool(topk_cfg.use_grouped_topk)
         topk_weights, topk_ids, _ = torch.ops.npu.npu_moe_gating_top_k(
@@ -204,18 +207,36 @@ class Glm53FlashLocalMoE:
             group_select_mode=1 if use_grouped else 0, renorm=0, norm_type=1, out_flag=False, routed_scaling_factor=float(scale), eps=1e-20,
         )
         shared_pre_quant = None
+        direct = None
         if (
+            allow_direct and self.direct_route and capture is not None and quant_mode == 3 and group_list_type == 1
+            and 0 < topk_ids.numel() <= 512 and topk_ids.shape == (hidden.shape[0], 8)
+            and num_experts == ModelArgsGLM5_3Flash.n_routed_experts
+            and bias.shape == (num_experts,) and bias.dtype == torch.float32
+            and bias.device == hidden.device and bias.is_contiguous()
+        ):
+            from sgl_npu_mega.operators.ascendc.moe_init_routing import try_direct_route
+
+            direct = try_direct_route(hidden, topk_ids, num_experts, capture, share_rows=True, max_routes=512)
+        if direct is not None:
+            # Match GroupedMatmul's E8M0 scale pairs and I64 counts, and Finalize's row-major inverse.
+            expanded, inverse, counts, expanded_scale = direct
+        elif (
             capture is not None and quant_mode == 3 and group_list_type == 1
             and hidden.shape[0] == MTP5_BS16_ROWS and self._shared_mx_weights is not None
         ):
             # Reuse the quantized input for both expert branches at 96 rows.
             shared_pre_quant = _route_quant(hidden)
             routed = npu_moe_init_routing(
-                shared_pre_quant[0], topk_ids, experts.moe_runner_config.num_experts,
+                shared_pre_quant[0], topk_ids, num_experts,
                 quant_mode=3, scale=shared_pre_quant[1], active_num=topk_ids.numel(),
             )
         else:
-            routed = npu_moe_init_routing(hidden, topk_ids, experts.moe_runner_config.num_experts, quant_mode=quant_mode, active_num=topk_ids.numel())
+            routed = npu_moe_init_routing(hidden, topk_ids, num_experts, quant_mode=quant_mode, active_num=topk_ids.numel())
+        if direct is None:
+            expanded, inverse, counts, expanded_scale = (
+                routed.hidden_states, routed.expanded_row_idx, routed.expert_tokens, routed.scale,
+            )
         # Run shared experts after routing to avoid overlapping workspace lifetimes and keep BS16 within the 960 MiB shared arena.
         shared = self._forward_shared(capture, hidden, pre_quant=shared_pre_quant)
         if not isinstance(shared, torch.Tensor) or shared.dtype != torch.bfloat16 or shared.shape != hidden.shape:
@@ -226,17 +247,17 @@ class Glm53FlashLocalMoE:
             **{k: getattr(experts, k, None) for k in ("w13_weight_offset", "w2_weight_offset", "w13_scale_bias", "w2_scale_bias", "w2_weight_bias")},
         )
         runner_input = AscendRunnerInput(
-            hidden_states=routed.hidden_states, hidden_states_scale=routed.scale,
-            expert_tokens=routed.expert_tokens, group_list_type=group_list_type,
+            hidden_states=expanded, hidden_states_scale=expanded_scale,
+            expert_tokens=counts, group_list_type=group_list_type,
         )
         runner_output = runner_core.run(runner_input, quant_info, {})
         return torch.ops.npu.npu_moe_finalize_routing(
             runner_output.hidden_states.contiguous(), skip1=shared.contiguous(), skip2=None, bias=None,
-            scales=topk_weights.contiguous(), expanded_src_to_dst_row=routed.expanded_row_idx,
+            scales=topk_weights.contiguous(), expanded_src_to_dst_row=inverse,
             export_for_source_row=topk_ids, drop_pad_mode=2,
         )
 
-    def __call__(self, hidden):
+    def __call__(self, hidden, *, allow_direct=True):
         if hidden.ndim != 2 or not 1 <= hidden.shape[0] <= self.max_rows or hidden.shape[1] != ModelArgsGLM5_3Flash.hidden_size or hidden.dtype != torch.bfloat16 or hidden.device != self.device:
             raise ValueError("GLM-5.3-Flash local MoE received an incompatible BF16 token batch")
         try:
@@ -245,7 +266,7 @@ class Glm53FlashLocalMoE:
         except ImportError:
             capture = None
         if capture is not None and hidden.device.type == "npu":
-            if (fused := self._forward_fused_finalize(hidden, capture=capture)) is not None:
+            if (fused := self._forward_fused_finalize(hidden, capture=capture, allow_direct=allow_direct)) is not None:
                 return fused
         return self.moe.experts(hidden, self.moe._gate_and_topk(hidden, None, None, False)) * self.moe.routed_scaling_factor + self._forward_shared(capture, hidden)
 

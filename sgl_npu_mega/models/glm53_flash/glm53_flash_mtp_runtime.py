@@ -19,6 +19,7 @@ from sgl_npu_mega.integration.routing import admit_replay, all_admit
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
 
 from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash, static_tuning_enabled, use_flash_prepared_collectives
+from .glm53_flash_compat import draft_local_top1_enabled, share_draft_pages_enabled
 from .glm53_flash_session import FlashGraphStrategy, _storage, _view, capture_draft_suffix, write_json_binding
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ if triton is not None:
         OFF0, OFF1, OFF2, OFF3,
         PAGE_COLS: tl.constexpr, PAGE_SIZE: tl.constexpr,
         STEPS: tl.constexpr, BLOCK_P: tl.constexpr,
-        SLOT_DST_IS_I64: tl.constexpr,
+        SLOT_DST_IS_I64: tl.constexpr, SHARE_PAGES: tl.constexpr,
     ):
         row = tl.program_id(0).to(tl.int64)
         # Mask out-of-range req_idx to zero pages instead of reading another request's page table.
@@ -82,9 +83,10 @@ if triton is not None:
             page_v = tl.where(raw_v >= 0, raw_v // PAGE_SIZE, -((-raw_v + PAGE_SIZE - 1) // PAGE_SIZE)).to(tl.int32)
             dst_off = dst_base + col
             tl.store(PAGE0_PTR + dst_off, page_v, mask=cmask)
-            tl.store(PAGE1_PTR + dst_off, page_v, mask=cmask)
-            tl.store(PAGE2_PTR + dst_off, page_v, mask=cmask)
-            tl.store(PAGE3_PTR + dst_off, page_v, mask=cmask)
+            if not SHARE_PAGES:
+                tl.store(PAGE1_PTR + dst_off, page_v, mask=cmask)
+                tl.store(PAGE2_PTR + dst_off, page_v, mask=cmask)
+                tl.store(PAGE3_PTR + dst_off, page_v, mask=cmask)
 
 
 def _glm53_flash_draft_inputs(batch, steps):
@@ -123,15 +125,15 @@ def _suffix_p2p_device(worker, hidden):
 def _prepare_glm53_flash_draft_collectives(worker, hidden, *, stepwise=False, suffix_device=None):
     from .glm53_flash_bridge import flash_p2p_policy
     from .glm53_flash_session import prepare_collectives
-    from .glm53_flash_target_graph import LOCAL_TOP1_SHARD_WIDTH
+    from .glm53_flash_target_graph import LOCAL_TOP1_SHARD_WIDTH, local_top1_eligible
 
     model, rows = worker.draft_runner.model, hidden.shape[0]
     head = model.lm_head
     vocab_size = getattr(getattr(model, "logits_processor", None), "vocab_size", ModelArgsGLM5_3Flash.vocab_size)
     use_local_top1 = (
-        not stepwise and 4 < rows <= MAX_SERVING_BATCH_SIZE and getattr(head, "tp_size", 1) > 1
-        and getattr(head, "num_embeddings_per_partition", None) == LOCAL_TOP1_SHARD_WIDTH
-        and head.tp_size * LOCAL_TOP1_SHARD_WIDTH == vocab_size
+        not stepwise and draft_local_top1_enabled() and 1 <= rows <= MAX_SERVING_BATCH_SIZE
+        and local_top1_eligible(getattr(head, "tp_size", 1), getattr(head, "num_embeddings_per_partition", 0),
+                                vocab_size, LOCAL_TOP1_SHARD_WIDTH)
     )
     extra = (((1, 5 * rows), torch.bfloat16),) if use_local_top1 else ()
     return prepare_collectives(
@@ -253,7 +255,7 @@ def _assemble_glm53_flash_draft_components(outer, pool, attn_backend, rows: int,
     mla = Glm53FlashDraftMLA(latent, attn_backend._a5_zero_rope(latent, (rows, projections.heads, 64)), attn_backend._a5_zero_rope(latent, (*latent.shape[:-1], 64)), scale=attention.scaling)
     decoder = Glm53FlashDraftDecoder.from_native(native, Glm53FlashDraftAttention(projections, mla), fuse_input_norm=projections.fuse_norm and projections.q_a_scale is not None)
     logits = None if stepwise else DraftLogits.from_native(
-        outer, max_rows=MAX_SERVING_BATCH_SIZE, local_top1_enabled=True,
+        outer, max_rows=MAX_SERVING_BATCH_SIZE, local_top1_enabled=draft_local_top1_enabled(),
         segmented_vocab_size=ModelArgsGLM5_3Flash.vocab_size,
     )
     embed = ReplicatedEmbedding(native.embed_tokens)
@@ -285,6 +287,7 @@ class Glm53FlashDraftSuffixSession:
             cache_writes=cache_writes, extra_native_ops=extra_native_ops, default_native_ops=glm53_flash_default_native_ops(),
             select_token=select_token, carried_indices=batch.spec_info.dsa_topk_indices,
             static_query_lengths=attention_inputs.static_query_lengths(batch), bind_seed=bind_seed,
+            share_pages=share_draft_pages_enabled(),
         )
         return cls(session, steps, attention_inputs, tuple(map(len, metadata)))
 
@@ -386,9 +389,10 @@ class Glm53FlashDraftSuffixSession:
         first_page_dst = targets[2 + inner_steps]
         if (2 + inner_steps) not in bound:
             first_page_dst.copy_(pages_src)
-        for s in range(1, inner_steps):
-            if (p_idx := 2 + inner_steps + 3 * s) not in bound:
-                targets[p_idx].copy_(first_page_dst)
+        if not self.session.input_aliases:
+            for s in range(1, inner_steps):
+                if (p_idx := 2 + inner_steps + 3 * s) not in bound:
+                    targets[p_idx].copy_(first_page_dst)
         if (offset_tensors := self._fast_offset_scalars.get((offsets, device))) is None:
             offset_tensors = self._fast_offset_scalars[(offsets, device)] = tuple(torch.tensor((off,), device=device, dtype=torch.int32) for off in offsets)
         base_kv = seq_lens if seq_lens.dtype == torch.int32 else seq_lens.to(torch.int32)
@@ -427,7 +431,8 @@ class Glm53FlashDraftSuffixSession:
             launcher(
                 token_pages, req_pool_indices, seq_lens, out_cache_loc, *slot_dsts, *page_dsts, *kv_dsts,
                 stride0, stride1, max_req_rows, *(int(offsets[s]) for s in range(4)),
-                page_cols, int(page_size), int(self.steps), min(_next_pow2(page_cols), 256), slot_dtype == torch.int64,
+                page_cols, int(page_size), int(self.steps), min(_next_pow2(page_cols), 256),
+                slot_dtype == torch.int64, bool(self.session.input_aliases),
             )
         except Exception as exc:  # noqa: BLE001 - fall back to eager staging without failing the round.
             logger.info("[sgl_npu_mega] GLM-5.3-Flash Draft suffix Triton staging disabled: %s", exc)

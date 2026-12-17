@@ -478,7 +478,9 @@ set_target_properties(mk_operators PROPERTIES
 mk_add_operator(moe_init_routing vec)
 mk_add_example(moe_init_routing)
 mk_add_operator(pack_scatter_dsa_c8_kv vec)
+mk_add_operator(dsa_masked_scatter vec)
 mk_add_operator(kda_conv_recurrent_onorm vec)
+mk_add_operator(kda_conv_recurrent_onorm_direct vec kda_conv_recurrent_onorm)
 
 # Operator declarations fill this list; attach their includes after registration.
 target_include_directories(mk_operators

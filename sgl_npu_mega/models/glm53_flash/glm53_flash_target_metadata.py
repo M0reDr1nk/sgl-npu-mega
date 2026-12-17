@@ -363,7 +363,10 @@ def _preseed_kda_states_eager(bindings, *, disjoint_padding=False) -> None:
 
 def preseed_kda_states(bindings, *, warmup=False, disjoint_padding=False):
     """Preseed initial recurrent states across all 34 KDA layers (BS=1..16) before Verify replay."""
-    if getattr(bindings, "decode_mode", False) or (batch_size := int(getattr(bindings, "batch_size", 1))) <= 0:
+    if (
+        getattr(bindings, "decode_mode", False) or not getattr(bindings, "kda_preseed_required", True)
+        or (batch_size := int(getattr(bindings, "batch_size", 1))) <= 0
+    ):
         return
     plan = getattr(bindings, "kda_preseed", None)
     if triton is not None and "preseed" not in _DISABLED_VERIFY_TRITON and plan is not None:

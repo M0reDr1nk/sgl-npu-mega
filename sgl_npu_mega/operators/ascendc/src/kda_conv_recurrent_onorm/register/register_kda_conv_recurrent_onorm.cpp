@@ -9,12 +9,15 @@ MK_DECLARE_OP(kda_conv_recurrent_onorm, 3);
 namespace mk::operators {
 using namespace blade;
 
-SchemaBuilder defineKdaChainSchema()
+SchemaBuilder defineKdaChainSchema(bool direct)
 {
-    auto op = schemaBuilder("kda_conv_recurrent_onorm")
+    auto op = schemaBuilder(direct ? "kda_conv_recurrent_onorm_direct" : "kda_conv_recurrent_onorm")
         .inputs("qkv", "beta", "gate", "g", "weight", "norm", "a_log", "bias", "slots",
-                "accepted", "bounds", "indices", "invalid", "conv", "state")
-        .outputs("normed", "conv_ref", "state_ref");
+                "accepted", "bounds", "indices", "invalid", "conv", "state");
+    if (direct) {
+        op.inputs("temporal", "source_slots");
+    }
+    op.outputs("normed", "conv_ref", "state_ref");
     op.output("normed").like(op.input("gate"))
         .shape({dim("gate", 0), dim("gate", 1), dim("gate", 2)}).poolHint(MemoryPool::Recyclable);
     op.output("conv_ref").like(op.input("conv"))
@@ -43,13 +46,18 @@ SchemaBuilder defineKdaChainSchema()
         .reads("qkv", {full, full}).reads("weight", {full, full})
         .reads("beta", {full, full}).reads("gate", {full, full, full})
         .reads("a_log", {full}).reads("bias", {full});
+    if (direct) {
+        for (const char *name : {"normed", "conv_ref", "state_ref"}) {
+            op.outputTile(name).reads("temporal", {full, full, full, full}).reads("source_slots", {full});
+        }
+    }
     return op;
 }
 
-std::vector<TileSize> tileKdaChain(const OpTilingContext &ctx, KdaChainTiling &data)
+std::vector<TileSize> tileKdaChain(const OpTilingContext &ctx, KdaChainTiling &data, bool direct)
 {
     const auto &in = ctx.inputs;
-    if (in.size() != 15 || in[8].shape.size() != 1 || in[0].shape.size() != 2 ||
+    if (in.size() != (direct ? 17u : 15u) || in[8].shape.size() != 1 || in[0].shape.size() != 2 ||
         in[13].shape.size() != 3 || in[14].shape.size() != 4) {
         throw std::runtime_error("Invalid kda_conv_recurrent_onorm bindings");
     }
@@ -69,12 +77,22 @@ std::vector<TileSize> tileKdaChain(const OpTilingContext &ctx, KdaChainTiling &d
             repeatedTile("conv_ref", {convSlots, width + 2, 3072}, blocks),
             repeatedTile("state_ref", {stateSlots, 8, 128, 128}, blocks)};
 }
+
+SchemaBuilder defineKdaPreseedSchema()
+{
+    return defineKdaChainSchema(false);
+}
+
+std::vector<TileSize> tileKdaPreseed(const OpTilingContext &ctx, KdaChainTiling &data)
+{
+    return tileKdaChain(ctx, data, false);
+}
 }  // namespace mk::operators
 
 MK_DEFINE_OP(kda_conv_recurrent_onorm,
     mk::operators::KdaChainTiling,
-    mk::operators::defineKdaChainSchema,
-    mk::operators::tileKdaChain,
+    mk::operators::defineKdaPreseedSchema,
+    mk::operators::tileKdaPreseed,
     {
         "kda_conv_recurrent_onorm",
         "kda_conv_recurrent_onorm",

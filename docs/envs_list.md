@@ -79,6 +79,13 @@ For the output directory, status file and trace conversion inside the window, se
 | `MK_AUDIT_DIR` | Unset | Read by `integration/binding.py` | Writes weight and KV binding layouts to one JSON file per TP rank and role during binding build. |
 | `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | Read by `models/glm53_flash/glm53_flash_bridge.py` | Strict boolean controlling startup static tuning on GLM-5.3-Flash Target and Draft graphs; invalid values fail across TP ranks. |
 | `SGLANG_GLM53_FLASH_MK_FUSE_KDA` | `1` | Read by `models/glm53_flash/glm53_flash_target_graph.py` | Set to `1` (default) to enable fused Verify `kda_conv_recurrent_onorm` for `width in (4, 6, 8)`; set `0` before capture to use the native chain. |
+| `SGLANG_GLM53_FLASH_MK_DRAFT_LOCAL_TOP1` | `1` | `models/glm53_flash/glm53_flash_compat.py` | Draft Suffix prepares and uses a packed BF16 AllGather of local winners at 1–16 rows with ordered, unpadded TP vocabulary shards. Set `0` to gather the full vocabulary. |
+| `SGLANG_GLM53_FLASH_MK_DIRECT_ROUTE` | `0` | `models/glm53_flash/glm53_flash_compat.py` | Enable AscendC routing in Target and Draft MK captures for group-list type 1, quant mode 3, and at most 512 routes. Target Verify also requires batch size at most 8. Other shapes and missing payloads use SDK routing. |
+| `SGLANG_GLM53_FLASH_MK_DSA_MASKED_SCATTER` | `0` | `models/glm53_flash/glm53_flash_compat.py` | Record aliased masked DSA KPool updates and protect physical KV slot zero in Verify. Missing payloads and unsupported shapes use the existing cache updates. |
+| `SGLANG_GLM53_FLASH_MK_KDA_DIRECT_STATE` | `0` | `models/glm53_flash/glm53_flash_compat.py` | Let fused Target Verify KDA read committed recurrent state directly. Preseed is skipped when every KDA layer in the bucket uses the direct kernel. Requires `SGLANG_GLM53_FLASH_MK_FUSE_KDA=1` and the direct kernel payload. |
+| `SGLANG_GLM53_FLASH_MK_SHARE_DRAFT_PAGES` | `0` | `models/glm53_flash/glm53_flash_compat.py` | Share the read-only page table in Draft Suffix when every captured step uses the same table. Replay validates the shared view when staging general metadata. |
+
+Set the GLM-5.3-Flash performance switches before startup to rebuild the corresponding capture and staging plans. Use the same settings across TP ranks. These switches use strict boolean parsing.
 
 For the build capability check of dump, see `MK_DUMP_ENABLE`; for the full operating instructions, see [debug.md](debug.md).
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -135,7 +136,7 @@ class TestFlashDraftP2PLanes(unittest.TestCase):
 
         head = NS(tp_size=8, num_embeddings_per_partition=19360)
         worker = NS(draft_runner=NS(model=NS(lm_head=head, logits_processor=NS(vocab_size=154880))))
-        for rows in (5, 8, 16):
+        for rows in range(1, 17):
             hidden = torch.empty(rows, 4096, dtype=torch.bfloat16)
             with patch.object(sess, "prepare_collectives") as prepare:
                 drt._prepare_glm53_flash_draft_collectives(worker, hidden)
@@ -143,16 +144,19 @@ class TestFlashDraftP2PLanes(unittest.TestCase):
             self.assertFalse(plan["include_gather"])
             logits = torch.full((8, rows, 19360), -torch.inf, dtype=torch.bfloat16)
             logits[0, 0, :2] = logits[7, 0, -1] = 42
-            logits[7, 1, -1] = torch.inf
-            logits[2, 2, 6] = logits[5, 2, 0] = float("nan")
-            logits[1, 3, 9] = logits[3, 3, 5] = torch.inf
+            if rows > 1:
+                logits[7, 1, -1] = torch.inf
+            if rows > 2:
+                logits[2, 2, 6] = logits[5, 2, 0] = float("nan")
+            if rows > 3:
+                logits[1, 3, 9] = logits[3, 3, 5] = torch.inf
             # Row four is all -inf. Exercise an index whose low word is a BF16 NaN.
             if rows > 5:
                 logits[1, 5, 0x7FC1 - 19360] = 1
             vals, ids = logits.max(dim=2)
             ids += torch.arange(8).view(8, 1) * 19360
             expected = logits.transpose(0, 1).reshape(rows, -1).argmax(1)
-            self.assertEqual(expected[:5].tolist(), [0, 154879, 38726, 19369, 0])
+            self.assertEqual(expected[:5].tolist(), [0, 154879, 38726, 19369, 0][:rows])
             packed = torch.cat((vals, ids.view(torch.bfloat16)), dim=1)
             for rank in range(8):
                 gather = MagicMock(return_value=packed)
@@ -165,14 +169,66 @@ class TestFlashDraftP2PLanes(unittest.TestCase):
                 self.assertTrue(torch.equal(sent.view(torch.int16), packed[rank:rank + 1].view(torch.int16)))
                 self.assertTrue(torch.equal(actual.view(torch.uint8), expected.view(torch.uint8)))
 
-    def test_top1_preflight_declines_small_or_padded_vocab(self):
+    def test_top1_preflight_declines_when_disabled_or_vocab_is_padded(self):
         model = NS(lm_head=NS(tp_size=8, num_embeddings_per_partition=19360), logits_processor=NS())
-        for rows, vocab in ((4, 154880), (8, 154879)):
+        for enabled, rows, vocab in (("0", 4, 154880), ("1", 8, 154879)):
             model.logits_processor.vocab_size = vocab
-            with patch.object(sess, "prepare_collectives") as prepare:
+            with patch.dict(os.environ, {"SGLANG_GLM53_FLASH_MK_DRAFT_LOCAL_TOP1": enabled}), patch.object(sess, "prepare_collectives") as prepare:
                 drt._prepare_glm53_flash_draft_collectives(NS(draft_runner=NS(model=model)), torch.empty(rows, 4096))
             self.assertTrue(prepare.call_args.kwargs["include_gather"])
             self.assertEqual(prepare.call_args.kwargs["extra_gather_shapes"], ())
+
+    def test_small_draft_select_uses_packed_collective_and_can_fall_back(self):
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_target_graph import DraftLogits
+
+        head = NS(tp_size=2, num_embeddings_per_partition=8, embedding_dim=8,
+                  weight=torch.eye(8, dtype=torch.bfloat16),
+                  shard_indices=NS(org_vocab_start_index=0, org_vocab_end_index=8,
+                                   added_vocab_start_index=0, added_vocab_end_index=0))
+        for rows in (1, 4):
+            hidden = torch.arange(rows * 8, dtype=torch.bfloat16).view(rows, 8)
+            peer = hidden.flip(1)
+            peer[:, 0] += 1
+            full = torch.cat((hidden, peer), dim=1)
+            for enabled in (True, False):
+                def gather(local):
+                    if enabled:
+                        self.assertEqual(local.shape, (1, 5 * rows))
+                        value, index = peer.max(1)
+                        return torch.cat((local, torch.cat((value, (index + 8).view(torch.bfloat16))).view(1, -1)))
+                    self.assertEqual(local.shape, (rows, 8))
+                    return torch.cat((local, peer))
+
+                logits = DraftLogits(head, rank=0, vocab_size=16, gather=gather, segmented_vocab_size=16,
+                                     local_top1_enabled=enabled, local_top1_shard_width=8)
+                self.assertTrue(torch.equal(logits.select(hidden), full.argmax(1)))
+
+    def test_draft_page_storage_aliases_require_same_live_readonly_view(self):
+        pages = torch.arange(8, dtype=torch.int32).view(2, 4)
+        q = torch.arange(1, 3, dtype=torch.int32)
+        kv = torch.ones_like(q)
+        slots = tuple(torch.empty_like(q) for _ in range(4))
+        hidden = torch.zeros((2, 8), dtype=torch.bfloat16)
+        args = (None, None, None, None, q.to(torch.int64), hidden, slots)
+        metadata = tuple((pages, q, kv + i) for i in range(4))
+        with patch.object(sess, "_capture_recorded_graph", return_value=(None, ())):
+            shared = sess.capture_draft_suffix(*args, step_inputs=metadata, borrowed=(), cache_writes=(),
+                                               share_pages=True, static_query_lengths=q)
+            separate = sess.capture_draft_suffix(*args, step_inputs=metadata, borrowed=(), cache_writes=(),
+                                                 share_pages=False, static_query_lengths=q)
+        self.assertEqual(shared.input_aliases, ((9, 6), (12, 6), (15, 6)))
+        self.assertEqual(len({shared.inputs[i].data_ptr() for i in (6, 9, 12, 15)}), 1)
+        self.assertEqual(len({separate.inputs[i].data_ptr() for i in (6, 9, 12, 15)}), 4)
+        inputs = (*args[4:6], *slots, *(item for step in metadata for item in step))
+        original_copy = sess.copy_into
+        with patch.object(sess, "copy_into", wraps=original_copy) as copies:
+            shared.stage(*inputs)
+            self.assertEqual(sum(call.args[1] is pages for call in copies.call_args_list), 1)
+        self.assertTrue(torch.equal(pages, shared.inputs[15]))
+        different = list(inputs)
+        different[12] = pages.clone()
+        self.assertFalse(shared.accepts(*different))
+        self.assertTrue(separate.accepts(*different))
 
     def test_p2p_preflight_and_capture_agree(self):
         provider = fixtures.collectives_module().provider
