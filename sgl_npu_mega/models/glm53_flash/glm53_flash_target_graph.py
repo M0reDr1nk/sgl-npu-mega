@@ -725,7 +725,7 @@ class Glm53FlashVerifyGraphStrategy(FlashGraphStrategy):
             return
         try:
             bindings = VerifyGraphBindings(runner, batch, decode_mode=self._decode_mode, extra_borrowed=mega_model.borrowed_tensors)
-            native_ops = glm53_flash_verify_moe_ops(bindings.tokens)
+            native_ops = glm53_flash_verify_moe_ops(bindings.tokens, device=batch.input_ids.device)
             if bindings.tokens <= MAX_VERIFY_TOKENS:
                 for name in ("aten::linear", "aten::matmul", "aten::mm", "aten::mm.dtype"):
                     native_ops[name] = [*Glm53FlashDraftVocabMatMul, *native_ops[name]]

@@ -47,6 +47,26 @@ from sgl_npu_mega.models.glm53_flash import (
 fixtures = importlib.import_module(".graph_backend_fixtures", __package__) if __package__ else importlib.import_module("graph_backend_fixtures")
 
 
+@unittest.skipUnless(find_spec("bladert"), "requires Blade tiling contracts")
+def test_dense_rms_mx_quant_dynamic_vector_core_tiling():
+    from sgl_npu_mega.models.glm53_flash.glm53_flash_moe import glm53_flash_verify_moe_ops
+
+    for rows, cores in ((4, 4), (6, 6), (8, 8), (12, 12), (16, 16), (24, 24), (32, 32), (48, 48), (96, 48)):
+        ops = glm53_flash_verify_moe_ops(rows, vector_cores=48)
+        op = ops["npu::npu_rms_norm_dynamic_mx_quant"]
+        assert op.core_num == cores and rows % cores == 0
+        assert op.contract["tiling_checks"]["mTailCores"] == 0
+        assert isinstance(ops["npu::npu_moe_init_routing_v2"], tuple) == (rows == 96)
+    for bad_rows in (64, 72):
+        assert "npu::npu_rms_norm_dynamic_mx_quant" not in glm53_flash_verify_moe_ops(bad_rows, vector_cores=48)
+    ops_32 = glm53_flash_verify_moe_ops(64, vector_cores=32)
+    assert ops_32["npu::npu_rms_norm_dynamic_mx_quant"].core_num == 32
+    for cores in (54, 64, 72):
+        ops_96 = glm53_flash_verify_moe_ops(96, vector_cores=cores)
+        assert ops_96["npu::npu_rms_norm_dynamic_mx_quant"].core_num == 48
+    assert "npu::npu_rms_norm_dynamic_mx_quant" not in glm53_flash_verify_moe_ops(48, vector_cores=0)
+
+
 def test_target_verify_limits_direct_moe_to_small_batches(monkeypatch):
     capture = object()
     hidden = torch.ones((1, 4096), dtype=torch.bfloat16)

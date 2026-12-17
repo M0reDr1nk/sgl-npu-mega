@@ -221,19 +221,19 @@ class Glm53FlashLocalMoE:
         if direct is not None:
             # Match GroupedMatmul's E8M0 scale pairs and I64 counts, and Finalize's row-major inverse.
             expanded, inverse, counts, expanded_scale = direct
-        elif (
-            capture is not None and quant_mode == 3 and group_list_type == 1
-            and hidden.shape[0] == MTP5_BS16_ROWS and self._shared_mx_weights is not None
-        ):
-            # Reuse the quantized input for both expert branches at 96 rows.
-            shared_pre_quant = _route_quant(hidden)
-            routed = npu_moe_init_routing(
-                shared_pre_quant[0], topk_ids, num_experts,
-                quant_mode=3, scale=shared_pre_quant[1], active_num=topk_ids.numel(),
-            )
         else:
-            routed = npu_moe_init_routing(hidden, topk_ids, num_experts, quant_mode=quant_mode, active_num=topk_ids.numel())
-        if direct is None:
+            if (
+                capture is not None and quant_mode == 3 and group_list_type == 1
+                and hidden.shape[0] == MTP5_BS16_ROWS and self._shared_mx_weights is not None
+            ):
+                # Reuse the quantized input for both expert branches at 96 rows.
+                shared_pre_quant = _route_quant(hidden)
+                routed = npu_moe_init_routing(
+                    shared_pre_quant[0], topk_ids, num_experts,
+                    quant_mode=3, scale=shared_pre_quant[1], active_num=topk_ids.numel(),
+                )
+            else:
+                routed = npu_moe_init_routing(hidden, topk_ids, num_experts, quant_mode=quant_mode, active_num=topk_ids.numel())
             expanded, inverse, counts, expanded_scale = (
                 routed.hidden_states, routed.expanded_row_idx, routed.expert_tokens, routed.scale,
             )
@@ -271,7 +271,37 @@ class Glm53FlashLocalMoE:
         return self.moe.experts(hidden, self.moe._gate_and_topk(hidden, None, None, False)) * self.moe.routed_scaling_factor + self._forward_shared(capture, hidden)
 
 
-def glm53_flash_verify_moe_ops(rows):
+def dense_rms_mx_quant_core_num(rows: int, device=None, *, vector_cores: int | None = None) -> int | None:
+    """根据当前设备实际 VectorCore 核数推导满足 mTailCores==0 约束的均衡核数。"""
+    if rows <= 0:
+        return None
+    cores = vector_cores
+    if cores is None:
+        try:
+            from sgl_npu_mega.operators.native.toolkit import _vector_core_count
+
+            if isinstance(device, int):
+                dev_index = device
+            elif device is not None and getattr(device, "index", None) is not None:
+                dev_index = device.index
+            else:
+                dev_index = torch.npu.current_device()
+            cores = _vector_core_count(dev_index)
+        except (AttributeError, ImportError, OSError, RuntimeError, TypeError):
+            return None
+    if cores <= 0:
+        return None
+    if rows <= cores:
+        return rows
+    if rows % cores == 0:
+        return cores
+    # 在 54/64/72 等较大核数设备上保留 96 行 2 行/核融合覆盖，不退化。
+    if rows == MTP5_BS16_ROWS and cores >= rows // 2:
+        return rows // 2
+    return None
+
+
+def glm53_flash_verify_moe_ops(rows, *, device=None, vector_cores: int | None = None):
     from sgl_npu_mega.operators.native.clipped_swiglu import LazyClippedSwiglu
     from sgl_npu_mega.operators.native.matmul_v3 import MatMulV3
     from sgl_npu_mega.operators.native.swiglu_group_quant import swiglu_group_quant
@@ -295,13 +325,13 @@ def glm53_flash_verify_moe_ops(rows):
         "npu::npu_moe_gating_top_k": Glm53FlashMoeGatingTopK,
         **{n: [*Glm53FlashRouterMatMul, Glm53FlashVerifyMatMul, *MatMulV3[1:]] for n in ("aten::linear", "aten::matmul", "aten::mm", "aten::mm.dtype")},
     }
-    if rows == MTP5_BS16_ROWS:
+    if (core_num := dense_rms_mx_quant_core_num(rows, device=device, vector_cores=vector_cores)) is not None:
         from sgl_npu_mega.operators.native.rms_norm_dynamic_mx_quant import RmsNormDynamicMxQuant
 
+        ops["npu::npu_rms_norm_dynamic_mx_quant"] = RmsNormDynamicMxQuant.derive(core_num=core_num)
+    if rows == MTP5_BS16_ROWS:
         ops["npu::npu_moe_init_routing_v2"] = (0, {
             "float8_e4m3fn": Glm53FlashPreQuantRoute,
             "bfloat16": ops["npu::npu_moe_init_routing_v2"],
         })
-        # Two rows per AIV on all A5 variants, keeping the mTailCores == 0 check.
-        ops["npu::npu_rms_norm_dynamic_mx_quant"] = RmsNormDynamicMxQuant.derive(core_num=rows // 2)
     return ops

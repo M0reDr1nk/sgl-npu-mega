@@ -342,6 +342,10 @@ def target_shape_ok(batch, steps: int) -> bool:
 
 
 class _FlashBridge:
+    model: object
+    pool: object
+    cann_status: dict | None
+
     def binding_layout(self, runtime):
         """Report exact borrowed views without reading tensor contents."""
         def layout(tensor):
@@ -358,10 +362,12 @@ class _FlashBridge:
             layers = self.model.model.config.full_attention_layer_ids
             for layer, buffers in zip(layers, validate_target_pool(self.pool, layers), strict=True):
                 shared[str(layer)] = dict(zip(("kv", "index", "tail_key", "tail_score"), map(layout, buffers), strict=True))
-        else:
+        elif isinstance(self, Glm53FlashNextNBridge):
             weights = self.projection.borrowed
             layer = self.model.model.decoder.self_attn.layer_id
             shared[str(layer)] = {"kv": layout(validate_kv(self.pool, layer))}
+        else:
+            raise ValueError("Draft binding audit requires a NextN bridge")
         mk.update({f"borrowed.{index}": layout(tensor) for index, tensor in enumerate(weights)})
         return {
             "role": runtime.role, "admitted": True, "host": host, "blockrt": mk, "shared_kv": shared,

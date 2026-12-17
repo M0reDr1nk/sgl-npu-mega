@@ -15,8 +15,8 @@ from .glm53_flash_cache import AscendDecodeKDALayer, AscendVerifyKDALayer, _caus
 from .glm53_flash_kpool import apply_glm53_flash_draft_kpool_write, apply_glm53_flash_kpool_write
 from .glm53_flash_mtp_decoder import rms_norm as _base_rms_norm
 from .glm53_flash_moe import (
-    MTP5_BS16_ROWS,
     Glm53FlashLocalMoE,
+    dense_rms_mx_quant_core_num,
     extract_glm53_flash_mx_mlp_weights,
     forward_glm53_flash_fused_mx_mlp,
 )
@@ -34,13 +34,7 @@ def record_glm53_flash_mhc_pre_sinkhorn(capture, residual, phi, alpha, bias, *, 
 
 
 def _dense_rms_mx_quant_tile_supported(rows, device):
-    try:
-        from sgl_npu_mega.operators.native.toolkit import _vector_core_count
-
-        cores = _vector_core_count(device.index if device.index is not None else torch.npu.current_device())
-    except (AttributeError, ImportError, OSError, RuntimeError, TypeError):
-        return False
-    return cores > 0 and rows > 0 and (rows <= cores or rows % cores == 0)
+    return dense_rms_mx_quant_core_num(rows, device) is not None
 
 
 def _npu_sparse_mla(query, latent, indices, pages, query_lengths, kv_lengths, q_rope, k_rope, *, scale, capture=None):
@@ -184,9 +178,7 @@ class Glm53FlashMhc:
             capture, updated, *self.ffn_weights, norm_eps=self.norm_eps, hc_eps=self.hc_eps,
         )
         h_res_f = mix.flatten(1)
-        if allow_dense_mxfp8 and self._dense_rms_mx_enabled and (
-            hidden.shape[0] == MTP5_BS16_ROWS or _dense_rms_mx_quant_tile_supported(hidden.shape[0], hidden.device)
-        ):
+        if allow_dense_mxfp8 and self._dense_rms_mx_enabled and _dense_rms_mx_quant_tile_supported(hidden.shape[0], hidden.device):
             import torch_npu
             from bladert.graph.capture import UnsupportedNativeCapture
 
