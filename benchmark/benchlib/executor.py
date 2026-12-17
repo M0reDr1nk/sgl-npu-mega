@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import traceback
 from pathlib import Path
@@ -244,6 +245,7 @@ def execute(
             state["groups"].append(group_state)
             dump_json(run_dir / "run.json", state)
 
+            use_existing = os.environ.get("BENCH_USE_EXISTING_SERVER", "0") == "1"
             process = None
             start_error: Exception | None = None
             retries = int(cfg.get("server.start_retries", 2))
@@ -256,7 +258,7 @@ def execute(
             card_deadline = (
                 time.monotonic() + card_wait_limit if card_wait_limit > 0 else None
             )
-            while True:
+            while not use_existing:
                 try:
                     process = stack.start(group.server, server_dir, cfg)
                     group_state["status"] = "running"
@@ -304,7 +306,11 @@ def execute(
                         log=log,
                     )
                     time.sleep(settle)
-            if process is None:
+            if use_existing:
+                server_dir.mkdir(parents=True, exist_ok=True)
+                group_state["status"] = "running"
+                log(f"reusing existing server for {group.server.key}")
+            elif process is None:
                 error_text = str(start_error) if start_error is not None else "unknown"
                 group_state["status"] = "server_down"
                 group_state["error"] = error_text

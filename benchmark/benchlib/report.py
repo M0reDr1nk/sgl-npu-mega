@@ -104,6 +104,9 @@ def collect(run_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 "ttft_ms": _get(quality, "performance.ttft_ms.avg"),
                 "decode_tpot_ms": _get(quality, "performance.decode_tpot_ms.avg"),
                 "decode_tok_s": _get(quality, "performance.decode_tok_s_user.p50"),
+                "itl_p50": _get(quality, "performance.chunk_itl_p50_ms.p50"),
+                "steady_tpot_ms": _get(quality, "performance.steady_decode_tpot_ms.p50"),
+                "steady_tok_s_user": _get(quality, "performance.steady_decode_tok_s_user.p50"),
                 "accept_length": _get(quality, "performance.accept_length.avg"),
                 "status": quality.get("status", "missing"),
                 "samples": quality.get("samples", []),
@@ -114,6 +117,11 @@ def collect(run_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     from .metrics import steady_decode_metrics
 
     for row in perf_rows:
+        if row.get("steady_tpot_ms") is None:
+            row["steady_tpot_ms"], row["steady_tok_s_user"] = steady_decode_metrics(
+                row.get("itl_p50"), row.get("accept_length")
+            )
+    for row in quality_rows:
         if row.get("steady_tpot_ms") is None:
             row["steady_tpot_ms"], row["steady_tok_s_user"] = steady_decode_metrics(
                 row.get("itl_p50"), row.get("accept_length")
@@ -327,14 +335,14 @@ def generate_report(run_dir: Path) -> Path:
                 "",
                 "## Quality",
                 "",
-                "| tool | mode | steps | ctx | bs | accuracy | correct/total | unparsed | TTFT ms | TPOT ms | decode tok/s | accept len | status |",
-                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+                "| tool | mode | steps | ctx | bs | accuracy | correct/total | unparsed | TTFT ms | TPOT ms | steady TPOT | decode tok/s | steady TPS | accept len | status |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
             ]
         )
         for row in quality_rows:
             mode, mtp, ctx, bs = _quality_key(Path(row["dir"]).name)
             lines.append(
-                "| {tool} | {mode} | {steps} | {ctx} | {bs} | {acc} | {correct}/{total} | {unparsed} | {ttft} | {tpot} | {out} | {alen} | {status} |".format(
+                "| {tool} | {mode} | {steps} | {ctx} | {bs} | {acc} | {correct}/{total} | {unparsed} | {ttft} | {tpot} | {stpot} | {out} | {stps} | {alen} | {status} |".format(
                     tool=row["tool"],
                     mode=mode,
                     steps=mtp,
@@ -346,7 +354,9 @@ def generate_report(run_dir: Path) -> Path:
                     unparsed=_num(row["unparsed"], 0),
                     ttft=_num(row["ttft_ms"]),
                     tpot=_num(row["decode_tpot_ms"], 3),
+                    stpot=_num(row.get("steady_tpot_ms"), 3),
                     out=_num(row["decode_tok_s"]),
+                    stps=_num(row.get("steady_tok_s_user")),
                     alen=_num(row["accept_length"], 3),
                     status=row["status"],
                 )

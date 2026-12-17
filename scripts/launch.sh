@@ -108,10 +108,14 @@ fi
 # slower and not comparable to the captured lane.
 max_running=${MAX_RUNNING_REQUESTS:-1}
 graph_bs=${CUDA_GRAPH_BS:-1}
+radix=()
+if [[ "${ENABLE_RADIX_CACHE:-0}" != "1" ]]; then
+  radix+=(--disable-radix-cache)
+fi
 exec "${PYTHON:-python3}" -m sglang.launch_server --model-path "$MODEL" --trust-remote-code \
   --device npu --tp-size 8 --pp-size 1 --attention-backend ascend --quantization modelslim \
   --kv-cache-dtype fp8_e4m3 --page-size 128 --context-length "${CONTEXT_LENGTH:-16384}" \
   --max-running-requests "$max_running" \
-  --chunked-prefill-size 8192 --disable-radix-cache --mem-fraction-static "${MEM:-0.67}" \
+  --chunked-prefill-size 8192 ${radix[@]+"${radix[@]}"} --mem-fraction-static "${MEM:-0.67}" \
   --cuda-graph-config "{\"decode\":{\"backend\":\"full\",\"bs\":[${graph_bs}]}}" \
   --host "${HOST:-127.0.0.1}" --port "${PORT:-18333}" ${plugin[@]+"${plugin[@]}"} ${spec[@]+"${spec[@]}"} "$@"
