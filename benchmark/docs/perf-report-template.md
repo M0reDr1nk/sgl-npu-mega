@@ -25,7 +25,7 @@ State the measurement definition clearly; if any item is missing, the conclusion
 - Model / shape: GLM-5.3, MTP=<n>, ctx=<n>, mem=<n>
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
 - Requests per point: 4 (if a more stable accept/tail latency is needed, state what it was raised to)
-- Quality measurement definition (if applicable): GSM8K 4-shot, limit=<n>, client concurrency=BS (when bs>1, TTFT/TPOT are concurrency-scenario values)
+- Quality measurement definition (if applicable): GSM8K 4-shot, limit=<n>, client concurrency=BS (when bs>1, TTFT/TPOT/TPS are concurrency-scenario values); the quality table reports TTFT, TPOT and Decode TPS (median per-user decode tokens/s, prefill excluded) by default
 ```
 
 ## 2. Performance table
@@ -36,7 +36,7 @@ Generated from the `### Performance` section of `./bench table`; the columns are
 | BS | ISL/OSL | TTFT <base> | TPOT <base> | ITL p50 <base> | ITL p99 <base> | out tok/s <base> | accept <base> | TTFT <cand> | TPOT <cand> | ITL p50 <cand> | ITL p99 <cand> | out tok/s <cand> | accept <cand> |
 ```
 
-Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token.
+Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token. TPOT is `decode_tpot_ms.avg`; the report tables print TTFT, TPOT and Decode TPS (`decode_tok_s_user.avg = 1000 / decode_tpot_ms.avg`, prefill excluded) by default (quality tables print TPOT p50/p99 alongside TTFT and Decode TPS).
 
 The table is expanded according to `plan.json` in the run directory: for points that are in the plan but were not run this time, write **`pending`** in all metric columns; for points that have results but whose `status` is not `ok` (such as `server_down`, `missing_metrics`), write **`failed`**. That way a partially completed run can be pasted directly into the report without manually adding rows.
 
