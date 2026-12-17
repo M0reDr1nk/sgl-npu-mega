@@ -102,19 +102,37 @@ class PluginSurfaceTests(unittest.TestCase):
         check.assert_called_once_with(config, constraints=provider.constraints)
 
     def test_binding_audit_is_optional(self):
-        from sgl_npu_mega.integration.audit import write_binding
+        import torch
 
-        write_binding(SimpleNamespace(bridge=object()))
-        runtime = object()
+        from sgl_npu_mega import integration
+
+        host = {
+            "sglang.kernels.plugin_kernels.npu.spec": Mock(),
+            "sglang.srt.environ": Mock(),
+            "sglang.srt.model_executor.runner.decode_cuda_graph_runner": Mock(),
+            "sglang.srt.runtime_context": Mock(),
+            "sglang.srt.speculative.eagle_draft_cuda_graph_runner": Mock(),
+        }
+        with patch.dict(vars(integration)), patch.dict(sys.modules, host):
+            from sgl_npu_mega.integration import binding
+
         bridge = SimpleNamespace(binding_layout=Mock(return_value={"model": "example"}))
-        context = SimpleNamespace(get_parallel=lambda: SimpleNamespace(tp_rank=2))
-        with TemporaryDirectory() as directory, patch.dict(
-            sys.modules, {"sglang.srt.runtime_context": context}
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, MK_AUDIT_DIR=directory),
+            patch.object(binding, "check_tp_routing"),
+            patch.object(binding, "get_parallel", return_value=SimpleNamespace(tp_rank=2)),
         ):
-            write_binding(SimpleNamespace(
-                bridge=bridge, runtime=runtime, audit=directory, role="target"
-            ))
-            bridge.binding_layout.assert_called_once_with(runtime)
+            provider = binding.Binding(
+                "target", "stepwise", 7, object(), build_runtime=Mock(), constraints=Mock()
+            )
+            model = torch.nn.Linear(2, 2)
+            provider.build(model)
+            self.assertFalse(list(Path(directory).iterdir()))
+
+            provider.bridge = bridge
+            provider.build(model)
+            bridge.binding_layout.assert_called_once_with(provider.runtime)
             self.assertEqual(
                 json.loads((Path(directory) / "tp2/bind-target.json").read_text()),
                 {"model": "example"},

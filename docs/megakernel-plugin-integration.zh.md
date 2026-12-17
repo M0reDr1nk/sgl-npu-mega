@@ -69,8 +69,7 @@ sgl_npu_mega/
 │   ├── supported_models.py # architecture → ModelProvider(spec_path, constraints)
 │   ├── env.py             # 插件层环境变量解析（env_flag / env_int）
 │   ├── pd_decode.py       # PD draft KV 就绪钩子
-│   ├── profile_follow.py  # 跟随 SGLang profiler 开关 MK profiling
-│   └── audit.py           # 可选的绑定布局报告
+│   └── profile_follow.py  # 跟随 SGLang profiler 开关 MK profiling
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
 │   ├── native/            # 32 个模块、34 处 register() 的 TiledOperator 契约（TORCH_CAPTURE）
@@ -727,7 +726,7 @@ bash scripts/ci/ci.sh --devices 3,4 ops forward         # 指定卡，跳过空�
 | L2 安装与绑定 | `sgl_npu_mega/integration/binding.py`、`policy.py`、`routing.py` |
 | L2 图与回放 | `sgl_npu_mega/integration/graph_backend.py` |
 | L2 draft | `sgl_npu_mega/integration/draft.py`, `pd_decode.py` |
-| L2 公共设施 | `sgl_npu_mega/integration/tensor_bind.py`、`graph_registry.py`、`profile_follow.py`、`audit.py` |
+| L2 公共设施 | `sgl_npu_mega/integration/tensor_bind.py`、`graph_registry.py`、`profile_follow.py` |
 | L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 通用 | `sgl_npu_mega/layers/*.py`、`sgl_npu_mega/operators/{native,ascendc}/*`、`sgl_npu_mega/parallel.py` |
 | L4 runtime | `megakernel/bladert/graph/{capture,compile,ops,cache,native}` |

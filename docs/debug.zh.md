@@ -43,7 +43,7 @@
 
 | 变量 | 默认 / 取值 | 作用 | 读取位置 |
 |---|---|---|---|
-| `MK_AUDIT_DIR` | 未设置（关闭）或目录路径 | 构建 binding 时，将选定的宿主与 MegaKernel 权重布局及共享 KV 缓冲区布局写到 `<dir>/tp{rank}/bind-<role>.json`。 | `Binding.__init__()` 读取环境变量，`integration/audit.py` 写文件。 |
+| `MK_AUDIT_DIR` | 未设置（关闭）或目录路径 | 构建 binding 时，将选定的宿主与 MegaKernel 权重布局及共享 KV 缓冲区布局写到 `<dir>/tp{rank}/bind-<role>.json`。 | `Binding.__init__()` 读取环境变量，`Binding._write_audit()` 写文件。 |
 
 ### 2.3 路由与投票
 

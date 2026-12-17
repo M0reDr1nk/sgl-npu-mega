@@ -14,7 +14,6 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .audit import write_binding
 from .env import env_int
 from .pd_decode import install_handoff_hook
 from .policy import (
@@ -221,7 +220,21 @@ class Binding:
                 "Online weight updates are not supported with the Ascend NPU megakernel."
             )
         if self.audit:
-            write_binding(self)
+            self._write_audit()
+
+    def _write_audit(self):
+        import json
+        from pathlib import Path
+
+        snapshot = getattr(self.bridge, "binding_layout", None)
+        if snapshot is None:
+            return
+
+        directory = Path(self.audit) / f"tp{get_parallel().tp_rank}"
+        directory.mkdir(exist_ok=True, parents=True)
+        (directory / f"bind-{self.role}.json").write_text(
+            json.dumps(snapshot(self.runtime), indent=2), encoding="utf-8"
+        )
 
     def draft_runtime(self, worker):
         """Create the draft runtime wrapper, installing the PD handoff hook if needed."""
