@@ -28,6 +28,18 @@ class TargetRoute(IntEnum):
     SHORT = 2
 
 
+def check_tp_routing(*, vote_mode: str, pd_decode: bool) -> None:
+    """All ranks must enter or skip the same routing collectives during replay."""
+    group = get_parallel().tp_group.cpu_group
+    local = (vote_mode, pd_decode)
+    configs = [None] * dist.get_world_size(group)
+    dist.all_gather_object(configs, local, group=group)
+    if any(config != local for config in configs):
+        raise RuntimeError(
+            f"NPU megakernel TP ranks disagree on (vote_mode, pd_decode): {configs}"
+        )
+
+
 def _minimum_tp_vote(local):
     vote = torch.tensor(int(local), dtype=torch.int32, device="cpu")
     started = time.perf_counter()

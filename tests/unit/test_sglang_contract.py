@@ -102,19 +102,37 @@ class PluginSurfaceTests(unittest.TestCase):
         check.assert_called_once_with(config, constraints=provider.constraints)
 
     def test_binding_audit_is_optional(self):
-        from sgl_npu_mega.integration.audit import write_binding
+        import torch
 
-        write_binding(SimpleNamespace(bridge=object()))
-        runtime = object()
+        from sgl_npu_mega import integration
+
+        host = {
+            "sglang.kernels.plugin_kernels.npu.spec": Mock(),
+            "sglang.srt.environ": Mock(),
+            "sglang.srt.model_executor.runner.decode_cuda_graph_runner": Mock(),
+            "sglang.srt.runtime_context": Mock(),
+            "sglang.srt.speculative.eagle_draft_cuda_graph_runner": Mock(),
+        }
+        with patch.dict(vars(integration)), patch.dict(sys.modules, host):
+            from sgl_npu_mega.integration import binding
+
         bridge = SimpleNamespace(binding_layout=Mock(return_value={"model": "example"}))
-        context = SimpleNamespace(get_parallel=lambda: SimpleNamespace(tp_rank=2))
-        with TemporaryDirectory() as directory, patch.dict(
-            sys.modules, {"sglang.srt.runtime_context": context}
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, MK_AUDIT_DIR=directory),
+            patch.object(binding, "check_tp_routing"),
+            patch.object(binding, "get_parallel", return_value=SimpleNamespace(tp_rank=2)),
         ):
-            write_binding(SimpleNamespace(
-                bridge=bridge, runtime=runtime, audit=directory, role="target"
-            ))
-            bridge.binding_layout.assert_called_once_with(runtime)
+            provider = binding.Binding(
+                "target", "stepwise", 7, object(), build_runtime=Mock(), constraints=Mock()
+            )
+            model = torch.nn.Linear(2, 2)
+            provider.build(model)
+            self.assertFalse(list(Path(directory).iterdir()))
+
+            provider.bridge = bridge
+            provider.build(model)
+            bridge.binding_layout.assert_called_once_with(provider.runtime)
             self.assertEqual(
                 json.loads((Path(directory) / "tp2/bind-target.json").read_text()),
                 {"model": "example"},
@@ -168,6 +186,87 @@ class HostContractTests(unittest.TestCase):
             module = importlib.import_module(module_name)
             for symbol in symbols:
                 self.assertTrue(hasattr(module, symbol), f"{module_name}.{symbol} is missing")
+
+    def test_tp_routing_checked_before_runtime_build(self):
+        import torch
+
+        from sgl_npu_mega.integration import routing
+        from sgl_npu_mega.integration.binding import Binding
+        from sgl_npu_mega.integration.supported_models import GLM52
+
+        model = torch.nn.Linear(2, 2)
+        builder = Mock()
+        with patch.dict(os.environ, SGLANG_NPU_MK_TP_VOTE="always"):
+            binding = Binding(
+                "target", "stepwise", 7, Mock(), build_runtime=builder, constraints=GLM52
+            )
+        parallel = SimpleNamespace(tp_group=SimpleNamespace(cpu_group=object()))
+
+        def gather(configs, local, *, group):
+            self.assertIs(group, parallel.tp_group.cpu_group)
+            self.assertEqual(local, ("always", False))
+            configs[:] = [local, peer]
+
+        with (
+            patch.object(routing, "get_parallel", return_value=parallel),
+            patch.object(routing.dist, "get_world_size", return_value=2),
+            patch.object(routing.dist, "all_gather_object", side_effect=gather),
+        ):
+            for peer in (("replicated", False), ("always", True)):
+                with self.subTest(peer=peer):
+                    with self.assertRaisesRegex(RuntimeError, "TP ranks"):
+                        binding.build(model)
+                    builder.assert_not_called()
+            peer = ("always", False)
+            binding.build(model)
+            builder.assert_called_once_with(model, draft=False)
+
+    def test_draft_graph_admission_is_bound_once_per_runner(self):
+        from sgl_npu_mega.integration.draft import NpuEagleDraftRuntime
+
+        for mode in ("stepwise", "fused"):
+            with self.subTest(mode=mode):
+                binding = SimpleNamespace(draft_mode=mode, pd_decode=False)
+                runtime = NpuEagleDraftRuntime(Mock(), binding)
+                first, second = Mock(), Mock()
+                runtime.bind_draft_graphs(first)
+                installed = first.can_run_graph
+                runtime.bind_draft_graphs(second)
+                runtime.bind_draft_graphs(first)
+                self.assertIs(first.can_run_graph, installed)
+                first.backend = Mock()
+                for runner in (first, second):
+                    batch = SimpleNamespace()
+                    with patch.object(
+                        runtime, "_prepare_stepwise", return_value=False
+                    ) as prepare:
+                        runner.can_run_graph(batch)
+                        if mode == "stepwise":
+                            prepare.assert_called_once_with(runner, runner.backend, batch)
+                        else:
+                            self.assertIs(runtime._prepared_batch, batch)
+
+                replacement = NpuEagleDraftRuntime(Mock(), binding)
+                replacement.bind_draft_graphs(first)
+                self.assertIs(first.can_run_graph.__wrapped__, installed.__wrapped__)
+
+    def test_runtime_build_blocks_online_updates_without_replacing_a_guard(self):
+        import torch
+
+        from sgl_npu_mega.integration import binding
+        from sgl_npu_mega.integration.supported_models import GLM52
+
+        with patch.object(binding, "check_tp_routing"):
+            for role in ("target", "nextn"):
+                model = torch.nn.Linear(2, 2)
+                provider = binding.Binding(
+                    role, "stepwise", 7, Mock(), build_runtime=Mock(), constraints=GLM52
+                )
+                provider.build(model)
+                self.assertIn("megakernel", model._derived_weight_cache_error)
+                model._derived_weight_cache_error = "existing restriction"
+                provider.build(model)
+                self.assertEqual(model._derived_weight_cache_error, "existing restriction")
 
     def test_host_weight_guard_checks_each_original_key(self):
         import torch

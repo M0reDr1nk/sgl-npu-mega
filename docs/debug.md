@@ -43,7 +43,7 @@ Notes:
 
 | Variable | Default / values | Purpose | Read at |
 |---|---|---|---|
-| `MK_AUDIT_DIR` | Unset (off) or a directory | Writes selected host and MegaKernel weight layouts and shared KV buffer layouts to `<dir>/tp{rank}/bind-<role>.json` during binding build. | `Binding.__init__()` reads the variable and `integration/audit.py` writes the file. |
+| `MK_AUDIT_DIR` | Unset (off) or a directory | Writes selected host and MegaKernel weight layouts and shared KV buffer layouts to `<dir>/tp{rank}/bind-<role>.json` during binding build. | `Binding.__init__()` reads the variable and `Binding._write_audit()` writes the file. |
 
 ### 2.3 Routing and voting
 

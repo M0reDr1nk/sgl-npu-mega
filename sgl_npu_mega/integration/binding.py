@@ -14,7 +14,6 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .audit import write_binding
 from .env import env_int
 from .pd_decode import install_handoff_hook
 from .policy import (
@@ -25,7 +24,7 @@ from .policy import (
     serving_config_failures,
     window_fits,
 )
-from .routing import TargetRoute, agree_target_route, all_admit
+from .routing import TargetRoute, agree_target_route, all_admit, check_tp_routing
 
 logger = logging.getLogger(__name__)
 
@@ -213,13 +212,34 @@ class Binding:
 
     def build(self, model):
         """Build the MegaKernel runtime and verify host weight storage stayed intact."""
+        # Only build runs after SGLang has admitted the binding on every TP rank.
+        check_tp_routing(vote_mode=self.vote_mode, pd_decode=self.pd_decode)
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
         before = _weight_storages(model)
         self.runtime = self._build_runtime(model, draft=self.role == "nextn")
         _assert_host_weights_intact(model, before)
+        # In-place host updates cannot refresh the runtime's derived weights.
+        if getattr(model, "_derived_weight_cache_error", None) is None:
+            model._derived_weight_cache_error = (
+                "Online weight updates are not supported with the Ascend NPU megakernel."
+            )
         if self.audit:
-            write_binding(self)
+            self._write_audit()
+
+    def _write_audit(self):
+        import json
+        from pathlib import Path
+
+        snapshot = getattr(self.bridge, "binding_layout", None)
+        if snapshot is None:
+            return
+
+        directory = Path(self.audit) / f"tp{get_parallel().tp_rank}"
+        directory.mkdir(exist_ok=True, parents=True)
+        (directory / f"bind-{self.role}.json").write_text(
+            json.dumps(snapshot(self.runtime), indent=2), encoding="utf-8"
+        )
 
     def draft_runtime(self, worker):
         """Create the draft runtime wrapper, installing the PD handoff hook if needed."""
@@ -334,8 +354,8 @@ def open_role(
             "MK does not run the draft model; set SGLANG_NPU_MK_DRAFT_DECODE=1",
             expected=True,
         )
-    uses_mk_graph = role in ("target", "nextn")
-    if uses_mk_graph and getattr(cfg, "enable_memory_saver", False):
+    # Stepwise draft also needs the graph backend to install its dispatch.
+    if getattr(cfg, "enable_memory_saver", False):
         return decline(
             "MK graph replay is disabled with --enable-memory-saver",
             expected=True,

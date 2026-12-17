@@ -69,8 +69,7 @@ sgl_npu_mega/
 │   ├── supported_models.py # architecture → ModelProvider(spec_path, constraints)
 │   ├── env.py             # plugin-layer environment variable parsing (env_flag / env_int)
 │   ├── pd_decode.py       # PD draft KV readiness hook
-│   ├── profile_follow.py  # follow the SGLang profiler switch for MK profiling
-│   └── audit.py           # Optional binding layout reports
+│   └── profile_follow.py  # follow the SGLang profiler switch for MK profiling
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
 │   ├── native/            # TiledOperator contract with 32 modules and 34 register() sites (TORCH_CAPTURE)
@@ -727,7 +726,7 @@ For details, `docs/ci.md` and `ci.sh -h` are authoritative.
 | L2 install and binding | `sgl_npu_mega/integration/binding.py`, `policy.py`, `routing.py` |
 | L2 graphs and replay | `sgl_npu_mega/integration/graph_backend.py` |
 | L2 draft | `sgl_npu_mega/integration/draft.py`, `pd_decode.py` |
-| L2 shared facilities | `sgl_npu_mega/integration/tensor_bind.py`, `graph_registry.py`, `profile_follow.py`, `audit.py` |
+| L2 shared facilities | `sgl_npu_mega/integration/tensor_bind.py`, `graph_registry.py`, `profile_follow.py` |
 | L3 GLM-5.3/5.2 | `sgl_npu_mega/models/glm52/{spec,sglang_bridge,build,adapter,model_args,target_metadata}.py` + `glm5_2*.py` |
 | L3 generic | `sgl_npu_mega/layers/*.py`, `sgl_npu_mega/operators/{native,ascendc}/*`, `sgl_npu_mega/parallel.py` |
 | L4 runtime | `megakernel/bladert/graph/{capture,compile,ops,cache,native}` |
