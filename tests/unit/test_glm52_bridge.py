@@ -447,6 +447,90 @@ class TestGlm52Bridge(unittest.TestCase):
                     batch.seq_lens_cpu[-1] = 16384
                     self.assertEqual(binding.target_route(batch, generic_ready=True, short_ready=True), TargetRoute.HOST)
 
+    def test_suffix_without_seed_topk_does_not_reuse_zeroed_buffer_and_guards_graph(self):
+        from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+
+        req_pool, pool, model = self.fixture()
+        model.config.index_share_for_mtp_iteration = True
+        model.config.index_topk = 4
+        pages = 6
+        req_pool.req_to_token = torch.arange(pages * 128).reshape(2, -1)
+        key = torch.empty(pages, 128, 1, 656, dtype=torch.float8_e4m3fn)
+        index = torch.empty(pages, 128, 1, 128, dtype=key.dtype)
+        scale = torch.empty(pages, 128, 1)
+        pool.size = pool.index_size = pages * 128
+        pool.get_key_buffer = lambda _: key
+        pool.get_index_k_buffer = lambda _: index
+        pool.get_index_k_scale_buffer = lambda _: scale
+        bridge = packed.NextNBridge(model)
+
+        size = 2
+        requests = torch.tensor([0, 1])
+        starts = torch.tensor([10, 20])
+        all_slots = req_pool.req_to_token[requests[None, :], starts + torch.arange(3)[:, None]]
+        seeded_batch = SimpleNamespace(
+            batch_size=size,
+            req_pool_indices=requests,
+            positions=starts,
+            out_cache_loc=all_slots.T.contiguous().flatten(),
+            spec_info=SimpleNamespace(
+                dsa_topk_indices=torch.tensor([[3, 4, 5, 6]], dtype=torch.int32),
+            ),
+        )
+        unseeded_batch = SimpleNamespace(
+            batch_size=size,
+            req_pool_indices=requests,
+            positions=starts,
+            out_cache_loc=all_slots.T.contiguous().flatten(),
+            spec_info=SimpleNamespace(dsa_topk_indices=None),
+        )
+        invalid_seed_batch = SimpleNamespace(
+            batch_size=size,
+            req_pool_indices=requests,
+            positions=starts,
+            out_cache_loc=all_slots.T.contiguous().flatten(),
+            spec_info=SimpleNamespace(
+                dsa_topk_indices=torch.zeros((2, 2), dtype=torch.int32),
+            ),
+        )
+        hidden = torch.zeros(size, 4, dtype=torch.bfloat16)
+
+        with patch.object(packed, "get_token_to_kv_pool", return_value=pool), patch.object(
+            packed, "get_req_to_token_pool", return_value=req_pool
+        ):
+            seeded = bridge.draft_round_inputs(
+                seeded_batch, starts.int(), hidden, steps=3, short=False
+            )
+            seed_buf = seeded["first_batch_info"].seed_topk_indices
+            self.assertIsNotNone(seed_buf)
+            self.assertEqual(seed_buf[0, 0, 0].tolist(), [3, 4, 5, 6])
+            self.assertEqual(seed_buf[1, 0, 0].tolist(), [-1, -1, -1, -1])
+            self.assertEqual(seeded["first_batch_info"].kv_seq_len.tolist(), [10, 20])
+
+            for missing in (unseeded_batch, invalid_seed_batch):
+                plain = bridge.draft_round_inputs(
+                    missing, starts.int(), hidden, steps=3, short=False
+                )
+                self.assertIsNone(plain["first_batch_info"].seed_topk_indices)
+                self.assertEqual(plain["first_batch_info"].kv_seq_len.tolist(), [11, 21])
+                self.assertEqual(seed_buf[0, 0, 0].tolist(), [3, 4, 5, 6])
+
+        backend = object.__new__(MegaGraphBackend)
+        backend.npu_binding = SimpleNamespace(bridge=bridge)
+        generic_unit = object()
+        short_unit = object()
+        backend._sessions = {"k": generic_unit}
+        backend._short_sessions = {"k": short_unit}
+        backend._session_seed_topk = {"k": True}
+        self.assertTrue(backend.draft_graph_matches_seed_topk("k", generic_unit, seeded_batch))
+        self.assertFalse(backend.draft_graph_matches_seed_topk("k", generic_unit, unseeded_batch))
+        self.assertFalse(backend.draft_graph_matches_seed_topk("k", generic_unit, invalid_seed_batch))
+        self.assertTrue(backend.draft_graph_matches_seed_topk("k", short_unit, unseeded_batch))
+
+        backend._session_seed_topk["k"] = False
+        self.assertFalse(backend.draft_graph_matches_seed_topk("k", generic_unit, seeded_batch))
+        self.assertTrue(backend.draft_graph_matches_seed_topk("k", generic_unit, unseeded_batch))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         self._sessions = {}
         self._short_sessions = {}
         self._step_sessions = {}
+        self._session_seed_topk = {}
         self._output_copies = {}
 
     def capture_one(
@@ -201,8 +202,15 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             self._close_unit(previous)
         if unit is None:
             sessions.pop(shape_key, None)
+            if mode == "draft_decode" and not short:
+                self._seed_topk_flags().pop(shape_key, None)
             return
         sessions[shape_key] = unit
+        if mode == "draft_decode" and not short:
+            has_seed = getattr(self.npu_binding.bridge, "has_valid_seed_topk", None)
+            self._seed_topk_flags()[shape_key] = (
+                bool(has_seed(batch)) if has_seed is not None else False
+            )
         self.npu_binding.hit("capture_" + role)
 
     def _draft_attention(self):
@@ -451,6 +459,12 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         copies[key] = (buffers, 1 - index)
         return result
 
+    def _seed_topk_flags(self):
+        flags = getattr(self, "_session_seed_topk", None)
+        if flags is None:
+            flags = self._session_seed_topk = {}
+        return flags
+
     def get_draft_graph(self, shape_key, *, short=False):
         """Return the recorded draft session for ``shape_key``, preferring the short variant."""
         if short:
@@ -458,6 +472,18 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             if unit is not None:
                 return unit
         return self._sessions.get(shape_key)
+
+    def draft_graph_matches_seed_topk(self, shape_key, unit, batch) -> bool:
+        """Check that a generic long-context draft session matches the batch's seed-topk contract."""
+        if unit is getattr(self, "_short_sessions", {}).get(shape_key):
+            return True
+        expected = self._seed_topk_flags().get(shape_key)
+        if expected is None:
+            return True
+        has_seed = getattr(self.npu_binding.bridge, "has_valid_seed_topk", None)
+        if has_seed is None:
+            return True
+        return bool(has_seed(batch)) == expected
 
     def get_draft_step_graph(self, shape_key):
         """Return the recorded single-step draft session for ``shape_key``."""
@@ -482,5 +508,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 for unit in sessions.values():
                     self._close_unit(unit)
                 sessions.clear()
+        self._seed_topk_flags().clear()
         self._output_copies.clear()
         super().cleanup()

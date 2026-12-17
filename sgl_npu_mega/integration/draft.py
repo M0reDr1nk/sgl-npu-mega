@@ -139,6 +139,13 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                 seq_lens=batch.seq_lens_cpu,
             )
             graph = backend.get_draft_graph(shape_key, short=short)
+            matches_seed = getattr(backend, "draft_graph_matches_seed_topk", None)
+            if (
+                graph is not None
+                and matches_seed is not None
+                and not matches_seed(shape_key, graph, forward_batch)
+            ):
+                graph = None
 
         if vote_mode != "replicated" and not all_admit(graph is not None):
             return

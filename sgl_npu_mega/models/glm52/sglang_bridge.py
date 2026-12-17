@@ -688,6 +688,22 @@ class NextNBridge(Glm52PackedDecodeBridge):
         super().__init__(model, packed_rope_split_half=packed_rope_split_half)
         self._sample_rows = {}
 
+    def has_valid_seed_topk(self, batch, *, size=None) -> bool:
+        """Check whether ``batch.spec_info.dsa_topk_indices`` can seed long-context draft."""
+        if not bool(getattr(self.model.config, "index_share_for_mtp_iteration", False)):
+            return False
+        if size is None:
+            size = getattr(batch, "batch_size", 0)
+        raw_seed_topk = getattr(
+            getattr(batch, "spec_info", None), "dsa_topk_indices", None
+        )
+        return (
+            raw_seed_topk is not None
+            and raw_seed_topk.ndim == 2
+            and raw_seed_topk.shape[1] == self.index_topk
+            and 1 <= raw_seed_topk.shape[0] <= size
+        )
+
     def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
         """Check whether fused draft can use the short-context graph."""
         return (
@@ -911,29 +927,24 @@ class NextNBridge(Glm52PackedDecodeBridge):
             index_share = bool(
                 getattr(self.model.config, "index_share_for_mtp_iteration", False)
             )
-            raw_seed_topk = (
-                getattr(getattr(batch, "spec_info", None), "dsa_topk_indices", None)
-                if not short and phase == "suffix" and index_share
-                else None
-            )
             use_seed_topk = (
-                raw_seed_topk is not None
-                and raw_seed_topk.ndim == 2
-                and raw_seed_topk.shape[1] == self.index_topk
-                and 1 <= raw_seed_topk.shape[0] <= size
+                not short
+                and phase == "suffix"
+                and self.has_valid_seed_topk(batch, size=size)
             )
             if use_seed_topk:
+                raw_seed_topk = batch.spec_info.dsa_topk_indices
                 if b.seed_topk_indices is None:
-                    b.seed_topk_indices = torch.zeros(
-                        (size, 1, 1, self.index_topk), dtype=torch.int32, device=ids.device,
+                    b.seed_topk_indices = torch.full(
+                        (size, 1, 1, self.index_topk),
+                        -1,
+                        dtype=torch.int32,
+                        device=ids.device,
                     )
                 rows_seed = raw_seed_topk.shape[0]
                 b.seed_topk_indices[:rows_seed, 0, 0, :].copy_(raw_seed_topk)
                 if rows_seed < size:
                     b.seed_topk_indices[rows_seed:].fill_(-1)
-            elif not short and phase == "suffix" and b.seed_topk_indices is not None:
-                b.seed_topk_indices.zero_()
-                use_seed_topk = True
             fixed_prefix = bool((short or use_seed_topk) and index_share)
             if use_device_staging:
                 from .target_metadata import stage_target
