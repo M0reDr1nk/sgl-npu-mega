@@ -159,12 +159,12 @@ sequenceDiagram
 
 ## 7. 可选扩展（当前阶段不做）
 
-当前阶段以代码为准：只有注册进 `TORCH_CAPTURE` 的算子入图，其余设备 launch 留在图外按原函数执行。下面这些是**可选扩展**，不是当前设计目标；跨引擎扩展的设计分析见 §7.1。
+当前阶段以代码为准。注册进 `TORCH_CAPTURE` 的算子入图。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1` 时才入图；冷导出默认关闭，未知描述符保持 eager，按原函数执行。下面这些是**可选扩展**，不是当前设计目标；跨引擎扩展的设计分析见 §7.1。
 
 | 扩展 | 当前阶段 | 启用前提 | 代价 |
 |---|---|---|---|
-| 原生 launch 自动入图（§3、§5 描述的默认 wrapper） | 不做。`sgl_npu_mega/operators/native` 的 32 个算子模块经 `_helpers.register(...)` 注册到 `TORCH_CAPTURE`，`CaptureAux` 在 dispatch 层记节点；未注册的 launch 不进图 | 重建 launch 观察层：`libmk_capture` host hook、native function-info 表，让 `CaptureMode` 的 `DAG` / `EAGER` 重新区分「只记录」与「记录并 launch」，并移除 `Session::build()` 对 `provider == "captured"` 的守卫 | 多一层隐式依赖：未注册算子是否进图取决于观察层覆盖率，边界不再由算子清单决定；`record_captured_launch` 与 C++ `provider == "captured"` 分支会重新有生产者，本节第二条的 8 字节槽问题随之变成可达，必须先给出槽分类规则 |
-| captured launch 的参数包槽重定位（§3） | 不做，**当前场景不支持**：`node.provider = "captured"` 只在 `record_captured_launch`（`dag.py:365`）里设置，而它没有任何调用方；`Session::build()` 遇到 `provider == "captured"` 直接抛错（`session.cpp:656-665`）；builder 的 captured 分支与 `bindCapturedIo` 没有测试覆盖 | 移除 `Session::build()` 的守卫，并给出槽分类规则：哪些 8 字节槽是长度 / 标志、哪些是张量指针，未匹配的指针槽要重定位还是拒绝 | `bindCapturedIo` 现在只改写 placeholder 与已匹配槽，其余 8 字节保持捕获时的字节；未认出来的指针槽会在 replay 时继续用捕获地址，KV 池换存储后静默读错 |
+| 原生 launch 自动入图（§3、§5 描述的默认 wrapper） | 不做 launch 观察层。显式契约是 `sgl_npu_mega/operators/native` 的 26 个模块、31 处 `register()`，经 `_helpers.register(...)` 进入 `TORCH_CAPTURE`，`CaptureAux` 在 dispatch 层记节点。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1`（默认关闭）时才被 auto-coarse 录进图 | 重建 launch 观察层：`libmk_capture` host hook、native function-info 表，让 `CaptureMode` 的 `DAG` / `EAGER` 重新区分「只记录」与「记录并 launch」，并移除 `Session::build()` 对 `provider == "captured"` 的守卫 | 复活观察层会重新给 `record_captured_launch` 生产者。必须先给出槽分类规则：`bindCapturedIo` 已不存在，没有当前实现去改写未匹配的指针槽 |
+| captured launch 的参数包槽重定位（§3） | 不做，**当前不支持**。`record_captured_launch`（`dag.py` 的 `record_captured_launch`，约第 461 行）是唯一设置 `provider == "captured"` 的地方，且没有调用方。`Session::build()` 遇到 `provider == "captured"` 直接抛错（`session.cpp` 约第 644–648 行）。`prepareCaptured` 是兼容空操作。不存在 `bindCapturedIo` | 移除 `Session::build()` 的守卫，并给出槽分类规则：哪些 8 字节槽是长度 / 标志、哪些是张量指针，未匹配的指针槽要重定位还是拒绝 | 旧的改写函数已删除。重放不会让未识别指针槽继续用捕获地址；`build()` 会在那条路径之前失败 |
 
 ---
 

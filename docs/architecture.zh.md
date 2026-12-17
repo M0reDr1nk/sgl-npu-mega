@@ -2,15 +2,15 @@
 
 本文合并原 `architecture.md` 与 `layer_boundaries.md`，描述 A5 原生融合架构、三仓与仓内分层、SGLang 交界、BladeRT 交界、图与数据所有权、编译缓存及性能验证边界。判定以 import、entry point 和运行时对象为准，不以历史设计稿为准。
 
-依赖声明：`pyproject.toml` 固定 `bladert==0.3.2`，并在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`。
+依赖声明：`pyproject.toml` 固定 `bladert==0.3.2.*`（正式版 `0.3.2` 与日期 nightly `0.3.2.devYYYYMMDD`），并在 `sglang.srt.plugins` 登记 `npu_megakernel = "sgl_npu_mega:register"`。
 
 ## 1. 三仓与仓内分层
 
 | 仓 | 拥有 | 不拥有 |
 |---|---|---|
 | **SGLang** | 调度、bucket、warmup、采样器、KV / request 池、NPU graph 的生命周期（`_graphs`）、插件发现与 `HookRegistry` | Session 内部、tile 契约、GLM 的 packed batch 怎么填 |
-| **sgl-npu-mega** | 插件登记、准入、`MegaGraphBackend` 三类 MK Session（通用 `_sessions` / 短上下文 `_short_sessions` / 分步单步 `_step_sessions`）与宿主 NPU graph（`_graphs`）、GLM 权重/KV 零拷贝交接、模型组图、`TiledOperator` 契约 | 调度器、采样策略、图编译器、设备静态调度、子函数二进制 |
-| **megakernel / BladeRT（bladert）** | 公共录图、张量和依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷、SDK 通信、BladeRT 内部 `ModelCache`（插件无调用点） | SGLang 的 batch 语义、哪一个模型该进 MK |
+| **sgl-npu-mega** | 插件登记、准入、`MegaGraphBackend` 三类 MK Session（通用 `_sessions` / 短上下文 `_short_sessions` / 分步单步 `_step_sessions`）与宿主 NPU graph（`_graphs`）、GLM 权重/KV 零拷贝交接、模型组图、`TiledOperator` 契约、`operators/collectives/` 里的 SDK 集合通信（AllReduce、AllGather、WaitTensor） | 调度器、采样策略、图编译器、设备静态调度、子函数二进制 |
+| **Blade-private / BladeRT（bladert）** | 公共录图、张量和依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷、BladeRT 内部 `ModelCache`（插件无调用点）。集合通信算子不在本仓；BladeRT 只编译 native child 并按 ProcessGroup 保序 | SGLang 的 batch 语义、哪一个模型该进 MK |
 
 调用方向是单向的：SGLang 发现插件，插件调用 BladeRT；BladeRT 不 import `sgl_npu_mega`，也不 import `sglang`。
 
@@ -23,10 +23,11 @@ SGLang
 sgl-npu-mega
   integration/   准入、Binding、MegaGraphBackend 的 Session、profile / draft 钩子
   models/glm52/  spec、sglang_bridge、组图、ForwardBatchInfo
-  operators/native/  aten / npu → TiledOperator
+  operators/native/       aten / npu → TiledOperator（26 个模块、31 处 register()）
+  operators/collectives/  _c10d_functional all_reduce / all_gather / wait_tensor
         │  bladert.graph.*
         ▼
-megakernel / BladeRT
+Blade-private / BladeRT
   MegaCapture、GraphUnit、Session、编译与设备回放
 ```
 
@@ -83,7 +84,7 @@ Target 和融合 Draft 的回放输出拷进插件自己的双缓冲再交给宿
 
 ## 3. 算子和录图：与 BladeRT 的交界
 
-`operators/native/` 每个 CANN 算子一个 `TiledOperator` 契约，是服务路径的默认算子契约目录；模型显式使用原生 Torch/TorchNPU 调用，BladeRT 根据重载找到契约、编译并复用子函数。通信属于 BladeRT 的通用 SDK 接入，按实际 ProcessGroup 保持顺序，不依赖插件手写算子。
+`operators/native/` 每个 CANN 算子一个 `TiledOperator` 契约，是服务路径的默认算子契约目录：26 个模块、31 处 `register()`（不含 `_helpers.py` 里的文档示例）。模型显式使用原生 Torch/TorchNPU 调用，BladeRT 根据重载找到契约、编译并复用子函数。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1` 时才会被 auto-coarse 录进图；冷导出默认关闭，未知描述符保持 eager。通信在 `operators/collectives/`，注册 `_c10d_functional` 的 AllReduce、AllGather 和 WaitTensor。BladeRT 编译这些 native child 并按 ProcessGroup 保序，不随仓提供集合通信算子。
 
 模型只通过 `bladert.graph.capture.current_capture()` 和 `layer_scope()` 查询或标注录图。上下文 token、张量身份实现和私有 registry 留在 BladeRT 内部。插件只通过 `bladert.graph` 的公开面进入下层：
 
@@ -98,7 +99,7 @@ Target 和融合 Draft 的回放输出拷进插件自己的双缓冲再交给宿
 
 `open_native_capture()` 在 Ascend950 上接受 `static` 和 `dynamic`。不支持的配置在录图阶段抛出 `UnsupportedNativeCapture`，宿主 NPU 图仍可用。
 
-**按需手写 AscendC / Triton** 是受支持的形态：不是「未加入」，而是按算子、按窗口回归。当前落地的只有 `operators/ascendc/moe_init_routing`，用 `bladert.graph.ops` 的 `AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过 `try_direct_route` 调用（窗口 `DIRECT_ROUTE_MAX_ROUTES = 128`，窗口外回退 SDK 路径）。因此服务录图除了 `operators/native/` 的契约**还会**加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容；`operators/ascendc/_payload.py` 在 import 期加载，失败只记 warning；命中窗口却没有 payload 时 `try_direct_route` 打一次 warning 后回退，不阻断服务）。Triton 目前没有目录与算子，需要时按 `ascendc/` 的同样形态加入。通信走 `torch.ops._c10d_functional`，由 BladeRT 的 SDK 通信按当前 ProcessGroup 保序，不在插件里再写一套 all-reduce 算子。
+**按需手写 AscendC / Triton** 是受支持的形态：不是「未加入」，而是按算子、按窗口回归。当前落地的只有 `operators/ascendc/moe_init_routing`，用 `bladert.graph.ops` 的 `AscendCOp` + `@register` 注册，由 `models/glm52/glm5_2_layer.py` 在录图上下文里通过 `try_direct_route` 调用（窗口 `DIRECT_ROUTE_MAX_ROUTES = 128`，窗口外回退 SDK 路径）。因此服务录图除了 `operators/native/` 的契约**还会**加载 `ascendc_ops.so`（旧名 `blockrt_ops.so` 仍兼容；`operators/ascendc/_payload.py` 在 import 期加载，失败只记 warning；命中窗口却没有 payload 时 `try_direct_route` 打一次 warning 后回退，不阻断服务）。Triton 目前没有目录与算子，需要时按 `ascendc/` 的同样形态加入。通信走 `torch.ops._c10d_functional` 进入 `operators/collectives/`，按当前 ProcessGroup 保序。BladeRT 里没有第二套 all-reduce 实现。
 
 SHMEM 与 Catlass 输入已整体移除，构建与运行都不再需要；`operators/python/` 已撤销。发布包按带 AscendC 载荷的形态准备；服务命中 direct-route 窗口时才会 import `operators.ascendc`，未命中时不加载——这只是加载时机，不作为一种「native-only 部署形态」对外声称。
 
@@ -125,7 +126,7 @@ Target 和融合 Draft 的 Session 输出通过预分配双缓冲交给宿主，
 
 ## 5. 编译与缓存
 
-`MK_CACHE_DIR` 指定进程统一的绝对缓存根；未指定时使用 `${XDG_CACHE_HOME:-~/.cache}/megakernel`。配置在公共缓存模块首次载入时读取一次，CANN / Triton / SDK 通信 / native runtime 共用该根，切换 CWD 不改变缓存位置。
+`MK_CACHE_DIR` 指定进程统一的绝对缓存根；未指定时使用 `${XDG_CACHE_HOME:-~/.cache}/megakernel`。配置在公共缓存模块首次载入时读取一次，CANN、Triton、插件集合通信子函数和 native runtime 共用该根，切换 CWD 不改变缓存位置。
 
 相同静态请求跨节点去重、并行编译，全部输出校验成功才发布。每 rank 最多四个 worker，再按 CPU affinity 与本机 rank 数分配预算；未提供 `LOCAL_WORLD_SIZE` 时采用通信组规模保守限流。
 

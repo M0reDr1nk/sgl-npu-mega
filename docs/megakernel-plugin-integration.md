@@ -32,7 +32,7 @@ To decide which layer a piece of logic belongs to, use these three (the four-lay
 | --- | --- | --- | --- |
 | `sglang` | `sgl_mega_npu_dev` | NextN integrates with Draft through the existing EAGLE lifecycle | See §3.4 and §3.5 |
 | `megakernel` | `oss-sgl-npu-mega` | The top-level Python package is `bladert/` (not `python/blockrt`), `setup.py` version `0.3.2` | 【code】`megakernel/setup.py:249`, `megakernel/bladert/graph/native.py` |
-| `sgl-npu-mega` | `develop` | `version = "0.3.2"`, `dependencies = ["bladert==0.3.2"]`, entry point `npu_megakernel = "sgl_npu_mega:register"` | 【code】`pyproject.toml:7-13` |
+| `sgl-npu-mega` | `develop` | `version = "0.3.2"`, `dependencies = ["bladert==0.3.2.*"]` (matches `0.3.2` and `0.3.2.devYYYYMMDD`), entry point `npu_megakernel = "sgl_npu_mega:register"` | 【code】`pyproject.toml:7-13` |
 
 **L4 ships as the `bladert` wheel**: `CMakeLists.txt:8-13` states that operators are compiled into the bladert wheel.
 
@@ -73,7 +73,7 @@ sgl_npu_mega/
 │   └── audit.py           # Optional binding layout reports
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
-│   ├── native/            # TiledOperator contract with 32 modules and 34 register() sites (TORCH_CAPTURE)
+│   ├── native/            # TiledOperator contract with 26 modules and 31 register() sites (TORCH_CAPTURE)
 │   └── ascendc/           # moe_init_routing (BaseOp/@register) + src/ + _payload.py
 └── models/glm52/          # L3: GLM-5.3/5.2 private
     ├── spec.py            # TARGET / NEXTN + GLM52
@@ -104,7 +104,7 @@ sgl_npu_mega/
 | **L2** integration | `sgl_npu_mega/integration/` | Install gating, hot-path admission, `MegaGraphBackend`, cross-rank voting, tensor binding primitives, profile / draft hooks | How `ForwardBatchInfo` is filled, kernel implementations, C++ Sessions, a specific model's layout | `integration/*.py` |
 | **L3** model | `sgl_npu_mega/models/<arch>/` | This model's fusion, layers, `accept`, filling `ForwardBatchInfo` from the host batch and KV pool, how a single graph is captured | Cross-model graph registration, warmup skeleton, parallel coordinates, generic tensor binding | `models/glm52/*.py` |
 | **L3** generic | `layers/`, `operators/` | Cross-model layers; operator contracts split by implementation | Any one decoder / attention, SGLang types | `layers/*.py`, `operators/{native,ascendc}/*` |
-| **L4** runtime | `bladert` wheel (`megakernel` repo) | `MegaCapture`, `GraphUnit`, Session, dependency graph, native sub-function compilation, device static scheduling, SDK communication, `ModelCache` | Any model semantics, any host semantics | `bladert/graph/{capture,compile,ops,cache,native}` |
+| **L4** runtime | `bladert` wheel (`Blade-private`) | `MegaCapture`, `GraphUnit`, Session, dependency graph, native sub-function compilation, device static/dynamic scheduling, `ModelCache`. Collective operators live in the plugin | Any model semantics, any host semantics, the AllReduce/AllGather sources | `bladert/graph/{capture,compile,ops,cache,native}` |
 
 **What can be carried away when changing frameworks is L4.** L3's `models/` is bound to the model, and `layers/`/`operators/` can be plugged in externally; L1/L2 are bound to SGLang and reuse is not a goal.
 
@@ -438,7 +438,7 @@ What `accept` validates (`sglang_bridge.py:76-139`, `_validate_pool` 203-257):
 
 | Directory | Shape | Serving path | Evidence |
 | --- | --- | --- | --- |
-| `operators/native/` | The `TiledOperator` contract with 32 modules and 34 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE` | **Main path** | 【code】`operators/native/__init__.py:35+`, `policy.open_native_capture` |
+| `operators/native/` | The `TiledOperator` contract with 26 modules and 31 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE`. Unregistered `aten::` / `npu::` calls are captured only on an export-cache hit or when `MK_AUTO_COARSE_COLD=1` (default off) | **Main path** | 【code】`operators/native/__init__.py`, `policy.open_native_capture` |
 | `operators/ascendc/` | One operator, `moe_init_routing`, using `AscendCOp` + `@register` from `bladert.graph.ops`; C++ sources in `ascendc/src/`; `_payload.py` calls `ensure_operator_home()` and then loads `ascendc_ops.so` at import time | **On the serving path** | 【code】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | The directory and operators do not exist yet; add them in the same shape as `ascendc/` when needed (this is a supported direction, not the current state) | None | 【code】`sgl_npu_mega/operators/` currently has only `native/` and `ascendc/` |
 
@@ -513,9 +513,7 @@ When troubleshooting "where did the DAG dump get written", you only need to look
 
 The following capabilities currently have no production user; the code is kept and they are only noted in the documentation:
 
-- **The captured-launch path** (`note_opaque_launch` / `bindCapturedIo`): the entry point is explicitly
-  rejected by `Session::build()`. Before reviving it, the overlap check between the two slot tables
-  and the 8-byte alignment check of `writeCapturedU64` must be added; `note_opaque_launch` has zero calls and waits for the producer to come back and reuse it.
+- **The captured-launch path** (`record_captured_launch` in `bladert/graph/capture/dag.py`, about line 461): there is no caller. `Session::build()` rejects `provider == "captured"` (`session.cpp`, about lines 644–648). `prepareCaptured` is a compatibility no-op. `bindCapturedIo` does not exist. Before reviving the path, define which 8-byte slots are lengths or flags and which are tensor pointers.
 - **`uses_capture_batch` and the `capture_inputs is not None` branch**: host contract extension points. The host currently
   does not read that flag, and both runners pass `capture_inputs=None`; `capture_one` uses the capture hook to get the real batch.
 - **`_capture_inputs`** (write-only): an extension point, cleared before every shape, and possibly re-enabled during performance tuning.
@@ -529,15 +527,15 @@ The following capabilities currently have no production user; the code is kept a
 
 ### 10.1 Three-repo packaging order
 
-**sglang → BladeRT (megakernel) → sgl-npu-mega**; all three must use the same Python interpreter and the same CANN.
+**sglang → BladeRT (Blade-private) → sgl-npu-mega**; all three must use the same Python interpreter and the same CANN.
 
 Why the order cannot change:
 
 1. Install sglang first: the plugin is discovered through the generic entry point `sglang.srt.plugins`, so the host side must have the NPU contract (§1.2); also, the clean-environment check in this repo's `scripts/build.sh` imports the SGLang plugin path (it validates `MegaGraphBackend` only when sglang is installed).
-2. Then install `bladert`: `sgl-npu-mega/pyproject.toml` depends on `bladert==0.3.2`; the plugin's CMake uses `bladert/cmake/megakernelConfig.cmake` from the installed BladeRT to do `find_package(megakernel)`. **The source tree does not contain this cmake file, so the source tree cannot be used as the BladeRT for building**.
+2. Then install `bladert`: `sgl-npu-mega/pyproject.toml` depends on `bladert==0.3.2.*`; the plugin's CMake uses `bladert/cmake/megakernelConfig.cmake` from the installed BladeRT to do `find_package(megakernel)`. **The source tree does not contain this cmake file, so the source tree cannot be used as the BladeRT for building**.
 3. Install the plugin last.
 
-【code】The "three-repo order" section of `sgl-npu-mega/README.md` states exactly this order and points to `../megakernel/README.md` for the complete steps (including sglang wheel packaging, bladert wheel packaging and AICPU registration).
+【code】The "three-repo order" section of `sgl-npu-mega/README.md` states exactly this order and points to `../Blade-private/README.md` for the complete steps (including sglang wheel packaging, bladert wheel packaging and AICPU registration).
 
 Common environment (given by the README; recommended before deployment):
 
@@ -558,7 +556,7 @@ unset PYTHONPATH MEGA_KERNEL_HOME MK_SOURCE_DIR
 | Owns | Graph building, `libbladert.so`, `libbladert_builder.so`, `_bladert` / `_bladert_cann_compile`, callback, AICPU tar, public headers, `megakernelConfig.cmake` | Plugin entry point, models, Native operator contracts; the package with payload additionally contains hand-written AscendC sources, `ascendc_ops.so`, `kernels/*.o`, `artifacts.json` (with `operator_so`) |
 | Does not own | Operator `.o`, `ascendc_ops.so`, SGLang models | BladeRT runtime libraries, CANN |
 | Build dependencies | CANN (`ASCEND_TOOLKIT_HOME`), torch, torch_npu, pybind11 | A pure Python package needs only Python / setuptools; the package with payload additionally needs `bladert` and CANN |
-| Runtime dependencies | CANN's `libascendcl.so` and friends must be findable before process start | `bladert==0.3.2`; `bladert/lib` must be findable before process start |
+| Runtime dependencies | CANN's `libascendcl.so` and friends must be findable before process start | `bladert==0.3.2.*`; `bladert/lib` must be findable before process start |
 
 **There are only three crossing points**:
 

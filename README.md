@@ -16,11 +16,11 @@ SGLang's NPU MegaKernel plugin: it provides whole-network native graphs for the 
 
 - **Platform**: Atlas A5 (`ENABLE_PLATFORM_A5=ON`, `AICORE_ARCH=c310`); `open_native_capture()` additionally requires `SCHEDULING_MODE=static` and a device name starting with `Ascend950`.
 - **CANN**: 9.2.0 or newer; with the matching Ascend HDK 25.6.rc3.1 or newer.
-- **Python**: `>=3.10`, with `bladert==0.3.2` (a `pyproject.toml` dependency), `torch`, `torch_npu`, `pybind11`, `setuptools`, `wheel` already installed. All three repos must use the same interpreter and the same CANN.
+- **Python**: `>=3.10`, with `bladert==0.3.2.*` (a `pyproject.toml` dependency), `torch`, `torch_npu`, `pybind11`, `setuptools`, `wheel` already installed. All three repos must use the same interpreter and the same CANN.
 
 ### Order of the three repos
 
-The order is fixed as **sglang → bladert → sgl-npu-mega**: install sglang first, because this repo's post-build validation imports the SGLang plugin path; install `bladert` first, because this repo's CMake uses `find_package(megakernel)` and `pyproject.toml` depends on `bladert==0.3.2`. See [bladert/README.md] for the complete steps (including sglang wheel packaging, bladert wheel packaging and AICPU registration).
+The order is fixed as **sglang → bladert → sgl-npu-mega**: install sglang first, because this repo's post-build validation imports the SGLang plugin path; install `bladert` first, because this repo's CMake uses `find_package(megakernel)` and `pyproject.toml` depends on `bladert==0.3.2.*`. See [bladert/README.md](../Blade-private/README.md) for the complete steps (including sglang wheel packaging, bladert wheel packaging and AICPU registration).
 
 Common environment:
 
@@ -155,7 +155,7 @@ See [docs/ci.md](docs/ci.md) for CI and test commands, stages and environment va
 
 | Repository | Owns | Docs |
 | --- | --- | --- |
-| **bladert** | Common graph capture, dependency graph, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload | [bladert/README.md](../megakernel/README.md) |
+| **bladert** | Common graph capture, dependency graph, native sub-function compilation and caching, device static/dynamic scheduling, AICPU payload | [bladert/README.md](../Blade-private/README.md) |
 | **sgl-npu-mega** (this repo) | SGLang plugin entry point, GLM-5.3/5.2 weight and KV zero-copy binding, model group graphs, per-operator native tile contracts, on-demand hand-written AscendC/Triton payloads | This README, [docs/architecture.md](docs/architecture.md) |
 | **sglang** | Framework, scheduler, KV pool, graph runner lifecycle; discovers plugins only through the `sglang.srt.plugins` entry point | [sglang/README.md](../sglang/README.md) |
 

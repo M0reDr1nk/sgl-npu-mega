@@ -16,11 +16,11 @@ SGLang 的 NPU MegaKernel 插件：提供 GLM-5.3/5.2 target / NextN draft 的�
 
 - **平台**：Atlas A5（`ENABLE_PLATFORM_A5=ON`、`AICORE_ARCH=c310`）；`open_native_capture()` 还要求 `SCHEDULING_MODE=static` 且设备名以 `Ascend950` 开头。
 - **CANN**：9.2.0 或更新；配套 Ascend HDK 25.6.rc3.1 或更新。
-- **Python**：`>=3.10`，需已安装 `bladert==0.3.2`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
+- **Python**：`>=3.10`，需已安装 `bladert==0.3.2.*`（`pyproject.toml` 依赖）、`torch`、`torch_npu`、`pybind11`、`setuptools`、`wheel`。三仓必须同一解释器、同一 CANN。
 
 ### 三仓顺序
 
-固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `bladert==0.3.2`。完整步骤（含 sglang 出包、BladeRT 出包与 AICPU 注册）见 [bladert/README.md]。
+固定为 **sglang → bladert → sgl-npu-mega**：先装 sglang，因为本仓构建后的校验会导入 SGLang 插件路径；先装 `bladert`，因为本仓 CMake 用 `find_package(megakernel)` 且 `pyproject.toml` 依赖 `bladert==0.3.2.*`。完整步骤（含 sglang 出包、BladeRT 出包与 AICPU 注册）见 [bladert/README.md](../Blade-private/README.md)。
 
 公共环境：
 
@@ -155,7 +155,7 @@ CI 与测试的命令、阶段和环境变量见 [docs/ci.md](docs/ci.zh.md)。
 
 | 仓库 | 拥有 | 文档 |
 | --- | --- | --- |
-| **bladert** | 公共录图、依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷 | [bladert/README.md](../megakernel/README.md) |
+| **bladert** | 公共录图、依赖图、原生子函数编译与缓存、设备静态/动态调度、AICPU 载荷 | [bladert/README.md](../Blade-private/README.md) |
 | **sgl-npu-mega**（本仓） | SGLang 插件入口、GLM-5.3/5.2 权重与 KV 零拷贝绑定、模型组图、逐算子原生 tile 契约、按需手写的 AscendC/Triton 载荷 | 本 README、[docs/architecture.md](docs/architecture.zh.md) |
 | **sglang** | 框架、调度器、KV 池、图 runner 生命周期；只通过 `sglang.srt.plugins` entry point 发现插件 | [sglang/README.md](../sglang/README.md) |
 

@@ -72,7 +72,7 @@ BladeRT 在每次 launch 时重新读取环境变量，包括已缓存静态图�
 
 - 静态路径记录 host 事件和 AICore tile，不产生 AICPU 调度事件。`ENABLE_PROFILE` 与 `ENABLE_PROFILE_AICORE` 同时打开时才设置 `MEGA_PROFILE_AICORE`。
 - 动态路径在总开关打开时设置 `MEGA_PROFILE_HOST_EXPORT`；`PROFILE_FILTER_LEVEL > 0` 时再设置 `MEGA_PROFILE_AICPU`；AICore 开关再控制 `MEGA_PROFILE_AICORE`。
-- host 事件按 `PROFILE_FILTER_LEVEL` 过滤；默认 0 保留 level 0 区间，例如 `aclrtLaunchMegaStatic`。
+- host 事件按 `PROFILE_FILTER_LEVEL` 过滤；默认 0 保留 level 0 区间，例如 `aclrtLaunchStatic`。旧 trace 里这个区间仍可能叫 `aclrtLaunchMegaStatic`；`host_to_json.py` 把两个名字都当作 level 0。
 
 静态图的采集模式在准备阶段写入设备映像：`AicCtx.profileFlags`、`launchArgs.flags`、`launchArgs.profileGeometry`、`profileMetrics` 和 `profileSyncBlob` 都随采集开关变化。开关变化后，`prepareStaticLaunchState` 会让该 `graphId` 在下一次 `Session::run` 时释放并重建静态映像；不重新 capture DAG。开窗后的第一次 profiled forward 和关窗后的下一次 forward 会包含这份准备时间。`CaptureKernel` / `Counters` 相位遇到需要重建时返回 `ACL_ERROR_INVALID_PARAM`；服务回放使用 `Execute`，不在捕获期切换开关。
 
