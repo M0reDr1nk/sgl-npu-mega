@@ -45,6 +45,8 @@ Notes:
 |---|---|---|---|
 | `MK_AUDIT_DIR` | Unset (off) or a directory | Writes selected host and MegaKernel weight layouts and shared KV buffer layouts to `<dir>/tp{rank}/bind-<role>.json` during binding build. | `Binding.__init__()` reads the variable and `Binding._write_audit()` writes the file. |
 
+GLM-5.3-Flash records `host` named weights, `blockrt` embedding and borrowed tensors, and per-layer `shared_kv` buffers. Target also includes KPool index and tail buffers. Each layout includes the pointer, shape, stride, storage offset, dtype and device. Audit failures are logged and binding continues.
+
 ### 2.3 Routing and voting
 
 | Variable | Default / values | Purpose | Read at |

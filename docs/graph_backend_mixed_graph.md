@@ -6,7 +6,7 @@ For the package structure and installation points that interface with the host, 
 
 ## 1. Design decisions
 
-The current design wants the SGLang runner shell: shapes that MK can handle use one Session from §3, shapes it cannot handle use the parent class's whole NPU graph. The plugin class is `MegaGraphBackend`, which inherits `NPUCudaGraphBackend` and overrides `capture_one`, `replay`, and `cleanup`, while `can_run` is inherited from the parent class. The backend is returned by `Binding.graph_backend()` and installed by the host's `install_npu_megakernel` (§6).
+SGLang owns the runner and its shape buckets. `Binding.graph_backend()` returns a `MegaGraphBackend` derived from `NPUCudaGraphBackend`. The plugin delegates native graph eligibility to the host and can delegate capture, replay and cleanup to a model strategy.
 
 There is only one path: `capture_one` first records the parent class's whole NPU graph, then decides by routing whether to record a Session (§3, §5).
 
@@ -14,10 +14,10 @@ There is only one path: `capture_one` first records the parent class's whole NPU
 | --- | --- | --- |
 | D1 | The SGLang runner holds the buckets and `_graphs`, and the plugin's `capture_one` records the whole MK step. | `MegaGraphBackend` (§6) |
 | D2 | Do not change the source of `resolve_decode_backend`, and register no AROUND hook: return the plugin backend when on NPU and the plugin is enabled, otherwise call the original function. | `install_npu_megakernel` installs `runner.npu_binding`, and `resolve_decode_backend` calls `npu_binding.graph_backend()`; returns `None` when the memory saver is on or the runner type does not match |
-| D3 | Collect the whole step's `mk_*` and the native operators registered into `TORCH_CAPTURE` into the same Session within a single `capture_one`, with no separate device graph stored. | See §5 for how; automatic capture of arbitrary native launches is an optional extension (§7) |
+| D3 | Each Blade calculation Session records the model's `mk_*` operators and registered native operators. Entry metadata can have its own preparation graph. | See §3 and §5. |
 | D4 | There is no backend-name switch at this layer, and the host does not turn capture off. | The host's `init_cuda_graphs` |
 
-The plugin class is `MegaGraphBackend`. The same `shape_key` keeps both the Session and the parent class's NPU graph, for batches whose route falls to `HOST`; a single forward replays only one of them. A shape that cannot be handled has only that NPU graph.
+For a given `shape_key`, the runner can keep both the host graph and a Blade Session. Each forward selects one of them for model computation. The host graph remains available when no Session qualifies.
 
 How the graph is built inside this step: the policy is in §3, the diagrams and pseudocode in §5.
 
@@ -38,16 +38,16 @@ The multi-graph container lives in the backend: there is no shape→graph cache 
 
 This section is the current policy; the capture and replay diagrams and pseudocode are in §5.
 
-One decode step, one `shape_key`, and a single forward replays only one kind of graph.
+A single forward can prepare metadata and then execute one model calculation for its `shape_key`.
 
-- The route yields a Session: replay that Session. What goes into the graph is the in-model `mk_*` and the native operators registered into `TORCH_CAPTURE`. This replay does not call `torch.npu.graph`, nor does it wrap the Session in an NPU graph.
-- The route yields HOST: replay the whole NPU graph kept under the same `shape_key`. A shape for which no Session is built has only this one graph.
+- On the MK route, GLM-5.3-Flash may use a small entry `torch.npu.NPUGraph` for Target metadata refresh or fused Draft input staging. These graphs populate fixed buffers. Blade then runs the Target `GraphUnit` or Draft `StaticSession` separately. A calculation Session is never wrapped in an `NPUGraph`. Eager staging remains available when entry graph reuse fails.
+- On the HOST route, SGLang replays its full native model graph from `_graphs[shape_key]`.
 
-**Admission is a three-state route, not a boolean check.** `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)` returns `HOST` / `GENERIC` / `SHORT`; the conditions for each are in [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.2.
+The general Target routing policy selects `HOST`, `GENERIC` or `SHORT` as described in [the integration guide](megakernel-plugin-integration.md) §5.2.
 
-Cross-rank consistency (`agree_target_route` / `all_admit` MIN vote, `Binding.vote_mode`) is in [megakernel-plugin-integration.md](megakernel-plugin-integration.md) §5.3. What matters only here: capture publication is collective too — `_capture_session` publishes only when `all_admit(unit is not None)`, so a decline on any rank drops the Session on every rank (including the old cache entry) and replay admission follows `Binding.vote_mode`.
+GLM-5.3-Flash validates local bindings and inputs before collective replay. In `auto` and `always` modes, one CPU MIN vote selects `FATAL` (address drift), `DECLINE` (native fallback) or `READY` (Blade execution). Stepwise Draft votes once per round. The default `replicated` mode assumes matching rank decisions and skips the replay vote. Capture publication still requires TP agreement.
 
-`shape_key` contains neither greedy, embedding, proxy, nor the draft's scheduler batch, so after capture passes the replay may still fall to `HOST`. Therefore, whenever this capture builds a Session, the NPU graph left by the parent class's `capture_one` is kept as well and not overwritten. The Session and the NPU graph are stored separately, and a single forward replays only one of them.
+GLM-5.3-Flash Verify uses the device-side `vb.active` mask for KPool tail keys and scores at every batch size, including BS1. Inactive rows preserve the shared pool contents. Replay never reads the activity flag on the host, and dummy slots during capture do not suppress static tuning.
 
 **What goes into the graph is explicitly registered operators.** `open_native_capture()` builds `MegaCapture(native_ops=TORCH_CAPTURE)`, and `CaptureAux` (`TorchDispatchMode`) records nodes at the dispatch layer for registered Torch overloads; `mk_*` goes through its own `KernelBundle`, and its nodes enter the `GraphBuilder` via `addOpWithShapeInfer`. An unregistered device launch does not go into the graph and stays outside it, executed by the original function; there is no launch observation layer, `record_captured_launch` has no caller, and `Session::build()` throws directly when it meets `provider == "captured"`. "Automatic capture of arbitrary native launches" is an optional extension, see §7.
 
@@ -96,7 +96,7 @@ The parent class's `replay` (`npu_cudagraph_backend.py:486`) calls `.replay()` o
 
 On non-DSA models the parent class's `replay` calls `replay_with_input_update` (line 577 of the same file), using `NPUGraph.update(cpu_update_input=...)` to rebind `seq_lens`. MK's graph does not go through that interface: `_replay_target` first rebuilds the step from this step's batch, then `unit.update(info, ids, positions)` writes into the buffers captured at capture time, and then `unit.replay()`. The draft's arguments are the suffix or that set of single-step inputs, not `cpu_update_input`.
 
-`can_run` is inherited from the parent class and only checks `shape_key in self._graphs`. The NPU graph is under that key, so batches whose route falls to `HOST` still enter `replay`, and `replay` switches them to the NPU graph instead of exiting to eager.
+`can_run` delegates native graph eligibility to the host. An eligible batch can still use the native graph if Session admission declines.
 
 `capture_one` (parent class, line 418) first does two warmups and then records `forward_fn()` with `torch.npu.graph`. The plugin calls it every time, leaving the NPU graph in `_graphs[shape_key]`; when `capture_inputs` is `None` it uses `capture_head_hooks` / `capture_tail_hooks` to remember this batch. When the route yields a Session it records one more, stored separately from the NPU graph and not overwriting `_graphs[shape_key]`. What the parent class records is the SGLang model forward, which does not enter `Glm52MegaKernel.forward`.
 
@@ -104,7 +104,7 @@ On non-DSA models the parent class's `replay` calls `replay_with_input_update` (
 | --- | --- |
 | `capture_one` | Keep the native graph. Check `target_route` for Target or `supports_batch_layout` for Draft, then call `agree_target_route` before recording Sessions. Verify and fused Draft may also record a short-context variant. |
 | `replay` | Target calls `target_route` to select a Session. Fused Draft validates the selected backend, shape key and actual batch size. Both paths use the parent replay if no Session matches. |
-| `can_run` | Inherited from the parent class. As long as the key is in `_graphs` it can enter `replay`, and `replay` chooses between the Session and the NPU graph |
+| `can_run` | Check native eligibility through the host. Replay selects the model calculation. |
 | `get_draft_graph` / `_replay_fused_draft` | Look up a Session in `_sessions` or `_short_sessions` by `ShapeKey` and replay the fused round to produce draft tokens. |
 | `get_draft_step_graph` / `execute_draft_step` | Step-wise draft: fetch the single-step Session from `_step_sessions`, replay it and return `final_hidden_states` |
 | `cleanup` | Overridden. Closes every unit in the three tables (for multi-segment graphs, closes the remaining Sessions in `segment_runtimes`), clears `_output_copies`, then calls the parent class |

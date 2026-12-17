@@ -6,7 +6,7 @@
 
 ## 1. 设计决策
 
-当前设计要的是 SGLang runner 的外壳：MK 接得住的 shape 用 §3 的一张 Session，接不住的 shape 用父类的整张 NPU graph。插件类是 `MegaGraphBackend`，继承 `NPUCudaGraphBackend`，重写 `capture_one`、`replay`、`cleanup`，`can_run` 沿用父类。backend 由 `Binding.graph_backend()` 返回，宿主 `install_npu_megakernel` 安装（§6）。
+SGLang 持有 runner 和各个 shape 桶。`Binding.graph_backend()` 返回继承自 `NPUCudaGraphBackend` 的 `MegaGraphBackend`。插件将原生图可用性检查交给宿主，并可将捕获、回放和清理交给模型策略。
 
 只有一条路径：`capture_one` 先录父类的整张 NPU graph，再按路由决定是否记录 Session（§3、§5）。
 
@@ -14,10 +14,10 @@
 | --- | --- | --- |
 | D1 | SGLang runner 持有 bucket 和 `_graphs`，插件的 `capture_one` 录 MK 整 step。 | `MegaGraphBackend`（§6） |
 | D2 | 不改 `resolve_decode_backend` 的源码，也不注册 AROUND 钩子：NPU 且插件启用时返回插件 backend，否则调用原函数。 | `install_npu_megakernel` 装出 `runner.npu_binding`，`resolve_decode_backend` 调 `npu_binding.graph_backend()`；memory saver 打开或 runner 类型不符时返回 `None` |
-| D3 | 在同一次 `capture_one` 里把整 step 的 `mk_*` 和注册进 `TORCH_CAPTURE` 的 native 算子收进同一张 Session，不另存一张设备图。 | 做法见 §5；任意原生 launch 自动入图是可选扩展（§7） |
+| D3 | 每个 Blade 计算 Session 记录模型的 `mk_*` 算子和已注册的原生算子。入口元数据可由独立的准备图生成。 | 见 §3、§5。 |
 | D4 | 没有 backend 名字开关这一层，宿主不关 capture。 | 宿主 `init_cuda_graphs` |
 
-插件类就是 `MegaGraphBackend`。同一 `shape_key` 上同时留 Session 与父类的 NPU graph，供路由落到 `HOST` 的 batch 使用；同一次 forward 只重放一种。接不住的 shape 只有这张 NPU graph。
+对于同一 `shape_key`，runner 可同时保存宿主图和 Blade Session。每次 forward 选择其中一个执行模型计算。没有可用的 Session 时，仍可使用宿主图。
 
 这一步内部怎么组图，策略在 §3，图示和伪代码在 §5。
 
@@ -38,16 +38,16 @@
 
 本节是现行策略，捕获和 replay 的图示、伪代码在 §5。
 
-一个 decode step、一个 `shape_key`，同一次 forward 只重放一种图。
+同一次 forward 可以先准备元数据，再为当前 `shape_key` 执行一次模型计算。
 
-- 路由给出 Session：重放这张 Session。进图的是模型内的 `mk_*` 和注册进 `TORCH_CAPTURE` 的 native 算子。这次重放不调用 `torch.npu.graph`，也不把 Session 套进 NPU graph。
-- 路由给出 HOST：重放同一 `shape_key` 上留下的整张 NPU graph。不建 Session 的 shape 只有这一张。
+- 走 MK 路径时，GLM-5.3-Flash 可以用小型入口准备图 `torch.npu.NPUGraph` 刷新 Target 元数据或准备融合 Draft 输入。这些图填充固定缓冲区。随后 Blade 单独执行 Target 的 `GraphUnit` 或 Draft 的 `StaticSession`。计算 Session 绝不嵌套在 `NPUGraph` 中。入口图无法复用时，仍可用 eager 方式准备输入。
+- 走 HOST 路径时，SGLang 回放 `_graphs[shape_key]` 中完整的原生模型图。
 
-**准入是三态路由，不是布尔校验。** `Binding.target_route(batch, *, generic_ready, short_ready, capture=False)` 返回 `HOST` / `GENERIC` / `SHORT`，各自条件见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.2。
+通用 Target 路由选择 `HOST`、`GENERIC` 或 `SHORT`，详见[集成指南](megakernel-plugin-integration.zh.md) §5.2。
 
-跨 rank 一致性（`agree_target_route` / `all_admit` 的 MIN 投票、`Binding.vote_mode`）见 [megakernel-plugin-integration.md](megakernel-plugin-integration.zh.md) §5.3。只在这里的是：捕获提交同样是集体决策——`_capture_session` 只在 `all_admit(unit is not None)` 时发布，任一 rank 拒绝就在所有 rank 上丢弃（含旧缓存项），回放准入遵循 `Binding.vote_mode`。
+GLM-5.3-Flash 在集体回放前校验本地绑定和输入。`auto` 和 `always` 模式通过一次 CPU MIN 投票决定 `FATAL`（地址变化）、`DECLINE`（回退原生）或 `READY`（执行 Blade）。分步 Draft 每轮投票一次。默认的 `replicated` 模式假设各 rank 决策一致，跳过回放投票。捕获结果仍需 TP 一致同意才能发布。
 
-`shape_key` 不含 greedy、embedding、proxy，也不含 draft 的 scheduler batch，所以捕获通过之后重放仍可能落到 `HOST`。因此只要这次捕获建了 Session，就同时保留父类 `capture_one` 留下的 NPU graph，不把它盖掉。Session 与 NPU graph 分开保存，同一次 forward 只重放一种。
+GLM-5.3-Flash Verify 在包括 BS1 在内的所有批量下，都使用设备端的 `vb.active` 掩码更新 KPool 尾部的键和分数。未激活的行保留共享池中的原值。回放时无需将激活标志读回主机，捕获时使用的占位槽也不会导致跳过静态调优。
 
 **进图的是显式注册的算子。** `open_native_capture()` 建 `MegaCapture(native_ops=TORCH_CAPTURE)`，`CaptureAux`（`TorchDispatchMode`）在 dispatch 层为注册过的 Torch overload 记节点；`mk_*` 走自己的 `KernelBundle`，节点经 `addOpWithShapeInfer` 进 `GraphBuilder`。没有注册的设备 launch 不进图，留在图外按原函数执行；没有 launch 观察层，`record_captured_launch` 没有调用方，`Session::build()` 遇到 `provider == "captured"` 直接抛错。「任意原生 launch 自动入图」是可选扩展，见 §7。
 
@@ -96,7 +96,7 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 
 父类 `replay` 在非 DSA 模型上会调用 `replay_with_input_update`（同文件 577 行），用 `NPUGraph.update(cpu_update_input=...)` 重绑 `seq_lens`。MK 的图不走这个接口：`_replay_target` 先按本步 batch 重建 step，再 `unit.update(info, ids, positions)` 写入捕获时的 buffer，然后 `unit.replay()`。draft 的参数是 suffix 或单步那组输入，不是 `cpu_update_input`。
 
-`can_run` 沿用父类，只看 `shape_key in self._graphs`。NPU graph 在这个键上，所以路由落到 `HOST` 的 batch 仍然进 `replay`，由 `replay` 改走 NPU graph，而不是退出到 eager。
+`can_run` 由宿主判断原生图是否可用。即使 Session 拒绝准入，符合条件的 batch 仍可使用原生图。
 
 `capture_one`（父类，418 行）先做两次 warmup，然后用 `torch.npu.graph` 把 `forward_fn()` 录进去。插件每次都调用它，把 NPU graph 留在 `_graphs[shape_key]`；`capture_inputs` 为 `None` 时用 `capture_head_hooks` / `capture_tail_hooks` 记住这次 batch。路由给出 Session 时再记一张，与 NPU graph 分开保存，不覆盖 `_graphs[shape_key]`。父类录的是 SGLang 模型 forward，不会进入 `Glm52MegaKernel.forward`。
 
@@ -104,7 +104,7 @@ target 与 draft 分开，每个通过路由的 `shape_key` 各有一张 Session
 | --- | --- |
 | `capture_one` | 保留原生图。Target 调用 `target_route`，Draft 检查 `supports_batch_layout`，再通过 `agree_target_route` 决定是否录制 Session。Verify 和融合 Draft 可另录短上下文变体。 |
 | `replay` | Target 调用 `target_route` 选择 Session。融合 Draft 核对已选 backend、shape key 和实际 batch 大小。两者在没有匹配 Session 时调用父类回放。 |
-| `can_run` | 沿用父类。键在 `_graphs` 里就可以进 `replay`，由 `replay` 在 Session 和 NPU graph 之间选 |
+| `can_run` | 由宿主判断原生图是否可用，回放时选择模型计算路径。 |
 | `get_draft_graph` / `_replay_fused_draft` | 按 `ShapeKey` 从 `_sessions` 或 `_short_sessions` 取 Session，融合回放整轮并返回 draft token。 |
 | `get_draft_step_graph` / `execute_draft_step` | 分步 draft：从 `_step_sessions` 取单步 Session，重放后返回 `final_hidden_states` |
 | `cleanup` | 重写。关掉三张表里的每个 unit（多段图关掉 `segment_runtimes` 里的其余 Session），清 `_output_copies`，再调父类 |

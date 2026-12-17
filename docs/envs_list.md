@@ -15,6 +15,8 @@ It does not include benchmark's private variables (see `benchmark/docs/runbook.m
 | `SGLANG_NPU_MK_SESSION_WARMUP` | `1` | `integration/graph_backend.py` | Replay before publishing a Session. Disable with `0`, `off`, `false` or `no`. |
 | `SGLANG_NPU_MK_SESSION_WARMUP_COUNT` | `1` | `integration/graph_backend.py` | Replay count. Negative values become zero, invalid input defaults to one. |
 
+GLM-5.3-Flash uses `SGLANG_NPU_MK_STAGE_PREWARM` for Verify and fused Draft Triton staging. For eligible static Sessions, the first warmup launch runs Blade static tuning. Additional launches replay the same runtime. Disabling Session warmup or setting the count to zero skips tuning and replay. If static tuning is unavailable or disabled, these strategies skip the warmup sequence. TP ranks must agree on the count.
+
 ## 2. Host contract and admission
 
 | Variable | Default | Read / written by | Description |

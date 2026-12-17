@@ -15,6 +15,8 @@
 | `SGLANG_NPU_MK_SESSION_WARMUP` | `1` | `integration/graph_backend.py` | 发布 Session 前预热回放。`0`、`off`、`false`、`no` 表示关闭。 |
 | `SGLANG_NPU_MK_SESSION_WARMUP_COUNT` | `1` | `integration/graph_backend.py` | 预热回放次数。负数取 0，非法输入取 1。 |
 
+GLM-5.3-Flash 使用 `SGLANG_NPU_MK_STAGE_PREWARM` 预编译 Verify 和融合 Draft 的 Triton 输入准备内核。对于符合条件的静态 Session，首次预热执行 Blade 静态调优，后续次数直接回放同一 runtime。关闭 Session 预热或将次数设为零时，跳过调优和回放。静态调优不可用或关闭时，这些策略跳过该预热流程。各 TP rank 的预热次数必须一致。
+
 ## 2. 宿主契约与准入
 
 | 变量 | 默认 | 读取 / 写入 | 说明 |

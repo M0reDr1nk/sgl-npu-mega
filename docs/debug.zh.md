@@ -45,6 +45,8 @@
 |---|---|---|---|
 | `MK_AUDIT_DIR` | 未设置（关闭）或目录路径 | 构建 binding 时，将选定的宿主与 MegaKernel 权重布局及共享 KV 缓冲区布局写到 `<dir>/tp{rank}/bind-<role>.json`。 | `Binding.__init__()` 读取环境变量，`Binding._write_audit()` 写文件。 |
 
+GLM-5.3-Flash 记录 `host` 的具名权重、`blockrt` 的嵌入权重与借用张量，以及按层组织的 `shared_kv` 缓冲区。Target 还包含 KPool 索引和尾部缓冲区。每项布局包括指针、形状、步幅、存储偏移、数据类型和设备。审计失败会记录日志，绑定继续执行。
+
 ### 2.3 路由与投票
 
 | 变量 | 默认 / 取值 | 作用 | 读取位置 |
