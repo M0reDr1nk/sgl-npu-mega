@@ -15,7 +15,7 @@ from typing import Any
 from ..config import Config, resolve_model_path
 from ..exec import run_logged
 from ..loadgen.ais_bench_model import SIDECAR_ENV
-from ..metrics import dump_json, package_version
+from ..metrics import dump_json, package_version, steady_decode_metrics
 from .base import EvaluatorError
 
 _MODEL_ABBR = "sglang-quality"
@@ -153,13 +153,18 @@ def _performance(
         decode_ms = float(e2e) - float(ttft)
         if decode_ms > 0:
             decode_rates.append((tokens - 1) * 1000.0 / decode_ms)
+    itl_p50_stats = _stats([row.get("itl_p50_ms") for row in rows])
+    steady_tpot, steady_tps = steady_decode_metrics(itl_p50_stats["p50"], accept["avg"])
     return {
         "requests": len(rows),
         "chunks": sum(int(row.get("chunks") or 0) for row in rows),
         "ttft_ms": _stats([row.get("ttft_ms") for row in rows]),
         "decode_tpot_ms": _stats([row.get("tpot_ms") for row in rows]),
         "decode_tok_s_user": _stats(decode_rates),
+        "steady_decode_tpot_ms": {"p50": steady_tpot},
+        "steady_decode_tok_s_user": {"p50": steady_tps},
         "chunk_itl_ms": _stats([row.get("itl_ms") for row in rows]),
+        "chunk_itl_p50_ms": itl_p50_stats,
         "chunk_itl_p99_ms": _stats([row.get("itl_p99_ms") for row in rows]),
         "accept_length": accept,
         "accept_rate": {"avg": correct / proposed if proposed else None},

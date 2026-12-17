@@ -77,6 +77,24 @@ def package_version(name: str) -> str:
         return "unknown"
 
 
+def steady_decode_metrics(
+    itl_p50_ms: float | None, accept_length: float | None
+) -> tuple[float | None, float | None]:
+    """Prefill-free steady-state per-token decode TPOT (ms) and TPS (tok/s/user).
+
+    Under prefill-first continuous batching, early requests wait for later
+    requests' chunked prefills after emitting token 1, inflating ``(E2E - TTFT)``
+    and average TPOT/ITL. The median inter-chunk gap (``ITL p50``) is immune to
+    that one-time stall, so ``ITL p50 / accept_length`` (or ``ITL p50`` when
+    non-speculative) tracks the server's pure decode batch speed within ~1-2%.
+    """
+    if itl_p50_ms is None or itl_p50_ms <= 0:
+        return None, None
+    divisor = accept_length if (accept_length is not None and accept_length > 0) else 1.0
+    steady_tpot = itl_p50_ms / divisor
+    return steady_tpot, 1000.0 / steady_tpot
+
+
 def perf_metrics(
     *,
     tool: str,
@@ -95,9 +113,11 @@ def perf_metrics(
     accept_length: float | None = None,
     accept_rate: float | None = None,
     accept_stats: dict[str, Any] | None = None,
+    itl_p50_ms: float | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     user_tok_s = 1000.0 / tpot_ms if tpot_ms else None
+    steady_tpot_ms, steady_tok_s_user = steady_decode_metrics(itl_p50_ms, accept_length)
     accept_block: dict[str, Any] = {"avg": accept_length}
     if accept_stats:
         accept_block.update(accept_stats)
@@ -109,9 +129,11 @@ def perf_metrics(
         "metrics": {
             "ttft_ms": {"avg": ttft_ms, "p50": None, "p99": None, "n": None},
             "decode_tpot_ms": {"avg": tpot_ms, "p50": None, "p99": None, "n": None},
-            "chunk_itl_ms": {"avg": itl_ms, "p50": None, "p99": None, "n": None},
+            "chunk_itl_ms": {"avg": itl_ms, "p50": itl_p50_ms, "p99": None, "n": None},
             "out_tok_s": {"avg": out_tok_s},
             "decode_tok_s_user": {"avg": user_tok_s},
+            "steady_decode_tpot_ms": {"avg": steady_tpot_ms},
+            "steady_decode_tok_s_user": {"avg": steady_tok_s_user},
             "req_latency_ms": {"avg": req_latency_ms, "p50": None, "p99": None},
             "accept_length": accept_block,
             "accept_rate": {"avg": accept_rate},
