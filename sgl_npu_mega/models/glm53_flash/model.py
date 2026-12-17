@@ -355,6 +355,15 @@ class Glm53FlashKDA:
                 raise UnsupportedNativeCapture("GLM-5.3-Flash Verify KDA requires batched Triton or eager preseed")
             cache = AscendVerifyKDALayer.from_native_cache(layer_cache)
             conv_buf, state_pool = detach_zero_offset(cache.conv), detach_zero_offset(cache.temporal_scratch.flatten(0, 1))
+            if getattr(bindings, "fuse_kda", False) and (heads, dim) == (8, 128) and fused_params[2] == -5.0:
+                from .ops import try_record_glm53_flash_kda_chain
+
+                normed = try_record_glm53_flash_kda_chain(
+                    capture, qkv, beta_in, a_in, g_in, self.conv_weight_t, self.o_norm_weight_bf16,
+                    fused_params, metadata, conv_buf, state_pool,
+                )
+                if normed is not None:
+                    return tp_sum(_apply_linear(normed.reshape(tokens, heads * dim), self.o_weight, self.o_scale))
 
         conv = _causal_update(qkv.contiguous(), self.conv_weight_t, conv_buf, metadata.query_start, metadata.conv_slots, metadata.accepted)
         plane = heads * dim

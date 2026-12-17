@@ -324,6 +324,16 @@ _MUL_BF16 = a5_op("Mul", {
 }, coarse={"vector": "*"}, torch_attributes=())
 
 
+def try_record_glm53_flash_kda_chain(capture, qkv, beta, gate, g, weight, norm, params, metadata, conv, state):
+    """Lazy registration keeps native-only installs and other graphs independent of the payload."""
+    from sgl_npu_mega.operators.ascendc.kda_conv_recurrent_onorm import try_kda_conv_recurrent_onorm
+
+    return try_kda_conv_recurrent_onorm(
+        capture, qkv, beta, gate, g, weight, norm, params[0], params[1], metadata.conv_slots,
+        metadata.accepted, metadata.bounds, metadata.indices, metadata.invalid, conv, state,
+    )
+
+
 def record_glm53_flash_kda_onorm(capture, x, gate, weight):
     """Record BF16 3-node KDA o_norm (RmsNorm -> Sigmoid -> Mul) during whole-graph capture."""
     if weight.dtype != torch.bfloat16:

@@ -1,0 +1,239 @@
+"""CPU cross-checks for the capture-only GLM-5.3-Flash Verify AIV kernel."""
+
+import ctypes
+import importlib.util
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+
+import pytest
+import torch
+
+from sgl_npu_mega.models.glm53_flash import cache, model, session, target_graph, target_metadata
+
+ASCENDC = Path(__file__).resolve().parents[2] / "sgl_npu_mega/operators/ascendc"
+KERNEL = ASCENDC / "src/kda_conv_recurrent_onorm/register/op_kernel"
+SWITCH = "SGLANG_GLM53_FLASH_MK_FUSE_KDA"
+
+
+@pytest.fixture(scope="module")
+def simulate(tmp_path_factory):
+    compiler = shlex.split(os.environ.get("CXX", "c++"), posix=os.name != "nt")
+    if not shutil.which(compiler[0]):
+        pytest.skip("Set CXX to a C++17 compiler to run the AscendC host simulation")
+    library = tmp_path_factory.mktemp("kda") / ("host.dll" if os.name == "nt" else "host.so")
+    flags = [] if os.name == "nt" else ["-fPIC"]
+    subprocess.run([*compiler, "-std=c++17", "-O2", "-shared", *flags, "-I", str(KERNEL),
+                    str(Path(__file__).with_name("kda_host.cpp")), "-o", str(library)], check=True)
+    run = ctypes.CDLL(str(library)).simulate
+    run.argtypes = (ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32))
+    run.restype = None
+
+    def invoke(inputs):
+        out = torch.full_like(inputs[2], torch.nan)
+        conv, state = inputs[-2:]
+        batch = inputs[8].numel()
+        tiling = (ctypes.c_uint32 * 5)(batch, len(out) // batch, len(conv), len(state), inputs[1].dtype == torch.float32)
+        pointers = (ctypes.c_uint64 * 18)(*(x.data_ptr() for x in (*inputs, out, conv, state)))
+        run(pointers, tiling)
+        return out
+
+    return invoke
+
+
+@pytest.fixture(scope="module", autouse=True)
+def single_thread():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(previous)
+
+
+def _case(batch, width, beta_dtype, padded):
+    rng = torch.Generator().manual_seed(1024 * batch + width)
+    tokens = batch * width
+    working = torch.arange(batch).roll(2)
+    scratch = torch.arange(batch).flip(0)
+    if padded:
+        working[1:3] = -1
+        scratch[-2:] = -1
+    plan = cache.KdaVerifyMetadataPlan(working, batch, width, batch, batch)
+    meta = plan(working, scratch, plan.query_start)
+    meta.accepted.copy_(torch.tensor([1, 0, 10, 2, 4, 6, 8, -2] * (batch // 8)))
+    state = torch.full((tokens, 8, 128, 128), 0.12345)
+    temporal = torch.randn(batch, 8, 128, 128, generator=rng) * 0.04
+    target_metadata.preseed_kda_states(
+        NS(kda=meta, batch_size=batch, kda_preseed_pairs=[(temporal, state)]), disjoint_padding=True,
+    )
+    assert torch.equal(state[meta.indices[::width][meta.valid]], temporal[working[meta.valid]])
+
+    def raw(*shape):
+        # Binary fractions make the tap sum exact even on non-FMA CPU builds.
+        return (torch.randint(-16, 17, shape, generator=rng) / 32).bfloat16()
+
+    qkv, weight = raw(tokens, 3072), raw(4, 3072)
+    weight[:, :128] = 0  # zero query and zero output exercise both epsilons
+    weight[:, 1024:1152] = 0
+    weight[:, 1152:1280] *= 2 ** -10  # small but nonzero key
+    return (
+        qkv, torch.randn(tokens, 8, generator=rng).to(beta_dtype), raw(tokens, 8, 128), raw(tokens, 8, 128),
+        weight, raw(128) + 1, torch.linspace(-2, 2, 8), torch.linspace(-1, 1, 1024),
+        meta.conv_slots, meta.accepted, meta.bounds, meta.indices, meta.invalid,
+        raw(batch, width + 2, 3072), state,
+    )
+
+
+def _reference(inputs):
+    x, beta, gate, g, taps, norm, log_a, bias, slots, accepted, bounds, indices, invalid, conv, pool = inputs
+    conv, pool = conv.clone(), pool.clone()
+    batch, width = len(slots), len(x) // len(slots)
+    out = torch.zeros_like(gate)
+    native = torch.zeros_like(out)
+    for row in range(batch):
+        slot, start = slots[row], int((accepted[row] - 1).clamp(0, width - 1))
+        if invalid[row] or slot < 0 or bounds[row] == bounds[row + 1]:
+            continue
+        base = row * width
+        raw = torch.cat((conv[slot, start:start + 3], x[base:base + width]))
+        conv[slot].copy_(raw[1:])
+        values = (raw.float().unfold(0, 4, 1) * taps.float().T).sum(-1)
+        q, k, v = torch.nn.functional.silu(values).bfloat16().float().view(width, 3, 8, 128).unbind(1)
+        q = q / torch.sqrt(q.square().sum(-1, keepdim=True) + 1e-6) * 128 ** -0.5
+        k = k / torch.sqrt(k.square().sum(-1, keepdim=True) + 1e-6)
+        state = pool[indices[base]].clone()
+        for t in range(width):
+            i = base + t
+            decay = torch.exp(-5 * torch.sigmoid(log_a.exp()[:, None] * (gate[i].float() + bias.view(8, 128))))
+            pred = (state @ (decay * k[t]).unsqueeze(-1)).squeeze(-1)
+            delta = v[t] - pred
+            state = state * decay[:, None] + delta[:, :, None] * (k[t] * beta[i].float().sigmoid()[:, None])[:, None]
+            pool[indices[i]].copy_(state)
+            y = (state @ q[t].unsqueeze(-1)).squeeze(-1).bfloat16().float()
+            rms = y * torch.rsqrt(y.square().mean(-1, keepdim=True) + 1e-5) * norm.float()
+            out[i] = rms * g[i].float().sigmoid()
+            native[i] = rms.bfloat16() * g[i].sigmoid()
+    return out, conv, pool, native
+
+
+@pytest.mark.parametrize("batch,width", [(8, 4), (8, 6), (16, 6), (8, 8), (16, 8)])
+@pytest.mark.parametrize("padded,beta_dtype", [(True, torch.float32), (False, torch.bfloat16)])
+def test_chain(simulate, batch, width, padded, beta_dtype):
+    inputs = _case(batch, width, beta_dtype, padded)
+    expected, history, snapshots, native = _reference(inputs)
+    actual = simulate(inputs)
+    conv, pool = inputs[-2:]
+    assert torch.equal(conv, history)
+    torch.testing.assert_close(pool, snapshots, rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
+    # Native rounds RMS and sigmoid separately. Bound the gap to that path too.
+    torch.testing.assert_close(actual.float(), native.float(), rtol=0.02, atol=1e-4)
+    if padded:
+        mask = inputs[12].repeat_interleave(width)
+        assert not actual[mask].count_nonzero()
+        assert torch.equal(pool[inputs[11][mask]], snapshots[inputs[11][mask]])
+    # Reuse each possible accepted prefix as the initial state of a replay.
+    indices = inputs[11].view(batch, width).long()
+    pick = indices[torch.arange(batch), torch.arange(batch) % width]
+    pool[indices[:, 0]] = pool[pick].clone()
+    inputs[9].copy_(torch.arange(batch) % width + 1)
+    expected, history, snapshots, _ = _reference(inputs)
+    actual = simulate(inputs)
+    assert torch.equal(conv, history)
+    torch.testing.assert_close(pool, snapshots, rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
+
+
+def test_opt_in(monkeypatch):
+    monkeypatch.delenv(SWITCH, raising=False)
+    assert not target_graph._fuse_kda(8, 6, False)
+    for value in ("0", "true", "1"):
+        monkeypatch.setenv(SWITCH, value)
+        for batch in (1, 2, 4, 8, 16):
+            for width in (1, 4, 5, 6, 8):
+                assert not target_graph._fuse_kda(batch, width, True)
+                assert target_graph._fuse_kda(batch, width, False) == (
+                    value == "1" and batch >= 8 and width in (4, 6, 8)
+                )
+
+
+def test_independent_guards_and_permuted_snapshots(simulate):
+    inputs = _case(8, 6, torch.float32, False)
+    slots, _, bounds, indices, invalid, conv, pool = inputs[8:]
+    slots[0] = -1
+    invalid[1] = True
+    bounds[-1] = bounds[-2]
+    # Snapshot zero remains the preseed. Do not infer later slots by addition.
+    destinations = indices.view(8, 6)[:, 1:]
+    destinations.copy_(destinations.flip(1))
+    expected, history, snapshots, _ = _reference(inputs)
+    actual = simulate(inputs)
+    assert not actual.view(8, 6, 8, 128)[[0, 1, 7]].count_nonzero()
+    assert torch.equal(conv, history)
+    torch.testing.assert_close(pool, snapshots, rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
+
+
+@pytest.mark.parametrize("decode,enabled,available", [(True, True, True), (False, False, True),
+                                                     (False, True, False), (False, True, True)])
+def test_forward_dispatch(decode, enabled, available):
+    batch, width = 8, 1 if decode else 6
+    tokens = batch * width
+    x = torch.zeros(tokens, 3072, dtype=torch.bfloat16)
+    y = torch.ones(tokens, 8, 128, dtype=torch.bfloat16)
+    core = NS(heads=8, dim=128, layer_id=0, conv_weight_t=None, o_norm_weight_bf16=None,
+              o_weight=None, o_scale=None, _project_qkvbfg=lambda *_: (x, y[:, :, 0], y, y))
+    layer = NS(conv=[torch.empty(batch, width + 2, 3072, dtype=torch.bfloat16)],
+               temporal=torch.empty(batch, 8, 128, 128), intermediate_ssm=torch.empty(batch, width, 8, 128, 128))
+    metadata = NS(query_start=None, conv_slots=None, accepted=None, bounds=None, indices=None, invalid=None)
+    bindings = NS(batch_size=batch, tokens=tokens, kda=metadata, kda_fused_params={0: (None, None, -5.0)},
+                  linear=NS(state_layer_cache=lambda _: layer), decode_mode=decode, fuse_kda=enabled, kda_preseed=True)
+    ops = NS(try_record_glm53_flash_kda_chain=Mock(return_value=y if available else None),
+             record_glm53_flash_kda_onorm=Mock(), record_glm53_flash_verify_split=Mock(),
+             record_glm53_flash_recurrent_kda_fused=Mock())
+    stubs = {"bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError), model.__package__ + ".ops": ops}
+    with (patch.dict(sys.modules, stubs), patch.object(model, "_apply_linear", side_effect=lambda t, *_: t),
+          patch.object(model, "_causal_update", side_effect=RuntimeError("native convolution")) as native):
+        if enabled and available and not decode:
+            actual = model.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
+            assert torch.equal(actual, y.flatten(1))
+            native.assert_not_called()
+        else:
+            with pytest.raises(RuntimeError, match="native convolution"):
+                model.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
+        assert ops.try_record_glm53_flash_kda_chain.call_count == int(enabled and not decode)
+
+
+def test_capture_contract():
+    ops = NS(AscendCOp=object, CaptureResult=NS, KernelType=NS(AscendC_VEC=1),
+             OpType=NS(register=str), register=lambda *a, **kw: lambda cls: cls)
+    stubs = {"bladert.graph.ops": ops, "bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError),
+             "sgl_npu_mega.operators.ascendc._payload": NS(ASCENDC_OPS=None)}
+    spec = importlib.util.spec_from_file_location("sgl_npu_mega.operators.ascendc.kda_conv_recurrent_onorm",
+                                                 ASCENDC / "kda_conv_recurrent_onorm.py")
+    wrapper = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, stubs):
+        spec.loader.exec_module(wrapper)
+        args = _case(8, 4, torch.bfloat16, False)
+        assert wrapper._supported(args)
+        assert not wrapper._supported((args[0].T.contiguous().T, *args[1:]))
+        assert not wrapper._supported((args[0], args[1].half(), *args[2:]))
+        assert not wrapper._available()
+        op = wrapper.KdaConvRecurrentOnormOp()
+        node = op.capture(*args)
+        node.native_tensor_lists, node.native_compile, node.op_name = (), None, op.kernel
+        assert all(a is b for a, b in zip(node.inputs, args, strict=True))
+        assert node.outputs[1] is args[-2] and node.outputs[2] is args[-1]
+        session._check_recorded_dependencies([node], args, node.outputs[:1], args[-2:])
+        for i in range(len(args)):
+            with pytest.raises(ValueError, match="no recorded producer"):
+                session._check_recorded_dependencies([node], args[:i] + args[i+1:], [], args[-2:])
+        for i in (1, 2):
+            broken = NS(**vars(node))
+            broken.outputs = node.outputs[:i] + node.outputs[i+1:]
+            with pytest.raises(ValueError, match="required cache write"):
+                session._check_recorded_dependencies([broken], args, [], args[-2:])

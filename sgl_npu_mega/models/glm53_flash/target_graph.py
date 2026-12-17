@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from copy import copy
 from dataclasses import fields, is_dataclass
 from functools import partial
@@ -21,6 +22,14 @@ from .session import native_verify_warmup, run_static_tuning
 logger = logging.getLogger(__name__)
 LOCAL_TOP1_SHARD_WIDTH = 19360
 _UNSET = object()
+
+
+def _fuse_kda(batch_size, width, decode_mode):
+    """Freeze the opt-in when constructing a fixed-width Target Verify graph."""
+    return (
+        not decode_mode and batch_size >= 8 and width in (4, 6, 8)
+        and os.getenv("SGLANG_GLM53_FLASH_MK_FUSE_KDA", "0") == "1"
+    )
 
 
 def pack_vocab_shards(local, gathered, tp_size):
@@ -278,6 +287,7 @@ class VerifyGraphBindings:
             borrowed = (*borrowed, *self.embedding.borrowed)
 
         width = self.tokens // self.batch_size
+        self.fuse_kda = _fuse_kda(self.batch_size, width, decode_mode)
         self.kda_plan = KdaDecodeMetadataPlan(inputs[0], self.batch_size, slot_counts[0]) if decode_mode else KdaVerifyMetadataPlan(inputs[0], self.batch_size, width, *slot_counts)
         working, query, scratch = self._kda_inputs(inputs)
         self.kda = self.kda_plan(working, scratch, query)

@@ -1,0 +1,77 @@
+"""Capture-only GLM-5.3-Flash Target Verify convolution, recurrence and gated O-Norm."""
+
+import logging
+from functools import cache
+
+import torch
+from bladert.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, register
+
+from sgl_npu_mega.paths import resolve_operator_home
+
+from ._payload import ASCENDC_OPS
+
+
+@register("mk_ascendc", op_type=OpType.register("KDA_CONV_RECURRENT_ONORM"), kernel_type=KernelType.AscendC_VEC)
+class KdaConvRecurrentOnormOp(AscendCOp):
+    """Record both cache reads and aliased writes for StaticSession."""
+
+    kernel = "kda_conv_recurrent_onorm"
+    schema = (
+        "kda_conv_recurrent_onorm(Tensor qkv, Tensor beta, Tensor gate, Tensor g, Tensor weight, "
+        "Tensor norm, Tensor a_log, Tensor bias, Tensor slots, Tensor accepted, Tensor bounds, "
+        "Tensor indices, Tensor invalid, Tensor(a!) conv, Tensor(b!) state) -> (Tensor, Tensor(a!), Tensor(b!))"
+    )
+
+    def capture(self, qkv, beta, gate, g, weight, norm, a_log, bias, slots, accepted, bounds,
+                indices, invalid, conv, state) -> CaptureResult:
+        return CaptureResult(
+            inputs=[qkv, beta, gate, g, weight, norm, a_log, bias, slots, accepted, bounds, indices, invalid, conv, state],
+            outputs=[torch.empty(gate.shape, dtype=gate.dtype, device=gate.device), conv, state],
+            options={"attrs": {"beta_fp32": int(beta.dtype == torch.float32)}},
+        )
+
+    def eager(self, *args):
+        raise NotImplementedError("kda_conv_recurrent_onorm is capture-only")
+
+
+@cache
+def _available():
+    if ASCENDC_OPS is None or not (resolve_operator_home() / "kernels" / "kda_conv_recurrent_onorm.o").is_file():
+        logging.getLogger(__name__).warning("GLM-5.3-Flash fused KDA payload missing, using the native Verify chain")
+        return False
+    return True
+
+
+def _supported(inputs):
+    qkv, beta, gate, g, weight, norm, a_log, bias, slots, accepted, bounds, indices, invalid, conv, state = inputs
+    tokens, batch = qkv.shape[0], slots.numel()
+    if batch < 8 or tokens % batch or (width := tokens // batch) not in (4, 6, 8):
+        return False
+    bf, fp, i32 = torch.bfloat16, torch.float32, torch.int32
+    specs = (
+        (qkv, bf, (tokens, 3072)), (beta, beta.dtype, (tokens, 8)),
+        (gate, bf, (tokens, 8, 128)), (g, bf, (tokens, 8, 128)),
+        (weight, bf, (4, 3072)), (norm, bf, (128,)), (a_log, fp, (8,)), (bias, fp, (1024,)),
+        (slots, torch.int64, (batch,)), (accepted, i32, (batch,)), (bounds, i32, (batch + 1,)),
+        (indices, i32, (tokens,)), (invalid, torch.bool, (batch,)),
+        (conv, bf, (conv.shape[0], width + 2, 3072)), (state, fp, (state.shape[0], 8, 128, 128)),
+    )
+    return beta.dtype in (bf, fp) and state.shape[0] >= tokens and conv.shape[0] > 0 and all(
+        isinstance(x, torch.Tensor) and x.device == qkv.device and x.dtype == dtype and x.shape == shape and x.is_contiguous()
+        for x, dtype, shape in specs
+    )
+
+
+def try_kda_conv_recurrent_onorm(capture, qkv, beta, gate, g, *params):
+    if capture is None or qkv.device.type != "npu" or not _available():
+        return None
+    tokens = qkv.shape[0]
+    if not all(x.is_contiguous() and x.numel() == tokens * size for x, size in ((beta, 8), (gate, 1024), (g, 1024))):
+        return None
+    inputs = (qkv, beta.view(tokens, 8), gate.view(tokens, 8, 128), g.view(tokens, 8, 128), *params)
+    if not _supported(inputs):
+        return None
+    normed, conv_ref, state_ref = torch.ops.mk_ascendc.kda_conv_recurrent_onorm(*inputs)
+    capture.retain_output(conv_ref)
+    capture.retain_output(state_ref)
+    return normed
