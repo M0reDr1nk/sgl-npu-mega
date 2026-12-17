@@ -191,7 +191,8 @@ class TestFlashP2PLanes(unittest.TestCase):
         # Rows, TP size, vector cores, OneShot limit in KiB, selected channel.
         draft = ((16, 8, 64, 64, "two"), (16, 8, 56, 192, "one"), (16, 4, 64, 192, "one"),
                  *((n, 8, 64, 192, "one") for n in (1, 4, 8)))
-        verify = ((6, 8, 64, 192, "one"), (24, 8, 64, 128, "two"), (24, 8, 56, 192, "one"),
+        # MTP5 Verify uses 24/48/96 BF16 rows for BS4/8/16 (192/384/768 KiB).
+        verify = ((6, 8, 64, 192, "one"), (24, 8, 64, 192, "one"), (24, 8, 56, 192, "one"),
                   (24, 4, 64, 192, "one"), (48, 8, 64, 192, "two"), (96, 8, 64, 192, "two"))
         for suffix, cases in ((True, draft), (False, verify)):
             for rows, tp, cores, limit, expected in cases:

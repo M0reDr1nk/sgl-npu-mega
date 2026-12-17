@@ -25,10 +25,10 @@ _UNSET = object()
 
 
 def _fuse_kda(batch_size, width, decode_mode):
-    """Freeze the opt-in when constructing a fixed-width Target Verify graph."""
+    """Freeze the fusion policy when constructing a fixed-width Target Verify graph."""
     return (
-        not decode_mode and batch_size >= 8 and width in (4, 6, 8)
-        and os.getenv("SGLANG_GLM53_FLASH_MK_FUSE_KDA", "0") == "1"
+        not decode_mode and batch_size >= 4 and width in (4, 6, 8)
+        and os.getenv("SGLANG_GLM53_FLASH_MK_FUSE_KDA", "1") == "1"
     )
 
 

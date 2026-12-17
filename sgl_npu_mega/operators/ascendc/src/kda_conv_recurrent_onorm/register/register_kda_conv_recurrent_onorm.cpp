@@ -22,7 +22,7 @@ SchemaBuilder defineKdaChainSchema()
     op.output("state_ref").like(op.input("state"))
         .shape({dim("state", 0), dim("state", 1), dim("state", 2), dim("state", 3)}).poolHint(MemoryPool::External);
 
-    // All 64 lanes see the complete bindings. Dynamic slots cannot be tiled on the host.
+    // Every lane sees the complete bindings. Dynamic slots cannot be tiled on the host.
     const auto full = axismap::all();
     op.outputTile("normed").tileDims("t", "h", "d")
         .reads("qkv", {full, full}).reads("beta", {full, full})
@@ -56,7 +56,7 @@ std::vector<TileSize> tileKdaChain(const OpTilingContext &ctx, KdaChainTiling &d
     const int64_t tokens = in[0].shape[0], batch = in[8].shape[0];
     const int64_t width = batch > 0 ? tokens / batch : 0;
     const int64_t convSlots = in[13].shape[0], stateSlots = in[14].shape[0];
-    if (batch < 8 || tokens != batch * width || (width != 4 && width != 6 && width != 8) ||
+    if (batch < 4 || tokens != batch * width || (width != 4 && width != 6 && width != 8) ||
         in[0].shape[1] != 3072 || convSlots <= 0 || in[13].shape[1] != width + 2 ||
         in[13].shape[2] != 3072 || stateSlots < tokens || in[14].shape[1] != 8 ||
         in[14].shape[2] != 128 || in[14].shape[3] != 128) {
@@ -64,9 +64,10 @@ std::vector<TileSize> tileKdaChain(const OpTilingContext &ctx, KdaChainTiling &d
     }
     data = {uint32_t(batch), uint32_t(width), uint32_t(convSlots), uint32_t(stateSlots),
             uint32_t(ctx.attrs.get<int64_t>("beta_fp32", 0))};
-    return {repeatedTile("normed", {tokens, 8, 128}, 64),
-            repeatedTile("conv_ref", {convSlots, width + 2, 3072}, 64),
-            repeatedTile("state_ref", {stateSlots, 8, 128, 128}, 64)};
+    const auto blocks = kdaChainBlocks(data.batch);
+    return {repeatedTile("normed", {tokens, 8, 128}, blocks),
+            repeatedTile("conv_ref", {convSlots, width + 2, 3072}, blocks),
+            repeatedTile("state_ref", {stateSlots, 8, 128, 128}, blocks)};
 }
 }  // namespace mk::operators
 

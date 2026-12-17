@@ -5,7 +5,8 @@
 extern "C" __attribute__((noinline)) __aicore__ void kda_conv_recurrent_onorm_impl_v2(
     __gm__ const uint64_t *ios, __gm__ const uint8_t *args, uint16_t tId, uint16_t tCnt)
 {
-    if (args == nullptr || tCnt == 0) {
+    // BladeRT supplies the shared logical tile count (32 for BS4, 64 for BS8+).
+    if (args == nullptr || tId >= tCnt) {
         return;
     }
     const auto *tiling = (const __gm__ mk::operators::KdaChainTiling *)args;

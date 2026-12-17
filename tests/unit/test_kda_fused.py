@@ -60,11 +60,13 @@ def _case(batch, width, beta_dtype, padded):
     working = torch.arange(batch).roll(2)
     scratch = torch.arange(batch).flip(0)
     if padded:
-        working[1:3] = -1
-        scratch[-2:] = -1
+        pad = 1 if batch == 4 else 2
+        working[1:1 + pad] = -1
+        scratch[-pad:] = -1
     plan = cache.KdaVerifyMetadataPlan(working, batch, width, batch, batch)
     meta = plan(working, scratch, plan.query_start)
-    meta.accepted.copy_(torch.tensor([1, 0, 10, 2, 4, 6, 8, -2] * (batch // 8)))
+    counts = torch.tensor([1, 2, 4, 6, 0, 10, 8, -2])
+    meta.accepted.copy_(counts[torch.arange(batch) % len(counts)])
     state = torch.full((tokens, 8, 128, 128), 0.12345)
     temporal = torch.randn(batch, 8, 128, 128, generator=rng) * 0.04
     target_metadata.preseed_kda_states(
@@ -120,7 +122,7 @@ def _reference(inputs):
     return out, conv, pool, native
 
 
-@pytest.mark.parametrize("batch,width", [(8, 4), (8, 6), (16, 6), (8, 8), (16, 8)])
+@pytest.mark.parametrize("batch,width", [(4, 4), (4, 6), (4, 8), (8, 4), (8, 6), (16, 6), (8, 8), (16, 8)])
 @pytest.mark.parametrize("padded,beta_dtype", [(True, torch.float32), (False, torch.bfloat16)])
 def test_chain(simulate, batch, width, padded, beta_dtype):
     inputs = _case(batch, width, beta_dtype, padded)
@@ -148,16 +150,17 @@ def test_chain(simulate, batch, width, padded, beta_dtype):
     torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
 
 
-def test_opt_in(monkeypatch):
-    monkeypatch.delenv(SWITCH, raising=False)
-    assert not target_graph._fuse_kda(8, 6, False)
-    for value in ("0", "true", "1"):
-        monkeypatch.setenv(SWITCH, value)
-        for batch in (1, 2, 4, 8, 16):
+def test_default_on_and_opt_out(monkeypatch):
+    for value in (None, "0", "true", "1"):
+        if value is None:
+            monkeypatch.delenv(SWITCH, raising=False)
+        else:
+            monkeypatch.setenv(SWITCH, value)
+        for batch in (1, 2, 3, 4, 6, 8, 16):
             for width in (1, 4, 5, 6, 8):
                 assert not target_graph._fuse_kda(batch, width, True)
                 assert target_graph._fuse_kda(batch, width, False) == (
-                    value == "1" and batch >= 8 and width in (4, 6, 8)
+                    value in (None, "1") and batch >= 4 and width in (4, 6, 8)
                 )
 
 
@@ -178,10 +181,13 @@ def test_independent_guards_and_permuted_snapshots(simulate):
     torch.testing.assert_close(actual.float(), expected.float(), rtol=0.009, atol=1e-4)
 
 
-@pytest.mark.parametrize("decode,enabled,available", [(True, True, True), (False, False, True),
-                                                     (False, True, False), (False, True, True)])
-def test_forward_dispatch(decode, enabled, available):
-    batch, width = 8, 1 if decode else 6
+@pytest.mark.parametrize("batch,decode,enabled,available", [
+    (1, False, True, True), (2, False, True, True), (4, True, True, True), (4, False, False, True),
+    (4, False, True, False), (4, False, True, True), (8, False, True, True),
+])
+def test_forward_dispatch(batch, decode, enabled, available):
+    width = 1 if decode else 6
+    eligible = enabled and not decode and batch >= 4
     tokens = batch * width
     x = torch.zeros(tokens, 3072, dtype=torch.bfloat16)
     y = torch.ones(tokens, 8, 128, dtype=torch.bfloat16)
@@ -198,14 +204,14 @@ def test_forward_dispatch(decode, enabled, available):
     stubs = {"bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError), model.__package__ + ".ops": ops}
     with (patch.dict(sys.modules, stubs), patch.object(model, "_apply_linear", side_effect=lambda t, *_: t),
           patch.object(model, "_causal_update", side_effect=RuntimeError("native convolution")) as native):
-        if enabled and available and not decode:
+        if eligible and available:
             actual = model.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
             assert torch.equal(actual, y.flatten(1))
             native.assert_not_called()
         else:
             with pytest.raises(RuntimeError, match="native convolution"):
                 model.Glm53FlashKDA.forward(core, object(), x, bindings, lambda t: t)
-        assert ops.try_record_glm53_flash_kda_chain.call_count == int(enabled and not decode)
+        assert ops.try_record_glm53_flash_kda_chain.call_count == int(eligible)
 
 
 @pytest.fixture
@@ -220,6 +226,12 @@ def wrapper_module():
     with patch.dict(sys.modules, stubs):
         spec.loader.exec_module(wrapper)
         yield wrapper
+
+
+@pytest.mark.parametrize("batch,width", [(1, 6), (2, 8), (3, 6), (4, 6), (4, 8), (6, 6), (8, 6), (16, 8)])
+def test_wrapper_geometry(wrapper_module, batch, width):
+    args = _case(batch, width, torch.bfloat16, False)
+    assert wrapper_module._supported(args) == (batch >= 4)
 
 
 def test_capture_contract(wrapper_module):

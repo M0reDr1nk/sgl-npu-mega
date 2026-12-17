@@ -127,14 +127,20 @@ void ReduceSum(Vec &d, Vec &x, int n) {
 
 #include "kda_chain.h"
 
+static_assert(mk::operators::kdaChainBlocks(4) == 32);
+static_assert(mk::operators::kdaChainBlocks(6) == 48);
+static_assert(mk::operators::kdaChainBlocks(8) == 64);
+static_assert(mk::operators::kdaChainBlocks(16) == 64);
+
 #ifdef _WIN32
 #define EXPORT __declspec(dllexport)
 #else
 #define EXPORT
 #endif
 extern "C" EXPORT void simulate(uint64_t *args, mk::operators::KdaChainTiling *tiling) {
-    for (int lane = 0; lane < 64; ++lane) {
-        if (tiling->betaFp32) mk::operators::kda::Run<float>(args, tiling, lane, 64);
-        else mk::operators::kda::Run<bfloat16_t>(args, tiling, lane, 64);
+    const auto blocks = mk::operators::kdaChainBlocks(tiling->batch);
+    for (uint16_t lane = 0; lane < blocks; ++lane) {
+        if (tiling->betaFp32) mk::operators::kda::Run<float>(args, tiling, lane, blocks);
+        else mk::operators::kda::Run<bfloat16_t>(args, tiling, lane, blocks);
     }
 }

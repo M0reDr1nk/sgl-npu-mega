@@ -256,7 +256,7 @@ def build_runtime(model, *, draft: bool, decode_mode: bool):
     return runtime
 
 
-# Default OneShot ceiling outside the aligned TP8 Verify and Draft cases.
+# Inclusive OneShot ceiling for Verify, including TP8 BS4 at width six.
 _P2P_MAX_BYTES = 192 * 1024
 _P2P_TWOSHOT_MAX_BYTES = 2 * 1024 * 1024
 
@@ -275,19 +275,12 @@ def verify_p2p_device(head, input_ids):
 
 
 def _oneshot_limit(suffix_device, verify_device):
-    if verify_device is None and suffix_device is None:
+    if verify_device is not None or suffix_device is None:
         return _P2P_MAX_BYTES
     from sgl_npu_mega.operators.collectives.provider import _vector_core_count
 
-    if verify_device is not None:
-        # 98304 BF16 elements = 12 complete vectors per lane per rank.
-        if _vector_core_count(verify_device) == 64 and _P2P_MAX_BYTES % (64 * 8 * 32) == 0:
-            return 128 * 1024
-    if suffix_device is not None:
-        # The 128 KiB TP8 suffix divides evenly across 64 fixed lanes.
-        if _vector_core_count(suffix_device) == 64:
-            return 64 * 1024
-    return _P2P_MAX_BYTES
+    # The 128 KiB TP8 Draft suffix divides evenly across 64 fixed lanes.
+    return 64 * 1024 if _vector_core_count(suffix_device) == 64 else _P2P_MAX_BYTES
 
 
 def flash_p2p_policy(suffix_device=None, *, verify_device=None):
