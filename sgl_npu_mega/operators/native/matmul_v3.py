@@ -18,23 +18,23 @@ _ROUTER_BF16 = derive_op(_COLMAJOR_BASE, {
 }, core_num=32)
 
 _COLMAJOR = derive_op(_COLMAJOR_BASE, variants=(
-    ({'row': range(1, 97), 'inner': 6144, 'column': (32, 128)}, _INDEXER),
-    ({'row': range(1, 97), 'inner': 6144, 'column': 256}, _ROUTER_BF16),
-    ({'row': range(1, 97), 'inner': 6144, 'column': (19360, 38720, 77440, 154880)}, _WIDE_PROJECTION),
-    ({'row': range(1, 97), 'inner': 12288, 'column': 6144}, _WIDE_PROJECTION),
+    ({'row': range(1, 129), 'inner': 6144, 'column': (32, 128)}, _INDEXER),
+    ({'row': range(1, 129), 'inner': 6144, 'column': 256}, _ROUTER_BF16),
+    ({'row': range(1, 129), 'inner': 6144, 'column': (19360, 38720, 77440, 154880)}, _WIDE_PROJECTION),
+    ({'row': range(1, 129), 'inner': 12288, 'column': 6144}, _WIDE_PROJECTION),
 ))
 
 _ROUTER = derive_op(_ROUTER_BF16, {
     'inputs': [['x1', 'bfloat16', ['row', 6144]], ['x2', 'bfloat16', [256, 6144]]],
     'outputs': [['y', 'float32', ['row', 256]]],
-    'dimension_maximums': {'row': 96},
+    'dimension_maximums': {'row': 128},
 })
 
 _ROW_MAJOR = derive_op(_WIDE_PROJECTION, {
     'inputs': [['x1', 'bfloat16', ['row', 6144]], ['x2', 'bfloat16', [6144, 6144]]],
     'outputs': [['y', 'bfloat16', ['row', 6144]]],
     'attribute_values': {'transpose_x1': (False,), 'transpose_x2': (False,)},
-    'dimension_maximums': {'row': 96},
+    'dimension_maximums': {'row': 128},
 })
 
 MatMulV3 = register(  # pylint: disable=invalid-name

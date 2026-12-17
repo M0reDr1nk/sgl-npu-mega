@@ -5,19 +5,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from pathlib import Path
 
-from setuptools import find_packages, setup
+from setuptools import setup
 from setuptools.command.build_py import build_py
 from setuptools.dist import Distribution
 
 ROOT = Path(__file__).resolve().parent
-_PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-_VERSION = re.search(r'^version\s*=\s*"([^"]+)"', _PYPROJECT, re.M).group(1)
-_REQUIRES = re.search(r'dependencies\s*=\s*\[(.*?)\]', _PYPROJECT, re.S).group(1)
-INSTALL_REQUIRES = [s.strip().strip('"') for s in _REQUIRES.split(",") if s.strip()]
 
 
 def _artifact_home() -> Path:
@@ -129,11 +124,6 @@ class BinaryDistribution(Distribution):
 
 
 setup(
-    name="sgl-npu-mega",
-    version=_VERSION,
-    python_requires=">=3.10",
-    install_requires=INSTALL_REQUIRES,
-    packages=find_packages(include=["sgl_npu_mega", "sgl_npu_mega.*"]),
     cmdclass={"build_py": BuildPyWithAscendc},
     distclass=BinaryDistribution,
     zip_safe=False,

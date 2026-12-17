@@ -36,11 +36,18 @@ __aicore__ inline void sdkCollective(GM_ADDR source, GM_ADDR target, GM_ADDR con
     communication.InitV2(context, &data);
     status[0] = communication.SetCcTilingV2(offsetof(Tiling, op));
     if (status[0] != 0) {
+        status[1] = -1;
+        status[2] = -1;
+        status[3] = 0;
+        communication.Finalize();
         return;
     }
     auto handle = communication.AllGather<true>(source, target, count, SDK_DTYPE, 0);
     status[1] = handle;
     if (handle < 0) {
+        status[2] = -1;
+        status[3] = 0;
+        communication.Finalize();
         return;
     }
     status[2] = communication.Wait(handle);

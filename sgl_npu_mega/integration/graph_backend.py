@@ -34,8 +34,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
     only when replaying a Session selected by the dispatcher.
     """
 
-    uses_capture_batch = True
-
     def __init__(self, runner, npu_binding):
         super().__init__(runner)
         self.npu_binding = npu_binding
@@ -110,7 +108,18 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             short_first = route == TargetRoute.SHORT and self.npu_binding.role == "target"
             if short_first:
                 self._capture_session(shape_key, batch, short=True)
-            self._capture_session(shape_key, batch)
+            try:
+                self._capture_session(shape_key, batch)
+            except Exception:
+                if short_first and shape_key in self._short_sessions:
+                    orphan = self._short_sessions.pop(shape_key)
+                    self._device_module.synchronize()
+                    self._close_unit(orphan)
+                raise
+            if short_first and shape_key not in self._sessions and shape_key in self._short_sessions:
+                orphan = self._short_sessions.pop(shape_key)
+                self._device_module.synchronize()
+                self._close_unit(orphan)
             if route == TargetRoute.SHORT and not short_first:
                 self._capture_session(shape_key, batch, short=True)
             self._prewarm_serving_staging(batch, short=route == TargetRoute.SHORT)

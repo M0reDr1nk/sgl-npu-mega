@@ -17,13 +17,13 @@ extern "C" __attribute__((noinline)) __aicore__ void pack_scatter_dsa_c8_kv_impl
         return;
     }
 
-    // ios layout (inputs: latent, rope, scale, slot_mapping; output: kv_cache):
+    // ios layout (inputs: latent, rope, scale, slot_mapping, kv_cache_in; output: kv_cache_out):
     __gm__ uint64_t *ios = (__gm__ uint64_t *)packedArgs;
     GM_ADDR latent = (GM_ADDR)(ios[0]);
     GM_ADDR rope = (GM_ADDR)(ios[1]);
     GM_ADDR scale = (GM_ADDR)(ios[2]);
     GM_ADDR slotMapping = (GM_ADDR)(ios[3]);
-    GM_ADDR kvCache = (GM_ADDR)(ios[4]);
+    GM_ADDR kvCache = (GM_ADDR)(ios[5]);
 
     const __gm__ PackScatterDsaC8KvTilingData *tiling =
         (const __gm__ PackScatterDsaC8KvTilingData *)args;

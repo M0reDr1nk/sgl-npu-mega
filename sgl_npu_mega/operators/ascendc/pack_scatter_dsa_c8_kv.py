@@ -40,9 +40,11 @@ class PackScatterDsaC8KvOp(AscendCOp):
         blocks: int,
     ) -> CaptureResult:
         """Record an in-place scatter into ``kv_cache``."""
+        # Return a fresh detached alias so Session::buildOpGraph() sees distinct
+        # input/output tensor IDs backed by the same storage (matching TiledOperator).
         return CaptureResult(
-            inputs=[latent, rope, scale, slot_mapping],
-            outputs=[kv_cache],
+            inputs=[latent, rope, scale, slot_mapping, kv_cache],
+            outputs=[kv_cache.detach()],
             options={"attrs": {"blocks": int(blocks), "num_slots": int(kv_cache.shape[0])}},
         )
 
@@ -56,6 +58,19 @@ class PackScatterDsaC8KvOp(AscendCOp):
         blocks: int,
     ) -> Tensor:
         raise NotImplementedError("pack_scatter_dsa_c8_kv is capture-only")
+
+
+def _max_vector_blocks(device) -> int:
+    try:
+        from sgl_npu_mega.operators.collectives.provider import (  # pylint: disable=import-outside-toplevel
+            _vector_core_count,
+        )
+
+        if device.type == "npu" and device.index is not None:
+            return min(72, max(1, int(_vector_core_count(device.index))))
+    except Exception:  # pylint: disable=broad-exception-caught
+        pass
+    return 64
 
 
 def try_pack_scatter_dsa_c8_kv(
@@ -79,6 +94,8 @@ def try_pack_scatter_dsa_c8_kv(
         quant_block_size != 128
         or kv_lora_rank is None
         or qk_rope_head_dim is None
+        or kv_lora_rank % 32 != 0
+        or (qk_rope_head_dim * 2) % 32 != 0
         or kv_cache_dim != kv_lora_rank + qk_rope_head_dim * 2 + (kv_lora_rank // 128) * 4
     ):
         return False
@@ -87,13 +104,19 @@ def try_pack_scatter_dsa_c8_kv(
     rows = latent.shape[0]
     if rows <= 0 or rows > _MAX_ROWS:
         return False
-    if slot_mapping.dtype not in (torch.int32, torch.int64):
+    if slot_mapping.dtype not in (torch.int32, torch.int64) or slot_mapping.numel() != rows:
+        return False
+    if k_pe.numel() != rows * qk_rope_head_dim:
         return False
 
     k_buf = kv_pool.k_buffer[kv_pool._kv_local_offset(layer_id)]
-    if not k_buf.is_contiguous():
+    if not k_buf.is_contiguous() or k_buf.element_size() != 1:
         return False
-    kv_cache_u8 = k_buf.view(-1, kv_cache_dim).view(torch.uint8)
+    if not (k_nope.device == k_pe.device == slot_mapping.device == k_buf.device):
+        return False
+    # Detach per-layer slice from a stacked 5D k_buffer so BladeRT resolves each
+    # layer to its own storage offset rather than aliasing Layer 0 under no_grad().
+    kv_cache_u8 = k_buf.view(-1, kv_cache_dim).view(torch.uint8).detach()
 
     quantized, scale = torch_npu.npu_dynamic_quant(
         latent.reshape(-1, quant_block_size), dst_type=kv_pool.dtype,
@@ -107,8 +130,9 @@ def try_pack_scatter_dsa_c8_kv(
         .view(torch.uint8)
     )
     loc = slot_mapping.reshape(-1).contiguous()
+    blocks = min(rows, _max_vector_blocks(k_buf.device))
     written = torch.ops.mk_ascendc.pack_scatter_dsa_c8_kv(
-        latent_u8, rope_u8, scale_u8, loc, kv_cache_u8, min(rows, 72),
+        latent_u8, rope_u8, scale_u8, loc, kv_cache_u8, blocks,
     )
     capture.retain_output(written)
     return True

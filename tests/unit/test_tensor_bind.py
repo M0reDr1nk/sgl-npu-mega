@@ -61,6 +61,31 @@ class TensorBindTests(unittest.TestCase):
         with self.assertRaises(AddressChangedError):
             direct_binder.sync(Batch(seq=torch.tensor([5, 6]), pool=pool))
 
+    def test_copy_into_rejects_aliased_shape_or_dtype_mismatch(self):
+        import torch
+        from sgl_npu_mega.integration.tensor_bind import copy_into
+
+        base = torch.arange(4, dtype=torch.int32)
+        with self.assertRaises(RuntimeError):
+            copy_into(base, base[:2], "seq")
+        with self.assertRaises(RuntimeError):
+            copy_into(base, base.view(torch.float32), "seq")
+
+    def test_stage_object_tracks_zero_dim_persistent_tensor(self):
+        import torch
+        from sgl_npu_mega.integration.tensor_bind import FieldBinder
+
+        @dataclasses.dataclass
+        class ScalarBatch:
+            step: torch.Tensor
+
+        src = ScalarBatch(step=torch.tensor(0, dtype=torch.int32))
+        staged, binder = FieldBinder.stage_object(src, bind_direct=True)
+        self.assertEqual(staged.step.data_ptr(), src.step.data_ptr())
+        binder.sync(src)
+        with self.assertRaises(RuntimeError):
+            binder.sync(ScalarBatch(step=torch.tensor(1, dtype=torch.int32)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -191,7 +191,6 @@ class _DecodeBuffers:
     indexer_cos_cache: torch.Tensor
     indexer_sin_cache: torch.Tensor
     previous_hidden_states: torch.Tensor | None = None
-    prev_dsa_topk_indices: torch.Tensor | None = None
     short_context_indices: torch.Tensor | None = None
 
 
@@ -642,11 +641,6 @@ class Glm52PackedDecodeBridge:
 
     def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         """Stage Target inputs before returning its BlockRT recorder."""
-        reset = getattr(runtime, "reset_capture_inputs", None)
-        if reset is not None:
-            reset()
-        elif hasattr(runtime, "_capture_inputs"):
-            runtime._capture_inputs = None
         step = self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
 
         def build():
@@ -829,12 +823,29 @@ class NextNBridge(Glm52PackedDecodeBridge):
 
     def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Borrow write slots for one draft step or a whole draft round."""
-        return _stage_capture_batch(
-            batch,
-            width=1 if mode == "draft_decode_step" else steps,
-            borrow_kv=borrow_kv,
-            init_prefix=self.clear_warmup_prefix,
-        )
+        @contextmanager
+        def _staged():
+            with _stage_capture_batch(
+                batch,
+                width=1 if mode == "draft_decode_step" else steps,
+                borrow_kv=borrow_kv,
+                init_prefix=self.clear_warmup_prefix,
+            ) as prepared:
+                if prepared is not None and mode == "draft_decode_step":
+                    # Stepwise warmup replays prepared.input_ids directly; the host
+                    # draft graph runner can leave it None or uninitialized graph-pool memory.
+                    seed = getattr(prepared, "spec_info", None)
+                    if seed is not None and getattr(seed, "topk_index", None) is not None:
+                        prepared.input_ids = torch.zeros_like(seed.topk_index.reshape(-1))
+                    else:
+                        prepared.input_ids = torch.zeros(
+                            (prepared.batch_size,),
+                            dtype=torch.int32,
+                            device=prepared.positions.device,
+                        )
+                yield prepared
+
+        return _staged()
 
     def clear_warmup_prefix(self, slots):
         """Initialize the one-token seed in the allocator's scratch pages."""
@@ -880,62 +891,62 @@ class NextNBridge(Glm52PackedDecodeBridge):
         staged_indices = b.short_context_indices
         if not short:
             b.short_context_indices = None
-        stepwise = phase == "draft_step"
-        seed = b.input_ids if stepwise else b.input_ids[:size].detach()
-        use_device_staging = (
-            ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None
-        )
-        if b.previous_hidden_states is None:
-            b.previous_hidden_states = torch.empty_like(
-                hidden, memory_format=(
-                    torch.contiguous_format if stepwise else torch.preserve_format
+        try:
+            stepwise = phase == "draft_step"
+            seed = b.input_ids if stepwise else b.input_ids[:size].detach()
+            use_device_staging = (
+                ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None
+            )
+            if b.previous_hidden_states is None:
+                b.previous_hidden_states = torch.empty_like(
+                    hidden, memory_format=torch.contiguous_format
                 )
+            if not use_device_staging:
+                b.previous_hidden_states.copy_(hidden)
+            # GLM-5.2/5.3 MTP IndexShare seeds all draft decode steps with the
+            # draft-extend verified prefix window [0..pos_step0-1], keeping
+            # actual_seq_lengths_kv aligned with the visible prefix so CANN
+            # sparse attention matches SGLang's AscendC draft reader bit-for-bit.
+            fixed_prefix = bool(
+                short and getattr(self.model.config, "index_share_for_mtp_iteration", False)
             )
-        if not (stepwise and use_device_staging):
-            b.previous_hidden_states.copy_(hidden)
-        # GLM-5.2/5.3 MTP IndexShare seeds all draft decode steps with the
-        # draft-extend verified prefix window [0..pos_step0-1], keeping
-        # actual_seq_lengths_kv aligned with the visible prefix so CANN
-        # sparse attention matches SGLang's AscendC draft reader bit-for-bit.
-        fixed_prefix = bool(
-            short and getattr(self.model.config, "index_share_for_mtp_iteration", False)
-        )
-        if use_device_staging:
-            from .target_metadata import stage_target
+            if use_device_staging:
+                from .target_metadata import stage_target
 
-            stage_target(
-                b, ids, positions, slots.reshape(-1), batch.req_pool_indices,
-                _request_table(),
-                self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
-                steps=count, split_half=self._packed_rope_split_half,
-                index_rope=self._indexer_rope_cache(self._get_first_attention()),
-                fixed_prefix_window=fixed_prefix,
-                hidden=hidden if stepwise else None,
-            )
-        else:
-            seed.copy_(ids)
-            b.positions.view(count, size).copy_(
-                positions + torch.arange(count, device=positions.device).view(-1, 1)
-            )
-            b.slot_mapping.copy_(slots.reshape(-1, 1))
-            if fixed_prefix:
-                prefix_len = positions.clamp_min(1)
-                b.kv_seq_len.view(count, size).copy_(prefix_len.unsqueeze(0).expand(count, size))
+                stage_target(
+                    b, ids, positions, slots.reshape(-1), batch.req_pool_indices,
+                    _request_table(),
+                    self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
+                    steps=count, split_half=self._packed_rope_split_half,
+                    index_rope=self._indexer_rope_cache(self._get_first_attention()),
+                    fixed_prefix_window=fixed_prefix,
+                    hidden=hidden,
+                )
             else:
-                b.kv_seq_len.copy_(b.positions + 1)
-            self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
-            self._stage_rope(b)
-            if b.short_context_indices is not None:
-                index = torch.arange(self.index_topk, device=positions.device)
+                seed.copy_(ids)
+                b.positions.view(count, size).copy_(
+                    positions + torch.arange(count, device=positions.device).view(-1, 1)
+                )
+                b.slot_mapping.copy_(slots.reshape(-1, 1))
                 if fixed_prefix:
-                    visible = positions.clamp_min(1).reshape(
-                        1, size, 1, 1
-                    ).expand(count, size, 1, 1)
+                    prefix_len = positions.clamp_min(1)
+                    b.kv_seq_len.view(count, size).copy_(prefix_len.unsqueeze(0).expand(count, size))
                 else:
-                    visible = b.positions.reshape(count, size, 1, 1) + 1
-                b.short_context_indices.copy_(torch.where(index < visible, index, -1))
-        all_steps = self._step_info(batch, pool, cache, b, mtp=True)
-        b.short_context_indices = staged_indices
+                    b.kv_seq_len.copy_(b.positions + 1)
+                self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
+                self._stage_rope(b)
+                if b.short_context_indices is not None:
+                    index = torch.arange(self.index_topk, device=positions.device)
+                    if fixed_prefix:
+                        visible = positions.clamp_min(1).reshape(
+                            1, size, 1, 1
+                        ).expand(count, size, 1, 1)
+                    else:
+                        visible = b.positions.reshape(count, size, 1, 1) + 1
+                    b.short_context_indices.copy_(torch.where(index < visible, index, -1))
+            all_steps = self._step_info(batch, pool, cache, b, mtp=True)
+        finally:
+            b.short_context_indices = staged_indices
         if stepwise:
             return StepInputs(all_steps, b.input_ids, b.positions, b.previous_hidden_states), ()
 

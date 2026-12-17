@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${MODEL:?Set MODEL to the GLM-5.2 ModelSlim checkpoint}"
 
 usage() {
   cat <<'EOF'
@@ -86,6 +85,8 @@ if (( print_config )); then
     "$target_impl" "$draft_impl" "$draft_fused" "$supported"
   exit 0
 fi
+
+: "${MODEL:?Set MODEL to the GLM-5.2 ModelSlim checkpoint}"
 
 export SCHEDULING_MODE="${SCHEDULING_MODE:-static}"
 export SGLANG_NPU_MK_DRAFT_DECODE=$mk_draft

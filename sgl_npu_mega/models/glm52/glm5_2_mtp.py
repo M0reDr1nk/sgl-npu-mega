@@ -14,7 +14,7 @@ from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
 from sgl_npu_mega.layers.linear import Linear, ParallelLinear
 
-_DRAFT_SEGMENTS = {1: 8, 2: 8, 3: 16, 4: 16}
+_DRAFT_SEGMENTS = {1: 8, 2: 8, 3: 16, 4: 16, **{bs: 8 for bs in range(5, 17)}}
 _DRAFT_VOCAB = 154880
 
 
@@ -110,7 +110,7 @@ class Glm52MTPSharedHead(nn.Module):
     a dedicated tensor for it.
     """
 
-    def __init__(self, model_args: ModelArgsGLM5):
+    def __init__(self, model_args: ModelArgsGLM5, tp_size: int = 1, tp_rank: int = 0):
         super().__init__()
         self.norm = RMSNorm(
             model_args.hidden_size,
@@ -121,6 +121,8 @@ class Glm52MTPSharedHead(nn.Module):
             model_args.hidden_size,
             model_args.vocab_size,
             "col",
+            tp_size=tp_size,
+            tp_rank=tp_rank,
         )
 
     def normalize(self, hidden_states: torch.Tensor) -> torch.Tensor:
@@ -158,7 +160,9 @@ class Glm52MTPDecoderLayer(nn.Module):
             tp_size=tp_size, tp_rank=tp_rank,
         )
 
-        self.shared_head = Glm52MTPSharedHead(model_args)
+        self.shared_head = Glm52MTPSharedHead(
+            model_args, tp_size=tp_size, tp_rank=tp_rank,
+        )
 
     def forward(
         self,
@@ -166,7 +170,6 @@ class Glm52MTPDecoderLayer(nn.Module):
         positions: torch.Tensor,
         token_hidden: torch.Tensor,
         previous_hidden_states: torch.Tensor,
-        position_zero: torch.Tensor,
         prev_topk_indices: torch.Tensor | None = None,
         force_reuse_topk: bool | None = None,
         mask_position_zero: bool = True,
@@ -247,10 +250,13 @@ class Glm52MTPModel(nn.Module):
         self,
         hidden_states: torch.Tensor,
         spec_step_idx: int = 0,
+        *,
+        normalized: bool = False,
     ) -> torch.Tensor:
         """Project hidden states with the selected MTP layer's shared head."""
         current_step_idx = spec_step_idx % self.num_mtp_layers
-        return self.layers[current_step_idx].shared_head(hidden_states)
+        shared_head = self.layers[current_step_idx].shared_head
+        return shared_head.head(hidden_states) if normalized else shared_head(hidden_states)
 
     def forward(
         self,
@@ -258,7 +264,6 @@ class Glm52MTPModel(nn.Module):
         positions: torch.Tensor,
         token_hidden: torch.Tensor,
         previous_hidden_states: torch.Tensor,
-        position_zero: torch.Tensor,
         spec_step_idx: int = 0,
         prev_topk_indices: torch.Tensor | None = None,
         force_reuse_topk: bool | None = None,
@@ -269,7 +274,7 @@ class Glm52MTPModel(nn.Module):
         layer = self.layers[current_step_idx]
         return layer(
             forward_batch_info, positions, token_hidden,
-            previous_hidden_states, position_zero, prev_topk_indices,
+            previous_hidden_states, prev_topk_indices,
             force_reuse_topk, mask_position_zero,
         )
 
@@ -314,7 +319,6 @@ class Glm52MTPProposer(nn.Module):
         positions: torch.Tensor,
         previous_hidden_states: torch.Tensor,
         *,
-        position_zero: torch.Tensor | None = None,
         mask_position_zero: bool = True,
     ) -> torch.Tensor:
         """Run one MTP layer and return its normalized recurrent hidden states."""
@@ -323,7 +327,6 @@ class Glm52MTPProposer(nn.Module):
             positions,
             self.token_embedder(input_ids),
             previous_hidden_states,
-            position_zero=position_zero,
             spec_step_idx=0,
             force_reuse_topk=False,
             mask_position_zero=mask_position_zero,
@@ -343,7 +346,6 @@ class Glm52MTPProposer(nn.Module):
         next_batch_infos: Sequence[ForwardBatchInfo] | None = None,
         draft_token_ids_tensor: torch.Tensor | None = None,
         later_sample_indices: torch.Tensor | None = None,
-        position_zero: torch.Tensor | None = None,
         return_step_logits: bool = False,
     ) -> Glm52MTPDraftOutput:
         """Generate draft tokens over ``num_spec_steps`` and package the output.
@@ -436,16 +438,21 @@ class Glm52MTPProposer(nn.Module):
                 current_hidden,
                 spec_step_idx=step,
                 prev_topk_indices=first_topk_indices,
-                position_zero = position_zero,
                 force_reuse_topk=reuse_topk,
                 mask_position_zero=not skip_position_zero_mask,
             )
-            sampled_logits_hidden = (
-                logits_hidden
+            selected_recycle = (
+                recycle_hidden
                 if identity_recurrent_sampling
-                else self._select_rows(logits_hidden, sample_indices)
-            ) #[X,H] ,[M] -->[M,H]
-            logits = self.mtp_model.compute_logits(sampled_logits_hidden, step)
+                else self._select_rows(recycle_hidden, sample_indices)
+            ) #[X,H] [M]-->[M,H]
+            # recycle_hidden is already shared_head.normalize(logits_hidden); reuse it
+            # directly so each draft step avoids running a duplicate RMSNorm.
+            if step + 1 == num_spec_steps and capture is not None:
+                # Retain before compute_logits consumes selected_recycle, otherwise
+                # intermediate release runs before final_hidden_states is returned.
+                capture.retain_output(selected_recycle)
+            logits = self.mtp_model.compute_logits(selected_recycle, step, normalized=True)
             if return_step_logits and capture is not None:
                 capture.retain_output(logits)
 
@@ -458,11 +465,6 @@ class Glm52MTPProposer(nn.Module):
             if return_step_logits:
                 step_logits.append(logits)
 
-            selected_recycle = (
-                recycle_hidden
-                if identity_recurrent_sampling
-                else self._select_rows(recycle_hidden, sample_indices)
-            ) #[X,H] [M]-->[M,H]
             selected_positions = (
                 current_positions if identity_recurrent_sampling
                 else self._select_rows(current_positions.reshape(-1), sample_indices)
@@ -470,11 +472,11 @@ class Glm52MTPProposer(nn.Module):
 
             if step == 0 and topk_indices is not None:
                 #sample_indices[1,8,1,2048] [B,S,N,D]
-                first_topk_indices = self._select_topk_rows(
-                    topk_indices, sample_indices
+                first_topk_indices = (
+                    topk_indices
+                    if identity_recurrent_sampling
+                    else self._select_topk_rows(topk_indices, sample_indices)
                 )  # [B, 1, N, D]; stays 4-D.
-                if capture is not None:
-                    capture.retain_output(first_topk_indices)
 
             if step + 1 == num_spec_steps:
                 current_hidden = selected_recycle

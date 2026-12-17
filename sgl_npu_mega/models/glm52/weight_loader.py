@@ -91,8 +91,8 @@ class WeightLoader:
     ) -> torch.Tensor:
         """Materialize only this rank's slice of a checkpoint MoE tensor.
 
-        Routed and shared gate/up tensors are concatenated before their
-        output dimension is TP-sharded.  Down tensors are row-parallel and
+        Routed and shared gate/up projections are each TP-sharded along their
+        output dimension before concatenation.  Down tensors are row-parallel and
         therefore shard their packed input/scale dimension.  Slicing through
         ``safe_open.get_slice`` avoids faulting the other ranks' pages from
         the 417 GB checkpoint into every process.
@@ -102,34 +102,14 @@ class WeightLoader:
         is_down = ".down_proj." in key
 
         if is_gate or is_up:
-            # Older checkpoints may store only the up-projection scale.  That
-            # scale is sharded directly rather than as a gate/up concatenation.
-            gate_scale_key = key.replace(".up_proj.", ".gate_proj.")
-            up_scale_without_gate = (
-                is_up
-                and key.endswith("weight_scale")
-                and gate_scale_key not in weight_map
-            )
-            if up_scale_without_gate:
-                part = shape[0] // tp_size
-                start = tp_rank * part
-                return tensor_reader[start:start + part]
-
-            combined_size = shape[0] * 2
-            if combined_size % tp_size != 0:
+            if shape[0] % tp_size != 0:
                 raise RuntimeError(
                     f"MoE gate/up dimension is not TP divisible: "
                     f"key={key}, shape={shape}, tp_size={tp_size}"
                 )
-            part = combined_size // tp_size
-            rank_start = tp_rank * part
-            rank_end = rank_start + part
-            projection_offset = 0 if is_gate else shape[0]
-            local_start = max(rank_start, projection_offset) - projection_offset
-            local_end = min(rank_end, projection_offset + shape[0]) - projection_offset
-            local_start = max(0, local_start)
-            local_end = max(local_start, min(shape[0], local_end))
-            return tensor_reader[local_start:local_end]
+            part = shape[0] // tp_size
+            start = tp_rank * part
+            return tensor_reader[start:start + part]
 
         if is_down:
             if len(shape) < 2 or shape[1] % tp_size != 0:
@@ -231,7 +211,8 @@ class WeightLoader:
         return weight_dict
 
     def load(self, device: str = "cpu", tp_size: int = 1, tp_rank: int = 0,
-             ep_size: int = 1, ep_rank: int = 0) -> Dict[str, torch.Tensor]:
+             ep_size: int = 1, ep_rank: int = 0, *,
+             defer_non_expert_to_device: bool = False) -> Dict[str, torch.Tensor]:
         """Load GLM5.2 weights and return them as a ``weight_dict``.
 
         Only loads shards containing the configured ``num_hidden_layers``,
@@ -275,7 +256,7 @@ class WeightLoader:
         final_weight_dict = {}
         for k, v in weight_dict.items():
             if any(k.startswith(p) for p in needed_prefixes):
-                if ".mlp.experts." in k or ".mlp.shared_experts." in k:
+                if defer_non_expert_to_device or ".mlp.experts." in k or ".mlp.shared_experts." in k:
                     final_weight_dict[k] = v
                 else:
                     final_weight_dict[k] = v.to(device)
@@ -377,10 +358,13 @@ class WeightLoader:
             # Checkpoint tensors are packed ND [E,N,K/2].  Keep that order for
             # dtype-aware ND->NZ conversion, matching the verified dense path.
             if tp_size > 1 and not self._experts_pre_sharded:
-                _n = fused_w13_weight.shape[1] // tp_size
-                fused_w13_weight = fused_w13_weight[
-                    :, tp_rank * _n:(tp_rank + 1) * _n, :
-                ].contiguous()
+                half = fused_w13_weight.shape[1] // 2
+                part = half // tp_size
+                gate_w, up_w = fused_w13_weight[:, :half, :], fused_w13_weight[:, half:, :]
+                fused_w13_weight = torch.cat((
+                    gate_w[:, tp_rank * part:(tp_rank + 1) * part, :],
+                    up_w[:, tp_rank * part:(tp_rank + 1) * part, :],
+                ), dim=1).contiguous()
             fused_w13_weight = _pack_routed_fp4_weight(fused_w13_weight)
 
             if tp_size > 1 and not self._experts_pre_sharded:
@@ -390,12 +374,14 @@ class WeightLoader:
                 ].contiguous()
             fused_w2_weight = _pack_routed_fp4_weight(fused_w2_weight)
 
-            shared_gate_up_weight = torch.cat((shared_gate_weight, shared_up_weight), 0)
             if tp_size > 1 and not self._experts_pre_sharded:
-                _n = shared_gate_up_weight.shape[0] // tp_size
-                shared_gate_up_weight = shared_gate_up_weight[
-                    tp_rank * _n:(tp_rank + 1) * _n, :
-                ].contiguous()
+                part = shared_gate_weight.shape[0] // tp_size
+                shared_gate_up_weight = torch.cat((
+                    shared_gate_weight[tp_rank * part:(tp_rank + 1) * part, :],
+                    shared_up_weight[tp_rank * part:(tp_rank + 1) * part, :],
+                ), dim=0).contiguous()
+            else:
+                shared_gate_up_weight = torch.cat((shared_gate_weight, shared_up_weight), 0)
             shared_gate_up_weight = shared_gate_up_weight.npu()
             if tp_size > 1 and not self._experts_pre_sharded:
                 _k = shared_down_weight.shape[1] // tp_size
@@ -450,28 +436,37 @@ class WeightLoader:
                 [*fused_w2_weight_scale.shape[:2], fused_w2_weight_scale.shape[2] // 2, 2]
             )
 
-            shared_gate_up_weight_scale = torch.cat(
-                (shared_gate_weight_scale, shared_up_weight_scale), 0
-            )
-
-
             if tp_size > 1 and not self._experts_pre_sharded:
-                _n = fused_w13_weight_scale.shape[1] // tp_size
-                fused_w13_weight_scale = fused_w13_weight_scale[
-                    :, tp_rank * _n:(tp_rank + 1) * _n, :, :
-                ].clone()
+                if has_sep_scales:
+                    half = fused_w13_weight_scale.shape[1] // 2
+                    part = half // tp_size
+                    gate_s, up_s = fused_w13_weight_scale[:, :half, :, :], fused_w13_weight_scale[:, half:, :, :]
+                    fused_w13_weight_scale = torch.cat((
+                        gate_s[:, tp_rank * part:(tp_rank + 1) * part, :, :],
+                        up_s[:, tp_rank * part:(tp_rank + 1) * part, :, :],
+                    ), dim=1).clone()
+                else:
+                    _n = fused_w13_weight_scale.shape[1] // tp_size
+                    fused_w13_weight_scale = fused_w13_weight_scale[
+                        :, tp_rank * _n:(tp_rank + 1) * _n, :, :
+                    ].clone()
                 _n = fused_w2_weight_scale.shape[2] // tp_size
                 fused_w2_weight_scale = fused_w2_weight_scale[
                     :, :, tp_rank * _n:(tp_rank + 1) * _n, :
                 ].clone()
-                _n = shared_gate_up_weight_scale.shape[0] // tp_size
-                shared_gate_up_weight_scale = shared_gate_up_weight_scale[
-                    tp_rank * _n:(tp_rank + 1) * _n, ...
-                ].clone()
+                s_part = shared_gate_weight_scale.shape[0] // tp_size
+                shared_gate_up_weight_scale = torch.cat((
+                    shared_gate_weight_scale[tp_rank * s_part:(tp_rank + 1) * s_part, ...],
+                    shared_up_weight_scale[tp_rank * s_part:(tp_rank + 1) * s_part, ...],
+                ), dim=0).clone()
                 _n = shared_down_weight_scale.shape[1] // tp_size
                 shared_down_weight_scale = shared_down_weight_scale[
                     :, tp_rank * _n:(tp_rank + 1) * _n
                 ].clone()
+            else:
+                shared_gate_up_weight_scale = torch.cat(
+                    (shared_gate_weight_scale, shared_up_weight_scale), 0
+                )
 
             final_weight_dict[fused_w13_weight_out] = fused_w13_weight.to(device)
             final_weight_dict[fused_w13_scale_out]  = fused_w13_weight_scale.to(device)
@@ -484,7 +479,7 @@ class WeightLoader:
             )
             final_weight_dict[shared_down_weight_scale_key] = shared_down_weight_scale.to(device)
 
-            # Remove the now-fused per-expert keys to avoid stale duplicates.
+            # Remove the now-fused per-expert and shared gate/up keys to avoid stale duplicates.
             for expert_idx in range(partition.start, partition.stop):
                 for suffix in (
                     "gate_proj.weight", "gate_proj.weight_scale",
@@ -493,6 +488,11 @@ class WeightLoader:
                 ):
                     stale_key = prefix + f"{expert_idx}.{suffix}"
                     final_weight_dict.pop(stale_key, None)
+            for stale_key in (
+                shared_gate_weight_key, shared_gate_weight_scale_key,
+                shared_up_weight_key, shared_up_weight_scale_key,
+            ):
+                final_weight_dict.pop(stale_key, None)
 
         weight_dict = final_weight_dict
         return weight_dict
@@ -527,9 +527,11 @@ def load_glm5_2_weights(
     _weight_debug(f"[load_glm5_2_weights]{tp_size=}")
     if model_args is None:
         model_args = ModelArgsGLM5()
+    defer_device = tp_size > 1 and str(device) != "cpu"
     weight_dict = WeightLoader(model_args, model_dir).load(
         device=device, tp_size=tp_size, tp_rank=tp_rank,
         ep_size=ep_size, ep_rank=ep_rank,
+        defer_non_expert_to_device=defer_device,
     )
 
     n_layers = model_args.num_hidden_layers
@@ -552,27 +554,9 @@ def load_glm5_2_weights(
             if w_key in weight_dict:
                 w = weight_dict[w_key]
                 n_part = w.shape[0] // tp_size
-                local_w = w[
+                weight_dict[w_key] = w[
                     tp_rank * n_part:(tp_rank + 1) * n_part
                 ].clone()
-                # TP8 produces a square q_b shard [2048, 2048].  On the
-                # current A5 loading path that square tensor reaches the
-                # MXFP8 NZ packer in [in, out] order; shape adaptation cannot
-                # detect the reversal because both dimensions are equal.
-                # Native ModelSlim retains the checkpoint source as
-                # [out, in].  Restore that contract before NZ packing while
-                # leaving weight_scale in its checkpoint [out, in/32] order.
-                # Non-square TP shards (for example TP4 [4096, 2048]) already
-                # have an unambiguous, validated orientation and are unchanged.
-                # Shared runtime invariant: see
-                # glm5_2_state_dict.fix_q_b_square_orientation.
-                if local_w.shape[0] == local_w.shape[1]:
-                    local_w = local_w.transpose(0, 1).contiguous()
-                    _weight_debug(
-                        f"[q_b TP square orientation] {w_key=} "
-                        f"{tp_size=} {tp_rank=} shape={tuple(local_w.shape)}"
-                    )
-                weight_dict[w_key] = local_w
             s_key = f"model.layers.{layer_idx}.self_attn.q_b_proj.weight_scale"
             if s_key in weight_dict:
                 s = weight_dict[s_key]
@@ -634,12 +618,10 @@ def load_glm5_2_weights(
                             f"not divisible by tp_size={tp_size}: key={w_key}, "
                             f"shape={tuple(w.shape)}"
                         )
-                    print(f"[gate_proj/up_proj]w{w.shape=}")
                     n_part = w.shape[0] // tp_size
                     weight_dict[w_key] = w[
                         tp_rank * n_part:(tp_rank + 1) * n_part, :
                     ].clone()
-                print(f"[gate_proj/up_proj]{weight_dict[w_key].shape=}")
 
                 s_key = f"model.layers.{layer_idx}.mlp.{proj}.weight_scale"
                 if s_key in weight_dict:
@@ -650,10 +632,9 @@ def load_glm5_2_weights(
                             f"is not divisible by tp_size={tp_size}: "
                             f"key={s_key}, shape={tuple(s.shape)}"
                         )
-                    print(f"[gate_proj/up_proj]s{weight_dict[s_key].shape=}")
                     n_part = s.shape[0] // tp_size
                     weight_dict[s_key] = s[tp_rank * n_part:(tp_rank + 1) * n_part].clone()
-                _weight_debug(f"[gate_proj/up_proj]{weight_dict[s_key].shape=}")
+                    _weight_debug(f"[gate_proj/up_proj]{weight_dict[s_key].shape=}")
 
             w_key = f"model.layers.{layer_idx}.mlp.down_proj.weight"
             if w_key in weight_dict:
@@ -687,11 +668,17 @@ def load_glm5_2_weights(
         # Expert & shared-expert TP split is done inside WeightLoader.load()
         # (early split after NZ format-cast) to avoid OOM from holding the
         # full un-split expert tensors for all layers on device at once.
+        if defer_device:
+            for k, v in list(weight_dict.items()):
+                if ".mlp.experts." not in k and ".mlp.shared_experts." not in k:
+                    weight_dict[k] = v.to(device)
 
     # Fuse the TP-local checkpoint gate/up tensors; loading handles their dtype.
     for layer_idx in range(n_dense):
-        gate_w = weight_dict[f"model.layers.{layer_idx}.mlp.gate_proj.weight"]
-        up_w = weight_dict[f"model.layers.{layer_idx}.mlp.up_proj.weight"]
+        gate_key = f"model.layers.{layer_idx}.mlp.gate_proj.weight"
+        up_key = f"model.layers.{layer_idx}.mlp.up_proj.weight"
+        gate_w = weight_dict.pop(gate_key)
+        up_w = weight_dict.pop(up_key)
         if gate_w.shape != up_w.shape:
             raise RuntimeError(
                 "Dense gate/up packed weight shapes do not match: "
@@ -711,8 +698,8 @@ def load_glm5_2_weights(
         wkey = f"model.layers.{layer_idx}.mlp.gate_up_proj.weight"
         weight_dict[wkey] = fused
         _weight_debug(f"[FUSED W] {wkey=} {fused.shape=}")
-        gate_ws = weight_dict[f"model.layers.{layer_idx}.mlp.gate_proj.weight_scale"]
-        up_ws = weight_dict[f"model.layers.{layer_idx}.mlp.up_proj.weight_scale"]
+        gate_ws = weight_dict.pop(f"model.layers.{layer_idx}.mlp.gate_proj.weight_scale")
+        up_ws = weight_dict.pop(f"model.layers.{layer_idx}.mlp.up_proj.weight_scale")
         if gate_ws.shape != up_ws.shape:
             raise RuntimeError(
                 "Dense gate/up scale shapes do not match: "

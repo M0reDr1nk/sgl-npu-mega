@@ -35,6 +35,7 @@ _UINT64_MAX = (1 << 64) - 1
 _snapshot: dict[str, str | None] | None = None  # pylint: disable=invalid-name
 _window_open = False  # pylint: disable=invalid-name
 _window_started_at = 0.0  # pylint: disable=invalid-name
+_window_seq = 0  # pylint: disable=invalid-name
 _installed = False  # pylint: disable=invalid-name
 
 
@@ -98,14 +99,17 @@ def trace_path(output_dir: str, stage=None) -> str:
     return str(Path(output_dir) / f"bladert_trace_view{suffix}.json.gz")
 
 
-def _capture_dir(manager, window_token: str = "") -> Path:
+def _capture_dir(manager, window_token: str = "", *, min_mtime: float = 0.0) -> Path:
     """The per-scheduler ``*_ascend_pt`` directory SGLang created for this window."""
     profiler = getattr(manager, "torch_profiler", None)
     prof_path = getattr(getattr(profiler, "prof_if", None), "prof_path", None)
     if prof_path:
         return Path(prof_path)
     root = Path(manager.torch_profiler_output_dir)
-    matches = [p for p in root.glob(f"*_{os.getpid()}_*_ascend_pt") if p.is_dir()]
+    matches = [
+        p for p in root.glob(f"*_{os.getpid()}_*_ascend_pt")
+        if p.is_dir() and (min_mtime <= 0.0 or p.stat().st_mtime >= min_mtime)
+    ]
     if matches:
         return max(matches, key=lambda p: p.stat().st_mtime)
     suffix = f"_{window_token}" if window_token else ""
@@ -114,7 +118,7 @@ def _capture_dir(manager, window_token: str = "") -> Path:
 
 def open_window(result, manager) -> bool:
     """Return True when this start opened the MegaKernel window."""
-    global _window_open, _window_started_at
+    global _window_open, _window_started_at, _window_seq
     if _window_open or not _result_ok(result):
         return False
     if not getattr(manager, "profile_in_progress", False):
@@ -123,13 +127,15 @@ def open_window(result, manager) -> bool:
     if budget is None:
         return False
     _capture_snapshot()
+    _window_seq += 1
+    started_at = time.time()
     profile_id = getattr(manager, "profile_id", None) or time.time_ns()
     window_token = "".join(
         char if char.isalnum() or char in "-._" else "_"
-        for char in str(profile_id)
+        for char in f"{profile_id}_{_window_seq}"
     )
-    window_id = f"{os.getpid()}:{profile_id}"
-    output = _capture_dir(manager, window_token) / "bladert"
+    window_id = f"{os.getpid()}:{profile_id}:{_window_seq}"
+    output = _capture_dir(manager, window_token, min_mtime=max(0.0, started_at - 1.0)) / "bladert"
     os.environ["ENABLE_PROFILE"] = "ON"
     os.environ["ENABLE_PROFILE_AICORE"] = "ON"
     os.environ["MEGA_PROFILE_OUTPUT_DIR"] = str(output)
@@ -137,7 +143,7 @@ def open_window(result, manager) -> bool:
     os.environ["MK_PROFILE_MAX_STEPS"] = budget
     os.environ.setdefault("PROFILE_FILTER_LEVEL", "0")
     os.environ["MK_PROFILE_WINDOW_ID"] = window_id
-    _window_started_at = time.time()
+    _window_started_at = started_at
     _window_open = True
     _write_profile_status(str(output), "running")
     logger.info(
@@ -285,14 +291,24 @@ def _restore_written() -> None:
             os.environ[name] = value
 
 
-def close_window(result, manager, stage=None) -> str | None:
-    """Close the window after a successful stop. Return the trace path, if any."""
+def close_window(result, manager, stage=None, *, force: bool = False) -> str | None:
+    """Close the window after a stop attempt. Return the trace path, if any."""
     global _window_open
-    if not _window_open or not _result_ok(result):
+    if not _window_open:
         return None
-    if getattr(manager, "profile_in_progress", False):
+    if not force and getattr(manager, "profile_in_progress", False):
         return None
     try:
+        if not _result_ok(result):
+            output = os.environ.get("MEGA_PROFILE_OUTPUT_DIR", "")
+            _write_profile_status(
+                output,
+                "failed",
+                stage=_stage_name(stage),
+                error="sglang profile stop failed",
+            )
+            logger.warning("[sgl_npu_mega] profile stop failed; restoring startup env")
+            return None
         output = os.environ.get("MEGA_PROFILE_OUTPUT_DIR", "")
         destination = trace_path(output, stage) if output else ""
         stage_name = _stage_name(stage)
@@ -351,14 +367,26 @@ def _after_start(result, manager, *args, **kwargs):
         logger.exception("[sgl_npu_mega] profile follow start hook failed")
 
 
-def _after_stop(result, manager, *args, **kwargs):
+def _around_stop(original_fn, manager, *args, **kwargs):
     stage = kwargs.get("stage")
     if stage is None and args:
         stage = args[0]
+    result = None
+    raised = False
     try:
-        close_window(result, manager, stage)
-    except Exception:
-        logger.exception("[sgl_npu_mega] profile follow stop hook failed")
+        result = original_fn(manager, *args, **kwargs)
+        return result
+    except BaseException:
+        raised = True
+        raise
+    finally:
+        try:
+            if raised:
+                close_window(None, manager, stage, force=True)
+            else:
+                close_window(result, manager, stage)
+        except Exception:
+            logger.exception("[sgl_npu_mega] profile follow stop hook failed")
 
 
 def install_profile_follow() -> bool:
@@ -388,7 +416,7 @@ def install_profile_follow() -> bool:
             raise AttributeError("SchedulerProfilerManager profile methods are missing")
         _capture_snapshot()
         HookRegistry.register(_START, _after_start, HookType.AFTER)
-        HookRegistry.register(_STOP, _after_stop, HookType.AFTER)
+        HookRegistry.register(_STOP, _around_stop, HookType.AROUND)
     except Exception:
         logger.exception("[sgl_npu_mega] profile follow is not installed")
         return False
@@ -399,8 +427,9 @@ def install_profile_follow() -> bool:
 
 def reset_for_tests() -> None:
     """Reset module-level profile-follow state (test isolation only)."""
-    global _snapshot, _window_open, _window_started_at, _installed
+    global _snapshot, _window_open, _window_started_at, _window_seq, _installed
     _snapshot = None
     _window_open = False
     _window_started_at = 0.0
+    _window_seq = 0
     _installed = False

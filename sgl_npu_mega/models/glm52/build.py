@@ -124,7 +124,6 @@ def build_runtime(model, *, draft):
     ):
         raise RuntimeError("BlockRT duplicated the shared GLM embedding")
     # Release temporary state-dict references before finalizing the per-layer layouts.
-    runtime.weight_dict = None
     del weights
     offered = _offer_host_w_vc(model, runtime.model, host_owned)
     runtime.mark_host_owned_storages(host_owned)

@@ -175,9 +175,21 @@ class CollectiveCaptureTests(unittest.TestCase):
             provider._new_group.assert_called_once_with(
                 group, collectives_provider._CCU_SCHED_EXPANSION, 32
             )
-            with self.assertRaisesRegex(NotImplementedError, "32 MiB"):
-                provider.prepare_all_gather(over, group)
-            provider._new_group.assert_called_once()
+            upgraded = provider.prepare_all_gather(over, group)
+            self.assertEqual(upgraded.domain.buffer_mib, 64)
+            self.assertEqual(provider._new_group.call_count, 2)
+            provider._new_group.assert_called_with(
+                group, collectives_provider._CCU_SCHED_EXPANSION, 64
+            )
+            too_big = NS(
+                dtype=torch.bfloat16,
+                shape=((256 << 20) // (8 * 2) + 1,),
+                device="cpu",
+                element_size=lambda: 2,
+                numel=lambda: (256 << 20) // (8 * 2) + 1,
+            )
+            with self.assertRaises(NotImplementedError):
+                provider.prepare_all_gather(too_big, group)
 
     def test_all_gather_large_first_call_picks_higher_tier(self):
         group = object()
@@ -323,6 +335,149 @@ class CollectiveCaptureTests(unittest.TestCase):
             with patch.object(collectives_provider, "_vector_core_count", return_value=64):
                 with self.assertRaises(NotImplementedError):
                     provider.prepare_all_reduce(large, group)
+
+    def test_ensure_p2p_falls_back_uniformly_when_peer_fails_and_cleans_up(self):
+        import ctypes
+
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p2p_allreduce_bfloat16.bin").write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._p2p_state = None
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+
+            def fake_malloc(_size, out_ptr):
+                out_ptr._obj.value = 0x5000
+                return 0
+
+            def fake_export(_ptr, _size, key_buf, _cap):
+                key_buf.value = b"key0"
+                return 0
+
+            def fake_tgid(out_bare):
+                out_bare._obj.value = 1234
+                return 0
+
+            provider._library.mk_p2p_malloc = Mock(side_effect=fake_malloc)
+            provider._library.mk_p2p_memset = Mock(return_value=0)
+            provider._library.mk_p2p_export = Mock(side_effect=fake_export)
+            provider._library.mk_p2p_get_bare_tgid = Mock(side_effect=fake_tgid)
+            provider._library.mk_p2p_free = Mock(return_value=0)
+            provider._library.mk_p2p_close = Mock(return_value=0)
+
+            def gather_with_peer_failure(out_list, local_item, group=None):
+                out_list[0] = local_item
+                out_list[1] = None  # peer rank failed init
+
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (
+                patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 2}),
+                patch.object(collectives_provider.dist, "get_rank", return_value=0),
+                patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather_with_peer_failure),
+                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+            ):
+                result = provider._ensure_p2p(group)
+
+            self.assertIsNone(result)
+            self.assertFalse(provider._p2p_state)
+            provider._library.mk_p2p_free.assert_called_once()
+
+    def test_ensure_p2p_falls_back_when_resource_metadata_fails(self):
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p2p_allreduce_bfloat16.bin").write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._p2p_state = None
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+            provider._library.mk_p2p_malloc = Mock(return_value=0)
+            provider._library.mk_p2p_free = Mock(return_value=0)
+            provider._library.mk_p2p_close = Mock(return_value=0)
+
+            def gather_self(out_list, local_item, group=None):
+                for i in range(len(out_list)):
+                    out_list[i] = local_item
+
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (
+                patch.object(collectives_provider, "child_vector_resources", side_effect=RuntimeError("bad elf")),
+                patch.object(collectives_provider.dist, "get_rank", return_value=0),
+                patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather_self),
+                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+            ):
+                result = provider._ensure_p2p(group)
+
+            self.assertIsNone(result)
+            self.assertFalse(provider._p2p_state)
+            provider._library.mk_p2p_malloc.assert_not_called()
+
+    def test_close_cleans_up_p2p_handles(self):
+        import ctypes
+
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._library.mk_p2p_free = Mock(return_value=0)
+        provider._library.mk_p2p_close = Mock(return_value=0)
+        provider._p2p_metas = {"k": "v"}
+        local_ptr = ctypes.c_void_p(0x5000)
+        provider._p2p_state = {
+            "rank": 0,
+            "local_ptr": local_ptr,
+            "peer_ptrs": [0x5000],
+            "imported_keys": [b"peer1", b"peer2"],
+            "artifact": Path("p2p.bin"),
+            "entry": "mk_p2p_allreduce_bfloat16",
+            "resources": {},
+        }
+        provider.close()
+        self.assertFalse(provider._p2p_state)
+        self.assertEqual(provider._p2p_metas, {})
+        self.assertEqual(provider._library.mk_p2p_close.call_count, 2)
+        provider._library.mk_p2p_free.assert_called_once_with(local_ptr)
+
+    def test_prepare_all_reduce_caps_p2p_blocks_and_guards_ub_and_epoch_lockstep(self):
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p2p_bin = root / "p2p_allreduce_bfloat16.bin"
+            p2p_bin.write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._eligible = Mock(return_value=True)
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+            provider.aiv_allreduce = False
+            provider._p2p_state = {
+                "rank": 0,
+                "local_ptr": None,
+                "peer_ptrs": [0x1000 + i * 0x100 for i in range(8)],
+                "imported_keys": [],
+                "artifact": p2p_bin,
+                "entry": "mk_p2p_allreduce_bfloat16",
+                "resources": {"regs": 2},
+            }
+            # 72-AIV chip must cap P2P launch blocks at 64 to avoid flag-slot aliasing.
+            normal = NS(dtype=torch.bfloat16, shape=(8, 6144), device=torch.device("cpu"),
+                        numel=lambda: 8 * 6144, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=72):
+                kernel = provider.prepare_all_reduce(normal, group)
+            self.assertEqual(kernel.blocks, 64)
+            self.assertEqual(int(kernel.inputs[0][10].item()), 64)
+
+            # 54-AIV chip with BS16+MTP5 (96*6144 BF16) exceeds 248 KiB UB -> falls back.
+            bs16_mtp5 = NS(dtype=torch.bfloat16, shape=(96, 6144), device=torch.device("cpu"),
+                           numel=lambda: 96 * 6144, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=54):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(bs16_mtp5, group)
+
+            # Tiny message (< p2p_blocks * 16) declines P2P so epochs stay lockstep.
+            tiny = NS(dtype=torch.bfloat16, shape=(1, 256), device=torch.device("cpu"),
+                      numel=lambda: 256, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(tiny, group)
 
 
 if __name__ == "__main__":

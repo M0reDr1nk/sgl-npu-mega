@@ -97,14 +97,6 @@ from bladert.graph.ops import TiledOperator
 # Populated by each operator module via register(...).
 TORCH_CAPTURE: dict = {}
 
-# Torch ScalarType -> CANN GE DataType.
-TORCH_TO_GE_DTYPE = {
-    3: 3,    # int32 -> DT_INT32
-    4: 9,    # int64 -> DT_INT64
-    6: 0,    # float32 -> DT_FLOAT
-    15: 27,  # bfloat16 -> DT_BF16
-}
-
 # CANN packs Torch MXFP8 group sizes [1, 1, 32] into one integer.
 MXFP8_GROUP_SIZE = (1 << 32) | (1 << 16) | 32
 
