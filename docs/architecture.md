@@ -23,7 +23,7 @@ SGLang
 sgl-npu-mega
   integration/   admission, Binding, MegaGraphBackend's Sessions, profile / draft hooks
   models/glm52/  spec, sglang_bridge, group graphs, ForwardBatchInfo
-  operators/native/       aten / npu → TiledOperator (26 modules, 31 register() sites)
+  operators/native/       aten / npu → TiledOperator (32 modules, 37 register() sites)
   operators/collectives/  _c10d_functional all_reduce / all_gather / wait_tensor
         │  bladert.graph.*
         ▼
@@ -84,7 +84,7 @@ The stepwise path allows batch>1, but requires one token per request, physical s
 
 ## 3. Operators and graph capture: the boundary with BladeRT
 
-`operators/native/` holds one `TiledOperator` contract per CANN operator and is the default operator contract directory for the serving path: 26 modules and 31 `register()` calls, not counting docstring examples in `_helpers.py`. The model explicitly uses native Torch/TorchNPU calls, and BladeRT finds the contract by overload, compiles it and reuses the sub-function. Unregistered `aten::` / `npu::` calls enter the graph only when an export descriptor is already cached, or when `MK_AUTO_COARSE_COLD=1`; cold export is off by default, so an unknown descriptor stays eager. Communication goes through `operators/collectives/`, which registers `_c10d_functional` AllReduce, AllGather and WaitTensor. BladeRT compiles those native children and preserves ProcessGroup order; it does not ship the collective operators.
+`operators/native/` holds one `TiledOperator` contract per CANN operator and is the default operator contract directory for the serving path: 32 modules and 37 `register()` calls, not counting docstring examples in `_helpers.py`. The model explicitly uses native Torch/TorchNPU calls, and BladeRT finds the contract by overload, compiles it and reuses the sub-function. Unregistered `aten::` / `npu::` calls enter the graph only when an export descriptor is already cached, or when `MK_AUTO_COARSE_COLD=1`; cold export is off by default, so an unknown descriptor stays eager. Communication goes through `operators/collectives/`, which registers `_c10d_functional` AllReduce, AllGather and WaitTensor. BladeRT compiles those native children and preserves ProcessGroup order; it does not ship the collective operators.
 
 The model only queries or annotates graph capture through `bladert.graph.capture.current_capture()` and `layer_scope()`. Context tokens, tensor identity implementations and private registries stay inside BladeRT. The plugin enters the lower layer only through the public surface of `bladert.graph`:
 

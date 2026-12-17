@@ -163,7 +163,7 @@ sequenceDiagram
 
 | 扩展 | 当前阶段 | 启用前提 | 代价 |
 |---|---|---|---|
-| 原生 launch 自动入图（§3、§5 描述的默认 wrapper） | 不做 launch 观察层。显式契约是 `sgl_npu_mega/operators/native` 的 26 个模块、31 处 `register()`，经 `_helpers.register(...)` 进入 `TORCH_CAPTURE`，`CaptureAux` 在 dispatch 层记节点。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1`（默认关闭）时才被 auto-coarse 录进图 | 重建 launch 观察层：`libmk_capture` host hook、native function-info 表，让 `CaptureMode` 的 `DAG` / `EAGER` 重新区分「只记录」与「记录并 launch」，并移除 `Session::build()` 对 `provider == "captured"` 的守卫 | 复活观察层会重新给 `record_captured_launch` 生产者。必须先给出槽分类规则：`bindCapturedIo` 已不存在，没有当前实现去改写未匹配的指针槽 |
+| 原生 launch 自动入图（§3、§5 描述的默认 wrapper） | 不做 launch 观察层。显式契约是 `sgl_npu_mega/operators/native` 的 32 个模块、37 处 `register()`，经 `_helpers.register(...)` 进入 `TORCH_CAPTURE`，`CaptureAux` 在 dispatch 层记节点。未注册的 `aten::` / `npu::` 只有导出缓存命中或 `MK_AUTO_COARSE_COLD=1`（默认关闭）时才被 auto-coarse 录进图 | 重建 launch 观察层：`libmk_capture` host hook、native function-info 表，让 `CaptureMode` 的 `DAG` / `EAGER` 重新区分「只记录」与「记录并 launch」，并移除 `Session::build()` 对 `provider == "captured"` 的守卫 | 复活观察层会重新给 `record_captured_launch` 生产者。必须先给出槽分类规则：`bindCapturedIo` 已不存在，没有当前实现去改写未匹配的指针槽 |
 | captured launch 的参数包槽重定位（§3） | 不做，**当前不支持**。`record_captured_launch`（`dag.py` 的 `record_captured_launch`，约第 461 行）是唯一设置 `provider == "captured"` 的地方，且没有调用方。`Session::build()` 遇到 `provider == "captured"` 直接抛错（`session.cpp` 约第 644–648 行）。`prepareCaptured` 是兼容空操作。不存在 `bindCapturedIo` | 移除 `Session::build()` 的守卫，并给出槽分类规则：哪些 8 字节槽是长度 / 标志、哪些是张量指针，未匹配的指针槽要重定位还是拒绝 | 旧的改写函数已删除。重放不会让未识别指针槽继续用捕获地址；`build()` 会在那条路径之前失败 |
 
 ---

@@ -72,7 +72,7 @@ sgl_npu_mega/
 │   └── profile_follow.py  # follow the SGLang profiler switch for MK profiling
 ├── layers/                # communicator / layernorm / linear / moe / quant_linear
 ├── operators/
-│   ├── native/            # TiledOperator contract with 26 modules and 31 register() sites (TORCH_CAPTURE)
+│   ├── native/            # TiledOperator contract with 32 modules and 37 register() sites (TORCH_CAPTURE)
 │   └── ascendc/           # moe_init_routing (BaseOp/@register) + src/ + _payload.py
 └── models/glm52/          # L3: GLM-5.3/5.2 private
     ├── spec.py            # TARGET / NEXTN + GLM52
@@ -437,7 +437,7 @@ What `accept` validates (`sglang_bridge.py:76-139`, `_validate_pool` 203-257):
 
 | Directory | Shape | Serving path | Evidence |
 | --- | --- | --- | --- |
-| `operators/native/` | The `TiledOperator` contract with 26 modules and 31 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE`. Unregistered `aten::` / `npu::` calls are captured only on an export-cache hit or when `MK_AUTO_COARSE_COLD=1` (default off) | **Main path** | 【code】`operators/native/__init__.py`, `policy.open_native_capture` |
+| `operators/native/` | The `TiledOperator` contract with 32 modules and 37 `register()` sites, keyed by `aten::` / `npu::` overloads; hooked into `MegaCapture(native_ops=...)` by `TORCH_CAPTURE`. Unregistered `aten::` / `npu::` calls are captured only on an export-cache hit or when `MK_AUTO_COARSE_COLD=1` (default off) | **Main path** | 【code】`operators/native/__init__.py`, `policy.open_native_capture` |
 | `operators/ascendc/` | One operator, `moe_init_routing`, using `AscendCOp` + `@register` from `bladert.graph.ops`; C++ sources in `ascendc/src/`; `_payload.py` calls `ensure_operator_home()` and then loads `ascendc_ops.so` at import time | **On the serving path** | 【code】`models/glm52/glm5_2_layer.py:489-491` `from ...ascendc.moe_init_routing import try_direct_route` |
 | `operators/triton/` | The directory and operators do not exist yet; add them in the same shape as `ascendc/` when needed (this is a supported direction, not the current state) | None | 【code】`sgl_npu_mega/operators/` currently has only `native/` and `ascendc/` |
 
