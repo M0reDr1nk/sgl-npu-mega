@@ -36,7 +36,7 @@ Generated from the `### Performance` section of `./bench table`; the columns are
 | BS | ISL/OSL | TTFT <base> | TPOT <base> | ITL p50 <base> | ITL p99 <base> | out tok/s <base> | accept <base> | TTFT <cand> | TPOT <cand> | ITL p50 <cand> | ITL p99 <cand> | out tok/s <cand> | accept <cand> |
 ```
 
-Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token. TPOT is `decode_tpot_ms.avg`; the report tables print TTFT, TPOT and TPS by default (quality tables print TPOT p50/p99 alongside TTFT and TPS).
+Units: TTFT/TPOT/ITL in ms, throughput in tok/s. `ITL` is the **chunk-level** interval (once per verify step), not per token. TPOT is `decode_tpot_ms.avg`; the report tables print TTFT, TPOT and Decode TPS (`decode_tok_s_user.avg = 1000 / decode_tpot_ms.avg`, prefill excluded) by default (quality tables print TPOT p50/p99 alongside TTFT and Decode TPS).
 
 The table is expanded according to `plan.json` in the run directory: for points that are in the plan but were not run this time, write **`pending`** in all metric columns; for points that have results but whose `status` is not `ok` (such as `server_down`, `missing_metrics`), write **`failed`**. That way a partially completed run can be pasted directly into the report without manually adding rows.
 

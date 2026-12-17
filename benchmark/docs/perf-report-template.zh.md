@@ -36,7 +36,7 @@
 | BS | ISL/OSL | TTFT <base> | TPOT <base> | ITL p50 <base> | ITL p99 <base> | out tok/s <base> | accept <base> | TTFT <cand> | TPOT <cand> | ITL p50 <cand> | ITL p99 <cand> | out tok/s <cand> | accept <cand> |
 ```
 
-单位：TTFT/TPOT/ITL 为 ms，吞吐为 tok/s。`ITL` 是 **chunk 级**间隔（一个 verify step 一次），不是每 token。TPOT 取 `decode_tpot_ms.avg`；报告表格默认同时输出 TTFT、TPOT、TPS（质量表为 TPOT p50/p99 加 TTFT、TPS）。
+单位：TTFT/TPOT/ITL 为 ms，吞吐为 tok/s。`ITL` 是 **chunk 级**间隔（一个 verify step 一次），不是每 token。TPOT 取 `decode_tpot_ms.avg`；报告表格默认同时输出 TTFT、TPOT、Decode TPS（`decode_tok_s_user.avg = 1000 / decode_tpot_ms.avg`，剔除 prefill；质量表为 TPOT p50/p99 加 TTFT、Decode TPS）。
 
 表格按 run 目录里的 `plan.json` 展开：计划里有、本次没跑的点，所有指标列写 **`pending`**；有结果但 `status` 不是 `ok`（如 `server_down`、`missing_metrics`）写 **`failed`**。这样部分完成的 run 也能直接贴进报告，不用手工补行。
 

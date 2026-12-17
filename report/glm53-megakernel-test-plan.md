@@ -161,6 +161,6 @@ stacks start and serve; it cannot produce the report's rows.
 | Gate | `glm53_state/gate.json` (exit code and parsed summary per check) |
 | Device | `glm53_state/operators.json`, `glm53_state/e2e.json`, `glm53_state/host_contract.json` |
 | GSM8K accuracy, one table per MTP | `<run>/quality/<point-id>/quality.json`: `metrics.accuracy` with `metrics.correct` and `metrics.total`, `performance.accept_length.avg`, `performance.decode_tpot_ms.p50` and `.p99`, `performance.ttft_ms.avg`, `performance.decode_tok_s_user.p50`, and `samples` for the paired McNemar p |
-| Performance, one table per MTP | `<run>/points/<point-id>/metrics.json`: `accept_length.avg`, `ttft_ms.avg`, `decode_tpot_ms.avg` and `out_tok_s.avg`. `decode_tok_s_user.avg` is the per-user alternative to `out_tok_s.avg` when a per-request rate is wanted instead of the batch total |
+| Performance, one table per MTP | `<run>/points/<point-id>/metrics.json`: `accept_length.avg`, `ttft_ms.avg`, `decode_tpot_ms.avg` and `decode_tok_s_user.avg` (Decode TPS = 1000 / TPOT avg, prefill excluded). `out_tok_s.avg` remains the prefill-inclusive batch throughput |
 
 Memory is not reported any more, so no table reads `servers/<key>/server.log`.

@@ -135,8 +135,8 @@ PERF_HEADER = [
     "TTFT ms `mega_spec_fused_draft`",
     "TPOT ms `sglang_spec`",
     "TPOT ms `mega_spec_fused_draft`",
-    "TPS `sglang_spec`",
-    "TPS `mega_spec_fused_draft`",
+    "Decode TPS `sglang_spec`",
+    "Decode TPS `mega_spec_fused_draft`",
 ]
 
 
@@ -295,7 +295,7 @@ def perf_rows(steps: int) -> list[list[str]]:
             for document in (base, cand):
                 cells.append(perf_metric(document, "decode_tpot_ms"))
             for document in (base, cand):
-                cells.append(perf_metric(document, "out_tok_s", digits=1))
+                cells.append(perf_metric(document, "decode_tok_s_user", digits=1))
             rows.append(cells)
     return rows
 
