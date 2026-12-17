@@ -388,6 +388,17 @@ class Glm52MTPGraphRunner(nn.Module):
                 dtype=torch.int,
                 device=input_ids.device,
             )
+        elif not getattr(draft_token_ids_tensor, "is_meta", False):
+            # Caller-supplied buffers (e.g. packed suffix staging) may come from
+            # torch.empty; zero uninitialized output rows while preserving row 0
+            # when input_ids aliases the seed row.
+            if (
+                input_ids.data_ptr() == draft_token_ids_tensor.data_ptr()
+                and draft_token_ids_tensor.ndim >= 2
+            ):
+                draft_token_ids_tensor[1:].zero_()
+            else:
+                draft_token_ids_tensor.zero_()
         later_sample_indices = None
         if num_spec_steps > 1:
             later_sample_indices = torch.arange(

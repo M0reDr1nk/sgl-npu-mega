@@ -537,6 +537,37 @@ class CaptureBackendTests(unittest.TestCase):
                 input_ids=ids, positions=positions, previous_hidden_states=hidden,
             )
 
+    def test_build_unit_zeroes_uninitialized_draft_output_buffer_rows(self):
+        from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPProposer
+        from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import Glm52MTPGraphRunner
+        from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo
+
+        packed = torch.tensor([[3, 5], [-1153131333, 2147483647], [9999999, -42]], dtype=torch.int32)
+        ids = packed[0].detach()
+        positions = torch.tensor([1, 2], dtype=torch.int32)
+        hidden = torch.zeros(2, 4, dtype=torch.bfloat16)
+        sample_idx = torch.arange(2, dtype=torch.int64)
+        info = ForwardBatchInfo(
+            sin_cos_cache=None, k_cache=[], v_cache=[], num_blocks=2,
+            block_tables=torch.tensor([[0], [1]], dtype=torch.int32),
+            slot_mapping=torch.tensor([[1], [2]], dtype=torch.int32),
+            kv_seq_len=torch.tensor([2, 3], dtype=torch.int32),
+            q_seq_len=torch.ones(2, dtype=torch.int32),
+            num_tokens=2, mask=None, index_rope_positions=positions,
+        )
+        proposer = Glm52MTPProposer(Mock(), Mock(global_vocab_size=16))
+        proposer.include_seed_in_output = True
+        runner = Glm52MTPGraphRunner(proposer, device_id=0)
+        with patch.object(runner, "_capture", return_value=(Mock(), Mock())):
+            runner._capture_graph_unit(
+                first_batch_info=info, input_ids=ids, positions=positions,
+                target_hidden_states=hidden, token_indices_to_sample=sample_idx,
+                num_spec_steps=2, next_batch_infos=(info,), return_step_logits=False,
+                bind_direct=True, tune_serving_capture=False, draft_output_buffer=packed,
+            )
+        self.assertEqual(packed[0].tolist(), [3, 5])
+        self.assertEqual(packed[1:].tolist(), [[0, 0], [0, 0]])
+
     def test_padded_draft_replay_uses_native_graph_even_with_a_session(self):
         from sglang.srt.model_executor.runner.shape_key import ShapeKey
 
