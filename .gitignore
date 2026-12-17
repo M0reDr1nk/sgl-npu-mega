@@ -8,6 +8,8 @@ output/
 report/*
 !report/.gitkeep
 !report/pylint_report.txt
+# the initial-commit test report and its plan are tracked
+!report/glm53-*.md
 
 # builder tile-graph dump (generated, not source)
 optimized_tile_graph.dot
