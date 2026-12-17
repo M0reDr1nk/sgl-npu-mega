@@ -1,55 +1,55 @@
-# GLM-5.3-Flash NPU MegaKernel — Test Report (PR #105 Matrix)
+# GLM-5.3-Flash NPU MegaKernel — 完整测试报告（对标 PR #105）
 
-> **Scope**: Mirrors the upstream `sgl-npu-mega` PR #105 (`report/glm53-megakernel-test-report.md`) 6-part verification matrix in isolated environments (zero edits to system `site-packages`, zero edits to `SGLang`, zero diff on protected paths relative to `fc185043`).
+> **测试范围**：严格对标上游 `sgl-npu-mega` PR #105（`report/glm53-megakernel-test-report.md`）的 6 项测试矩阵，全部在隔离环境中完成（零修改系统 `site-packages`、零修改 `SGLang` 源码、受保护 5 路径相对 `fc185043` 零差异）。
 
-## 0. Environment & Baseline
+## 0. 测试环境与版本基线
 
-- **Date**: 2026-12-17
-- **Hardware & Stack**: `8x Ascend 950DT` (TP=8), `CANN 9.2.0`, `BladeRT@f14900fbb` (`0.3.2`), `sgl-npu-mega` (`refactor/glm53-flash-shadow-model`, full matrix on `8d30eae2` + slim-refactor TP8 regression on `50a0d46f`/`afe419b2`, rebased on `fc185043`)
-- **Model**: `GLM-5.3-Flash-w8a8-mxfp8` (45 layers: 34 KDA + 11 DSA, `--mem-fraction-static 0.65`)
-- **Sampling**: Greedy (`temperature=0, top_k=1`), `seed=42`
-- **Single-host Consistency**: All 48 Performance points, all 24 GSM8K points, and the slim-refactor TP8 regression were executed on a single host (`4.10`); Operators and E2E smoke ran on `19.11`.
+- **日期**：2026-12-17
+- **硬件与栈**：`8× Ascend 950DT`（TP=8）、`CANN 9.2.0`、`BladeRT@f14900fbb`（`0.3.2`）、`sgl-npu-mega`（`refactor/glm53-flash-shadow-model`，全量矩阵基于 `8d30eae2`，瘦身重构 TP8 回归基于 `50a0d46f` / `afe419b2`，均变基于 `fc185043`）
+- **模型**：`GLM-5.3-Flash-w8a8-mxfp8`（45 层：34 KDA + 11 DSA，`--mem-fraction-static 0.65`）
+- **采样口径**：Greedy（`temperature=0, top_k=1`），`seed=42`
+- **单机同口径声明**：Performance 全部 48 点、GSM8K 全部 24 点以及瘦身版 TP8 回归均在 **4.10 单机** 完成，不跨机混报；Operators 与 E2E 冒烟在 **19.11** 实机验证。
 
 ---
 
-## 1. Hostless Gate
+## 1. 无卡门禁（Gate）
 
-| Check | Command | Result |
+| 检查项 | 命令 | 结果 |
 |---|---|---|
-| Wheel build, isolated install & clean-env check | `bash scripts/ci/ci.sh build` | **PASS** (`sgl_npu_mega-0.3.2-cp312-cp312-linux_aarch64.whl`, 421K) |
-| CPU unit tests (`tests/unit` + `benchlib/tests`) | `python3 -m pytest -q tests/unit` & `benchmark/benchlib/tests` | **PASS** (`tests/unit`: 342 passed, 245 subtests passed on `afe419b2`; `benchlib/tests`: 32 passed) |
-| Static lint (errors only) | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error ...` | **PASS** (**10.00/10**, 0 errors) |
+| Wheel 构建、隔离安装与洁净环境校验 | `bash scripts/ci/ci.sh build` | **PASS**（`sgl_npu_mega-0.3.2-cp312-cp312-linux_aarch64.whl`，421K） |
+| CPU 单元测试门禁（`tests/unit` + `benchlib/tests`） | `python3 -m pytest -q tests/unit` & `benchmark/benchlib/tests` | **PASS**（`afe419b2`：`tests/unit` 342 passed, 245 subtests passed；`benchlib/tests` 32 passed） |
+| 静态 Lint（Errors only） | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error ...` | **PASS**（**10.00/10**，0 errors） |
 
 ---
 
-## 2. Device Checks
+## 2. 真机专项用例（Device Cases）
 
-| Case | Host | Result |
+| 用例 | 运行机器 | 结果 |
 |---|---|---|
-| Native operator device suite (all 5 `test_native_*.py`) | `19.11` | **PASS** (`Ran 8 tests in 635.455s — OK — CI passed`) |
-| Server E2E smoke (`--skip-server-warmup`) | `19.11` | **PASS** (`E2E_SMOKE_OK`, `dispatch=['replay_draft_decode', 'replay_target_verify', 'target_verify']`, `0 Traceback`) |
-| Host Contract (`SGLANG_NPU_MEGA_HOST_CONTRACT=1`) | `4.10` | **PASS** (`16 passed, 2 subtests passed` on `afe419b2`) |
-| BS16 Arena & stability check (`1K/1K` MTP5) | `4.10` | **PASS** (`16/0 ok`, `accept=3.020`, `ITL avg/p50/p99 = 29.2 / 28.9 / 36.1 ms`, `1266.25 tok/s`, Arena peak **`754.3 MiB <= 832 MiB`**) |
-| Slim-refactor TP8 regression (`50a0d46f`/`afe419b2`, MTP5 `1K/1K`) | `4.10` | **PASS** (`BS4`: `ITL 20.2/20.6/24.9 ms`, `509.58 tok/s`, `4/0 ok`; `BS8`: `ITL 24.3/23.8/30.9 ms`, `799.82 tok/s`, `8/0 ok`; both `dispatch.json` hit `replay_draft_decode: 8, replay_target_verify: 8`, zero regression vs `8d30eae2`) |
+| Native 算子真机验收（全部 5 个 `test_native_*.py`） | 19.11 | **PASS**（`Ran 8 tests in 635.455s — OK — CI passed`） |
+| Server 端到端冒烟（带 `--skip-server-warmup`） | 19.11 | **PASS**（`E2E_SMOKE_OK`，`dispatch=['replay_draft_decode', 'replay_target_verify', 'target_verify']`，`0 Traceback`） |
+| Host Contract 严格宿主契约检查（`SGLANG_NPU_MEGA_HOST_CONTRACT=1`） | 4.10 | **PASS**（`afe419b2`：**16 passed, 2 subtests passed**） |
+| BS16 变基专项验收（`1K/1K` MTP5） | 4.10 | **PASS**（`16/0 ok`，`accept=3.020`，`ITL avg/p50/p99 = 29.2 / 28.9 / 36.1 ms`，`1266.25 tok/s`，Arena 峰值 **`754.3 MiB <= 832 MiB`**） |
+| 瘦身重构版 TP8 回归验收（`50a0d46f` / `afe419b2`，MTP5 `1K/1K`） | 4.10 | **PASS**（`BS4`：ITL `20.2 / 20.6 / 24.9 ms`，`509.58 tok/s`，`4/0 ok`；`BS8`：ITL `24.3 / 23.8 / 30.9 ms`，`799.82 tok/s`，`8/0 ok`；均命中 `replay_draft_decode: 8, replay_target_verify: 8`，相对 `8d30eae2` 零回退） |
 
 ---
 
-## 3. GSM8K Accuracy (200 Questions x 24 Points, `4.10`, `ctx=16384`)
+## 3. GSM8K 精度测试（200 题 × 24 点全量，4.10 单机，`ctx=16384`）
 
-> All 12 MK servers verified `dispatch.json` hitting `replay_draft_decode: 8, replay_target_verify: 8`; all 24 runs verified `total == 200`; **12/12 paired McNemar tests pass (`p >= 0.50`)**, and MK improves `TPOT p50` and `TPOT p99` across all 12 pairs.
+> 全部 12 组 MK 服务 `dispatch.json` 均核验命中 `replay_draft_decode: 8, replay_target_verify: 8`；全部 24 点样本数 `total == 200`；**12/12 组 McNemar p ≥ 0.50（统计无差异，100% PASS）**，且 12/12 组 MK 的 `TPOT p50` 与 `TPOT p99` 均优于 Native。
 
 ### MTP 3
 
-| BS | Acc Native | Acc MK | Wins/Losses/Ties | McNemar p | Accept (Native / MK) | TPOT p50 ms (Native / MK) | **TPOT p50 Delta** | TPOT p99 ms (Native / MK) | TTFT ms (Native / MK) |
+| BS | Acc Native | Acc MK | Wins/Losses/Ties | McNemar p | Accept (Native / MK) | TPOT p50 ms (Native / MK) | **TPOT p50 降幅** | TPOT p99 ms (Native / MK) | TTFT ms (Native / MK) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | 99.00 (198/200) | 99.00 (198/200) | 1 / 1 / 198 | **1.0000** | 3.51 / 3.52 | 4.83 / **3.79** | **-21.6%** | 5.57 / **4.41** | 261.1 / 253.7 |
 | 2 | 99.00 (198/200) | 99.00 (198/200) | 1 / 1 / 198 | **1.0000** | 3.51 / 3.52 | 6.32 / **5.60** | **-11.4%** | 7.98 / **7.56** | 268.5 / 300.3 |
 | 4 | 99.00 (198/200) | 98.50 (197/200) | 0 / 1 / 199 | **1.0000** | 3.51 / 3.50 | 8.85 / **8.17** | **-7.7%** | 11.59 / **10.96** | 290.9 / 299.2 |
-| 8 | 99.00 (198/200) | 99.00 (198/200) | 0 / 0 / 200 | **1.0000** | 3.51 / 3.51 | 14.14 / **13.79** | **-2.4%** | 19.97 / **19.88** | 366.1 / 372.1 |
+| 8 | 99.00 (198/200) | 99.00 (198/200) | 0 / 0 / 200 | **1.0000** (完全一致) | 3.51 / 3.51 | 14.14 / **13.79** | **-2.4%** | 19.97 / **19.88** | 366.1 / 372.1 |
 
 ### MTP 5
 
-| BS | Acc Native | Acc MK | Wins/Losses/Ties | McNemar p | Accept (Native / MK) | TPOT p50 ms (Native / MK) | **TPOT p50 Delta** | TPOT p99 ms (Native / MK) | TTFT ms (Native / MK) |
+| BS | Acc Native | Acc MK | Wins/Losses/Ties | McNemar p | Accept (Native / MK) | TPOT p50 ms (Native / MK) | **TPOT p50 降幅** | TPOT p99 ms (Native / MK) | TTFT ms (Native / MK) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | 99.00 (198/200) | 99.00 (198/200) | 1 / 1 / 198 | **1.0000** | 4.50 / 4.50 | 4.08 / **3.30** | **-19.1%** | 4.91 / **4.14** | 249.0 / 254.3 |
 | 2 | 99.00 (198/200) | 99.00 (198/200) | 1 / 1 / 198 | **1.0000** | 4.50 / 4.50 | 5.60 / **4.93** | **-11.9%** | 7.88 / **6.78** | 282.9 / 279.2 |
@@ -58,29 +58,29 @@
 
 ### MTP 7
 
-| BS | Acc Native | Acc MK | Wins/Losses/Ties | McNemar p | Accept (Native / MK) | TPOT p50 ms (Native / MK) | **TPOT p50 Delta** | TPOT p99 ms (Native / MK) | TTFT ms (Native / MK) |
+| BS | Acc Native | Acc MK | Wins/Losses/Ties | McNemar p | Accept (Native / MK) | TPOT p50 ms (Native / MK) | **TPOT p50 降幅** | TPOT p99 ms (Native / MK) | TTFT ms (Native / MK) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1 | 99.00 (198/200) | 99.00 (198/200) | 1 / 1 / 198 | **1.0000** | 5.04 / 5.04 | 4.14 / **3.27** | **-21.0%** | 5.30 / **4.17** | 254.1 / 255.1 |
 | 2 | 99.00 (198/200) | 99.00 (198/200) | 1 / 1 / 198 | **1.0000** | 5.03 / 5.04 | 5.59 / **4.90** | **-12.3%** | 8.12 / **7.30** | 292.0 / 289.4 |
 | 4 | 99.00 (198/200) | 98.50 (197/200) | 1 / 2 / 197 | **1.0000** | 5.05 / 5.03 | 8.41 / **7.64** | **-9.2%** | 12.90 / **11.00** | 328.2 / 316.6 |
 | 8 | 98.50 (197/200) | **99.50 (199/200)** | 2 / 0 / 198 | **0.5000** | 5.00 / 5.05 | 13.50 / **12.42** | **-8.0%** | 20.74 / **18.45** | 393.9 / 394.7 |
 
-> **Per-sample Loss Root-Cause Closure (all 12 pairs / 2,400 samples)**:
-> - **10 of 12 MK losses (83.3%) are AISBench regex comma-stripping false negatives** where MK computed the exact right answer:
->   - `qid=88` (`gold=8000`, 8 losses): MK outputs `The answer is 8,000`, extracted as `'000'`;
->   - `qid=62` (`gold=25000`, 2 losses in `MTP5 BS8` and `MTP7 BS4`): MK outputs `The answer is 25,000`, extracted as `'000'`.
-> - The remaining 2 losses (`MTP5 BS4 qid=85`, `MTP7 BS4 qid=20`) and 9 MK wins (`qid=119` x8, `qid=20` x1) are symmetric `<think>` max-token truncation cases on ambiguous GSM8K questions.
-> - Counting the 10 exact-answer comma formatting cases as correct yields **MK `2,381/2,400 (99.21%)` vs Native `2,374/2,400 (98.92%)`** (7 MK wins, 4 ties, 1 loss by 1 truncated sample in `MTP5 BS4`), confirming zero accuracy regression.
+> **逐题误差闭环排查（全部 12 组 / 2,400 题次）**：
+> - 全部 12 次 `MK LOSS` 中，**10 次（83.3%）为 AISBench 判题正则未剥离千分位逗号导致的误判**，模型计算 100% 正确：
+>   - `qid=88`（`gold=8000`，8 次 LOSS）：MK 正确输出 `The answer is 8,000`，正则抽成 `'000'` 误判；
+>   - `qid=62`（`gold=25000`，2 次 LOSS：`MTP5 BS8`、`MTP7 BS4`）：MK 正确输出 `The answer is 25,000`，正则抽成 `'000'` 误判。
+> - 其余 2 次 LOSS（`MTP5 BS4 qid=85`、`MTP7 BS4 qid=20`）与 9 次 MK WIN（`qid=119` 8 次、`qid=20` 1 次）均属同源的 `<think>` 思考链超长截断边界题。
+> - 还原千分位逗号误判后，**MK 12 组总正确率 `2,381/2,400 (99.21%)` 全面高于 Native `2,374/2,400 (98.92%)`**（7 组反超、4 组持平、仅 `MTP5 BS4` 差 1 道截断题），确认 MK 实现无精度退化。
 
 ---
 
-## 4. Performance Matrix (48 Points, `4.10`, 0 Failures)
+## 4. Performance 性能测试（48 点全量，4.10 单机，全部 0 失败）
 
-> All 17/17 MK servers verified `dispatch.json` hitting `replay_*`.
+> 全部 17/17 服务 `dispatch.json` 核验命中 `replay_*`。
 
-### MTP 5 (24 Points)
+### MTP 5（24 点）
 
-| BS | Context | ISL/OSL | Accept (Native / MK) | TTFT ms (Native / MK) | TPS (Native / MK) | ITL avg/p50/p99 Native (ms) | ITL avg/p50/p99 MK (ms) | **ITL avg Delta** |
+| BS | Context | ISL/OSL | Accept (Native / MK) | TTFT ms (Native / MK) | TPS (Native / MK) | ITL avg/p50/p99 Native (ms) | ITL avg/p50/p99 MK (ms) | **ITL avg 降幅** |
 |---:|---:|---|---:|---:|---:|---:|---:|---:|
 | 1 | 256K | 1K/1K | 3.336 / 3.082 | 268.4 / 274.7 | 169.45 / **192.42** | 18.6 / 18.8 / 20.6 | **15.0 / 15.2 / 16.7** | **-19.4%** |
 | 1 | 256K | 4K/2K | 3.153 / 3.360 | 353.9 / 358.0 | 164.36 / **211.91** | 18.6 / 18.6 / 21.1 | **15.2 / 15.2 / 17.6** | **-18.3%** |
@@ -95,9 +95,9 @@
 | 8 | 32K | 4K/2K | 3.281 / 3.170 | 1773.3 / 1730.6 | 700.76 / **775.99** | 28.6 / 28.4 / 30.3 | **25.8 / 24.9 / 31.8** | **-9.8%** |
 | 8 | 32K | 16K/1K | 2.968 / 2.956 | 5711.4 / 5811.8 | 391.22 / **428.39** | 37.9 / 29.5 / 31.6 | **35.9 / 27.0 / 31.5** | **-5.3%** |
 
-### MTP 7 (24 Points)
+### MTP 7（24 点）
 
-| BS | Context | ISL/OSL | Accept (Native / MK) | TTFT ms (Native / MK) | TPS (Native / MK) | ITL avg/p50/p99 Native (ms) | ITL avg/p50/p99 MK (ms) | **ITL avg Delta** |
+| BS | Context | ISL/OSL | Accept (Native / MK) | TTFT ms (Native / MK) | TPS (Native / MK) | ITL avg/p50/p99 Native (ms) | ITL avg/p50/p99 MK (ms) | **ITL avg 降幅** |
 |---:|---:|---|---:|---:|---:|---:|---:|---:|
 | 1 | 256K | 1K/1K | 3.580 / 3.225 | 270.7 / 254.9 | 161.68 / **187.39** | 20.9 / 21.1 / 23.2 | **16.2 / 16.3 / 17.9** | **-22.5%** |
 | 1 | 256K | 4K/2K | 3.318 / 3.571 | 370.9 / 369.8 | 151.50 / **199.97** | 21.2 / 21.2 / 23.0 | **17.1 / 17.1 / 20.1** | **-19.3%** |
