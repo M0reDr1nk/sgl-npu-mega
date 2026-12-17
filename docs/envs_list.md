@@ -78,7 +78,7 @@ For the output directory, status file and trace conversion inside the window, se
 | `MK_VOTE_TIMING` | Empty | Read by `integration/routing.py` (once at import) | Prints the `all_reduce` duration of the TP vote; used to locate vote overhead |
 | `MK_DISPATCH_LOG_EVERY` | `0` | Read by `integration/binding.py` | Logs one routing count line every N dispatches; a non-negative integer, `0` turns it off |
 | `MK_AUDIT_DIR` | Unset | Read by `integration/binding.py` | Writes model binding metadata per TP rank and role. GLM-5.3-Flash also records Target and fused Draft capture results per shape. |
-| `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | `models/glm53_flash/bridge.py` | Strict boolean for startup tuning of Target, fused Draft Suffix and stepwise Draft. The TP-agreed flag also selects fused Draft `native_dsa_type` for static query lengths. Invalid values fail across TP ranks. |
+| `SGLANG_GLM53_FLASH_MK_STATIC_TUNING` | `1` | `models/glm53_flash/glm53_flash_bridge.py` | Strict boolean for startup tuning of Target, fused Draft Suffix and stepwise Draft. The TP-agreed flag also selects fused Draft `native_dsa_type` for static query lengths. Invalid values fail across TP ranks. |
 
 For the build capability check of dump, see `MK_DUMP_ENABLE`; for the full operating instructions, see [debug.md](debug.md).
 

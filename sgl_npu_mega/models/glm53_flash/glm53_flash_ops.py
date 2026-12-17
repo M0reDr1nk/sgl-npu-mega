@@ -31,7 +31,7 @@ from sgl_npu_mega.operators.native.toolkit import active_toolkit_root as _active
 from sgl_npu_mega.operators.native.toolkit import toolkit_op_supports
 from sgl_npu_mega.operators.native.transpose_batch_matmul import _ATTRIBUTES, _TENSORS, TransposeBatchMatMul
 
-from .cache import cast_tensor
+from .glm53_flash_cache import cast_tensor
 
 # Preserve the Flash vocabulary and shared-expert scheduling windows.
 _SMALL_ARGMAX = derive_op(ArgMaxV2, {"dimension_maximums": {"rows": 128, "width": 16}}, core_num=None)

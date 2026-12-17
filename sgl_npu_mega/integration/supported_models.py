@@ -30,9 +30,9 @@ SUPPORTED_MODELS = {
     "GlmMoeDsaForCausalLM": ModelProvider("sgl_npu_mega.models.glm52.spec:TARGET", GLM52),
     "GlmMoeDsaForCausalLMNextN": ModelProvider("sgl_npu_mega.models.glm52.spec:NEXTN", GLM52),
     "Glm5NextForConditionalGeneration": ModelProvider(
-        "sgl_npu_mega.models.glm53_flash.spec:TARGET", GLM53_FLASH
+        "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:TARGET", GLM53_FLASH
     ),
     "Glm5NextForConditionalGenerationNextN": ModelProvider(
-        "sgl_npu_mega.models.glm53_flash.spec:NEXTN", GLM53_FLASH
+        "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:NEXTN", GLM53_FLASH
     ),
 }

@@ -11,10 +11,10 @@ import torch.nn.functional as F
 from sgl_npu_mega.layers.mtp_decoder import rms_norm as _base_rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, native_mx_linear_weights
 
-from .bridge import MAX_VERIFY_TOKENS
-from .cache import AscendDecodeKDALayer, AscendVerifyKDALayer, _causal_update, cast_tensor, mask_glm53_flash_kda
-from .kpool import apply_glm53_flash_draft_kpool_write, apply_glm53_flash_kpool_write
-from .moe import (
+from .glm53_flash_bridge import MAX_VERIFY_TOKENS
+from .glm53_flash_cache import AscendDecodeKDALayer, AscendVerifyKDALayer, _causal_update, cast_tensor, mask_glm53_flash_kda
+from .glm53_flash_kpool import apply_glm53_flash_draft_kpool_write, apply_glm53_flash_kpool_write
+from .glm53_flash_moe import (
     MTP5_BS16_ROWS,
     Glm53FlashLocalMoE,
     extract_glm53_flash_mx_mlp_weights,
@@ -315,7 +315,7 @@ class Glm53FlashKDA:
         )
 
     def _project_qkvbfg(self, capture, hidden: torch.Tensor):
-        from .ops import record_glm53_flash_verify_split
+        from .glm53_flash_ops import record_glm53_flash_verify_split
 
         if self.fused_qkvbfg_weight is not None and self.fused_split_sizes is not None:
             qkv, beta, f_a, g_a = record_glm53_flash_verify_split(capture, F.linear(hidden, self.fused_qkvbfg_weight), self.fused_split_sizes)
@@ -332,7 +332,7 @@ class Glm53FlashKDA:
     def forward(self, capture, hidden: torch.Tensor, bindings, tp_sum) -> torch.Tensor:
         from bladert.graph.capture import UnsupportedNativeCapture
 
-        from .ops import (
+        from .glm53_flash_ops import (
             record_glm53_flash_kda_onorm,
             record_glm53_flash_recurrent_kda_fused,
             record_glm53_flash_verify_split,
@@ -359,7 +359,7 @@ class Glm53FlashKDA:
                 getattr(bindings, "fuse_kda", False) and batch_size >= 1
                 and (heads, dim) == (8, 128) and fused_params[2] == -5.0
             ):
-                from .ops import try_record_glm53_flash_kda_chain
+                from .glm53_flash_ops import try_record_glm53_flash_kda_chain
 
                 normed = try_record_glm53_flash_kda_chain(
                     capture, qkv, beta_in, a_in, g_in, self.conv_weight_t, self.o_norm_weight_bf16,
@@ -401,14 +401,14 @@ class Glm53FlashMLA:
 
     @classmethod
     def validate_weights(cls, attn, layer_id):
-        from .mtp import Glm53FlashDraftMLAProjections
+        from .glm53_flash_mtp import Glm53FlashDraftMLAProjections
 
         indexer = cls.validate_indexer(attn, layer_id)
         _extract_linear_weights(indexer.wq_b)
         Glm53FlashDraftMLAProjections.validate_weights(attn)
 
     def __init__(self, attn, *, layer_id: int):
-        from .mtp import Glm53FlashDraftMLAProjections
+        from .glm53_flash_mtp import Glm53FlashDraftMLAProjections
 
         self.layer_id, self.scaling = layer_id, float(attn.scaling)
         self.mla_projections = Glm53FlashDraftMLAProjections(attn, max_rows=MAX_VERIFY_TOKENS, fused_qkv_split=True)
@@ -457,7 +457,7 @@ class Glm53FlashMLA:
         return cast_tensor(F.layer_norm(cast_tensor(key, weight.dtype), shape, weight, bias, self.k_norm_eps), key.dtype)
 
     def _project_key_gate(self, capture, hidden):
-        from .ops import record_glm53_flash_verify_split
+        from .glm53_flash_ops import record_glm53_flash_verify_split
 
         if self.fused_wk_gate is not None:
             return record_glm53_flash_verify_split(capture, F.linear(hidden, self.fused_wk_gate), (128, 128))
@@ -466,7 +466,7 @@ class Glm53FlashMLA:
     def forward(self, capture, hidden: torch.Tensor, bindings, tp_sum) -> torch.Tensor:
         import torch_npu
 
-        from .ops import record_glm53_flash_kpool_read
+        from .glm53_flash_ops import record_glm53_flash_kpool_read
 
         tokens = bindings.tokens
         q_lora, query, kv_update = self.mla_projections.prepare(hidden, need_index_query=True, capture=capture)
@@ -597,15 +597,15 @@ class Glm53FlashMegaModel:
         if inner is None or not (raw_layers := getattr(inner, "layers", None)):
             raise ValueError("GLM-5.3-Flash MegaModel requires non-empty model.model.layers")
         decoder_layers = tuple(Glm53FlashDecoderLayer(layer, layer_id=int(getattr(layer, "layer_id", idx))) for idx, layer in enumerate(raw_layers))
-        from .bridge import target_head_weight
+        from .glm53_flash_bridge import target_head_weight
 
         final_norm, lm_head_weight = inner.norm, target_head_weight(model)
 
         from sglang.srt.runtime_context import get_parallel
 
-        from .session import flash_tp_device_group
-        from .session import tp_sum as functional_tp_sum
-        from .target_graph import build_verify_vocab_shard
+        from .glm53_flash_session import flash_tp_device_group
+        from .glm53_flash_session import tp_sum as functional_tp_sum
+        from .glm53_flash_target_graph import build_verify_vocab_shard
 
         parallel = get_parallel()
         tp_group = parallel.tp_group
@@ -630,7 +630,7 @@ class Glm53FlashMegaModel:
     def _lm_head(self, capture, bindings, final_hidden: torch.Tensor, *, use_vocab_shard: bool = False):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
-        from .target_graph import pack_vocab_shards, vocab_gather
+        from .glm53_flash_target_graph import pack_vocab_shards, vocab_gather
 
         del bindings
         retain_hidden = None if self.decode_mode else final_hidden

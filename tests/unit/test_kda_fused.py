@@ -14,7 +14,13 @@ from unittest.mock import Mock, patch
 import pytest
 import torch
 
-from sgl_npu_mega.models.glm53_flash import cache, model, session, target_graph, target_metadata
+from sgl_npu_mega.models.glm53_flash import (
+    glm53_flash_cache as cache,
+    glm53_flash_model as model,
+    glm53_flash_session as session,
+    glm53_flash_target_graph as target_graph,
+    glm53_flash_target_metadata as target_metadata,
+)
 
 ASCENDC = Path(__file__).resolve().parents[2] / "sgl_npu_mega/operators/ascendc"
 KERNEL = ASCENDC / "src/kda_conv_recurrent_onorm/register/op_kernel"
@@ -222,7 +228,7 @@ def test_forward_dispatch(batch, decode, enabled, available):
     ops = NS(try_record_glm53_flash_kda_chain=Mock(return_value=y if available else None),
              record_glm53_flash_kda_onorm=Mock(), record_glm53_flash_verify_split=Mock(),
              record_glm53_flash_recurrent_kda_fused=Mock())
-    stubs = {"bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError), model.__package__ + ".ops": ops}
+    stubs = {"bladert.graph.capture": NS(UnsupportedNativeCapture=ValueError), model.__package__ + ".glm53_flash_ops": ops}
     with (patch.dict(sys.modules, stubs), patch.object(model, "_apply_linear", side_effect=lambda t, *_: t),
           patch.object(model, "_causal_update", side_effect=RuntimeError("native convolution")) as native):
         if eligible and available:

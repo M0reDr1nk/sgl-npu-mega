@@ -9,8 +9,8 @@ from sgl_npu_mega.layers.quant_linear import (
     native_mxfp8_expert_weights,
 )
 
-from .bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
-from .cache import cast_tensor
+from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
+from .glm53_flash_cache import cast_tensor
 
 
 def extract_glm53_flash_mx_mlp_weights(mlp):
@@ -227,7 +227,7 @@ def glm53_flash_verify_moe_ops(rows):
     from sgl_npu_mega.operators.native.matmul_v3 import MatMulV3
     from sgl_npu_mega.operators.native.swiglu_group_quant import swiglu_group_quant
 
-    from .ops import (
+    from .glm53_flash_ops import (
         Glm53FlashFinalize,
         Glm53FlashGroupedMatmul,
         Glm53FlashMoeGatingTopK,

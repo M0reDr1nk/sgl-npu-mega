@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import torch
 
-from sgl_npu_mega.models.glm53_flash.session import write_json_binding
+from sgl_npu_mega.models.glm53_flash.glm53_flash_session import write_json_binding
 
 if find_spec("bladert") is not None:
     from bladert.graph.capture import UnsupportedNativeCapture
@@ -34,7 +34,12 @@ else:
 
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
 from sgl_npu_mega.models.glm53_flash import (
-    bridge, cache as cache_mod, kpool, session as session_mod, target_graph as verify_mod, target_metadata as meta_mod,
+    glm53_flash_bridge as bridge,
+    glm53_flash_cache as cache_mod,
+    glm53_flash_kpool as kpool,
+    glm53_flash_session as session_mod,
+    glm53_flash_target_graph as verify_mod,
+    glm53_flash_target_metadata as meta_mod,
 )
 
 fixtures = importlib.import_module(".graph_backend_fixtures", __package__) if __package__ else importlib.import_module("graph_backend_fixtures")
@@ -207,7 +212,7 @@ class FlashAdmissionAndCompatTests(unittest.TestCase):
             dg.verify(self.pool)
 
     def test_binding_audit_preserves_legacy_name_and_distinct_shapes(self):
-        with TemporaryDirectory() as root, patch("sgl_npu_mega.models.glm53_flash.session.directory", return_value=Path(root)):
+        with TemporaryDirectory() as root, patch("sgl_npu_mega.models.glm53_flash.glm53_flash_session.directory", return_value=Path(root)):
             binding = NS(audit=root, role="target")
             write_json_binding(binding, {"legacy": True}, suffix="-verify")
             legacy = Path(root) / "bind-target-verify.json"
@@ -245,10 +250,10 @@ class FlashHostGraphAndSharedLayerTests(unittest.TestCase):
     def test_host_package_imports_and_open_role(self):
         import sgl_npu_mega.models.glm53_flash as pkg
         from sgl_npu_mega.integration import binding
-        from sgl_npu_mega.models.glm53_flash import spec
+        from sgl_npu_mega.models.glm53_flash import glm53_flash_spec as spec
 
         imported = [importlib.import_module(m.name).__name__ for m in pkgutil.walk_packages(pkg.__path__, prefix=pkg.__name__ + ".")]
-        self.assertIn("sgl_npu_mega.models.glm53_flash.spec", imported)
+        self.assertIn("sgl_npu_mega.models.glm53_flash.glm53_flash_spec", imported)
         runner, cfg = NS(physical_slots=True, model=object(), token_to_kv_pool=object()), NS(speculative_num_steps=5, disaggregation_mode="null")
         with (
             patch.object(binding, "serving_config_failures", return_value=[]),
@@ -307,7 +312,7 @@ class FlashHostGraphAndSharedLayerTests(unittest.TestCase):
             run_draft_suffix,
         )
         from sgl_npu_mega.layers.quant_linear import native_mx_linear_weights, native_mxfp8_expert_weights
-        from sgl_npu_mega.models.glm53_flash.mtp_runtime import Glm53FlashDraftSuffixSession
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_mtp_runtime import Glm53FlashDraftSuffixSession
 
         suffix = Glm53FlashDraftSuffixSession(NS(outputs=(torch.zeros(2, dtype=torch.long),) * 3), 3, None, None)
         outs = [suffix._stack_tokens([torch.full((2,), i)] * 3) for i in range(3)]
@@ -412,8 +417,8 @@ class TestGlm53FlashVerifyAndSession(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("bladert") and find_spec("triton") and find_spec("torch_npu"), "requires native operator dependencies")
     def test_verify_strategy_double_buffer_vocab_shard_and_top1(self):
-        from sgl_npu_mega.models.glm53_flash import model as model_mod
-        from sgl_npu_mega.models.glm53_flash import ops as nc
+        from sgl_npu_mega.models.glm53_flash import glm53_flash_model as model_mod
+        from sgl_npu_mega.models.glm53_flash import glm53_flash_ops as nc
 
         closed, replayed, copies = [], [], {}
         unit = NS(replay=lambda: replayed.append(1), update=lambda x: True, outputs=_DummyLogitsOutput(torch.zeros(6, 16)), runtime=NS(close=lambda: closed.append("rt")))

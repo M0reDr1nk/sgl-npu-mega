@@ -10,7 +10,7 @@ from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 from sgl_npu_mega.integration.binding import open_role
 from sgl_npu_mega.integration.supported_models import GLM53_FLASH
 
-from .bridge import accept, build_runtime
+from .glm53_flash_bridge import accept, build_runtime
 
 logger = logging.getLogger(__name__)
 

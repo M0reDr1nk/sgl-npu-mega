@@ -17,8 +17,8 @@ from sgl_npu_mega.integration.policy import draft_mode
 from sgl_npu_mega.layers.mtp_decoder import MtpInputProjection as DraftProjection
 from sgl_npu_mega.layers.quant_linear import native_mx_linear_weights
 
-from .cache import validate_kv, validate_target_pool
-from .target_graph import validate_target_logits
+from .glm53_flash_cache import validate_kv, validate_target_pool
+from .glm53_flash_target_graph import validate_target_logits
 
 logger = logging.getLogger(__name__)
 
@@ -182,8 +182,8 @@ def validate_target_weights(model, config):
     layers = model.model.layers
     if len(layers) != config.num_hidden_layers:
         raise ValueError("incomplete target decoder")
-    from .model import Glm53FlashDenseMLP, Glm53FlashKDA, Glm53FlashMhc, Glm53FlashMLA
-    from .moe import Glm53FlashLocalMoE
+    from .glm53_flash_model import Glm53FlashDenseMLP, Glm53FlashKDA, Glm53FlashMhc, Glm53FlashMLA
+    from .glm53_flash_moe import Glm53FlashLocalMoE
 
     for i, layer in enumerate(layers):
         Glm53FlashMhc._extract_stage_weights(layer, "attn")
@@ -223,7 +223,7 @@ class TargetBinding(_HostWeights):
         self.mega_model = None
 
     def build(self, model):
-        from .model import Glm53FlashMegaModel
+        from .glm53_flash_model import Glm53FlashMegaModel
 
         # Build the standalone MegaModel read-only; host weights, buffers, and methods remain untouched.
         self.mega_model = Glm53FlashMegaModel.from_sglang_model(
@@ -315,7 +315,7 @@ def standard_cann_status(toolkit_path: str | None = None) -> dict[str, object]:
     from sgl_npu_mega.operators.native.swiglu_mx_quant import supports_swiglu_mx_quant
     from sgl_npu_mega.operators.native.toolkit import toolkit_op_supports
 
-    from .ops import _toolkit_supports_fused_recurrent_kda
+    from .glm53_flash_ops import _toolkit_supports_fused_recurrent_kda
 
     path = str(root)
     return {
@@ -367,14 +367,14 @@ class Glm53FlashTargetBridge(_FlashBridge):
 
         if type(runner) is not DecodeCudaGraphRunner:
             return None
-        from .target_graph import Glm53FlashVerifyGraphStrategy
+        from .glm53_flash_target_graph import Glm53FlashVerifyGraphStrategy
 
         return Glm53FlashVerifyGraphStrategy(binding)
 
     @contextmanager
     def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         # VerifyGraphBindings owns the host's persistent runner slots.
-        from .session import current_verify_graph_bindings
+        from .glm53_flash_session import current_verify_graph_bindings
 
         token = current_verify_graph_bindings.set(batch)
         try:
@@ -386,7 +386,7 @@ class Glm53FlashTargetBridge(_FlashBridge):
         return partial(runtime.mega_model.forward, batch, use_vocab_shard=batch.use_vocab_shard)
 
     def replay(self, unit, batch, *, mode, variant, steps, shape_key, copy_output):
-        from .target_graph import replay_target
+        from .glm53_flash_target_graph import replay_target
 
         return replay_target(unit, batch, shape_key, copy_output)
 
@@ -421,11 +421,11 @@ class Glm53FlashNextNBridge(_FlashBridge):
         if type(runner) is not EAGLEDraftCudaGraphRunner or binding.steps == 1:
             return None
         if binding.draft_mode == "stepwise":
-            from .mtp_runtime import Glm53FlashDraftStepStrategy
+            from .glm53_flash_mtp_runtime import Glm53FlashDraftStepStrategy
 
             return Glm53FlashDraftStepStrategy(self.projection, binding)
         if binding.draft_mode == "fused":
-            from .mtp_runtime import Glm53FlashDraftDecodeStrategy
+            from .glm53_flash_mtp_runtime import Glm53FlashDraftDecodeStrategy
 
             return Glm53FlashDraftDecodeStrategy(self.projection, binding)
         return None
@@ -433,13 +433,13 @@ class Glm53FlashNextNBridge(_FlashBridge):
     @staticmethod
     @contextmanager
     def stage_capture_batch(batch, *, mode, steps, borrow_kv):
-        from .mtp_runtime import _draft_capture_scope
+        from .glm53_flash_mtp_runtime import _draft_capture_scope
 
         with _draft_capture_scope(batch.suffix_device):
             yield batch
 
     def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
-        from .mtp_runtime import Glm53FlashDraftSuffixSession
+        from .glm53_flash_mtp_runtime import Glm53FlashDraftSuffixSession
 
         worker = batch.runner.eagle_worker
         if mode == "draft_decode_step":
@@ -450,7 +450,7 @@ class Glm53FlashNextNBridge(_FlashBridge):
         )
 
     def replay(self, unit, batch, *, mode, variant, steps, shape_key, copy_output):
-        from .mtp_runtime import replay_draft
+        from .glm53_flash_mtp_runtime import replay_draft
 
         return replay_draft(unit, batch, mode=mode, steps=steps, copy_output=copy_output)
 

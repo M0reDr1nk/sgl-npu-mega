@@ -9,11 +9,11 @@ from sgl_npu_mega.layers.mtp_decoder import MtpDecoderLayer
 from sgl_npu_mega.layers.mtp_decoder import rms_norm as _rms_norm
 from sgl_npu_mega.layers.quant_linear import mx_linear, mxfp8_projection, native_mx_linear_weights
 
-from .bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
-from .cache import cast_tensor
-from .model import _dense_rms_mx_quant_tile_supported, _npu_sparse_mla
-from .model import _rms_norm as _biased_rms_norm
-from .session import tp_sum as _glm53_flash_draft_sum
+from .glm53_flash_bridge import MAX_SERVING_BATCH_SIZE, ModelArgsGLM5_3Flash
+from .glm53_flash_cache import cast_tensor
+from .glm53_flash_model import _dense_rms_mx_quant_tile_supported, _npu_sparse_mla
+from .glm53_flash_model import _rms_norm as _biased_rms_norm
+from .glm53_flash_session import tp_sum as _glm53_flash_draft_sum
 
 
 class Glm53FlashDraftDecoder(MtpDecoderLayer):
@@ -34,7 +34,7 @@ class Glm53FlashDraftDecoder(MtpDecoderLayer):
         from sglang.srt.layers.moe.utils import post_experts_reduction_group, post_experts_sum_is_one_all_reduce
         from sglang.srt.runtime_context import get_parallel
 
-        from .moe import Glm53FlashLocalMoE
+        from .glm53_flash_moe import Glm53FlashLocalMoE
 
         layer, parallel = native.decoder, get_parallel()
         moe = Glm53FlashLocalMoE(layer.mlp)
@@ -45,7 +45,7 @@ class Glm53FlashDraftDecoder(MtpDecoderLayer):
             or getattr(layer.self_attn, "defer_cp_decode_attn_tp", False) or not post_experts_sum_is_one_all_reduce()
         ):
             raise ValueError("GLM-5.3-Flash Draft requires full-width Native attention and MoE TP sums")
-        from .session import flash_tp_device_group
+        from .glm53_flash_session import flash_tp_device_group
 
         return cls(
             native, attention, moe,
@@ -67,7 +67,7 @@ def glm53_flash_draft_capture_ops(rows=1):
     from sgl_npu_mega.operators.native.sparse_flash_attention import sparse_flash_attention_rope0
     from sgl_npu_mega.operators.native.swiglu_group_quant import swiglu_group_quant
 
-    from .ops import (
+    from .glm53_flash_ops import (
         Glm53FlashDraftBF16MatMul,
         Glm53FlashDraftPrefixMatMul,
         Glm53FlashDraftVocabMatMul,
@@ -287,7 +287,7 @@ class Glm53FlashDraftMLAProjections:
         if self.fused_qkv_split and input_norm is None:
             raw_qkv = _linear(hidden, self.qkv_a, self.qkv_a_scale)
             if capture is not None:
-                from .ops import record_glm53_flash_verify_split
+                from .glm53_flash_ops import record_glm53_flash_verify_split
 
                 raw_q, raw_kv = record_glm53_flash_verify_split(capture, raw_qkv, (1536, 512))
             else:

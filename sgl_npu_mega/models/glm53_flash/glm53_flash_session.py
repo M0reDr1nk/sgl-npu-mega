@@ -20,7 +20,7 @@ from torch.utils._pytree import tree_leaves
 from sgl_npu_mega.integration.audit import directory
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError, copy_into
 
-from .cache import tensor_layout_meta
+from .glm53_flash_cache import tensor_layout_meta
 
 logger = logging.getLogger(__name__)
 

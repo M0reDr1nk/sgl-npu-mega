@@ -293,7 +293,7 @@ class ArgGateTests(unittest.TestCase):
     @requires_host
     def test_supported_table_entry_is_the_glm52_spec_constraints(self):
         from sgl_npu_mega.models.glm52.spec import GLM52
-        from sgl_npu_mega.models.glm53_flash.spec import GLM53_FLASH
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_spec import GLM53_FLASH
 
         self.assertIs(GLM52, SUPPORTED_MODELS["GlmMoeDsaForCausalLM"].constraints)
         for name in ("Glm5NextForConditionalGeneration", "Glm5NextForConditionalGenerationNextN"):

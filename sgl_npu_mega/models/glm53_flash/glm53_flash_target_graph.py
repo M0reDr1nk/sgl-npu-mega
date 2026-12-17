@@ -16,8 +16,8 @@ from torch.nn import functional as F
 
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
 
-from .cache import tensor_layout_meta
-from .session import native_verify_warmup, run_static_tuning
+from .glm53_flash_cache import tensor_layout_meta
+from .glm53_flash_session import native_verify_warmup, run_static_tuning
 
 logger = logging.getLogger(__name__)
 LOCAL_TOP1_SHARD_WIDTH = 19360
@@ -59,7 +59,7 @@ def tp_local_top1(local_logits, rank_offset, gather, tp_size):
         gathered = gather(packed).view(tp_size, 5 * rows)
         vals, ids = (part.contiguous() for part in gathered.split((rows, 4 * rows), dim=1))
     else:
-        from .ops import record_draft_top1_gather
+        from .glm53_flash_ops import record_draft_top1_gather
 
         vals, ids = record_draft_top1_gather(capture, values, indices, gather, tp_size)
     vals_by_rank = torch.permute_copy(vals.view(tp_size, rows, 1), (1, 0, 2)).view(rows, tp_size)
@@ -137,7 +137,7 @@ class DraftLogits:
     @classmethod
     def from_native(cls, model, *, max_rows: int = 16, segmented_vocab_size: int | None = None,
                     local_top1_enabled: bool = True, local_top1_shard_width: int = LOCAL_TOP1_SHARD_WIDTH):
-        from .session import flash_tp_device_group
+        from .glm53_flash_session import flash_tp_device_group
 
         head, processor, parallel = _validate_bf16_tp_lm_head(model)
         gather = None if head.tp_size == 1 else partial(vocab_gather, size=head.tp_size, group_name=flash_tp_device_group(parallel.tp_group).group_name)
@@ -258,9 +258,9 @@ class VerifyGraphBindings:
     def __init__(self, runner, batch, *, decode_mode=False, extra_borrowed=()):
         from bladert.graph.capture import UnsupportedNativeCapture
 
-        from .bridge import ReplicatedEmbedding
-        from .cache import KdaDecodeMetadataPlan, KdaVerifyMetadataPlan, TargetCacheGuard
-        from .kpool import KPoolDecodeBinding, KPoolReadBinding, KPoolVerifyBinding
+        from .glm53_flash_bridge import ReplicatedEmbedding
+        from .glm53_flash_cache import KdaDecodeMetadataPlan, KdaVerifyMetadataPlan, TargetCacheGuard
+        from .glm53_flash_kpool import KPoolDecodeBinding, KPoolReadBinding, KPoolVerifyBinding
 
         self.runner, self.decode_mode, self._has_query_start_loc = runner, decode_mode, not decode_mode
         self.batch_size, self.tokens = batch.batch_size, batch.input_ids.numel()
@@ -292,7 +292,7 @@ class VerifyGraphBindings:
         working, query, scratch = self._kda_inputs(inputs)
         self.kda = self.kda_plan(working, scratch, query)
         if not self.decode_mode and (self.kda_preseed is not None or self.kda_preseed_pairs):
-            from .target_metadata import preseed_kda_states
+            from .glm53_flash_target_metadata import preseed_kda_states
 
             preseed_kda_states(self, disjoint_padding=True)
 
@@ -363,7 +363,7 @@ class VerifyGraphBindings:
         if self.batch_size == 1:
             self.kda_plan.refresh_single(self.kda, working, scratch, query)
         else:
-            from .target_metadata import try_refresh_kda_verify_triton
+            from .glm53_flash_target_metadata import try_refresh_kda_verify_triton
 
             args = self.kda_plan, self.kda, working, scratch, query
             if not try_refresh_kda_verify_triton(*args):
@@ -371,7 +371,7 @@ class VerifyGraphBindings:
                     if target is not value:
                         target.copy_(value)
         if not self.decode_mode and (self.kda_preseed is not None or self.kda_preseed_pairs):
-            from .target_metadata import preseed_kda_states
+            from .glm53_flash_target_metadata import preseed_kda_states
 
             preseed_kda_states(self, disjoint_padding=True)
 
@@ -521,7 +521,7 @@ class VerifyGraphBindings:
     def _cache_contract(self):
         from bladert.graph.capture import UnsupportedNativeCapture
 
-        from .cache import AscendDecodeKDALayer, AscendVerifyKDALayer, validate_target_pool
+        from .glm53_flash_cache import AscendDecodeKDALayer, AscendVerifyKDALayer, validate_target_pool
 
         pool, req_pool = self.full.token_to_kv_pool, self.linear.req_to_token_pool
         config = self.runner.model_runner.model.model.config
@@ -573,7 +573,7 @@ class VerifyGraphBindings:
 
 def _build_kda_preseed_plan(pairs):
     """Verify uniform inter-layer stride layout across KDA temporal/scratch pools for batched Triton preseed."""
-    from .target_metadata import triton
+    from .glm53_flash_target_metadata import triton
 
     if not pairs or triton is None:
         return None
@@ -662,10 +662,10 @@ class Glm53FlashVerifyGraphStrategy:
         from sgl_npu_mega.operators.native.mhc_post import MHC_POST_SCHEMA, MhcPost
         from sgl_npu_mega.operators.native.scatter_nd_update import ScatterNdUpdate
 
-        from .bridge import MAX_VERIFY_TOKENS, flash_p2p_policy, use_flash_prepared_collectives, verify_p2p_device
-        from .kpool import add_glm53_flash_indexer_capture_ops
-        from .moe import glm53_flash_verify_moe_ops
-        from .ops import (
+        from .glm53_flash_bridge import MAX_VERIFY_TOKENS, flash_p2p_policy, use_flash_prepared_collectives, verify_p2p_device
+        from .glm53_flash_kpool import add_glm53_flash_indexer_capture_ops
+        from .glm53_flash_moe import glm53_flash_verify_moe_ops
+        from .glm53_flash_ops import (
             Glm53FlashDraftVocabMatMul,
             Glm53FlashHeadMatMul,
             Glm53FlashKVScatter,
@@ -675,7 +675,7 @@ class Glm53FlashVerifyGraphStrategy:
             Glm53FlashVerifySplit,
             glm53_flash_default_native_ops,
         )
-        from .session import capture_bound_verify, prepare_verify_collectives
+        from .glm53_flash_session import capture_bound_verify, prepare_verify_collectives
 
         started = perf_counter()
         dev_mod = getattr(backend, "_device_module", None)
@@ -761,8 +761,8 @@ class Glm53FlashVerifyGraphStrategy:
     def _publish_verify_unit(self, backend, shape_key, admitted, unit, bindings, *, post_warmup_hook=None, capture_ms: float = 0.0, mem_delta_mb: float = 0.0):
         from sgl_npu_mega.integration.routing import all_admit
 
-        from .bridge import static_tuning_enabled
-        from .session import capture_phase, publish_session, write_json_binding
+        from .glm53_flash_bridge import static_tuning_enabled
+        from .glm53_flash_session import capture_phase, publish_session, write_json_binding
 
         previous = backend._sessions.pop(shape_key, None)
         self._owned_keys.discard(shape_key)
@@ -777,7 +777,7 @@ class Glm53FlashVerifyGraphStrategy:
                                  lambda: self._close_verify(backend, unit, bindings), all_admit):
                 with capture_phase(all_admit, "Verify warmup"):
                     if bindings is not None and not self._decode_mode:
-                        from .target_metadata import warmup_verify_refresh_triton
+                        from .glm53_flash_target_metadata import warmup_verify_refresh_triton
 
                         warmup_verify_refresh_triton(bindings)
                 if run_static_tuning(shape_key, unit.runtime, enabled=static_tuning_enabled, post_warmup_hook=post_warmup_hook, tag="Verify"):

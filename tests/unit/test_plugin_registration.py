@@ -48,8 +48,8 @@ class PluginRegistrationTests(unittest.TestCase):
             for architecture, role, module_path, attribute in (
                 ("GlmMoeDsaForCausalLM", "target", "glm52.spec", "TARGET"),
                 ("GlmMoeDsaForCausalLMNextN", "nextn", "glm52.spec", "NEXTN"),
-                ("Glm5NextForConditionalGeneration", "target", "glm53_flash.spec", "TARGET"),
-                ("Glm5NextForConditionalGenerationNextN", "nextn", "glm53_flash.spec", "NEXTN"),
+                ("Glm5NextForConditionalGeneration", "target", "glm53_flash.glm53_flash_spec", "TARGET"),
+                ("Glm5NextForConditionalGenerationNextN", "nextn", "glm53_flash.glm53_flash_spec", "NEXTN"),
             ):
                 expected = spec.MegakernelSpec(role, lambda resources, cfg: None)
                 with patch.object(spec, "import_module", return_value=SimpleNamespace(

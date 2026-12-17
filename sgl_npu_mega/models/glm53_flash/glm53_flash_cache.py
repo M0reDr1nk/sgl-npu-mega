@@ -512,7 +512,7 @@ def _causal_update(x, weight, conv_states, query_start, cache_indices, accepted)
 
     capture = current_capture()
     if capture is not None:
-        from .ops import record_glm53_flash_causal_conv
+        from .glm53_flash_ops import record_glm53_flash_causal_conv
 
         return record_glm53_flash_causal_conv(capture, x, weight, conv_states, query_start, cache_indices, accepted)
 

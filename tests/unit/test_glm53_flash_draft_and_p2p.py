@@ -21,8 +21,8 @@ except ImportError:  # pragma: no cover
     pass
 
 from sgl_npu_mega.integration.tensor_bind import AddressChangedError
-from sgl_npu_mega.models.glm53_flash import bridge
-from sgl_npu_mega.models.glm53_flash import session as sess
+from sgl_npu_mega.models.glm53_flash import glm53_flash_bridge as bridge
+from sgl_npu_mega.models.glm53_flash import glm53_flash_session as sess
 
 fixtures = import_module(".graph_backend_fixtures", __package__) if __package__ else import_module("graph_backend_fixtures")
 
@@ -47,13 +47,13 @@ def _stub_bladert_capture():
 
 def _load_draft():
     if find_spec("sglang") is not None:
-        return import_module("sgl_npu_mega.models.glm53_flash.mtp_runtime")
+        return import_module("sgl_npu_mega.models.glm53_flash.glm53_flash_mtp_runtime")
     with (
         patch.dict(vars(import_module("sgl_npu_mega.integration"))),
         patch.dict(vars(import_module("sgl_npu_mega.models.glm53_flash"))),
         patch.dict(sys.modules, {"sglang.srt.runtime_context": NS(get_parallel=MagicMock())}),
     ):
-        return import_module("sgl_npu_mega.models.glm53_flash.mtp_runtime")
+        return import_module("sgl_npu_mega.models.glm53_flash.glm53_flash_mtp_runtime")
 
 
 drt = _load_draft()
@@ -111,7 +111,7 @@ def _runner(worker, backend, key, rows, **kwargs):
 
 class TestFlashP2PLanes(unittest.TestCase):
     def test_draft_top1_packed_gather_matches_full_vocab(self):
-        from sgl_npu_mega.models.glm53_flash.target_graph import tp_local_top1
+        from sgl_npu_mega.models.glm53_flash.glm53_flash_target_graph import tp_local_top1
 
         head = NS(tp_size=8, num_embeddings_per_partition=19360)
         worker = NS(draft_runner=NS(model=NS(lm_head=head, logits_processor=NS(vocab_size=154880))))
@@ -358,7 +358,7 @@ class TestFlashDraftSteps(unittest.TestCase):
             "sglang.srt.model_executor.model_runner": NS(ModelRunnerOutput=NS),
             "sglang.srt.layers.logits_processor": NS(LogitsProcessorOutput=NS),
             "sglang.srt.speculative.eagle_draft_cuda_graph_runner": NS(EAGLEDraftCudaGraphRunner=NS),
-            f"{package.__name__}.ops": NS(glm53_flash_default_native_ops=lambda: {}),
+            f"{package.__name__}.glm53_flash_ops": NS(glm53_flash_default_native_ops=lambda: {}),
         }
         if find_spec("bladert") is None:
             mods["bladert.graph.capture"] = NS(UnsupportedNativeCapture=type("UnsupportedNativeCapture", (RuntimeError,), {}))

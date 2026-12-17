@@ -80,8 +80,8 @@ class PluginSurfaceTests(unittest.TestCase):
             {
                 "GlmMoeDsaForCausalLM": "sgl_npu_mega.models.glm52.spec:TARGET",
                 "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
-                "Glm5NextForConditionalGeneration": "sgl_npu_mega.models.glm53_flash.spec:TARGET",
-                "Glm5NextForConditionalGenerationNextN": "sgl_npu_mega.models.glm53_flash.spec:NEXTN",
+                "Glm5NextForConditionalGeneration": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:TARGET",
+                "Glm5NextForConditionalGenerationNextN": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:NEXTN",
                 "ExampleTarget": "example.spec:TARGET",
             },
         )
@@ -143,7 +143,7 @@ class PluginSurfaceTests(unittest.TestCase):
     def test_spec_module_exposes_target_and_nextn(self):
         binding = parse("sgl_npu_mega/integration/binding.py")
         gate = next(n for n in binding.body if isinstance(n, ast.FunctionDef) and n.name == "open_role")
-        for name in ("glm52/spec", "glm53_flash/spec"):
+        for name in ("glm52/spec", "glm53_flash/glm53_flash_spec"):
             spec = parse(f"sgl_npu_mega/models/{name}.py")
             self.assertLessEqual({"TARGET", "NEXTN"}, top_level_names(spec))
             for node in ast.walk(spec):
