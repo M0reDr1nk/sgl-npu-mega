@@ -49,19 +49,19 @@ column. `./bench run -c configs/runs/glm53_report_quality.yml`; the paired McNem
 samples of the two runs. One table per MTP step count, one row per batch size. Accuracy is a
 percentage, accept length is the mean number of tokens accepted per verify step, TPOT p50 and p99
 are the per-request decode time per token in ms, TTFT is the mean time to first token in ms, and
-TPS is the output token throughput of the batch (output tokens over the inference time), all from
-the same run.
+Decode TPS is the median per-request decode throughput (output tokens per second from the first
+chunk, prefill excluded; `Decode TPS ≈ 1000 / TPOT`), all from the same run.
 
 ### MTP 3
 
 <!-- BEGIN:quality-mtp3 -->
 
-| BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | TPS `sglang_spec` | TPS `mega_spec_fused_draft` |
+| BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.48 | 3.47 | 8.00 | 5.83 | 9.35 | 6.59 | 379.77 | 363.09 | 99.6 | 129.2 |
-| 2 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.48 | 3.47 | 10.28 | 8.01 | 13.75 | 11.44 | 409.46 | 410.48 | 157.3 | 195.3 |
-| 4 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.48 | 3.47 | 14.71 | 12.57 | 21.19 | 19.46 | 470.93 | 452.10 | 223.4 | 258.7 |
-| 8 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.47 | 3.46 | 23.33 | 20.81 | 30.87 | 29.56 | 553.24 | 565.17 | 290.8 | 321.4 |
+| 1 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.48 | 3.47 | 8.00 | 5.83 | 9.35 | 6.59 | 379.77 | 363.09 | 125.0 | 171.6 |
+| 2 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.48 | 3.47 | 10.28 | 8.01 | 13.75 | 11.44 | 409.46 | 410.48 | 97.2 | 124.8 |
+| 4 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.48 | 3.47 | 14.71 | 12.57 | 21.19 | 19.46 | 470.93 | 452.10 | 68.0 | 79.6 |
+| 8 | 99.00 (198/200) | 99.00 (198/200) | n/a | 3.47 | 3.46 | 23.33 | 20.81 | 30.87 | 29.56 | 553.24 | 565.17 | 42.9 | 48.1 |
 
 <!-- END:quality-mtp3 -->
 
@@ -69,12 +69,12 @@ the same run.
 
 <!-- BEGIN:quality-mtp5 -->
 
-| BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | TPS `sglang_spec` | TPS `mega_spec_fused_draft` |
+| BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.43 | 4.41 | 6.76 | 4.85 | 8.31 | 6.11 | 362.38 | 359.06 | 115.3 | 147.7 |
-| 2 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.42 | 4.41 | 9.06 | 7.09 | 12.35 | 10.61 | 424.95 | 411.73 | 175.1 | 212.6 |
-| 4 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.42 | 4.40 | 13.29 | 11.50 | 19.87 | 17.93 | 498.83 | 465.94 | 243.9 | 278.3 |
-| 8 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.43 | 4.40 | 21.54 | 20.30 | 30.16 | 30.51 | 620.00 | 579.93 | 304.6 | 325.7 |
+| 1 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.43 | 4.41 | 6.76 | 4.85 | 8.31 | 6.11 | 362.38 | 359.06 | 148.0 | 206.3 |
+| 2 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.42 | 4.41 | 9.06 | 7.09 | 12.35 | 10.61 | 424.95 | 411.73 | 110.4 | 141.1 |
+| 4 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.42 | 4.40 | 13.29 | 11.50 | 19.87 | 17.93 | 498.83 | 465.94 | 75.2 | 86.9 |
+| 8 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.43 | 4.40 | 21.54 | 20.30 | 30.16 | 30.51 | 620.00 | 579.93 | 46.4 | 49.3 |
 
 <!-- END:quality-mtp5 -->
 
@@ -82,12 +82,12 @@ the same run.
 
 <!-- BEGIN:quality-mtp7 -->
 
-| BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | TPS `sglang_spec` | TPS `mega_spec_fused_draft` |
+| BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.97 | 4.94 | 6.55 | 4.77 | 8.52 | 6.46 | 370.86 | 356.48 | 117.9 | 149.9 |
-| 2 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.97 | 4.94 | 8.67 | 7.02 | 12.71 | 10.78 | 419.24 | 413.61 | 180.9 | 214.8 |
-| 4 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.99 | 4.91 | 12.62 | 11.20 | 18.35 | 17.37 | 467.67 | 478.36 | 256.7 | 281.6 |
-| 8 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.97 | 4.91 | 20.69 | 20.28 | 32.80 | 31.10 | 602.90 | 602.76 | 314.3 | 325.4 |
+| 1 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.97 | 4.94 | 6.55 | 4.77 | 8.52 | 6.46 | 370.86 | 356.48 | 152.7 | 209.6 |
+| 2 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.97 | 4.94 | 8.67 | 7.02 | 12.71 | 10.78 | 419.24 | 413.61 | 115.3 | 142.4 |
+| 4 | 99.00 (198/200) | 99.00 (198/200) | n/a | 4.99 | 4.91 | 12.62 | 11.20 | 18.35 | 17.37 | 467.67 | 478.36 | 79.2 | 89.3 |
+| 8 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.97 | 4.91 | 20.69 | 20.28 | 32.80 | 31.10 | 602.90 | 602.76 | 48.3 | 49.3 |
 
 <!-- END:quality-mtp7 -->
 

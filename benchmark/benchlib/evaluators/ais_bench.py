@@ -143,11 +143,22 @@ def _performance(
             }
         )
     out_tok_s = output_tokens / elapsed_s if elapsed_s and elapsed_s > 0 else None
+    decode_rates = []
+    for row in rows:
+        e2e = row.get("e2e_ms")
+        ttft = row.get("ttft_ms")
+        tokens = int(row.get("output_tokens") or 0)
+        if e2e is None or ttft is None or tokens <= 1:
+            continue
+        decode_ms = float(e2e) - float(ttft)
+        if decode_ms > 0:
+            decode_rates.append((tokens - 1) * 1000.0 / decode_ms)
     return {
         "requests": len(rows),
         "chunks": sum(int(row.get("chunks") or 0) for row in rows),
         "ttft_ms": _stats([row.get("ttft_ms") for row in rows]),
         "decode_tpot_ms": _stats([row.get("tpot_ms") for row in rows]),
+        "decode_tok_s_user": _stats(decode_rates),
         "chunk_itl_ms": _stats([row.get("itl_ms") for row in rows]),
         "chunk_itl_p99_ms": _stats([row.get("itl_p99_ms") for row in rows]),
         "accept_length": accept,

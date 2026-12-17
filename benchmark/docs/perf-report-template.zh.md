@@ -25,7 +25,7 @@
 - 模型 / 形态：GLM-5.3，MTP=<n>，ctx=<n>，mem=<n>
 - 采样：greedy（temperature=0，top_k=1），prompt seed=42
 - 每点请求数：4（如需更稳的 accept/尾延迟，说明调到了多少）
-- 质量口径（如适用）：GSM8K 4-shot，limit=<n>，客户端并发=BS（bs>1 时 TTFT/TPOT/TPS 为并发场景）；质量表默认同时输出 TTFT、TPOT、TPS（批量输出 token 吞吐）
+- 质量口径（如适用）：GSM8K 4-shot，limit=<n>，客户端并发=BS（bs>1 时 TTFT/TPOT/TPS 为并发场景）；质量表默认同时输出 TTFT、TPOT、Decode TPS（逐用户 decode token/s 中位数，剔除 prefill）
 ```
 
 ## 2. 性能表

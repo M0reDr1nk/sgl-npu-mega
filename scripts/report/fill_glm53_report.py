@@ -123,8 +123,8 @@ QUALITY_HEADER = [
     "TPOT p99 ms `mega_spec_fused_draft`",
     "TTFT ms `sglang_spec`",
     "TTFT ms `mega_spec_fused_draft`",
-    "TPS `sglang_spec`",
-    "TPS `mega_spec_fused_draft`",
+    "Decode TPS `sglang_spec`",
+    "Decode TPS `mega_spec_fused_draft`",
 ]
 PERF_HEADER = [
     "BS",
@@ -248,7 +248,7 @@ def quality_rows(steps: int) -> list[list[str]]:
         for document in (base, cand):
             cells.append(quality_metric(document, "ttft_ms"))
         for document in (base, cand):
-            cells.append(quality_metric(document, "out_tok_s", digits=1))
+            cells.append(quality_metric(document, "decode_tok_s_user", key="p50", digits=1))
         rows.append(cells)
     return rows
 

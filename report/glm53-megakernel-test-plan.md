@@ -39,8 +39,8 @@ reports; in the venv the same tree rates 10.00/10 with no errors.
 3. The server smoke proves the plugin actually serves (`Ascend MK dispatch=` in the log) before the
    long runs.
 4. GSM8K accuracy runs both stacks at MTP 3, 5 and 7 and BS 1, 2, 4 and 8: 24 points. It reports
-   accuracy, accept length, the per-request TPOT p50 and p99, TTFT avg and batch throughput (TPS),
-   all measured in the same run.
+   accuracy, accept length, the per-request TPOT p50 and p99, TTFT avg and decode throughput per
+   user (TPS, prefill excluded), all measured in the same run.
 5. Performance runs MTP 3, 5 and 7 at the same batch sizes and three fixed input/output lengths:
    72 points. It is the only source of TTFT, TPOT and throughput.
 6. Fill reads the state and the run directories and rewrites the report tables.
@@ -160,7 +160,7 @@ stacks start and serve; it cannot produce the report's rows.
 | Header | `glm53_state/{gate,operators,e2e,quality,perf}.json` (`finished_at`), the package versions, `configs/models/glm-5.3.yml` for the checkpoint path. The code sha is the one the servers recorded in `servers/<key>/server.json`; with no quality or perf run recorded nothing is printed in its place |
 | Gate | `glm53_state/gate.json` (exit code and parsed summary per check) |
 | Device | `glm53_state/operators.json`, `glm53_state/e2e.json`, `glm53_state/host_contract.json` |
-| GSM8K accuracy, one table per MTP | `<run>/quality/<point-id>/quality.json`: `metrics.accuracy` with `metrics.correct` and `metrics.total`, `performance.accept_length.avg`, `performance.decode_tpot_ms.p50` and `.p99`, `performance.ttft_ms.avg`, `performance.out_tok_s.avg`, and `samples` for the paired McNemar p |
+| GSM8K accuracy, one table per MTP | `<run>/quality/<point-id>/quality.json`: `metrics.accuracy` with `metrics.correct` and `metrics.total`, `performance.accept_length.avg`, `performance.decode_tpot_ms.p50` and `.p99`, `performance.ttft_ms.avg`, `performance.decode_tok_s_user.p50`, and `samples` for the paired McNemar p |
 | Performance, one table per MTP | `<run>/points/<point-id>/metrics.json`: `accept_length.avg`, `ttft_ms.avg`, `decode_tpot_ms.avg` and `out_tok_s.avg`. `decode_tok_s_user.avg` is the per-user alternative to `out_tok_s.avg` when a per-request rate is wanted instead of the batch total |
 
 Memory is not reported any more, so no table reads `servers/<key>/server.log`.

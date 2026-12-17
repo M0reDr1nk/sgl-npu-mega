@@ -91,7 +91,8 @@ Conventions:
     "accept_rate": {"avg": 0.50},
     "input_tokens": 8600,
     "output_tokens": 7900,
-    "out_tok_s": {"avg": 147.7}
+    "out_tok_s": {"avg": 147.7},
+    "decode_tok_s_user": {"avg": 145.2, "p50": 145.0, "p90": 148.0, "p99": 150.0, "min": 140.0, "max": 150.0, "n": 8}
   },
   "raw": {}
 }
@@ -104,7 +105,7 @@ The client concurrency of a quality batch run equals that group's BS (the evalua
 `performance` holds metrics collected incidentally during the quality batch run: AISBench records timestamps only in perf mode, so the quality configuration is switched to streaming, and our
 `SGLangAPIChat` subclass stamps chunk timestamps for each request and writes a sidecar (`raw/bench_quality_metrics.jsonl`); the evaluator
 filters out warmup by the uuid in `predictions.jsonl` and then aggregates. The fields align with `bench.metrics.v1`: `chunk_itl_ms` is the chunk-level interval,
-`accept_length.avg = Σ output_tokens / Σ verify_ct`, `out_tok_s.avg = Σ output_tokens / Api infer task time elapsed` (the same batch-throughput definition as perf `out_tok_s`), and `n/req_avg/min/max/std` come from per-request data. When no sidecar was produced, this field is `null`.
+`accept_length.avg = Σ output_tokens / Σ verify_ct`, `out_tok_s.avg = Σ output_tokens / Api infer task time elapsed` (the same batch-throughput definition as perf `out_tok_s`, prefill included), `decode_tok_s_user` is the per-request decode throughput `(output_tokens - 1) / (e2e_ms - ttft_ms)` (prefill excluded, the same definition as SGLang/aiperf decode speed; the report quality table shows its p50), and `n/req_avg/min/max/std` come from per-request data. When no sidecar was produced, this field is `null`.
 
 ## 4. Diagnostics
 

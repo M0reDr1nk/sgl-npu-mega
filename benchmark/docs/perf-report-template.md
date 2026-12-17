@@ -25,7 +25,7 @@ State the measurement definition clearly; if any item is missing, the conclusion
 - Model / shape: GLM-5.3, MTP=<n>, ctx=<n>, mem=<n>
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
 - Requests per point: 4 (if a more stable accept/tail latency is needed, state what it was raised to)
-- Quality measurement definition (if applicable): GSM8K 4-shot, limit=<n>, client concurrency=BS (when bs>1, TTFT/TPOT/TPS are concurrency-scenario values); the quality table reports TTFT, TPOT, and TPS (batch output token throughput) by default
+- Quality measurement definition (if applicable): GSM8K 4-shot, limit=<n>, client concurrency=BS (when bs>1, TTFT/TPOT/TPS are concurrency-scenario values); the quality table reports TTFT, TPOT and Decode TPS (median per-user decode tokens/s, prefill excluded) by default
 ```
 
 ## 2. Performance table

@@ -101,7 +101,7 @@ def collect(run_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 "unparsed": _get(quality, "metrics.unparsed"),
                 "ttft_ms": _get(quality, "performance.ttft_ms.avg"),
                 "decode_tpot_ms": _get(quality, "performance.decode_tpot_ms.avg"),
-                "out_tok_s": _get(quality, "performance.out_tok_s.avg"),
+                "decode_tok_s": _get(quality, "performance.decode_tok_s_user.p50"),
                 "accept_length": _get(quality, "performance.accept_length.avg"),
                 "status": quality.get("status", "missing"),
                 "samples": quality.get("samples", []),
@@ -314,7 +314,7 @@ def generate_report(run_dir: Path) -> Path:
                 "",
                 "## Quality",
                 "",
-                "| tool | mode | steps | ctx | bs | accuracy | correct/total | unparsed | TTFT ms | TPOT ms | out tok/s | accept len | status |",
+                "| tool | mode | steps | ctx | bs | accuracy | correct/total | unparsed | TTFT ms | TPOT ms | decode tok/s | accept len | status |",
                 "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
             ]
         )
@@ -333,7 +333,7 @@ def generate_report(run_dir: Path) -> Path:
                     unparsed=_num(row["unparsed"], 0),
                     ttft=_num(row["ttft_ms"]),
                     tpot=_num(row["decode_tpot_ms"], 3),
-                    out=_num(row["out_tok_s"]),
+                    out=_num(row["decode_tok_s"]),
                     alen=_num(row["accept_length"], 3),
                     status=row["status"],
                 )

@@ -73,6 +73,15 @@ def test_performance_out_tok_s_uses_infer_elapsed(tmp_path):
     perf = _performance(path, {"u1", "u2"}, elapsed_s=10.0)
     assert abs(perf["out_tok_s"]["avg"] - 1024 / 10.0) < 1e-9
     assert _performance(path, {"u1", "u2"})["out_tok_s"]["avg"] is None
+    # decode time excludes TTFT: (512 - 1) tokens over (e2e - ttft)
+    rates = [
+        (512 - 1) * 1000.0 / (5000.0 - 100.0),
+        (512 - 1) * 1000.0 / (6000.0 - 200.0),
+    ]
+    expected = sum(rates) / len(rates)
+    assert perf["decode_tok_s_user"]["n"] == 2
+    assert abs(perf["decode_tok_s_user"]["avg"] - expected) < 1e-9
+    assert abs(perf["decode_tok_s_user"]["p50"] - (sum(rates) / len(rates))) < 1e-9
 
 
 def test_infer_elapsed_reads_log(tmp_path):
