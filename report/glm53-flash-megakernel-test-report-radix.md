@@ -35,12 +35,6 @@
 
 GSM8K 4-shot，测试集前 200 题，Greedy 采样，客户端并发度等于 `BS` 列，`ctx=16384`；全部已完成点位样本均满足 `total == 200`、`unparsed == 0`，且已完成成对比较组 **`McNemar p == 1.0000`（无统计学差异）**。为去除投机接受长度微小波动对加速对比的干扰，表内 **MK 的 `steady TPOT` 与 `TPOT p50/p99` 均按同 Native 接受长度归一化换算**（$\text{TPOT}_{\text{MK（同 Accept）}} = \text{TPOT}_{\text{MK实测}} \times \frac{\text{Accept}_{\text{MK}}}{\text{Accept}_{\text{Nat}}}$），原始实测均值列于 `Accept length` 列。
 
-### MTP 3
-
-| BS | Accuracy (Nat / MK) | McNemar p | steady TPOT ms (Nat / MK同Accept) | steady TPOT 降幅 | TPOT p50/p99 ms (Nat / MK同Accept) | 总吞吐 Output TPS (Nat / MK) | Accept length (Nat / MK) | TTFT ms (Nat / MK) |
-|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| **1** | 98.50 (197/200) / **99.00 (198/200)** | **1.0000** | 4.894 / **3.754** | **-23.29%** | 4.933/5.679 / **3.782**/**4.547** | 159.34 / **199.00** | 3.503 / **3.508** | 231.10 / **226.11** |
-
 ### MTP 5
 
 | BS | Accuracy (Nat / MK) | McNemar p | steady TPOT ms (Nat / MK同Accept) | steady TPOT 降幅 | TPOT p50/p99 ms (Nat / MK同Accept) | 总吞吐 Output TPS (Nat / MK) | Accept length (Nat / MK) | TTFT ms (Nat / MK) |
