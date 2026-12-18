@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+output/
+# CI single-op test artifacts (see ci/run_operator_tests.sh)
+report/*
+!report/.gitkeep
+!report/pylint_report.txt
+# the initial-commit test report and its plan are tracked
+!report/glm53-*.md
+
+# builder tile-graph dump (generated, not source)
+optimized_tile_graph.dot
+
+# megakernel/CANN compile cache (generated)
+kernel_meta/
+
+# benchmark reports are tracked per model; raw snapshots stay local
+benchmark/reports/**/*
+!benchmark/reports/**/
+!benchmark/reports/**/*.md

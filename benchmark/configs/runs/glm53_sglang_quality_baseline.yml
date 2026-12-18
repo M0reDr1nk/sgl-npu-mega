@@ -1,0 +1,43 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+# GSM8K accuracy baseline for sglang_spec with SGLANG_ENABLE_OVERLAP_PLAN_STREAM=1
+# (the scripts/launch.sh default for the SGLang paths). Same quality settings as
+# configs/runs/glm53_report_quality.yml; server_concurrency pins every batch size
+# of an MTP step onto its BS 8 server (graph_bs 1..8) so one server serves BS 1,
+# 2, 4 and 8 and the run only pays one server start per MTP.
+run:
+  id: glm53_sglang_quality_baseline
+  suites: [quality]
+  perf_scope: npu_external
+  modes: [sglang_spec]
+  matrix:
+    - {steps: 3, concurrency: 1, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 3, concurrency: 2, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 3, concurrency: 4, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 3, concurrency: 8, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 1, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 2, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 4, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 8, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 1, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 2, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 4, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 8, server_concurrency: 8, graph_bs: "1,2,3,4,5,6,7,8", context_length: 16384, mem: 0.75}
+quality:
+  enabled: true
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  # The first 200 questions of the GSM8K test split.
+  limit: 200
+  max_out_len: 1024
+  few_shot_num: 4
+  generation_kwargs:
+    temperature: 0
+    top_k: 1
+
+server:
+  load_timeout: 5400
