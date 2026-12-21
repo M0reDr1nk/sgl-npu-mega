@@ -72,6 +72,7 @@ class PluginSurfaceTests(unittest.TestCase):
                 "sglang.kernels.plugin_kernels.npu.spec": SimpleNamespace(register=registry)
             }),
             patch("sgl_npu_mega.integration.arg_gate.install_arg_gate"),
+            patch("sgl_npu_mega.integration.profile_follow.install_profile_follow"),
         ):
             register()
         self.assertEqual(

@@ -37,12 +37,13 @@ Inside this repo there are four more layers, and dependencies never go backwards
 
 ### 2.1 Discovery and installation
 
-`register()` does only two things; it does not load models and does not touch the NPU:
+`register()` does only three things; it does not load models and does not touch the NPU:
 
 1. `sglang.kernels.plugin_kernels.npu.spec.register` registers two string paths:
    - `GlmMoeDsaForCausalLM` → `sgl_npu_mega.models.glm52.spec:TARGET`
    - `GlmMoeDsaForCausalLMNextN` → `sgl_npu_mega.models.glm52.spec:NEXTN`
-2. `install_arg_gate()`: uses `register_resolution_hook("handle_other_validations")` to run a pure-configuration gate at argument-parsing time (warning + fall back to native, no exception raised).
+2. `install_profile_follow()`: AFTER hooks on `SchedulerProfilerManager._start_profile` / `_stop_profile`.
+3. `install_arg_gate()`: uses `register_resolution_hook("handle_other_validations")` to run a pure-configuration gate at argument-parsing time (warning + fall back to native, no exception raised).
 
 `Binding.graph_backend()` installs the NextN draft runtime. `draft._install_forward_dispatch()` wraps `draft_forward` and `draft_runner.forward` on the current worker.
 
@@ -118,6 +119,7 @@ Target and fused Draft hand their Session outputs to the host through preallocat
 | KV / request tables | `get_token_to_kv_pool`, `get_req_to_token_pool` | `sglang_bridge` writes MK's slot, page and RoPE buffers | The pools belong to the host. MK graphs bake the buffer addresses into the Session; an address change must raise an error rather than replay silently |
 | This step's token / position | `ForwardBatch` | `ForwardBatchInfo` + `GraphUnit.update` copy it into the capture-time buffers | The plugin owns the capture-time buffers; the host supplies new tensors every step |
 | logits / hidden | Session output | `MegaGraphBackend._copy_output` double buffer | The plugin owns the copies; the host only consumes the current step |
+| Graph metadata | `record_graph` in-process table | Written as `graph_registry_*.jsonl` at profile stop, placed alongside SGLang's `*_ascend_pt/bladert` | The plugin writes the files; SGLang only provides the directory and start/stop |
 | Admission constraints | `GLM52` from `integration/supported_models.py` | `open_role(..., constraints=)` | The values belong to the model; the comparison logic is in `integration/policy.py` |
 
 The field classification of `ForwardBatchInfo` (token / request / persistent / ignored / override) stays in `models/glm52/model_args.py`. `integration/tensor_bind.py` only does copying, address snapshots and three-state binding, and does not know the meaning of this batch's fields.

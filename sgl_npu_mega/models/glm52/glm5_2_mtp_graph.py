@@ -28,6 +28,10 @@ from sgl_npu_mega.integration.tensor_bind import (
     verify_bound_tensor as _verify_bound_tensor,
 )
 from sgl_npu_mega.integration.env import env_flag
+from sgl_npu_mega.integration.graph_registry import (
+    dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
+    record_graph,
+)
 
 def _alloc_staging(src: torch.Tensor) -> torch.Tensor:
     """Allocate a fixed buffer on ``src``'s device and copy ``src`` into it."""
@@ -267,12 +271,27 @@ class Glm52MTPGraphRunner(nn.Module):
         )
         fused_names = graph.op_names
         dump_nodes = fused_names if fused_names else capture.nodes
+        record_graph(
+            dump_nodes,
+            model_label="DRAFT",
+            graph_id=graph.graph_id,
+            tp_rank=self.proposer.mtp_model.tp_rank,
+            device_id=self.device_id,
+            shape=shape,
+        )
         if self.proposer.mtp_model.tp_rank == 0:
             print("\n===== MTP DAG NODES (post-fusion) =====", flush=True)
             for op_id, item in enumerate(dump_nodes):
                 op_name = item if isinstance(item, str) else item.op_name
                 print(f"opId={op_id:<4} op={op_name:<40}", flush=True)
             print("===== END MTP DAG NODES =====\n", flush=True)
+            _dump_dag_nodes_to_file(
+                dump_nodes,
+                model_label="DRAFT",
+                filename="dag_nodes_draft.txt",
+                tp_rank=self.proposer.mtp_model.tp_rank,
+                graph_id=graph.graph_id,
+            )
         if getattr(capture, "_release_intermediate_storage", False):
             for mtp_layer in getattr(self.proposer.mtp_model, "layers", ()):
                 block = getattr(mtp_layer, "mtp_block", None)

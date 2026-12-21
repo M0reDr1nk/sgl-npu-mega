@@ -219,6 +219,40 @@ class TestWeights(unittest.TestCase):
         model = layers.Glm52MoEExpert(args, tp_size=1, ep_size=1)
         self.assertEqual(model.num_experts, args.n_routed_experts)
 
+    def test_native_dag_report_without_operator_payload(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from bladert.graph import constants
+        from sgl_npu_mega.integration.graph_registry import dump_dag_nodes_to_file
+        from sgl_npu_mega.models.glm52.glm5_2 import Glm52MegaKernel
+
+        self.assertIs(Glm52MegaKernel._dump_dag_nodes_to_file, dump_dag_nodes_to_file)
+        previous = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            constants, "operator_home", side_effect=AssertionError("Handwritten payload requested")
+        ):
+            try:
+                os.chdir(tmp)
+                # Check the default and explicit destinations without NPU launches.
+                for profile, expected in (
+                    ("", Path("tools/profile")),
+                    ("explicit", Path("explicit")),
+                ):
+                    with self.subTest(profile=profile), patch.dict(
+                        os.environ, {"MK_PROFILE_DIR": profile}
+                    ):
+                        for role, dump in (("target", Glm52MegaKernel._dump_dag_nodes_to_file),
+                                           ("draft", dump_dag_nodes_to_file)):
+                            filename = role + ".txt"
+                            dump(["AddRmsNorm", "MatMulV3"], model_label=role,
+                                 filename=filename, graph_id=7, tp_rank=2)
+                            text = (expected / filename).read_text()
+                            self.assertIn("# GRAPH_ID=7\n", text)
+                            self.assertIn("# TP_RANK=2\n", text)
+                            self.assertIn("opId=1\top=MatMulV3\t", text)
+            finally:
+                os.chdir(previous)
 
 
 @unittest.skipUnless(device_dependencies, "requires bladert and torch_npu")

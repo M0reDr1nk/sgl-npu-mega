@@ -109,7 +109,7 @@ python3 -m sglang.launch_server \
 ```text
 sgl-npu-mega/
 ├── sgl_npu_mega/
-│   ├── integration/          # graph_backend, draft, policy, binding, routing, arg_gate, env, supported_models, audit, pd_decode, tensor_bind
+│   ├── integration/          # graph_backend, draft, policy, binding, routing, arg_gate, env, supported_models, audit, graph_registry, profile_follow, pd_decode, tensor_bind
 │   ├── models/glm52/         # GLM-5.3/5.2 target / NextN: adapter, build, spec, weight loading, MTP graph and runtime
 │   ├── layers/               # communicator, layernorm, linear, moe, quant_linear
 │   ├── operators/
@@ -123,7 +123,7 @@ sgl-npu-mega/
 │   ├── launch.sh             # start the SGLang server (mode name = target/draft implementation × whether draft is fused)
 │   └── ci/                   # unit_tests.py (CPU unit gate)
 ├── tests/                    # unit (no NPU cards used), operators (test_native_*), models (GLM forward / MTP)
-└── docs/                     # architecture, integration, CI, etc.
+└── docs/                     # architecture, integration, profile/logging, CI, etc.
 ```
 
 ## CI
@@ -140,6 +140,8 @@ and no NPU.
 | A5 native fused architecture, layer boundaries, replay and output ownership | [docs/architecture.md](docs/architecture.md) |
 | Graph backend and mixed graph | [docs/graph_backend_mixed_graph.md](docs/graph_backend_mixed_graph.md) |
 | Plugin integration: contracts, ownership, packaging and deployment | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.md) |
+| Profile usage: follow window, outputs and offline rerun | [docs/profile_usage.md](docs/profile_usage.md) |
+| Profile and logging design | [docs/profile_and_logging_design.md](docs/profile_and_logging_design.md) |
 | dump / debug environment variables | [docs/debug.md](docs/debug.md) |
 | Environment variable list | [docs/envs_list.md](docs/envs_list.md) |
 
