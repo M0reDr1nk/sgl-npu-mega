@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+output/
+# CI and local report artifacts
+report/*
+!report/glm53-megakernel-test-report.md
+
+# builder tile-graph dump (generated, not source)
+optimized_tile_graph.dot
+
+# megakernel/CANN compile cache (generated)
+kernel_meta/

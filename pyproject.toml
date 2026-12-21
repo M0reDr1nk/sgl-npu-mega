@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sgl-npu-mega"
+version = "0.3.2"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = ["bladert==0.3.2.*"]
+
+[project.entry-points."sglang.srt.plugins"]
+npu_megakernel = "sgl_npu_mega:register"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["sgl_npu_mega*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"sgl_npu_mega.operators.collectives" = ["sources/*.cpp", "sources/*.cpp.in"]
+
+[tool.pytest.ini_options]
+# Warning noise the CPU unit gate (scripts/ci/unit_tests.py) would otherwise
+# report on every run. Every entry is anchored on the message, pins the exact
+# category and pins the module that raises it, so a new warning of the same
+# category from any other source still surfaces. Nothing raised from this
+# repository is filtered; in particular the RuntimeWarning from
+# sgl_npu_mega/integration/policy.py stays visible.
+filterwarnings = [
+  # torch/utils/mkldnn.py decorates 14 methods with @torch.jit.script_method and
+  # is imported through torch._inductor.fx_passes while pytest collects.
+  'ignore:`torch\.jit\.script_method` is deprecated\. Please switch to `torch\.compile` or `torch\.export`\.:DeprecationWarning:torch\.jit\._script',
+  # triton cann extension deprecations, raised when the module body runs.
+  'ignore:triton\.language\.extra\.cann\.extension\.atan2 is deprecated and will be removed in the next release; use triton\.language\.extra\.cann\.libdevice\.atan2 instead\.:FutureWarning:triton\.language\.extra\.cann\.extension\.math_ops',
+  'ignore:triton\.language\.extra\.cann\.extension\.isfinited is deprecated and will be removed in the next release; use triton\.language\.extra\.cann\.libdevice\.isfinited instead\.:FutureWarning:triton\.language\.extra\.cann\.extension\.math_ops',
+  'ignore:triton\.language\.extra\.cann\.extension\.finitef is deprecated and will be removed in the next release; use triton\.language\.extra\.cann\.libdevice\.finitef instead\.:FutureWarning:triton\.language\.extra\.cann\.extension\.math_ops',
+  # SWIG builtin types created by a third-party extension module.
+  'ignore:builtin type SwigPyPacked has no __module__ attribute:DeprecationWarning:importlib\._bootstrap',
+  'ignore:builtin type SwigPyObject has no __module__ attribute:DeprecationWarning:importlib\._bootstrap',
+  # The dash pytest plugin still registers pytest_addhooks with old-style options.
+  'ignore:The hookimpl pytest_addhooks uses old-style configuration options \(marks or attributes\)\.:pytest.PytestRemovedIn10Warning:dash\.testing\.plugin',
+  # torch_npu's cuda -> npu transfer banner and its torch.jit notice.
+  'ignore:\s*\*{10,}:ImportWarning:torch_npu\.contrib\.transfer_to_npu',
+  'ignore:torch\.jit\.script and torch\.jit\.script_method will be disabled by transfer_to_npu, which currently does not support them\. If you need to enable them, please do not use transfer_to_npu\.:RuntimeWarning:torch_npu\.contrib\.transfer_to_npu',
+]
