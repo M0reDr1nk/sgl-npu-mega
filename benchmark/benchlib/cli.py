@@ -2,11 +2,10 @@
 
 Examples::
 
-    bench config show -c configs/runs/sglang_perf_mtp5.yml
-    bench plan -c configs/runs/sglang_perf_mtp5.yml
-    bench plan -c configs/runs/mega_perf_mtp5.yml
-    bench run -c configs/runs/sglang_perf_mtp5.yml
-    bench run -c configs/runs/mega_perf_mtp5.yml
+    bench config show -c configs/runs/glm53_report_perf.yml
+    bench plan -c configs/runs/glm53_report_perf.yml
+    bench run -c configs/runs/glm53_report_perf.yml
+    bench run -c configs/runs/glm53_report_perf.yml
     bench serve start sglang_spec
     bench serve stop results/<model>/serve/sglang_spec
     bench wait --check

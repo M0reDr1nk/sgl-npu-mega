@@ -393,7 +393,7 @@ def generate_report(run_dir: Path) -> Path:
             "",
             "## Notes",
             "",
-            "- `decode_tpot_ms` maps aiperf `inter_token_latency` and AISBench `TPOT`; `chunk_itl_ms` maps AISBench `ITL` (real SSE chunk gap).",
+            "- `decode_tpot_ms` maps AISBench `TPOT`; `chunk_itl_ms` maps AISBench `ITL` (real SSE chunk gap).",
             "- `decode_tok_s_user = 1000 / decode_tpot_ms`; do not use AISBench `OutputTokenThroughput` as per-user decode speed.",
             "- `steady_tpot_ms = itl_p50 / accept_length` (and `steady_tok_s_user = 1000 / steady_tpot_ms`) measures prefill-free steady-state decode speed, immune to chunked-prefill stalls after token 1.",
             "- `accept_length = sum(completion_tokens) / sum(spec_verify_ct)`; `accept_rate = sum(correct_drafts) / sum(proposed_drafts)`.",

@@ -1,7 +1,6 @@
 """Dependency-free OpenAI-compatible load generator.
 
-This is a contract reference and a fallback when neither aiperf nor AISBench is
-available.  It sends repeated text and measures client-side TTFT and decode
+This is a contract reference and a fallback when AISBench is not available.  It sends repeated text and measures client-side TTFT and decode
 latency; ISL is approximate because the server re-tokenizes the prompt.
 """
 

@@ -21,7 +21,7 @@ State the measurement definition clearly; if any item is missing, the conclusion
 ```markdown
 - Date:
 - run: `<baseline-run-dir>` / `<candidate-run-dir>`
-- Tool: AISBench `<version>` (`npu_external`) or aiperf `<version>` (internal)
+- Tool: AISBench `<version>` (`npu_external`)
 - Model / shape: GLM-5.3, MTP=<n>, ctx=<n>, mem=<n>
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
 - Requests per point: 4 (if a more stable accept/tail latency is needed, state what it was raised to)
@@ -54,7 +54,7 @@ Generated from the `### ITL distribution (chunk level)` section:
 2. Draw latency conclusions from **p50/p99**, not avg: the ITL avg for bs2 with long ISL is pulled up by 5–11 s preemption stalls.
 3. 4 requests per point by default, with a standard error of the point mean of about 0.1–0.3; a TTFT/TPOT/throughput difference of <2% counts as on par, and an accept difference of <0.3 warrants no cross-stack conclusion.
 4. Read accept length together with ITL: `ITL / accept ≈ TPOT`; if the three do not line up, the measurement definitions are being mixed.
-5. Put quality data in its own section, stating the number of shots, limit, and evaluator version, and do not mix it with the historical aiperf 0-shot results.
+5. Put quality data in its own section, stating the number of shots, limit, and evaluator version, and do not mix it with the historical 0-shot results.
 
 ## 5. Data persistence conventions
 

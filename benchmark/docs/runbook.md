@@ -5,10 +5,9 @@ All commands are run under `benchmark/`.
 ## 1. Inspecting configuration and plan
 
 ```bash
-./bench config show -c configs/runs/sglang_perf_mtp5.yml
-./bench plan       -c configs/runs/sglang_perf_mtp5.yml
-./bench plan       -c configs/runs/mega_perf_mtp5.yml
-./bench run        -c configs/runs/sglang_perf_mtp5.yml --dry-run
+./bench config show -c configs/runs/glm53_report_perf.yml
+./bench plan       -c configs/runs/glm53_report_perf.yml
+./bench run        -c configs/runs/glm53_report_perf.yml --dry-run
 ```
 
 `config show` lists the source of each field at the end; `plan` expands points by server group; `--dry-run` only prints the external commands and does not start the server.
@@ -16,11 +15,11 @@ All commands are run under `benchmark/`.
 ## 2. Server lifecycle
 
 ```bash
-./bench serve modes -c configs/runs/quick.yml
-./bench serve start sglang_spec -c configs/runs/quick.yml
-./bench serve status -c configs/runs/quick.yml
-./bench serve stop --run-dir results/<model>/serve/sglang_spec -c configs/runs/quick.yml
-./bench wait --check -c configs/runs/quick.yml
+./bench serve modes -c configs/runs/glm53_report_perf.yml
+./bench serve start sglang_spec -c configs/runs/glm53_report_perf.yml
+./bench serve status -c configs/runs/glm53_report_perf.yml
+./bench serve stop --run-dir results/<model>/serve/sglang_spec -c configs/runs/glm53_report_perf.yml
+./bench wait --check -c configs/runs/glm53_report_perf.yml
 ```
 
 `serve start` reuses `scripts/launch.sh`; it first cleans up leftover servers in this workspace and waits for free cards. `serve stop` returns only after HBM has actually been released. When cards are occupied by another job, `bench run` sets that group to `waiting_cards` and keeps waiting for cards: waiting for cards **does not consume** `server.start_retries` and is not treated as a failure; each card-wait window is `server.start_retry_wait` seconds, with no overall limit by default (`server.card_wait_limit: 0`; set a positive number and exceeding it records `server_down`). `bench run --resume` keeps the completed groups and discards interrupted, unfinished groups, avoiding duplicate or stuck `starting` entries in `run.json`. `bench wait` blocks when cards are occupied by other containers.
@@ -28,26 +27,25 @@ All commands are run under `benchmark/`.
 ## 3. Running a run
 
 ```bash
-# main performance runs (one per stack)
-./bench run -c configs/runs/sglang_perf_mtp5.yml
-./bench run -c configs/runs/mega_perf_mtp5.yml
+# report performance run (both stacks in one run)
+./bench run -c configs/runs/glm53_report_perf.yml
 
-# full quality runs (run separately; client concurrency = matrix BS, collecting accuracy together with TTFT/TPOT/ITL/accept, see docs/artifacts.md)
-./bench run -c configs/runs/sglang_quality_gsm8k_mtp5.yml
-./bench run -c configs/runs/mega_quality_gsm8k_mtp5.yml
+# full quality runs (client concurrency = matrix BS, collecting accuracy together with TTFT/TPOT/ITL/accept, see docs/artifacts.md)
+./bench run -c configs/runs/glm53_sglang_quality_baseline.yml
+./bench run -c configs/runs/glm53_report_quality.yml
 
 # override the tool
-./bench run -c configs/runs/sglang_perf_mtp5.yml --loadgen aiperf
+./bench run -c configs/runs/glm53_report_perf.yml --loadgen openai
 
 # resume, run only matching points, keep the last server
-./bench run -c configs/runs/sglang_perf_mtp5.yml --resume
-./bench run -c configs/runs/sglang_perf_mtp5.yml --only isl1024
-./bench run -c configs/runs/sglang_perf_mtp5.yml --no-stop
+./bench run -c configs/runs/glm53_report_perf.yml --resume
+./bench run -c configs/runs/glm53_report_perf.yml --only isl1024
+./bench run -c configs/runs/glm53_report_perf.yml --no-stop
 ```
 
-The run directory is printed at the end of the command, in the form `results/GLM-5.3/20261207_101500_sglang_perf_mtp5/`.
+The run directory is printed at the end of the command, in the form `results/GLM-5.3/20261207_101500_glm53_report_perf/`.
 
-Performance measurement definition: `configs/runs/*_perf_*.yml` fixes `temperature: 0` and `top_k: 1` (greedy), and additionally passes `seed: 42` through `workload.extra_inputs` as a fallback; the prompt is fixed by `BENCH_SYNTHETIC_SEED`/`random_seed`. The stability of `accept_length` also depends on the number of requests per point: `requests` in the matrix defaults to 4, giving a standard error of the point mean of about 0.3; when more stable accept data is needed, raise `requests` for the corresponding entry (for example to 32). The reproducibility check uses `configs/runs/accept_stability.yml`: run the same point twice and compare the per-request accept and `input_tokens`.
+Performance measurement definition: `configs/runs/*_perf_*.yml` fixes `temperature: 0` and `top_k: 1` (greedy), and additionally passes `seed: 42` through `workload.extra_inputs` as a fallback; the prompt is fixed by `BENCH_SYNTHETIC_SEED`/`random_seed`. The stability of `accept_length` also depends on the number of requests per point: `requests` in the matrix defaults to 4, giving a standard error of the point mean of about 0.3; when more stable accept data is needed, raise `requests` for the corresponding entry (for example to 32).
 
 ## 4. Reporting
 
@@ -82,7 +80,7 @@ The commonly used legacy variables are kept as the highest-priority overrides: `
 
 General override: `BENCH__server__port=18334` (the double underscore indicates nesting).
 
-`aiperf` / `ais_bench` are invoked by the harness directly by name via `subprocess` (`loadgen.aiperf.binary` / `loadgen.ais_bench.binary`, defaulting to `aiperf` / `ais_bench`), **without going through a shell**, so when they are installed in `/usr/local/python3.12.15/bin` you must put it on `PATH`, otherwise you get `[Errno 2] No such file or directory: 'aiperf'`; you can also write an absolute path for `binary` in the configuration.
+`ais_bench` is invoked by the harness directly by name via `subprocess` (`loadgen.ais_bench.binary`, defaulting to `ais_bench`), **without going through a shell**, so when it is installed in `/usr/local/python3.12.15/bin` you must put it on `PATH`, otherwise you get `[Errno 2] No such file or directory: 'ais_bench'`; you can also write an absolute path for `binary` in the configuration.
 
 ## 7. Quality data
 

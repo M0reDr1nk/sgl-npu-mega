@@ -18,30 +18,6 @@ def write_yaml(tmp_path):
 
 
 @pytest.fixture
-def aiperf_profile(tmp_path):
-    payload = {
-        "schema_version": "1.7",
-        "aiperf_version": "0.14.0",
-        "is_complete": True,
-        "error_summary": [],
-        "time_to_first_token": {"unit": "ms", "avg": 100.0, "p50": 90.0, "p99": 120.0},
-        "inter_token_latency": {"unit": "ms", "avg": 10.0, "p50": 9.0, "p99": 11.0},
-        "inter_chunk_latency": {"unit": "ms", "avg": 20.0, "p50": 19.0, "p99": 21.0},
-        "output_token_throughput": {"unit": "tokens/sec", "avg": 80.0},
-        "request_latency": {"unit": "ms", "avg": 500.0, "p50": 480.0, "p99": 600.0},
-        "total_isl": {"unit": "tokens", "avg": 4096.0},
-        "total_osl": {"unit": "tokens", "avg": 256.0},
-        "request_count": {"unit": "requests", "avg": 4.0},
-        "completed_request_count": {"unit": "requests", "avg": 4.0},
-        "spec_decode_token_weighted_acceptance_length": {"unit": "ratio", "avg": 3.5},
-        "spec_decode_overall_draft_acceptance_rate": {"unit": "%", "avg": 42.0},
-    }
-    path = tmp_path / "profile_export_aiperf.json"
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
-@pytest.fixture
 def aisbench_tree(tmp_path):
     root = tmp_path / "20260101_000000" / "performances" / "sglang-perf"
     root.mkdir(parents=True)

@@ -159,7 +159,7 @@ def test_plan_quality_points_carry_concurrency():
     from benchlib.config import load_config
     from benchlib.plan import build_plan
 
-    path = "configs/runs/mega_quality_gsm8k_mtp5.yml"
+    path = "configs/runs/glm53_sglang_quality_baseline.yml"
     plan = build_plan(load_config(path), path)
     for group in plan.groups:
         for point in group.quality_points:

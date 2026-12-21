@@ -96,7 +96,7 @@ def _workload(
             "warmup_requests",
             run.get(
                 "warmup_requests",
-                workload_cfg.get("warmup_requests", cfg.get("loadgen.aiperf.warmup_requests", 0)),
+                workload_cfg.get("warmup_requests", cfg.get("loadgen.ais_bench.warmup_requests", 0)),
             ),
         )
     )
@@ -121,11 +121,8 @@ def build_plan(cfg: Config, config_path: str) -> Plan:
         raise ConfigError("workload must be a mapping")
 
     modes = [str(item) for item in _as_list(run.get("modes") or [cfg.get("stack.baseline_mode", "sglang_spec")])]
-    scope = str(run.get("perf_scope", "internal"))
-    if scope == "npu_external":
-        default_loadgen = "ais_bench"
-    else:
-        default_loadgen = str(run.get("perf_loadgen") or cfg.get("loadgen.default", "aiperf"))
+    scope = str(run.get("perf_scope", "npu_external"))
+    default_loadgen = str(run.get("perf_loadgen") or cfg.get("loadgen.default", "ais_bench"))
     reserve = int(run.get("context_reserve", 512))
 
     quality_cfg = cfg.get("quality") or {}
