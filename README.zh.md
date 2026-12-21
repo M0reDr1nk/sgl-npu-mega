@@ -117,10 +117,15 @@ sgl-npu-mega/
 │   ├── build.sh              # CMake 构建 + 打 wheel + 安装 + 干净环境校验
 │   ├── set_env.sh            # CANN / PYTHONPATH
 │   ├── launch.sh             # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
-│   └── ci/                   # ci.sh、env.sh、run_glm52.sh、run_glm52_mtp.sh
+│   └── ci/                   # unit_tests.py（CPU 单测门禁）
 ├── tests/                    # unit（不占卡）、operators（test_native_*）、models（GLM forward / MTP）
 └── docs/                     # 架构、接入、CI 等
 ```
+
+## CI
+
+`.github/workflows/unit-test.yml` 在每次 PR 和 push 上跑 CPU 单测门禁，`lint.yml` 只跑 pylint 的错误级检查。
+门禁本身是 `python3 scripts/ci/unit_tests.py`，只需要 `pytest`、`pyyaml` 和 CPU 版 `torch`，不需要 NPU。
 
 ## 文档索引
 
@@ -131,7 +136,6 @@ sgl-npu-mega/
 | 插件接入：契约、所有权、出包与部署 | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.md) |
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
 | 环境变量清单 | [docs/envs_list.md](docs/envs_list.md) |
-| CI 编排 | [docs/ci.md](docs/ci.md) |
 
 ## License
 

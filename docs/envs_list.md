@@ -22,7 +22,7 @@ It does not include BladeRT's own development variables (see [Blade-private `doc
 | `SGLANG_PLUGINS` | Unrestricted | Read by SGLang `srt/plugins` | General plugin allowlist; when set it must contain `npu_megakernel`, otherwise the plugin is not loaded |
 | `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` | `0` | Read by `integration/binding.py`; written by `scripts/launch.sh` | When non-zero, the MK binding refuses to install; the service launch script sets it explicitly to `0` |
 | `SGLANG_ENABLE_EMBED_REPLICATION` | `1` (written by launch) | Written by `scripts/launch.sh`; read by the sglang host `layers/vocab_parallel_embedding.py` | The embedding must be replicated; the plugin only references this variable name in its error message |
-| `SCHEDULING_MODE` | `static` | Read by `bladert.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh`, `scripts/ci/env.sh` | Native capture supports `static` and `dynamic` on Ascend950. Restart the process after changing this setting. |
+| `SCHEDULING_MODE` | `static` | Read by `bladert.graph.compile.scheduling` (once at import); read by `integration/policy.py`; written by `scripts/set_env.sh`, `scripts/launch.sh` | Native capture supports `static` and `dynamic` on Ascend950. Restart the process after changing this setting. |
 | `MK_SOURCE_DIR` | Auto-discovered | Read by `bladert.graph.paths` | BladeRT package root override; usually no need to export it, and the deployment documentation does not recommend presetting it |
 | `MK_CACHE_DIR` | `${XDG_CACHE_HOME:-~/.cache}/megakernel` | Read by BladeRT `graph/compile/cache_paths.py` (once at import) | L4 compile cache root; pointing it at an existing cache directory reuses compiled artifacts |
 | `MK_DISABLE_MEMORY_REUSE` | Unset | Read by the BladeRT builder `memory_planner.cpp`, `buffer_manager.h`, and `runtime.py` | Only turns off memory reuse (intra-graph reuse and cross-graph workspace sharing) when set to `1` (`0`/`true`/empty string have no effect) |
@@ -66,11 +66,10 @@ This group is mainly for development/build/deployment scripts; the service proce
 | `scripts/launch.sh` | `MODEL`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `PYTHON`, `MAX_RUNNING_REQUESTS`, `CUDA_GRAPH_BS` | `MODEL` is required; the rest control the launch command, batch and port; it also exports the mode switches and SGLang's embedding / overlap settings to the child process |
 | `scripts/set_env.sh` | `CANN_DIR`, `ASCEND_TOOLKIT_HOME`, `SG`, `ARCH_PREFIX`, `PYTHONPATH`, `SCHEDULING_MODE` | CANN root, BladeRT import, sglang source tree, architecture prefix, development tree PYTHONPATH, scheduling mode |
 | `scripts/build.sh` | `PYTHON`, `JOBS`, `ENABLE_PRE_DISPATCH`, `ENABLE_PLATFORM_A5/A3`, `PIP_DISABLE_PIP_VERSION_CHECK` | Interpreter, parallelism, pre-dispatch, platform switches and pip version check |
-| `scripts/ci/env.sh` | `DEVICE_ID`, `CI_DEVICE_IDS`, `OP_TEST_MULTI_RANK`, `ALLGATHER_STRESS_ITERS`, `OP_TEST_STALL_SEC`, `OP_TEST_WALL_SEC`, `FORWARD_STALL_SEC`, `CI_DEVICE_POLL_SEC`, `MEGA_KERNEL_HOME`, `SGL_NPU_MEGA_ROOT`, `SCHEDULING_MODE`, `PYTHON` | CI card selection, multi-card/operator tests, timeouts and watchdogs, repository root and build output root |
 | `tests/models` | `MODEL`/`MODEL_PATH`, `ENABLE_PROFILE`, `RANK`/`WORLD_SIZE`/`TORCHELASTIC_*` | Test model path, profile switch and torchrun topology |
 | `tests/operators` | `DEVICE_ID` | Single-card operator test selects the NPU device |
 
-`DEVICE_ID` is only used in tests/CI and does not enter the plugin runtime list. For the full CI parameters, see [ci.md](ci.md).
+`DEVICE_ID` is only used in tests and does not enter the plugin runtime list.
 
 ## 6. Parsing rules
 

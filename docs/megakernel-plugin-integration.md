@@ -411,7 +411,7 @@ The launch script accepts only the canonical modes in the table; any other value
 
 ### 8.6 Validation Layers
 
-`scripts/ci/ci.sh` organizes validation into four independently runnable stages: build, unit, operators, and forward; `ops` combines unit and operators. The CPU unit gate uses `scripts/ci/unit_tests.py`, while Native operator and full-network validation require devices. Forward validation supports synthetic and real weights. See the [CI documentation](ci.md) for complete commands.
+The CPU unit gate is `scripts/ci/unit_tests.py`; the device tests under `tests/operators` and `tests/e2e` need cards and are run manually.
 
 Contract guards have three categories: AST tests fix package dependencies and host method surfaces; unit tests fix gates, routing, tensor addresses, prewarm, and Draft behavior; and post-build clean-environment checks fix wheel contents. Device-side full-network and end-to-end validation covers actual serving paths.
 
@@ -438,4 +438,4 @@ The following boundaries are part of the current design, and their prerequisites
 | GLM model integration | `models/glm52/{spec,build,adapter,sglang_bridge,model_args,target_metadata}.py` |
 | Generic layers and operators | `layers/`, `operators/{native,ascendc,collectives}/`, `parallel.py` |
 | BladeRT single-graph runtime | `Blade-private/bladert/graph/{capture,compile,ops,cache,native}` |
-| Build, launch, and validation | `scripts/build.sh`, `scripts/launch.sh`, `scripts/ci/ci.sh`, `tests/unit/` |
+| Build, launch, and validation | `scripts/build.sh`, `scripts/launch.sh`, `tests/unit/` |

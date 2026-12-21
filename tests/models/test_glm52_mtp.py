@@ -4,7 +4,7 @@ Single-process (TP=1):
     python tests/models/test_glm52_mtp.py
 
 Multi-process (one process per device):
-    bash scripts/ci/run_glm52_mtp.sh 0 1
+    torchrun --nproc_per_node=2 tests/models/test_glm52_mtp.py
 """
 
 import argparse

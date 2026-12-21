@@ -35,4 +35,4 @@ jobs:
         run: >
           pylint --rcfile=.pylintrc --disable=all --enable=E
           --disable=import-error sgl_npu_mega scripts/ci/unit_tests.py
-          scripts/ci/scope.py tests/e2e
+          tests/e2e

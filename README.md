@@ -121,10 +121,17 @@ sgl-npu-mega/
 │   ├── build.sh              # CMake build + wheel packaging + install + clean-environment validation
 │   ├── set_env.sh            # CANN / PYTHONPATH
 │   ├── launch.sh             # start the SGLang server (mode name = target/draft implementation × whether draft is fused)
-│   └── ci/                   # ci.sh, env.sh, run_glm52.sh, run_glm52_mtp.sh
+│   └── ci/                   # unit_tests.py (CPU unit gate)
 ├── tests/                    # unit (no NPU cards used), operators (test_native_*), models (GLM forward / MTP)
 └── docs/                     # architecture, integration, CI, etc.
 ```
+
+## CI
+
+`.github/workflows/unit-test.yml` runs the CPU unit gate on every PR and push, and
+`lint.yml` runs pylint with errors only. The gate itself is
+`python3 scripts/ci/unit_tests.py`; it needs `pytest`, `pyyaml` and a CPU `torch`,
+and no NPU.
 
 ## Documentation index
 
@@ -135,7 +142,6 @@ sgl-npu-mega/
 | Plugin integration: contracts, ownership, packaging and deployment | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.md) |
 | dump / debug environment variables | [docs/debug.md](docs/debug.md) |
 | Environment variable list | [docs/envs_list.md](docs/envs_list.md) |
-| CI orchestration | [docs/ci.md](docs/ci.md) |
 
 ## License
 

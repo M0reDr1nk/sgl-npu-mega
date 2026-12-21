@@ -8,7 +8,7 @@ Multi-process TP2 (run in separate terminals):
     python tests/models/test_glm52_forward.py --tp_size 2 --rank 1 --device_id 1
 
 CI entry (from the repository root):
-    bash scripts/ci/run_glm52.sh tp=2 deviceid=0,1
+    torchrun --nproc_per_node=2 tests/models/test_glm52_forward.py
 """
 
 import argparse
