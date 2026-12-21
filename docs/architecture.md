@@ -1,0 +1,72 @@
+# Architecture, Plugin Boundary, and Mixed-Graph Backend
+
+This document describes the layering between SGLang, `sgl-npu-mega`, and BladeRT (`bladert`), the plugin integration contract, mixed-graph capture/replay, and data ownership.
+
+## 1. Repository and internal layering
+
+| Layer | Owns | Does not own |
+| --- | --- | --- |
+| **SGLang (L1)** | Scheduling, graph buckets, warmup, sampler, KV / request pools, native NPU graphs (`_graphs`), plugin discovery (`sglang.srt.plugins`) and `HookRegistry` | BladeRT Session internals, operator tile contracts, GLM packed batch staging |
+| **sgl-npu-mega (L2/L3)** | Plugin registration, admission gates, `MegaGraphBackend` Session tables (`_sessions`, `_short_sessions`, `_step_sessions`), zero-copy GLM weight/KV handoff, `TiledOperator` contracts (`operators/native/`), SDK/P2P collectives (`operators/collectives/`), on-demand AscendC kernels (`operators/ascendc/`) | Scheduler, sampling policy, graph compiler, device static/dynamic scheduling |
+| **BladeRT (`bladert`, L4)** | `MegaCapture`, `GraphUnit`, native sub-function compilation/caching, device static/dynamic scheduling, AICPU runtime | SGLang batch semantics, multi-graph container / eviction policy, model admission |
+
+Dependencies are strictly one-way (`sglang` → `sgl_npu_mega` → `bladert`). Inside `sgl_npu_mega`, `models/` may import `integration/`, `layers/`, and `operators/`, while `integration/`, `layers/`, and `operators/` never import `models/` (enforced statically by `tests/unit/test_layer_boundaries.py`).
+
+## 2. Plugin registration and admission
+
+`pyproject.toml` pins `bladert==0.3.2.*` and exposes entry point `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`.
+
+`register()` stays torch/NPU-free and performs three actions:
+
+1. Registers lazy spec paths via `sglang.kernels.plugin_kernels.npu.spec.register`:
+   - `GlmMoeDsaForCausalLM` → `sgl_npu_mega.models.glm52.spec:TARGET`
+   - `GlmMoeDsaForCausalLMNextN` → `sgl_npu_mega.models.glm52.spec:NEXTN`
+2. Installs `integration.profile_follow.install_profile_follow()` so SGLang's `/start_profile` / `/stop_profile` automatically opens BladeRT profiling windows and flushes in-memory graph metadata (`integration.graph_registry`).
+3. Installs `integration.arg_gate.install_arg_gate()` to warn on unsupported server configurations during argument resolution without raising.
+
+At model initialization (`init_attention_backends`), the host calls `spec.prepare_*` → `integration.binding.open_role(...)`, which checks common deployment gates (`decode.backend == "full"`, `serving_config_failures`, physical request slots, overlap plan stream disabled, memory saver disabled) and model-specific KV/layout checks (`sglang_bridge.accept`). Expected unsupported configurations return SGLang's `Decline`, leaving the host on its native NPU graph path.
+
+## 3. Mixed-graph backend (`MegaGraphBackend`)
+
+`MegaGraphBackend` subclasses SGLang's `NPUCudaGraphBackend` and overrides `capture_one`, `replay`, and `cleanup` while inheriting `can_run`.
+
+### Capture (`capture_one`)
+
+1. Calls `super().capture_one(...)` first so every shape keeps its native NPU graph in `_graphs[shape_key]`.
+2. Checks local admissibility (`target_route` for Target, `supports_batch_layout` for Draft) and runs a cross-rank `MIN` vote (`agree_target_route`).
+3. For admitted shapes, records one or more BladeRT `GraphUnit` sessions using `open_native_capture()` and publishes them only if all TP ranks succeed (`all_admit`):
+   - `_sessions`: general Target decode/verify or fused Draft sessions.
+   - `_short_sessions`: short-context Target verify or fused Draft sessions (bypassing QLI when visible sequence length fits `index_topk`).
+   - `_step_sessions`: single-step Draft sessions when `SGLANG_NPU_FUSE_DRAFT_DECODE=0` (`stepwise` mode).
+4. Optional capture-time warmup (`SGLANG_NPU_MK_SESSION_WARMUP=1`, default) calibrates static queues and replays each session once on temporary borrowed KV slots before publication.
+
+### Replay and execution seams
+
+Each forward replays either one MK Session or the native `_graphs[shape_key]`:
+
+| Path | Driver | MK action | Fallback |
+| --- | --- | --- | --- |
+| Target decode / verify | `DecodeCudaGraphRunner` | `sglang_bridge` stages `ForwardBatchInfo`, `unit.update()` → `unit.replay()` → double-buffered output copy | `NPUCudaGraphBackend.replay` on `TargetRoute.HOST` |
+| Fused Draft (default) | `EAGLEDraftCudaGraphRunner` | `NpuEagleDraftRuntime.begin_draft_round` picks general or short Session; `MegaGraphBackend.replay` produces all draft tokens in one replay | Host draft graph / eager |
+| Stepwise Draft (`SGLANG_NPU_FUSE_DRAFT_DECODE=0`) | SGLang draft loop | `NpuEagleDraftRuntime._prepare_stepwise` picks a single-step Session from `_step_sessions`; host runs the loop and sampler | Host draft graph / eager |
+
+In the default `replicated` vote mode (`SGLANG_NPU_MK_TP_VOTE=replicated`), Target decode/verify uses replicated scheduler inputs without per-step CPU votes. Disaggregated PD decode forces `always` voting and checks per-request KV handoff readiness.
+
+## 4. Operators and collectives
+
+- **`operators/native/`** (31 modules): explicit `TiledOperator` contracts keyed by Torch/TorchNPU overloads in `TORCH_CAPTURE`. Unregistered ops stay outside the graph unless an export cache entry exists or `MK_AUTO_COARSE_COLD=1`.
+- **`operators/collectives/`**: captures `_c10d_functional` `all_reduce` (P2P IPC fast path for small/medium BF16 payloads with HCCL AIV fallback), `all_gather_into_tensor` (auto-tiered CCU domains, used by TP `ParallelLinear` LM head), and `wait_tensor`.
+- **`operators/ascendc/`**: capture-only handwritten AscendC kernels (`moe_init_routing` for small direct-route windows, `pack_scatter_dsa_c8_kv` for C8 KV packing), built into `ascendc_ops.so` + `.o` files and bundled in the platform wheel under `sgl_npu_mega/operators/runtime/`.
+
+## 5. Data ownership
+
+| Data | Source | Ownership & safety invariant |
+| --- | --- | --- |
+| Model weights | SGLang `state_dict` | Passed zero-copy via `build_runtime`; `mark_host_owned_storages` prevents preprocessing from freeing host memory, verified by before/after pointer checks in `Binding.build`. |
+| KV / request pools | `get_token_to_kv_pool`, `get_req_to_token_pool` | Owned by SGLang. `FieldBinder` (`integration/tensor_bind.py`) snapshots persistent pool addresses and raises on pool swap instead of replaying against stale memory. |
+| Per-step metadata | `ForwardBatch` | Staged into fixed capture buffers (`target_metadata.stage_target` on NPU) and copied/verified via `GraphUnit.update`. |
+| Session outputs | BladeRT `Session` | Copied into preallocated double buffers (`MegaGraphBackend._copy_output`) before returning to SGLang; `SGLANG_ENABLE_OVERLAP_PLAN_STREAM` is rejected at install time. |
+
+## 6. Extending to a second model
+
+Add a new package under `sgl_npu_mega/models/<arch>/` implementing `spec.py`, `sglang_bridge.py`, and `build.py`, then declare its `ModelProvider` and `ModelConstraints` in `sgl_npu_mega/integration/supported_models.py` without modifying `integration/`.
