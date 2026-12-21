@@ -160,7 +160,7 @@ def test_plan_quality_points_carry_concurrency():
     from benchlib.plan import build_plan
 
     path = "configs/runs/glm53_sglang_quality_baseline.yml"
-    plan = build_plan(load_config(path), path)
+    plan = build_plan(load_config(path, env={"MODEL": "/tmp/bench-model"}), path)
     for group in plan.groups:
         for point in group.quality_points:
             # The client batch size is the point's own bs; the server group may be

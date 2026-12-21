@@ -81,6 +81,7 @@ def mini_config(tmp_path):
 include:
   - configs/defaults.yml
 model:
+  path: /tmp/bench-model
   served_name: test-model
   tokenizer: /tmp/tokenizer
 server:

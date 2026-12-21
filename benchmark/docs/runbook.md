@@ -78,6 +78,13 @@ Outputs the per-question pairing, wins/losses/ties, and the exact McNemar p valu
 
 The commonly used legacy variables are kept as the highest-priority overrides: `MODEL`, `SERVED_MODEL_NAME`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `RESULTS_ROOT` (the model segment is always appended: `<RESULTS_ROOT>/<model>`), `ASCEND_RT_VISIBLE_DEVICES`, `EXTRA_LAUNCH_ARGS`.
 
+`MODEL` is required. `configs/defaults.yml` and `configs/models/glm-5.3.yml` set `model.path: ${MODEL}`, and `served_name` / `tokenizer` follow `model.path`. The repository ships no checkpoint path, so an unset `MODEL` fails the config load with `model.path is unresolved` instead of pointing at a directory that exists on only one machine:
+
+```bash
+export MODEL=/path/to/GLM-5.3-W4A8
+./bench run -c configs/runs/glm53_report_perf.yml
+```
+
 General override: `BENCH__server__port=18334` (the double underscore indicates nesting).
 
 `ais_bench` is invoked by the harness directly by name via `subprocess` (`loadgen.ais_bench.binary`, defaulting to `ais_bench`), **without going through a shell**, so when it is installed in `/usr/local/python3.12.15/bin` you must put it on `PATH`, otherwise you get `[Errno 2] No such file or directory: 'ais_bench'`; you can also write an absolute path for `binary` in the configuration.

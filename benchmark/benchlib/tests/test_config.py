@@ -42,6 +42,36 @@ def test_generic_env_override(tmp_path):
     assert cfg.get("server.port") == 7
 
 
+def test_model_path_reads_the_model_env_var(write_yaml):
+    run = write_yaml(
+        "run.yml",
+        "model:\n  path: ${MODEL}\n  served_name: ${model.path}\n",
+    )
+    cfg = load_config(run, env={"MODEL": "/ckpt/glm"})
+    assert cfg.get("model.path") == "/ckpt/glm"
+    assert cfg.get("model.served_name") == "/ckpt/glm"
+
+
+def test_unset_model_env_var_is_rejected(write_yaml):
+    run = write_yaml("run.yml", "model:\n  path: ${MODEL}\n")
+    with pytest.raises(ConfigError, match="MODEL"):
+        load_config(run, env={})
+
+
+def test_explicit_model_path_needs_no_env_var(write_yaml):
+    run = write_yaml("run.yml", "model:\n  path: /ckpt/explicit\n")
+    cfg = load_config(run, env={})
+    assert cfg.get("model.path") == "/ckpt/explicit"
+
+
+def test_shipped_defaults_take_the_model_path_from_the_environment():
+    cfg = load_config("configs/runs/glm53_report_perf.yml", env={"MODEL": "/ckpt/glm"})
+    assert cfg.get("model.path") == "/ckpt/glm"
+    assert cfg.get("model.tokenizer") == "/ckpt/glm"
+    with pytest.raises(ConfigError, match="MODEL"):
+        load_config("configs/runs/glm53_report_perf.yml", env={})
+
+
 def test_model_slug_and_per_model_results_dir(tmp_path):
     from benchlib.config import Config, model_slug, results_dir
 

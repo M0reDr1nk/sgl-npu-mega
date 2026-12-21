@@ -2,8 +2,11 @@
 
 Performance, speculative accept length, and dataset quality testing. The entry point is `bench`:
 
+The checkpoint directory comes from the `MODEL` environment variable; the configs read it as `${MODEL}` and the load fails if it is unset.
+
 ```bash
 cd benchmark
+export MODEL=/path/to/GLM-5.3-W4A8
 ./bench plan -c configs/runs/glm53_report_perf.yml
 ./bench run  -c configs/runs/glm53_report_perf.yml --dry-run
 ./bench run  -c configs/runs/glm53_report_perf.yml

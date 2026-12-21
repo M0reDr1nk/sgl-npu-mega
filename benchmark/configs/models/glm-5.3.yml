@@ -1,6 +1,7 @@
 model:
   name: GLM-5.3
-  path: /data/x00983868/weights/GLM-5.3-W4A8C8-from-MXFP8
+  # Same source as defaults.yml: the checkpoint directory comes from MODEL.
+  path: ${MODEL}
   served_name: ${model.path}
   tokenizer: ${model.path}
   reasoning: true

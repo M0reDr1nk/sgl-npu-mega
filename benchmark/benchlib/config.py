@@ -265,7 +265,29 @@ def load_config(path: str | os.PathLike[str], env: dict[str, str] | None = None)
     config.data = current
 
     _validate_scalars(config)
+    _validate_model_path(config)
     return config
+
+
+def _validate_model_path(config: Config) -> None:
+    """Reject a model path that interpolation could not resolve.
+
+    ``${MODEL}`` stays in the merged config when the variable is unset, and a
+    literal ``${MODEL}`` would otherwise reach the server launcher as a
+    directory name. Fail here, where the cause is still obvious.
+    """
+    path = config.get("model.path")
+    if path is None:
+        return
+    if not isinstance(path, str) or not path.strip():
+        raise ConfigError("model.path must be a non-empty string")
+    unresolved = _REF.search(path)
+    if unresolved:
+        name = unresolved.group(1)
+        raise ConfigError(
+            f"model.path is unresolved: {path!r}. "
+            f"Set the {name} environment variable to the checkpoint directory."
+        )
 
 
 def _validate_scalars(config: Config) -> None:

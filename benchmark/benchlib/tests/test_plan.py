@@ -32,7 +32,7 @@ def test_plan_matrix_cross_product(tmp_path):
     config.write_text(
         """
 include: [configs/defaults.yml]
-model: {served_name: m, tokenizer: /tmp/t}
+model: {path: /tmp/bench-model, served_name: m, tokenizer: /tmp/t}
 run:
   id: cross
   suites: [perf]
@@ -56,7 +56,7 @@ def test_quality_only_plan_has_no_perf_points(tmp_path):
         """
 include:
   - configs/defaults.yml
-model: {served_name: m, tokenizer: /tmp/t}
+model: {path: /tmp/bench-model, served_name: m, tokenizer: /tmp/t}
 run:
   id: q
   suites: [quality]
