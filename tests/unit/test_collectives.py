@@ -1,12 +1,11 @@
 # Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
 
-"""Capture contracts for HCCL/AIV/P2P collective providers."""
+"""Capture contracts use the actual group and Torch tensor geometry."""
 
-import ctypes
-import tempfile
-import unittest
 from contextlib import nullcontext
 from pathlib import Path
+import tempfile
+import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -23,230 +22,462 @@ from sgl_npu_mega.operators.collectives import provider as collectives_provider
 from sgl_npu_mega.operators.collectives.provider import CollectiveKernel, NativeCollectives
 
 
-def _fake_tensor(shape, *, elems=None, dtype=torch.bfloat16, device="cpu"):
-    count = elems if elems is not None else int(torch.tensor(shape).prod().item())
-    return NS(dtype=dtype, shape=shape, device=device, element_size=lambda: 2, numel=lambda: count)
-
-
-def _fake_domain(_lib, _bin, _grp, _dtype, _dev, buffer_mib=32):
-    return NS(
-        entry="gather", artifact=Path("gather.bin"), facts={},
-        context=torch.zeros(1), tiling=torch.zeros(1), owner=object(),
-        counts={}, buffer_mib=buffer_mib,
-    )
-
-
 class CollectiveCaptureTests(unittest.TestCase):
-    def _make_provider(self, query_mode_value, root, *, with_p2p=False):
+    def test_control_plane_requires_identical_rank_order(self):
+        cpu, world = object(), object()
+        parallel = NS(tp_group=NS(cpu_group=cpu))
+        dist = collectives_provider.dist
+        with (patch.dict("sys.modules", {"sglang.srt.runtime_context": NS(get_parallel=lambda: parallel)}),
+              patch.object(dist, "group", NS(WORLD=world)),
+              patch.object(dist, "get_backend", return_value="gloo") as backend,
+              patch.object(dist, "get_process_group_ranks", side_effect=[[0, 1], [0, 1], [1, 0], [0, 1]])):
+            self.assertIs(collectives_provider._control_group(world), cpu)
+            self.assertIs(collectives_provider._control_group(world), world)
+            backend.return_value = "hccl"
+            self.assertIs(collectives_provider._control_group(world), world)
+            other = object()
+            self.assertIs(collectives_provider._control_group(other), other)
+
+    def test_provider_does_not_warm_reference_communicator(self):
+        reference = Mock()
+        with (patch.object(collectives_provider.dist, "get_world_size", return_value=8),
+              patch.object(collectives_provider.dist, "all_reduce") as reduce,
+              patch.object(torch.npu, "current_device", return_value=0),
+              patch.object(collectives_provider, "_library"),
+              patch.object(collectives_provider, "build_sdk_hccl"),
+              patch.object(collectives_provider, "_toolkit")):
+            provider = NativeCollectives(reference)
+        self.assertIs(provider.reference_group, reference)
+        reference._get_backend.assert_not_called()
+        reduce.assert_not_called()
+
+    def test_unsupported_sdk_preparation_declines_capture(self):
+        group = object()
+        tensor = NS(device=NS(type="npu"), ndim=2, shape=(2, 3), dtype=torch.int64)
+        schema = NS(arguments=[NS(name="input")])
+        provider = Mock()
+        provider.prepare_all_gather.side_effect = NotImplementedError("unsupported tensor")
+        provider.prepare_all_reduce.side_effect = NotImplementedError("unsupported policy")
+        for op in (collectives.HcclAllGather, collectives.HcclAllReduce):
+            with (patch("torch.distributed.is_initialized", return_value=True),
+                  patch("torch.distributed.get_world_size", return_value=2),
+                  patch("torch.distributed.distributed_c10d._resolve_process_group", return_value=group),
+                  patch.object(NativeCollectives, "create", return_value=provider)):
+                with self.assertRaises(collectives.UnsupportedNativeCapture):
+                    op.capture_torch(Mock(), NS(_schema=schema), (tensor,),
+                                     dict(group_size=2, group_name="subgroup", reduce_op="sum"))
+
+    def test_all_gather_preserves_subgroup_and_non_glm_shapes(self):
+        group = object()
+        schema = NS(arguments=[NS(name=name) for name in ("input", "group_size", "group_name")])
+        function = NS(_schema=schema)
+        domain = NS(entry="gather", artifact="gather.o", facts={}, owner=object(),
+                    context=torch.zeros(1), tiling=torch.zeros(1))
+        empty = torch.empty
+        for shape in ((7,), (2, 3), (2, 3, 4)):
+            tensor = NS(device=NS(type="npu"), shape=shape, ndim=len(shape), dtype=torch.float32)
+            expected = (2 * shape[0], *shape[1:])
+            kernel = CollectiveKernel(
+                entry=domain.entry, artifact=domain.artifact, blocks=1, resources=domain.facts, domain=domain,
+                inputs=[tensor, domain.context, domain.tiling, torch.ones(1)],
+                input_names=["source", "context", "tiling", "count"],
+                outputs=[("gathered", expected, torch.float32), ("status", (4,), torch.int32)],
+                workspace=(1,), service=domain.owner,
+            )
+            provider = NS(prepare_all_gather=Mock(return_value=kernel))
+            capture = Mock()
+            with (patch("torch.distributed.is_initialized", return_value=True),
+                  patch("torch.distributed.get_world_size", return_value=2),
+                  patch("torch.distributed.distributed_c10d._resolve_process_group", return_value=group) as resolve,
+                  patch.object(NativeCollectives, "create", return_value=provider),
+                  patch.object(collectives, "native_kernel_bundle") as bundle,
+                  patch.object(collectives.OpNode, "from_capture"),
+                  patch.object(collectives.torch, "empty", side_effect=lambda shape, dtype, device: empty(shape, dtype=dtype))):
+                result = collectives.HcclAllGather.capture_torch(capture, function, (tensor, 2, "subgroup"), {})
+            self.assertEqual(result.shape, expected)
+            resolve.assert_called_once_with("subgroup")
+            self.assertIs(provider.prepare_all_gather.call_args.args[1], group)
+            self.assertEqual(bundle.call_args.args[1]["tile_plan"]["outputs"][0]["shape"], expected)
+            self.assertIs(capture.record_collective.call_args.args[1], group)
+            self.assertIs(capture.record_collective.call_args.args[2], domain)
+
+    def _make_provider(self, query_mode_value, root):
         provider = object.__new__(NativeCollectives)
-        provider.world, provider.device, provider._root = 8, 0, root
-        provider.domains, provider._aiv_group, provider._aiv_parameters, provider.aiv_allreduce = {}, None, {}, None
+        provider.world = 8
+        provider.device = 0
+        provider._root = root
+        provider.domains = {}
+        provider._aiv_group = None
+        provider._aiv_parameters = {}
+        provider.aiv_allreduce = None
 
         def query_mode(_comm, out_mode):
             out_mode._obj.value = query_mode_value
             return 0
 
-        def prepare_ar(_comm, _count, _bf16, _blocks, alg, out_ctx, out_size):
-            alg.value, out_ctx._obj.value, out_size._obj.value = b"AivAllReduceSoleMeshTwoShot", 0x1000, 16
+        def prepare_allreduce(_comm, _count, _bf16, _blocks, algorithm, out_ctx, out_size):
+            algorithm.value = b"AivAllReduceSoleMeshTwoShot"
+            out_ctx._obj.value = 0x1000
+            out_size._obj.value = 16
             return 0
 
         provider._library = NS(
             mk_sdk_hccl_query_mode=Mock(side_effect=query_mode),
-            mk_sdk_prepare_allreduce=Mock(side_effect=prepare_ar),
-            aclrtMemcpy=Mock(return_value=0), aclrtFree=Mock(return_value=0),
+            mk_sdk_prepare_allreduce=Mock(side_effect=prepare_allreduce),
+            aclrtMemcpy=Mock(return_value=0),
+            aclrtFree=Mock(return_value=0),
         )
-        if with_p2p:
-            p2p_bin = root / "p2p_allreduce_bfloat16.bin"
-            p2p_bin.write_bytes(b"p2p")
-            provider._eligible = Mock(return_value=True)
-            provider._p2p_domain, provider._p2p_metas = object(), {}
-            provider._p2p_state = {
-                "rank": 0, "local_ptr": None, "peer_ptrs": [0x1000 + i * 0x100 for i in range(8)],
-                "imported_keys": [], "artifact": p2p_bin, "entry": "mk_p2p_allreduce_bfloat16", "resources": {"regs": 2},
-            }
         return provider
 
-    def test_control_plane_rank_order_and_no_reference_warmup(self):
-        cpu, world, other = object(), object(), object()
-        dist = collectives_provider.dist
-        with (
-            patch.dict("sys.modules", {"sglang.srt.runtime_context": NS(get_parallel=lambda: NS(tp_group=NS(cpu_group=cpu)))}),
-            patch.object(dist, "group", NS(WORLD=world)),
-            patch.object(dist, "get_backend", return_value="gloo") as backend,
-            patch.object(dist, "get_process_group_ranks", side_effect=[[0, 1], [0, 1], [1, 0], [0, 1]]),
-        ):
-            self.assertIs(collectives_provider._control_group(world), cpu)
-            self.assertIs(collectives_provider._control_group(world), world)
-            backend.return_value = "hccl"
-            self.assertIs(collectives_provider._control_group(world), world)
-            self.assertIs(collectives_provider._control_group(other), other)
-
-        reference = Mock()
-        with (
-            patch.object(dist, "get_world_size", return_value=8),
-            patch.object(dist, "all_reduce") as ar,
-            patch.object(torch.npu, "current_device", return_value=0),
-            patch.object(collectives_provider, "_library"),
-            patch.object(collectives_provider, "build_sdk_hccl"),
-            patch.object(collectives_provider, "_toolkit"),
-        ):
-            provider = NativeCollectives(reference)
-        self.assertIs(provider.reference_group, reference)
-        reference._get_backend.assert_not_called()
-        ar.assert_not_called()
-
-    def test_capture_torch_decline_and_all_gather_shapes(self):
-        group = object()
-        tensor = NS(device=NS(type="npu"), ndim=2, shape=(2, 3), dtype=torch.int64)
-        schema = NS(arguments=[NS(name="input")])
-        bad = Mock()
-        bad.prepare_all_gather.side_effect = bad.prepare_all_reduce.side_effect = NotImplementedError("unsupported")
-        for op in (collectives.HcclAllGather, collectives.HcclAllReduce):
-            with (
-                patch("torch.distributed.is_initialized", return_value=True),
-                patch("torch.distributed.get_world_size", return_value=2),
-                patch("torch.distributed.distributed_c10d._resolve_process_group", return_value=group),
-                patch.object(NativeCollectives, "create", return_value=bad),
-                self.assertRaises(collectives.UnsupportedNativeCapture),
-            ):
-                op.capture_torch(Mock(), NS(_schema=schema), (tensor,), dict(group_size=2, group_name="sub", reduce_op="sum"))
-
-        gather_fn = NS(_schema=NS(arguments=[NS(name=n) for n in ("input", "group_size", "group_name")]))
-        domain = NS(entry="gather", artifact="gather.o", facts={}, owner=object(), context=torch.zeros(1), tiling=torch.zeros(1))
-        empty = torch.empty
-        for shape in ((7,), (2, 3), (2, 3, 4)):
-            t = NS(device=NS(type="npu"), shape=shape, ndim=len(shape), dtype=torch.float32)
-            expected = (2 * shape[0], *shape[1:])
-            kernel = CollectiveKernel(
-                entry=domain.entry, artifact=domain.artifact, blocks=1, resources={}, domain=domain,
-                inputs=[t, domain.context, domain.tiling, torch.ones(1)],
-                input_names=["source", "context", "tiling", "count"],
-                outputs=[("gathered", expected, torch.float32), ("status", (4,), torch.int32)],
-                workspace=(1,), service=domain.owner,
-            )
-            capture = Mock()
-            with (
-                patch("torch.distributed.is_initialized", return_value=True),
-                patch("torch.distributed.get_world_size", return_value=2),
-                patch("torch.distributed.distributed_c10d._resolve_process_group", return_value=group) as resolve,
-                patch.object(NativeCollectives, "create", return_value=NS(prepare_all_gather=Mock(return_value=kernel))),
-                patch.object(collectives, "native_kernel_bundle") as bundle,
-                patch.object(collectives.OpNode, "from_capture"),
-                patch.object(collectives.torch, "empty", side_effect=lambda s, dtype, device: empty(s, dtype=dtype)),
-            ):
-                res = collectives.HcclAllGather.capture_torch(capture, gather_fn, (t, 2, "sub"), {})
-            self.assertEqual(res.shape, expected)
-            resolve.assert_called_once_with("sub")
-            self.assertEqual(bundle.call_args.args[1]["tile_plan"]["outputs"][0]["shape"], expected)
-            self.assertIs(capture.record_collective.call_args.args[2], domain)
-
-    def test_ccu_buffer_tiers_domain_upgrade_and_rank_agreement(self):
+    def test_select_ccu_buffer_mib_tiers(self):
         mib = collectives_provider._MIB
-        for size_b, exp in ((1, 32), (32 * mib, 32), (32 * mib + 1, 64), (64 * mib + 1, 128), (128 * mib + 1, 200), (200 * mib + 1, 256), (256 * mib, 256)):
-            self.assertEqual(collectives_provider._select_ccu_buffer_mib(size_b), exp)
+        cases = (
+            (1, 32),
+            (32 * mib, 32),
+            (32 * mib + 1, 64),
+            (64 * mib, 64),
+            (64 * mib + 1, 128),
+            (128 * mib, 128),
+            (128 * mib + 1, 200),
+            (200 * mib, 200),
+            (200 * mib + 1, 256),
+            (256 * mib, 256),
+        )
+        for transfer_bytes, expected_mib in cases:
+            with self.subTest(transfer_bytes=transfer_bytes):
+                self.assertEqual(collectives_provider._select_ccu_buffer_mib(transfer_bytes), expected_mib)
         with self.assertRaises(NotImplementedError):
             collectives_provider._select_ccu_buffer_mib(256 * mib + 1)
 
+    def test_all_gather_sizes_domain_by_tier_and_rejects_oversized_followup(self):
         group = object()
         provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
-        provider._eligible, provider._new_group = Mock(return_value=True), Mock(return_value=group)
-        elems = lambda mb, extra=0: (mb << 20) // 16 + extra
-        with patch.object(collectives_provider, "_Domain", side_effect=_fake_domain):
-            first = provider.prepare_all_gather(_fake_tensor((elems(8),)), group)
-            second = provider.prepare_all_gather(_fake_tensor((elems(32),)), group)
-            self.assertIs(second.domain, first.domain)
-            upgraded = provider.prepare_all_gather(_fake_tensor((elems(32, 1),)), group)
-            self.assertEqual((upgraded.domain.buffer_mib, provider._new_group.call_count), (64, 2))
-            with self.assertRaises(NotImplementedError):
-                provider.prepare_all_gather(_fake_tensor((elems(256, 1),)), group)
+        provider._eligible = Mock(return_value=True)
+        provider._new_group = Mock(return_value=group)
+        elems_8m = (8 << 20) // (8 * 2)
+        small = NS(dtype=torch.bfloat16, shape=(elems_8m,), device="cpu",
+                   element_size=lambda: 2, numel=lambda: elems_8m)
+        elems_32m = (32 << 20) // (8 * 2)
+        fit = NS(dtype=torch.bfloat16, shape=(elems_32m,), device="cpu",
+                 element_size=lambda: 2, numel=lambda: elems_32m)
+        over = NS(dtype=torch.bfloat16, shape=(elems_32m + 1,), device="cpu",
+                  element_size=lambda: 2, numel=lambda: elems_32m + 1)
 
-        # Rank agreement picks max requested tier and aborts on asymmetric reject.
+        def fake_domain(_lib, _bin, _grp, _dtype, _dev, buffer_mib=32):
+            return NS(entry="gather", artifact=Path("gather.bin"), facts={},
+                      context=torch.zeros(1), tiling=torch.zeros(1), owner=object(),
+                      counts={}, buffer_mib=buffer_mib)
+
+        with patch.object(collectives_provider, "_Domain", side_effect=fake_domain):
+            first = provider.prepare_all_gather(small, group)
+            second = provider.prepare_all_gather(fit, group)
+            self.assertIs(second.domain, first.domain)
+            provider._new_group.assert_called_once_with(
+                group, collectives_provider._CCU_SCHED_EXPANSION, 32
+            )
+            upgraded = provider.prepare_all_gather(over, group)
+            self.assertEqual(upgraded.domain.buffer_mib, 64)
+            self.assertEqual(provider._new_group.call_count, 2)
+            provider._new_group.assert_called_with(
+                group, collectives_provider._CCU_SCHED_EXPANSION, 64
+            )
+            too_big = NS(
+                dtype=torch.bfloat16,
+                shape=((256 << 20) // (8 * 2) + 1,),
+                device="cpu",
+                element_size=lambda: 2,
+                numel=lambda: (256 << 20) // (8 * 2) + 1,
+            )
+            with self.assertRaises(NotImplementedError):
+                provider.prepare_all_gather(too_big, group)
+
+    def test_all_gather_large_first_call_picks_higher_tier(self):
+        group = object()
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._eligible = Mock(return_value=True)
+        provider._new_group = Mock(return_value=group)
+        elems = (56 << 20) // (8 * 2)
+        source = NS(dtype=torch.bfloat16, shape=(elems,), device="cpu",
+                    element_size=lambda: 2, numel=lambda: elems)
+
+        def fake_domain(_lib, _bin, _grp, _dtype, _dev, buffer_mib=32):
+            return NS(entry="gather", artifact=Path("gather.bin"), facts={},
+                      context=torch.zeros(1), tiling=torch.zeros(1), owner=object(),
+                      counts={}, buffer_mib=buffer_mib)
+
+        with patch.object(collectives_provider, "_Domain", side_effect=fake_domain):
+            kernel = provider.prepare_all_gather(source, group)
+        self.assertEqual(kernel.domain.buffer_mib, 64)
+        provider._new_group.assert_called_once_with(
+            group, collectives_provider._CCU_SCHED_EXPANSION, 64
+        )
+
+    def test_agree_domain_tier_coordinates_ranks_and_aborts_on_asymmetric_reject(self):
         class _FakeGroup:
             pass
 
-        fg = _FakeGroup()
-        provider._reference_group = lambda: fg
-        with patch.object(collectives_provider.dist, "is_initialized", return_value=True), patch.object(collectives_provider.dist, "ProcessGroup", _FakeGroup):
-            with patch.object(collectives_provider.dist, "all_reduce", side_effect=lambda t, op, group: t.__setitem__(1, -64)):
-                self.assertEqual(provider._agree_domain_tier(fg, torch.bfloat16, True, 8 << 20, "cpu"), 64)
-            with patch.object(collectives_provider.dist, "all_reduce", side_effect=lambda t, op, group: t.__setitem__(0, 0)), self.assertRaises(NotImplementedError):
-                provider._agree_domain_tier(fg, torch.bfloat16, True, 8 << 20, "cpu")
+        group = _FakeGroup()
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._reference_group = lambda: group
 
-    def test_aiv_all_reduce_query_and_non_aiv_cleanup(self):
-        group, aiv_group = object(), Mock()
+        with (
+            patch.object(collectives_provider.dist, "is_initialized", return_value=True),
+            patch.object(collectives_provider.dist, "ProcessGroup", _FakeGroup),
+        ):
+            def agree_max(tensor, op, group):
+                self.assertEqual(op, collectives_provider.dist.ReduceOp.MIN)
+                # Simulate another rank requesting 64 MiB while local only needs 32 MiB.
+                tensor[1] = -64
+
+            with patch.object(collectives_provider.dist, "all_reduce", side_effect=agree_max):
+                tier = provider._agree_domain_tier(
+                    group, torch.bfloat16, True, 8 << 20, "cpu",
+                )
+            self.assertEqual(tier, 64)
+
+            def another_rank_ineligible(tensor, op, group):
+                tensor[0] = 0
+
+            with (
+                patch.object(collectives_provider.dist, "all_reduce", side_effect=another_rank_ineligible),
+                self.assertRaises(NotImplementedError),
+            ):
+                provider._agree_domain_tier(group, torch.bfloat16, True, 8 << 20, "cpu")
+
+    def test_prepare_all_reduce_queries_dedicated_aiv_group(self):
+        group = object()
+        aiv_group = Mock()
         aiv_group._get_backend.return_value.get_hccl_comm.return_value = 0x2000
-        src = _fake_tensor((1, 6144), device=NS(type="npu", index=0))
-        empty = torch.empty
+        source = NS(dtype=torch.bfloat16, shape=(1, 6144), device=NS(type="npu", index=0),
+                    numel=lambda: 6144, element_size=lambda: 2)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             artifact = root / "allreduce_twoshot_bfloat16.bin"
             artifact.write_bytes(b"bin")
             provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
-            provider._eligible, provider._new_group = Mock(return_value=True), Mock(return_value=aiv_group)
-            with (
-                patch.object(collectives_provider, "_vector_core_count", return_value=64),
-                patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 1}),
-                patch.object(collectives_provider.torch, "npu", NS(device=lambda _: nullcontext()), create=True),
-                patch.object(collectives_provider.torch, "empty", side_effect=lambda s, dtype, device: empty(s, dtype=dtype)),
-            ):
-                kernel = provider.prepare_all_reduce(src, group)
-            self.assertEqual((provider.aiv_allreduce, kernel.entry, kernel.blocks, kernel.artifact, kernel.sync_all),
-                             (True, "mk_sdk_allreduce_twoshot_bfloat16", 64, artifact, True))
+            provider._eligible = Mock(return_value=True)
+            provider._new_group = Mock(return_value=aiv_group)
+            empty = torch.empty
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (patch.object(collectives_provider, "_vector_core_count", return_value=64),
+                  patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 1}),
+                  patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+                  patch.object(collectives_provider.torch, "empty",
+                               side_effect=lambda shape, dtype, device: empty(shape, dtype=dtype))):
+                kernel = provider.prepare_all_reduce(source, group)
+        self.assertTrue(provider.aiv_allreduce)
+        self.assertIs(kernel.domain, aiv_group)
+        self.assertEqual(kernel.entry, "mk_sdk_allreduce_twoshot_bfloat16")
+        self.assertEqual(kernel.blocks, 64)
+        self.assertEqual(kernel.artifact, artifact)
+        self.assertEqual(kernel.resources, {"regs": 1})
+        self.assertEqual(kernel.inputs[0].numel(), 16)
+        self.assertTrue(kernel.sync_all)
+        provider._new_group.assert_called_once_with(group, collectives_provider._AIV_EXPANSION, 32)
+        provider._library.mk_sdk_hccl_query_mode.assert_called_once()
 
-            # Non-AIV mode destroys group once and caches negative result.
-            bad_p = self._make_provider(0, root)
-            bad_p._eligible, bad_p._new_group = Mock(return_value=True), Mock(return_value=aiv_group)
-            with (
-                patch.object(collectives_provider, "_vector_core_count", return_value=64),
-                patch.object(collectives_provider.torch, "npu", NS(device=lambda _: nullcontext()), create=True),
-                patch.object(collectives_provider.dist, "destroy_process_group") as destroy,
-            ):
-                for _ in range(2):
-                    with self.assertRaises(NotImplementedError):
-                        bad_p.prepare_all_reduce(src, group)
-            self.assertEqual((bad_p.aiv_allreduce, bad_p._aiv_group), (False, None))
-            destroy.assert_called_once_with(aiv_group)
+    def test_prepare_all_reduce_disables_and_destroys_non_aiv_group(self):
+        group = object()
+        aiv_group = Mock()
+        aiv_group._get_backend.return_value.get_hccl_comm.return_value = 0x2000
+        source = NS(dtype=torch.bfloat16, shape=(1, 6144), device=NS(type="npu", index=0),
+                    numel=lambda: 6144, element_size=lambda: 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = self._make_provider(0, Path(tmp))
+            provider._eligible = Mock(return_value=True)
+            provider._new_group = Mock(return_value=aiv_group)
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (patch.object(collectives_provider, "_vector_core_count", return_value=64),
+                  patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+                  patch.object(collectives_provider.dist, "destroy_process_group") as destroy):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(source, group)
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(source, group)
+        self.assertFalse(provider.aiv_allreduce)
+        self.assertIsNone(provider._aiv_group)
+        provider._new_group.assert_called_once()
+        destroy.assert_called_once_with(aiv_group)
 
-    def test_p2p_selection_guards_peer_failure_and_close_cleanup(self):
+    def test_prepare_all_reduce_uses_p2p_for_small_bf16_and_falls_back_when_large(self):
         group = object()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root, with_p2p=True)
+            p2p_bin = root / "p2p_allreduce_bfloat16.bin"
+            p2p_bin.write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._eligible = Mock(return_value=True)
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+            provider._p2p_state = {
+                "rank": 0,
+                "local_ptr": None,
+                "peer_ptrs": [0x1000 + i * 0x100 for i in range(8)],
+                "imported_keys": [],
+                "artifact": p2p_bin,
+                "entry": "mk_p2p_allreduce_bfloat16",
+                "resources": {"regs": 2},
+            }
+            small = NS(dtype=torch.bfloat16, shape=(8, 6144), device=torch.device("cpu"),
+                       numel=lambda: 49152, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
+                kernel = provider.prepare_all_reduce(small, group)
+            self.assertEqual(kernel.entry, "mk_p2p_allreduce_bfloat16")
+            self.assertEqual(kernel.artifact, p2p_bin)
+            self.assertEqual(kernel.input_names, ["meta", "source"])
+            self.assertIs(kernel.domain, provider._p2p_domain)
+            self.assertFalse(kernel.sync_all)
+
+            # Oversized (>768 KB) skips P2P and falls back to SDK path.
             provider.aiv_allreduce = False
-            # 72-AIV chip caps P2P launch blocks at 64.
+            large = NS(dtype=torch.bfloat16, shape=(128, 6144), device=torch.device("cpu"),
+                       numel=lambda: 128 * 6144, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(large, group)
+
+    def test_ensure_p2p_falls_back_uniformly_when_peer_fails_and_cleans_up(self):
+        import ctypes
+
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p2p_allreduce_bfloat16.bin").write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._p2p_state = None
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+
+            def fake_malloc(_size, out_ptr):
+                out_ptr._obj.value = 0x5000
+                return 0
+
+            def fake_export(_ptr, _size, key_buf, _cap):
+                key_buf.value = b"key0"
+                return 0
+
+            def fake_tgid(out_bare):
+                out_bare._obj.value = 1234
+                return 0
+
+            provider._library.mk_p2p_malloc = Mock(side_effect=fake_malloc)
+            provider._library.mk_p2p_memset = Mock(return_value=0)
+            provider._library.mk_p2p_export = Mock(side_effect=fake_export)
+            provider._library.mk_p2p_get_bare_tgid = Mock(side_effect=fake_tgid)
+            provider._library.mk_p2p_free = Mock(return_value=0)
+            provider._library.mk_p2p_close = Mock(return_value=0)
+
+            def gather_with_peer_failure(out_list, local_item, group=None):
+                out_list[0] = local_item
+                out_list[1] = None  # peer rank failed init
+
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (
+                patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 2}),
+                patch.object(collectives_provider.dist, "get_rank", return_value=0),
+                patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather_with_peer_failure),
+                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+            ):
+                result = provider._ensure_p2p(group)
+
+            self.assertIsNone(result)
+            self.assertFalse(provider._p2p_state)
+            provider._library.mk_p2p_free.assert_called_once()
+
+    def test_ensure_p2p_falls_back_when_resource_metadata_fails(self):
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p2p_allreduce_bfloat16.bin").write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._p2p_state = None
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+            provider._library.mk_p2p_malloc = Mock(return_value=0)
+            provider._library.mk_p2p_free = Mock(return_value=0)
+            provider._library.mk_p2p_close = Mock(return_value=0)
+
+            def gather_self(out_list, local_item, group=None):
+                for i in range(len(out_list)):
+                    out_list[i] = local_item
+
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (
+                patch.object(collectives_provider, "child_vector_resources", side_effect=RuntimeError("bad elf")),
+                patch.object(collectives_provider.dist, "get_rank", return_value=0),
+                patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather_self),
+                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+            ):
+                result = provider._ensure_p2p(group)
+
+            self.assertIsNone(result)
+            self.assertFalse(provider._p2p_state)
+            provider._library.mk_p2p_malloc.assert_not_called()
+
+    def test_close_cleans_up_p2p_handles(self):
+        import ctypes
+
+        provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path("."))
+        provider._library.mk_p2p_free = Mock(return_value=0)
+        provider._library.mk_p2p_close = Mock(return_value=0)
+        provider._p2p_metas = {"k": "v"}
+        local_ptr = ctypes.c_void_p(0x5000)
+        provider._p2p_state = {
+            "rank": 0,
+            "local_ptr": local_ptr,
+            "peer_ptrs": [0x5000],
+            "imported_keys": [b"peer1", b"peer2"],
+            "artifact": Path("p2p.bin"),
+            "entry": "mk_p2p_allreduce_bfloat16",
+            "resources": {},
+        }
+        provider.close()
+        self.assertFalse(provider._p2p_state)
+        self.assertEqual(provider._p2p_metas, {})
+        self.assertEqual(provider._library.mk_p2p_close.call_count, 2)
+        provider._library.mk_p2p_free.assert_called_once_with(local_ptr)
+
+    def test_prepare_all_reduce_caps_p2p_blocks_and_guards_ub_and_epoch_lockstep(self):
+        group = object()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p2p_bin = root / "p2p_allreduce_bfloat16.bin"
+            p2p_bin.write_bytes(b"p2p")
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider._eligible = Mock(return_value=True)
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+            provider.aiv_allreduce = False
+            provider._p2p_state = {
+                "rank": 0,
+                "local_ptr": None,
+                "peer_ptrs": [0x1000 + i * 0x100 for i in range(8)],
+                "imported_keys": [],
+                "artifact": p2p_bin,
+                "entry": "mk_p2p_allreduce_bfloat16",
+                "resources": {"regs": 2},
+            }
+            # 72-AIV chip must cap P2P launch blocks at 64 to avoid flag-slot aliasing.
+            normal = NS(dtype=torch.bfloat16, shape=(8, 6144), device=torch.device("cpu"),
+                        numel=lambda: 8 * 6144, element_size=lambda: 2)
             with patch.object(collectives_provider, "_vector_core_count", return_value=72):
-                k = provider.prepare_all_reduce(_fake_tensor((8, 6144), device=torch.device("cpu")), group)
-            self.assertEqual((k.entry, k.blocks, int(k.inputs[0][10].item()), k.sync_all), ("mk_p2p_allreduce_bfloat16", 64, 64, False))
-            # Oversized (>768 KB), 54-AIV UB overflow (96x6144), and tiny (<blocks*16) decline P2P.
-            for shape, cores in (((128, 6144), 64), ((96, 6144), 54), ((1, 256), 64)):
-                with patch.object(collectives_provider, "_vector_core_count", return_value=cores), self.assertRaises(NotImplementedError):
-                    provider.prepare_all_reduce(_fake_tensor(shape, device=torch.device("cpu")), group)
+                kernel = provider.prepare_all_reduce(normal, group)
+            self.assertEqual(kernel.blocks, 64)
+            self.assertEqual(int(kernel.inputs[0][10].item()), 64)
 
-            # Peer init failure & ELF resource failure fall back cleanly without leaking memory.
-            for fail_res in (False, True):
-                p = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
-                p._p2p_state, p._p2p_domain, p._p2p_metas = None, object(), {}
-                p._library.mk_p2p_malloc = Mock(side_effect=lambda _s, out: (setattr(out._obj, "value", 0x5000), 0)[1])
-                p._library.mk_p2p_memset = Mock(return_value=0)
-                p._library.mk_p2p_export = Mock(side_effect=lambda _p, _s, buf, _c: (setattr(buf, "value", b"key0"), 0)[1])
-                p._library.mk_p2p_get_bare_tgid = Mock(side_effect=lambda out: (setattr(out._obj, "value", 1234), 0)[1])
-                p._library.mk_p2p_free, p._library.mk_p2p_close = Mock(return_value=0), Mock(return_value=0)
-                res_patch = patch.object(collectives_provider, "child_vector_resources", side_effect=RuntimeError("bad elf")) if fail_res else patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 2})
-                gather = (lambda out, item, group=None: out.__setitem__(slice(None), [item] * len(out))) if fail_res else (lambda out, item, group=None: (out.__setitem__(0, item), out.__setitem__(1, None)))
-                with res_patch, patch.object(collectives_provider.dist, "get_rank", return_value=0), patch.object(collectives_provider.dist, "all_gather_object", side_effect=gather), patch.object(collectives_provider.torch, "npu", NS(device=lambda _: nullcontext()), create=True):
-                    self.assertIsNone(p._ensure_p2p(group))
-                self.assertFalse(p._p2p_state)
-                p._library.mk_p2p_malloc.assert_not_called() if fail_res else p._library.mk_p2p_free.assert_called_once()
+            # 54-AIV chip with BS16+MTP5 (96*6144 BF16) exceeds 248 KiB UB -> falls back.
+            bs16_mtp5 = NS(dtype=torch.bfloat16, shape=(96, 6144), device=torch.device("cpu"),
+                           numel=lambda: 96 * 6144, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=54):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(bs16_mtp5, group)
 
-            # close() releases imported peer handles and local allocation.
-            local_ptr = ctypes.c_void_p(0x5000)
-            provider._library.mk_p2p_free, provider._library.mk_p2p_close = Mock(return_value=0), Mock(return_value=0)
-            provider._p2p_metas = {"k": "v"}
-            provider._p2p_state["local_ptr"] = local_ptr
-            provider._p2p_state["imported_keys"] = [b"peer1", b"peer2"]
-            provider.close()
-            self.assertEqual((provider._p2p_state, provider._p2p_metas, provider._library.mk_p2p_close.call_count), (False, {}, 2))
-            provider._library.mk_p2p_free.assert_called_once_with(local_ptr)
+            # Tiny message (< p2p_blocks * 16) declines P2P so epochs stay lockstep.
+            tiny = NS(dtype=torch.bfloat16, shape=(1, 256), device=torch.device("cpu"),
+                      numel=lambda: 256, element_size=lambda: 2)
+            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(tiny, group)
 
 
 if __name__ == "__main__":
