@@ -1,6 +1,6 @@
 # GLM-5.3 NPU MegaKernel — Test Report
 
-- Date: 2026-12-18 (UTC)
+- Date: 2026-12-21 (UTC); sections 1-2 re-run on this date, sections 3-4 keep the 2026-12-18 measurements
 - Hardware / stack: Ascend950DT x 8 (TP 8); SGLang with [NPU MegaKernel interface](https://github.com/sgl-project/sglang/pull/51708), `bladert 0.3.2.dev20261218`, `sgl-npu-mega 0.3.2`
 - Model: GLM-5.3 W4A8 (ModelSlim), KV cache `fp8_e4m3`, page size 128
 - Sampling / cache: greedy (`temperature=0`, `top_k=1`), prompt seed 42, Radix Cache enabled (`ENABLE_RADIX_CACHE=1`), shared-prefix prefill cache warm-up for pure-decode perf
@@ -11,16 +11,16 @@
 | Check | Command | Result |
 | --- | --- | --- |
 | Wheel build, install and clean-environment validation | `bash scripts/build.sh` | pass (`sgl_npu_mega-0.3.2-cp312-cp312-linux_aarch64.whl`) |
-| CPU unit gate | `python3 scripts/ci/unit_tests.py` | 321 passed, 197 subtests passed (device-stack environment) |
-| Lint (errors only) | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error sgl_npu_mega scripts/ci/unit_tests.py tests/e2e` | 0 errors (`pylint 4.2.0`) |
+| CPU unit gate | `python3 scripts/ci/unit_tests.py` | 141 passed, 166 subtests passed (device-stack environment) |
+| Lint (errors only) | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error sgl_npu_mega scripts/ci/unit_tests.py tests/e2e` | 0 errors (`pylint 4.2.0`, run in a pylint-only venv) |
 
 ## 2. Device cases
 
 | Case | Command | Result |
 | --- | --- | --- |
-| Native operators (`test_native_*.py`): MK replay against SDK eager outputs with changed inputs | `DEVICE_ID=0 python3 -m unittest discover -s tests/operators -p 'test_native_*.py' -v` | 8 tests passed in 422.9 s |
-| Server smoke: one completion and `Ascend MK dispatch=` in the log | `MODEL=<ckpt> python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed |
-| Host contract (strict): plugin surface and host NPU hook modules | `SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v` | 14 passed, 4 subtests passed |
+| Native operators (`test_native_*.py`): MK replay against SDK eager outputs with changed inputs | `DEVICE_ID=0 python3 -m unittest discover -s tests/operators -p 'test_native_*.py' -v` | 8 tests passed in 19.1 s (warm compile cache) |
+| Server smoke: one completion and `Ascend MK dispatch=` in the log | `MODEL=<ckpt> python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 315.4 s |
+| Host contract (strict): plugin surface and host NPU hook modules | `SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v` | 6 passed in 12.6 s |
 
 ## 3. GSM8K accuracy
 
