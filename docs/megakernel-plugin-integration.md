@@ -368,7 +368,7 @@ SGLang checks the device before installation and rejects watermarking on NPU. Th
 | `MK_HOST_PROFILE_MAX_MB` | Host profile buffer limit | `1024 MiB`, hard cap `16384 MiB` |
 | `MK_CACHE_DIR` | BladeRT compilation cache root | `${XDG_CACHE_HOME:-~/.cache}/megakernel` |
 
-The in-graph page-table width is derived by `page_slots()` from context length and page size, rounded up to a power of two with a lower bound of 128. `graph_registry.profile_dir()` resolves `MK_PROFILE_DIR` uniformly. When `SGLANG_PROFILE_V2` is enabled, profile-follow is not installed and logs an error; the current follow capability supports only the non-V2 profiler. See [Environment Variables](envs_list.md) and [Debugging](debug.md) for complete definitions of profile, dump, debugging, and audit variables.
+The in-graph page-table width is derived by `page_slots()` from context length and page size, rounded up to a power of two with a lower bound of 128. See [Environment Variables](envs_list.md) and [Debugging](debug.md) for complete definitions of profile, dump, debugging, and audit variables.
 
 ### 8.3 Dual-Wheel Package Boundary
 
@@ -435,7 +435,6 @@ The following boundaries are part of the current design, and their prerequisites
 | Installation, gates, and routing | `integration/binding.py`, `policy.py`, `routing.py`, `arg_gate.py` |
 | Graph capture, replay, and outputs | `integration/graph_backend.py`, `tensor_bind.py` |
 | Draft and PD | `integration/draft.py`, `pd_decode.py` |
-| Profile and graph registry | `integration/profile_follow.py`, `graph_registry.py` |
 | GLM model integration | `models/glm52/{spec,build,adapter,sglang_bridge,model_args,target_metadata}.py` |
 | Generic layers and operators | `layers/`, `operators/{native,ascendc,collectives}/`, `parallel.py` |
 | BladeRT single-graph runtime | `Blade-private/bladert/graph/{capture,compile,ops,cache,native}` |

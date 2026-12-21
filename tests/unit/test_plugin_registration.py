@@ -34,12 +34,6 @@ class PluginRegistrationTests(unittest.TestCase):
             patch.dict(spec._registry, clear=True),
             patch.object(plugins, "entry_points", return_value=providers) as discover,
             patch.object(plugins.envs.SGLANG_PLUGINS, "get", return_value=None),
-            # Provider discovery is the subject here; the profile hook needs a
-            # fully initialized scheduler and has its own tests.
-            patch(
-                "sgl_npu_mega.integration.profile_follow.install_profile_follow",
-                return_value=True,
-            ),
         ):
             loaded = plugins.load_plugins_by_group(group)
             callback, _ = loaded["npu_megakernel"]

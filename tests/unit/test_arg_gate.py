@@ -251,7 +251,6 @@ class ArgGateTests(unittest.TestCase):
 
         with (
             patch("sglang.kernels.plugin_kernels.npu.spec.register") as register_spec,
-            patch("sgl_npu_mega.integration.profile_follow.install_profile_follow"),
             patch("sgl_npu_mega.integration.arg_gate.install_arg_gate") as gate,
         ):
             register()

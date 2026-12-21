@@ -13,10 +13,6 @@ import torch_npu  # pylint: disable=unused-import
 from bladert.graph.capture import layer_scope
 from bladert.graph.compile.scheduling import moe_callback_options
 
-from sgl_npu_mega.integration.graph_registry import (
-    dump_dag_nodes_to_file as _dump_dag_nodes_to_file,
-    record_graph,
-)
 from sgl_npu_mega.models.glm52 import glm5_2_dump
 from sgl_npu_mega.models.glm52 import glm5_2_state_dict
 from sgl_npu_mega.models.glm52 import glm5_2_weights
@@ -157,8 +153,6 @@ class Glm52MegaKernel:
         self.param_dict = dict(self.model.named_parameters())
         self._runtime_weights_prepared = True
 
-    _dump_dag_nodes_to_file = staticmethod(_dump_dag_nodes_to_file)
-
     def _record_target(self, cap, forward_batch_info, input_ids, positions,
                        intermediate_tensors, inputs_embeds):
         hidden_states = self.model.model(
@@ -219,31 +213,12 @@ class Glm52MegaKernel:
                               **callback_options)
             fused_names = graph.op_names
             dump_nodes = fused_names if fused_names else cap.nodes
-            record_graph(
-                dump_nodes,
-                model_label="TARGET",
-                graph_id=graph.graph_id,
-                tp_rank=self.model.tp_rank,
-                device_id=self.device_id,
-                shape={
-                    "input_ids": list(input_ids.shape),
-                    "num_tokens": int(getattr(
-                        forward_batch_info, "num_tokens", input_ids.numel()
-                    ) or input_ids.numel()),
-                },
-            )
             if self.topology.world_rank == 0:
                 print("\n===== TARGET DAG NODES (post-fusion) =====", flush=True)
                 for op_id, item in enumerate(dump_nodes):
                     op_name = item if isinstance(item, str) else item.op_name
                     print(f"opId={op_id:<4} op={op_name:<40}", flush=True)
                 print("===== END TARGET DAG NODES =====\n", flush=True)
-                self._dump_dag_nodes_to_file(
-                    dump_nodes, model_label="TARGET",
-                    filename="dag_nodes_target.txt",
-                    tp_rank=self.model.tp_rank,
-                    graph_id=graph.graph_id,
-                )
             self._last_graph = graph
             if getattr(cap, "_release_intermediate_storage", False):
                 for layer in self.model.model.layers:

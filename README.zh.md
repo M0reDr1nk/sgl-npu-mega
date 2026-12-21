@@ -105,7 +105,7 @@ python3 -m sglang.launch_server \
 ```text
 sgl-npu-mega/
 ├── sgl_npu_mega/
-│   ├── integration/          # graph_backend、draft、policy、binding、routing、arg_gate、env、supported_models、audit、graph_registry、profile_follow、pd_decode、tensor_bind
+│   ├── integration/          # graph_backend、draft、policy、binding、routing、arg_gate、env、supported_models、audit、pd_decode、tensor_bind
 │   ├── models/glm52/         # GLM-5.3/5.2 target / NextN：adapter、build、spec、权重加载、MTP 图与运行时
 │   ├── layers/               # communicator、layernorm、linear、moe、quant_linear
 │   ├── operators/
@@ -119,7 +119,7 @@ sgl-npu-mega/
 │   ├── launch.sh             # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
 │   └── ci/                   # ci.sh、env.sh、run_glm52.sh、run_glm52_mtp.sh
 ├── tests/                    # unit（不占卡）、operators（test_native_*）、models（GLM forward / MTP）
-└── docs/                     # 架构、接入、profile/日志、CI 等
+└── docs/                     # 架构、接入、CI 等
 ```
 
 ## 文档索引
@@ -129,8 +129,6 @@ sgl-npu-mega/
 | A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.md) |
 | 图 backend 与混图 | [docs/graph_backend_mixed_graph.md](docs/graph_backend_mixed_graph.md) |
 | 插件接入：契约、所有权、出包与部署 | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.md) |
-| Profile 采集操作：跟随窗口、输出与离线重跑 | [docs/profile_usage.md](docs/profile_usage.md) |
-| Profile 与日志设计 | [docs/profile_and_logging_design.md](docs/profile_and_logging_design.md) |
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
 | 环境变量清单 | [docs/envs_list.md](docs/envs_list.md) |
 | CI 编排 | [docs/ci.md](docs/ci.md) |
