@@ -123,50 +123,8 @@ sgl-npu-mega/
 │   ├── launch.sh             # start the SGLang server (mode name = target/draft implementation × whether draft is fused)
 │   └── ci/                   # ci.sh, env.sh, run_glm52.sh, run_glm52_mtp.sh
 ├── tests/                    # unit (no NPU cards used), operators (test_native_*), models (GLM forward / MTP)
-├── benchmark/                # bench CLI: perf + quality suites, configs, reports
-├── docs/                     # architecture, integration, profile/logging, CI, etc.
-└── report/                   # CI output directory (forward/MTP logs and JSON)
+└── docs/                     # architecture, integration, profile/logging, CI, etc.
 ```
-
-## Benchmarks
-
-Install PyYAML and AISBench in the same Python environment and make sure
-`ais_bench` is on `PATH`. Stop the quick-start server first. The harness
-starts and stops its own servers. These GLM-5.3 presets compare native SGLang
-and fused MegaKernel at **5 MTP steps** and concurrency 1, 2, 4, 8 and 16.
-
-### Performance
-
-Run from the parent directory of the checkout. The first two `bench` commands
-preview the plan and load generator commands without starting a server.
-
-```bash
-cd sgl-npu-mega/benchmark
-export MODEL=/path/to/GLM-5.3-W4A8
-export PYTHON="$(command -v python3)"
-export CANN_ENV="$CANN_DIR/set_env.sh"
-
-./bench plan -c configs/runs/mega_perf_mtp5.yml
-./bench run -c configs/runs/mega_perf_mtp5.yml --dry-run
-
-./bench run -c configs/runs/sglang_perf_mtp5.yml --suite perf
-./bench run -c configs/runs/mega_perf_mtp5.yml --suite perf
-```
-
-### GSM8K accuracy
-
-In the same directory, prepare `data/gsm8k/test.jsonl` and `data/gsm8k/train.jsonl`
-as described in the [benchmark runbook](benchmark/docs/runbook.md), then run
-the 4-shot evaluation.
-
-```bash
-./bench run -c configs/runs/sglang_quality_gsm8k_mtp5.yml --suite quality
-./bench run -c configs/runs/mega_quality_gsm8k_mtp5.yml --suite quality
-```
-
-Each run prints its directory under `results/<model>/`. Use `./bench report <run-dir>`
-to regenerate a report or `./bench table <mega-run-dir> --baseline <sglang-run-dir>`
-to compare performance. See the [artifact guide](benchmark/docs/artifacts.md) for output files.
 
 ## Documentation index
 
@@ -180,7 +138,6 @@ to compare performance. See the [artifact guide](benchmark/docs/artifacts.md) fo
 | dump / debug environment variables | [docs/debug.md](docs/debug.md) |
 | Environment variable list | [docs/envs_list.md](docs/envs_list.md) |
 | CI orchestration | [docs/ci.md](docs/ci.md) |
-| Performance and quality benchmarks | [benchmark/README.md](benchmark/README.md), [benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 
 ## License
 

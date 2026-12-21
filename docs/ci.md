@@ -14,7 +14,7 @@ scripts/
   ci/
     ci.sh                  # unified entry point: build / unit / operators / forward / all
     env.sh                 # CANN, device idle check, timeouts and process killing
-    unit_tests.py          # CPU unit gate (pytest over tests/unit and benchmark/benchlib/tests)
+    unit_tests.py          # CPU unit gate (pytest over tests/unit)
     scope.py               # which stages a change needs, from its file list
     run_glm52.sh           # whole-network forward (one process per rank), then runs MTP
     run_glm52_mtp.sh       # standalone MTP entry point
@@ -66,7 +66,7 @@ Argument classification (in `ci.sh`'s parsing order):
 
 **build**: `ci_resolve_python` finds an interpreter with `bladert` installed, then runs `PYTHON=<that interpreter> bash scripts/build.sh`. `scripts/build.sh` does the CMake install, builds the wheel in a temporary directory, runs `pip install --force-reinstall`, and validates in a clean environment from the wheel directory (see [Installation](../README.md#installation)). Wheel packaging pins `BUILD_OPERATOR_EXAMPLES=OFF`.
 
-**unit**: runs [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py), which is pytest over two suites, each from its own working directory: `tests/unit` from the repository root and `benchlib/tests` from `benchmark/` (the harness imports `benchlib` as a top-level package and resolves `configs/...` relative to that directory). No CANN/NPU environment is imported and no card is waited for. With `--base <ref>` the same suites run in a worktree of `<ref>` and only failures that are new against it fail.
+**unit**: runs [scripts/ci/unit_tests.py](../scripts/ci/unit_tests.py), which is pytest over `tests/unit` from the repository root. No CANN/NPU environment is imported and no card is waited for. With `--base <ref>` the same suite runs in a worktree of `<ref>` and only failures that are new against it fail.
 
 **operators**: first `ci_bootstrap_operator_test_env` (imports the CANN/NPU environment), then `ci_wait_devices_idle` checks for free cards (with `--devices` this becomes `ci_pin_devices`). Then:
 
@@ -78,7 +78,7 @@ python3 -m unittest discover -s tests/operators -p "test_native_*.py" -v   # cha
 
 ## The CPU gate, the contract test and the e2e smoke
 
-- Modules under `tests/unit` that need `bladert`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style) and `benchmark/benchlib/tests`, which `unittest discover` never collected.
+- Modules under `tests/unit` that need `bladert`, `torch_npu` or the host SGLang skip themselves with a module-level `unittest.SkipTest` guard, so the same suite is collectable on a CPU runner. The gate also collects `tests/unit/test_forward_warmup.py` (pytest style), which `unittest discover` never collected.
 - `tests/unit/test_sglang_contract.py` asserts the plugin surface with AST: the `register` entry point, both architecture bindings, `TARGET` / `NEXTN`, and the `MegaGraphBackend` / `Binding` methods. The host side is probed instead of gated: it runs whenever the three host modules that carry the NPU hooks (`sglang.kernels.plugin_kernels.npu.spec`, `sglang.srt.kernel_plugins.npu`, `sglang.srt.model_executor.runner_backend.utils`) import, and it skips itself, naming the modules it could not import, when they do not — a stock SGLang on a CPU runner does not have them. `SGLANG_NPU_MEGA_HOST_CONTRACT=1` keeps the strict mode, in which a host module that does not import, or a host symbol that is missing, fails the test instead of skipping it.
 - `tests/e2e/test_glm53_server.py` launches the server through `scripts/launch.sh` (after `eval "$(python -m bladert.env)"`), sends one chat completion and asserts that `Ascend MK dispatch=` appears in the server log. It needs a checkpoint (`MODEL`) and cards, so `ci.sh` does not run it.
 - `.github/workflows/unit-test.yml` runs the CPU gate on every PR and push; `lint.yml` runs pylint with errors only.

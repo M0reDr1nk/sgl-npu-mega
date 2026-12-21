@@ -25,11 +25,8 @@ STAGES = ("build", "unit", "operators", "forward")
 # path prefix or suffix -> stages. First match wins, so order matters.
 RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("docs/", ()),
-    ("benchmark/reports/", ()),
     ("PLAN-", ()),
     (".md", ()),
-    ("benchmark/benchlib/tests/", ("unit",)),
-    ("benchmark/", ("unit",)),
     ("tests/unit/", ("unit",)),
     ("tests/e2e/", ("forward",)),
     ("tests/operators/", ("operators",)),

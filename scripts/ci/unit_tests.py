@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""CPU unit gate: pytest over tests/unit and benchmark/benchlib/tests.
+"""CPU unit gate: pytest over tests/unit.
 
 The gate runs on a machine without an NPU. Tests that need bladert, torch_npu or
 the host SGLang skip themselves with a module-level ``unittest.SkipTest``
 guard, so a missing dependency is a skip, never a failure.
 
-Two suites run, each from its own working directory:
-
-* ``tests/unit`` from the repository root;
-* ``benchlib/tests`` from ``benchmark/``, because the harness imports
-  ``benchlib`` as a top-level package and resolves ``configs/...`` relative to
-  that directory.
+The suite runs from the repository root.
 
 Usage:
     python3 scripts/ci/unit_tests.py                    # any failure fails
@@ -38,7 +33,6 @@ ROOT = Path(__file__).resolve().parents[2]
 # (target relative to the suite's working directory, working directory relative to ROOT)
 SUITES: tuple[tuple[str, str], ...] = (
     ("tests/unit", "."),
-    ("benchlib/tests", "benchmark"),
 )
 
 

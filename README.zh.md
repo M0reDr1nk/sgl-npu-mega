@@ -119,47 +119,8 @@ sgl-npu-mega/
 │   ├── launch.sh             # 起 SGLang 服务（模式名 = target/draft 实现 × draft 是否融合）
 │   └── ci/                   # ci.sh、env.sh、run_glm52.sh、run_glm52_mtp.sh
 ├── tests/                    # unit（不占卡）、operators（test_native_*）、models（GLM forward / MTP）
-├── benchmark/                # bench CLI：perf + quality 套件、配置、报告
-├── docs/                     # 架构、接入、profile/日志、CI 等
-└── report/                   # CI 输出目录（forward/MTP 日志与 JSON）
+└── docs/                     # 架构、接入、profile/日志、CI 等
 ```
-
-## Benchmark 测试
-
-在同一 Python 环境中安装 PyYAML 和 AISBench，确保 `PATH` 中能找到 `ais_bench`。
-测试工具会自行启停服务，请先停止快速开始中的服务。以下 GLM-5.3 配置统一使用
-**5 步 MTP**，在并发 1、2、4、8、16 下对比原生 SGLang 和融合草稿解码的 MegaKernel。
-
-### 性能测试
-
-从仓库的上级目录执行。前两条 `bench` 命令只预览测试计划和压测命令，不启动服务。
-
-```bash
-cd sgl-npu-mega/benchmark
-export MODEL=/path/to/GLM-5.3-W4A8
-export PYTHON="$(command -v python3)"
-export CANN_ENV="$CANN_DIR/set_env.sh"
-
-./bench plan -c configs/runs/mega_perf_mtp5.yml
-./bench run -c configs/runs/mega_perf_mtp5.yml --dry-run
-
-./bench run -c configs/runs/sglang_perf_mtp5.yml --suite perf
-./bench run -c configs/runs/mega_perf_mtp5.yml --suite perf
-```
-
-### GSM8K 精度测试
-
-在同一目录下按[测试手册](benchmark/docs/runbook.md)准备 `data/gsm8k/test.jsonl`
-和 `data/gsm8k/train.jsonl`，然后执行 4-shot 评测。
-
-```bash
-./bench run -c configs/runs/sglang_quality_gsm8k_mtp5.yml --suite quality
-./bench run -c configs/runs/mega_quality_gsm8k_mtp5.yml --suite quality
-```
-
-每次运行结束后会打印 `results/<模型名>/` 下的结果目录。使用 `./bench report <运行目录>`
-重新生成报告，或用 `./bench table <MegaKernel 运行目录> --baseline <SGLang 运行目录>`
-对比性能。各文件的含义见[测试产物说明](benchmark/docs/artifacts.md)。
 
 ## 文档索引
 
@@ -173,7 +134,6 @@ export CANN_ENV="$CANN_DIR/set_env.sh"
 | dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
 | 环境变量清单 | [docs/envs_list.md](docs/envs_list.md) |
 | CI 编排 | [docs/ci.md](docs/ci.md) |
-| 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 
 ## License
 

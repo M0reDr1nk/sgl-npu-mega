@@ -2,7 +2,7 @@
 
 This document summarizes, by purpose, the environment variables that the `sgl-npu-mega` layer reads, writes or depends on. The plugin's runtime switches, profile/dump/debug variables, and script and CI variables are all here; for cross-repository variables the actual reader is marked.
 
-It does not include benchmark's private variables (see `benchmark/docs/runbook.md`) or BladeRT's own development variables (see [Blade-private `docs/api-reference.md`](../Blade-private/docs/api-reference.md)); it only lists the parts that plugin behavior actually depends on.
+It does not include BladeRT's own development variables (see [Blade-private `docs/api-reference.md`](../Blade-private/docs/api-reference.md)); it only lists the parts that plugin behavior actually depends on.
 
 ## 1. Plugin mode and routing
 
@@ -113,4 +113,3 @@ Reserved dedicated parsing:
 - sgl-npu-mega scripts/CI: launch, build and test variables.
 - sglang: `SGLANG_PLUGINS`, `SGLANG_ENABLE_*`, `SGLANG_PROFILE_V2`.
 - megakernel/BladeRT: `SCHEDULING_MODE`, `MK_SOURCE_DIR`, `MK_CACHE_DIR`, `MK_DISABLE_MEMORY_REUSE`, `MK_LOG_PATH`, `MK_DUMP_ENABLE`, `MK_PROFILE_STRICT`, `MK_HOST_PROFILE_MAX_MB`, and the variables read by the profile window.
-- benchmark: `BENCH_*`, `BENCH__<dotted>`, `AIS_BENCH_DATASETS_CACHE`, maintained only in the benchmark documentation.
