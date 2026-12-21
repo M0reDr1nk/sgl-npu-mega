@@ -149,7 +149,7 @@ export CANN_ENV="$CANN_DIR/set_env.sh"
 
 ### GSM8K 精度测试
 
-在同一目录下按[测试手册](benchmark/docs/runbook.zh.md)准备 `data/gsm8k/test.jsonl`
+在同一目录下按[测试手册](benchmark/docs/runbook.md)准备 `data/gsm8k/test.jsonl`
 和 `data/gsm8k/train.jsonl`，然后执行 4-shot 评测。
 
 ```bash
@@ -159,21 +159,21 @@ export CANN_ENV="$CANN_DIR/set_env.sh"
 
 每次运行结束后会打印 `results/<模型名>/` 下的结果目录。使用 `./bench report <运行目录>`
 重新生成报告，或用 `./bench table <MegaKernel 运行目录> --baseline <SGLang 运行目录>`
-对比性能。各文件的含义见[测试产物说明](benchmark/docs/artifacts.zh.md)。
+对比性能。各文件的含义见[测试产物说明](benchmark/docs/artifacts.md)。
 
 ## 文档索引
 
 | 主题 | 文档 |
 | --- | --- |
-| A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.zh.md) |
-| 图 backend 与混图 | [docs/graph_backend_mixed_graph.md](docs/graph_backend_mixed_graph.zh.md) |
-| 插件接入：契约、所有权、出包与部署 | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.zh.md) |
-| Profile 采集操作：跟随窗口、输出与离线重跑 | [docs/profile_usage.md](docs/profile_usage.zh.md) |
-| Profile 与日志设计 | [docs/profile_and_logging_design.md](docs/profile_and_logging_design.zh.md) |
-| dump / 调试环境变量 | [docs/debug.md](docs/debug.zh.md) |
-| 环境变量清单 | [docs/envs_list.md](docs/envs_list.zh.md) |
-| CI 编排 | [docs/ci.md](docs/ci.zh.md) |
-| 性能与质量基准 | [benchmark/README.md](benchmark/README.zh.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.zh.md) |
+| A5 原生融合架构、层边界、回放与输出所有权 | [docs/architecture.md](docs/architecture.md) |
+| 图 backend 与混图 | [docs/graph_backend_mixed_graph.md](docs/graph_backend_mixed_graph.md) |
+| 插件接入：契约、所有权、出包与部署 | [docs/megakernel-plugin-integration.md](docs/megakernel-plugin-integration.md) |
+| Profile 采集操作：跟随窗口、输出与离线重跑 | [docs/profile_usage.md](docs/profile_usage.md) |
+| Profile 与日志设计 | [docs/profile_and_logging_design.md](docs/profile_and_logging_design.md) |
+| dump / 调试环境变量 | [docs/debug.md](docs/debug.md) |
+| 环境变量清单 | [docs/envs_list.md](docs/envs_list.md) |
+| CI 编排 | [docs/ci.md](docs/ci.md) |
+| 性能与质量基准 | [benchmark/README.md](benchmark/README.md)、[benchmark/docs/runbook.md](benchmark/docs/runbook.md) |
 
 ## License
 

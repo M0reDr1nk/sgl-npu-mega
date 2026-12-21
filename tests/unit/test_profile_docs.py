@@ -9,8 +9,8 @@ class ProfileDocsTests(unittest.TestCase):
     """Guard the profile docs against drifting from the current contract.
 
     Only positive checks: the README index must keep linking the usage doc, and
-    both language versions must still name the status file, the ``partial``
-    state, the strict switch and the current trace file name.
+    the docs must still name the status file, the ``partial`` state, the strict
+    switch and the current trace file name.
     """
 
     def test_operational_docs_match_current_profile_contract(self):
@@ -18,16 +18,6 @@ class ProfileDocsTests(unittest.TestCase):
         profile = (ROOT / "docs/profile_usage.md").read_text(encoding="utf-8")
         design = (ROOT / "docs/profile_and_logging_design.md").read_text(encoding="utf-8")
         self.assertIn("[docs/profile_usage.md](docs/profile_usage.md)", readme)
-        self.assertIn("bladert_status.json", profile)
-        self.assertIn("`partial`", profile)
-        self.assertIn("MK_PROFILE_STRICT", profile)
-        self.assertIn("bladert/bladert_trace_view[_<stage>].json.gz", design)
-
-    def test_chinese_docs_match_the_same_contract(self):
-        readme = (ROOT / "README.zh.md").read_text(encoding="utf-8")
-        profile = (ROOT / "docs/profile_usage.zh.md").read_text(encoding="utf-8")
-        design = (ROOT / "docs/profile_and_logging_design.zh.md").read_text(encoding="utf-8")
-        self.assertIn("[docs/profile_usage.md](docs/profile_usage.zh.md)", readme)
         self.assertIn("bladert_status.json", profile)
         self.assertIn("`partial`", profile)
         self.assertIn("MK_PROFILE_STRICT", profile)
