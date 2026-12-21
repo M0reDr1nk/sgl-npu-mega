@@ -1,6 +1,6 @@
 # DFX: profile and logging
 
-This document describes the current profile and logging implementation across the sglang, sgl-npu-mega and megakernel repositories. Code locations are relative to each repository root; the comparison baselines are sglang `sgl_mega_npu_dev`, megakernel `oss-sgl-npu-mega`, and sgl-npu-mega `develop`.
+This document describes the current profile and logging implementation across the sglang, sgl-npu-mega and megakernel repositories. Code locations are relative to each repository root; the comparison baselines are the sglang NPU contract branch ([sgl-project/sglang#51708](https://github.com/sgl-project/sglang/pull/51708)), the `bladert` 0.3.2 wheel, and sgl-npu-mega `main`.
 
 ## 1. Boundaries across the three repositories
 

@@ -21,11 +21,11 @@ The plugin integration is designed around the following goals:
 
 | Repository | Deliverable | Design responsibility | Current baseline |
 | --- | --- | --- | --- |
-| `sglang` | Host framework and NPU plugin contract | Scheduling, KV pool, graph runner, plugin discovery, installation pre-checks, native graphs, and Draft lifecycle | Use the `sgl_mega_npu_dev` branch containing the NPU contract, with periodic merges from upstream `main` |
+| `sglang` | Host framework and NPU plugin contract | Scheduling, KV pool, graph runner, plugin discovery, installation pre-checks, native graphs, and Draft lifecycle | Use the NPU contract branch from [sgl-project/sglang#51708](https://github.com/sgl-project/sglang/pull/51708), with periodic merges from upstream `main` |
 | `Blade-private` | `bladert` wheel | Graph IR, single-graph capture and execution, Session, native sub-function compilation, compilation cache, device scheduling, and AICPU payload | Python package `bladert`, version `0.3.2` |
 | `sgl-npu-mega` | `sgl-npu-mega` wheel | L2 host adaptation, L3 models and generic layers, operator contracts, and hand-written operator payloads | Version `0.3.2`, depending on `bladert==0.3.2.*` |
 
-The NPU host contract and call sites are delivered with `sgl_mega_npu_dev`. This branch is the deployment baseline and contains `plugin_kernels/npu/spec.py`, `srt/kernel_plugins/npu/`, and the Target, Draft, and graph backend consumers.
+The NPU host contract and call sites are delivered with the sglang NPU contract branch ([sgl-project/sglang#51708](https://github.com/sgl-project/sglang/pull/51708)). This branch is the deployment baseline and contains `plugin_kernels/npu/spec.py`, `srt/kernel_plugins/npu/`, and the Target, Draft, and graph backend consumers.
 
 `bladert==0.3.2.*` matches both the `0.3.2` release and `0.3.2.devYYYYMMDD` dated development releases. All three repositories use the same Python interpreter and CANN installation.
 
