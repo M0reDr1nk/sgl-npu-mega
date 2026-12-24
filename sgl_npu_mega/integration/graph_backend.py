@@ -408,7 +408,10 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def replay(self, shape_key, static_forward_batch, **kwargs):
         strategy = getattr(self, "_strategy", None)
-        if strategy is not None and self.npu_binding.role == "target":
+        if strategy is not None and (
+            self.npu_binding.role == "target"
+            or getattr(strategy, "handles_draft_replay", False)
+        ):
             return strategy.replay(self, shape_key, static_forward_batch, **kwargs)
         if self.npu_binding.role == "target" and static_forward_batch is not None:
             batch = static_forward_batch

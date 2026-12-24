@@ -282,7 +282,7 @@ class Binding:
         expected = (
             DecodeCudaGraphRunner
             if self.role == "target"
-            else EAGLEDraftCudaGraphRunner
+            else (EAGLEDraftCudaGraphRunner, DecodeCudaGraphRunner)
         )
         if not isinstance(runner, expected) or enable_memory_saver:
             return None
@@ -294,7 +294,7 @@ class Binding:
             strategy = factory(self.bridge, runner, self)
             if strategy is None:
                 return None
-        if self.role == "nextn":
+        if self.role == "nextn" and isinstance(runner, EAGLEDraftCudaGraphRunner):
             worker = runner.eagle_worker
             if getattr(worker.draft_runtime, "npu_binding", None) is not self:
                 worker.draft_runtime = self.draft_runtime(worker)
