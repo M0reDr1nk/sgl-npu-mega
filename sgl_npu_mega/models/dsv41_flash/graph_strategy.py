@@ -668,6 +668,31 @@ class Dsv41FixedUnit:
                 u.close()
 
 
+def _tpot41_greedy_verify_allowed(
+    forward_batch: Any, verify_epilogue: Any = None
+) -> bool:
+    """Fail-closed guard for bs=1 greedy-only TPOT41 Target graph replay."""
+    if not (
+        forward_batch.forward_mode.is_target_verify()
+        and getattr(forward_batch, "batch_size", 1) == 1
+    ):
+        return True
+    if getattr(forward_batch, "return_logprob", False):
+        return False
+    si = getattr(forward_batch, "sampling_info", None)
+    facts = getattr(si, "facts", None) if si is not None else None
+    if (
+        facts is None
+        or not getattr(facts, "all_greedy", False)
+        or getattr(facts, "edits_logits", False)
+    ):
+        return False
+    st = getattr(verify_epilogue, "_static_step_state", None)
+    if st is not None and not st[1]:
+        return False
+    return True
+
+
 class Dsv41FlashGraphStrategy(FlashGraphStrategy):
     """Whole-graph BladeRT capture and replay strategy for DeepSeek-V4.1-Flash."""
 
@@ -708,9 +733,11 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                         model_runner, "attn_backend", None
                     )
                     target_rt.attach_attn_backend(attn_be)
+                    verify_epilogue = None
                     for hook in getattr(model_runner, "capture_tail_hooks", ()):
                         hobj = getattr(hook, "__self__", None)
                         if type(hobj).__name__ == "DsparkVerifyEpilogue":
+                            verify_epilogue = hobj
                             target_rt.attach_draft_seed_from_epilogue(hobj, model_path)
                             target_rt.attach_verify_epilogue(hobj)
                         for cell in getattr(hook, "__closure__", None) or ():
@@ -719,6 +746,7 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                             except ValueError:
                                 continue
                             if type(cobj).__name__ == "DsparkVerifyEpilogue":
+                                verify_epilogue = cobj
                                 target_rt.attach_draft_seed_from_epilogue(cobj, model_path)
                                 target_rt.attach_verify_epilogue(cobj)
                     if (
@@ -729,16 +757,8 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                         orig_can_run = runner.can_run_graph
 
                         def _tpot41_greedy_can_run(forward_batch):
-                            if forward_batch.forward_mode.is_target_verify():
-                                if getattr(forward_batch, "return_logprob", False):
-                                    return False
-                                si = getattr(forward_batch, "sampling_info", None)
-                                facts = getattr(si, "facts", None) if si is not None else None
-                                if facts is not None and (
-                                    not getattr(facts, "all_greedy", False)
-                                    or getattr(facts, "edits_logits", False)
-                                ):
-                                    return False
+                            if not _tpot41_greedy_verify_allowed(forward_batch, verify_epilogue):
+                                return False
                             return orig_can_run(forward_batch)
 
                         runner.can_run_graph = _tpot41_greedy_can_run

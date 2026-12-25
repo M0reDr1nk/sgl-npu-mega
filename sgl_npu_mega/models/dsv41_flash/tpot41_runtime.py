@@ -796,12 +796,6 @@ class _OpCmdBridge:
                 _PTR, pp, u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32,
             ]
             lib.opcmd_pa_opt41_replay_meta.restype = i32
-        self.has_opt41_meta_dev = hasattr(lib, "opcmd_pa_opt41_replay_meta_dev")
-        if self.has_opt41_meta_dev:
-            lib.opcmd_pa_opt41_replay_meta_dev.argtypes = [
-                _PTR, pp, u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32,
-            ]
-            lib.opcmd_pa_opt41_replay_meta_dev.restype = i32
         self.has_opt41_verify_in_graph = hasattr(lib, "opcmd_pa_opt41_verify_in_graph_meta")
         if self.has_opt41_verify_in_graph:
             lib.opcmd_pa_opt41_verify_in_graph_meta.argtypes = [
@@ -955,7 +949,6 @@ def _target_scratch_spec(t: int = 6) -> dict[str, tuple[torch.dtype, tuple[int, 
     )
 
 
-_OPT41_P13 = (_PTR * 13)()
 _OPT41_P14 = (_PTR * 14)()
 
 
@@ -980,21 +973,18 @@ def _call_opt41_replay_meta(
     swa_loc_out: torch.Tensor | None,
     page_size: int,
     max_seq_pages: int,
+    clear_to_pages: int = 0,
     n_loc: int = 0,
     final_len_val: int = 0,
     live_len_val: int = 0,
     seqused_val: int = 0,
     mask_val: int = 0,
     seq_lens_dev: torch.Tensor | None = None,
-    fn_dev: Any = None,
-    fn_dev_ptr: int = 0,
 ) -> bool:
     """Invoke 1-AIV OPT-41B SGLang bs=1 replay metadata kernel; returns False to fall back."""
-    use_dev = seq_lens_dev is not None
-    if use_dev:
-        if fn_dev is None or page_size <= 0 or not seq_lens_dev.is_contiguous():
-            return False
-    elif fn is None or page_size <= 0:
+    if fn is None or page_size <= 0 or max_seq_pages > 0xFFFF or clear_to_pages > 0xFFFF:
+        return False
+    if seq_lens_dev is not None and not seq_lens_dev.is_contiguous():
         return False
     if req_to_token.ndim != 2 or req_to_token.stride(1) != 1:
         return False
@@ -1016,7 +1006,7 @@ def _call_opt41_replay_meta(
         swa_loc_out,
     )
     dtype_flags = 0
-    parr = _OPT41_P14 if use_dev else _OPT41_P13
+    parr = _OPT41_P14
     for i, t in enumerate(tensors):
         if t is None:
             parr[i] = 0
@@ -1034,12 +1024,14 @@ def _call_opt41_replay_meta(
             elif not t.is_contiguous():
                 return False
         parr[i] = t.data_ptr()
-    if use_dev:
+    if seq_lens_dev is not None:
         if seq_lens_dev.dtype == torch.int64:
             dtype_flags |= 1 << 17
         elif seq_lens_dev.dtype != torch.int32:
             return False
         parr[13] = seq_lens_dev.data_ptr()
+    else:
+        parr[13] = 0
     if cycle_tbl is not None and int(cycle_tbl.numel()) != 1:
         return False
     n_act = int(actual_seq_lengths_kv.numel()) if actual_seq_lengths_kv is not None else 0
@@ -1049,30 +1041,18 @@ def _call_opt41_replay_meta(
     if max(n_act, n_sp, n_su, n_lm) > 255:
         return False
     counts_packed = (n_act & 0xFF) | ((n_sp & 0xFF) << 8) | ((n_su & 0xFF) << 16) | ((n_lm & 0xFF) << 24)
+    pages_packed = (max_seq_pages & 0xFFFF) | ((clear_to_pages & 0xFFFF) << 16)
     req_stride = int(req_to_token.stride(0))
     map_len = int(full_to_swa_mapping.numel())
-    if use_dev:
-        if opcmd is not None and opcmd.enabled and getattr(opcmd, "has_opt41_meta_dev", False):
-            rc = opcmd.lib.opcmd_pa_opt41_replay_meta_dev(
-                fn_dev_ptr, parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
-                final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags,
-            )
-        else:
-            stream = int(torch.npu.current_stream(device).npu_stream)
-            rc = fn_dev(
-                parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
-                final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags, stream,
-            )
-        return rc == 0
     if opcmd is not None and opcmd.enabled and opcmd.has_opt41_meta:
         rc = opcmd.lib.opcmd_pa_opt41_replay_meta(
-            fn_ptr, parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
+            fn_ptr, parr, req_stride, page_size, pages_packed, map_len, n_loc,
             final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags,
         )
     else:
         stream = int(torch.npu.current_stream(device).npu_stream)
         rc = fn(
-            parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
+            parr, req_stride, page_size, pages_packed, map_len, n_loc,
             final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags, stream,
         )
     return rc == 0
@@ -1085,7 +1065,7 @@ class Tpot41TargetRuntime:
         self.build_dir = resolve_tpot41_build_dir()
         self.reducer = get_or_init_direct_reduce(self.build_dir)
         self.opcmd = self.reducer.opcmd
-        self._opcmd_keep: deque[Any] = deque(maxlen=256)
+        self._opcmd_keep: deque[Any] = deque(maxlen=1024)
         self._prof_layers = os.environ.get("MK_TPOT41_PROFILE_LAYERS", "0") == "1"
         self._prof_step = 0
         self._prof_evs: dict[str, list[tuple[Any, Any]]] = {}
@@ -1262,19 +1242,10 @@ class Tpot41TargetRuntime:
                 and self.pa_opt41_meta_fn is not None
                 and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
             )
-            self.pa_opt41_meta_dev_fn = getattr(self.pa_bridge_lib, "run_pa_opt41_replay_meta_dev", None)
-            if self.pa_opt41_meta_dev_fn is not None:
-                self.pa_opt41_meta_dev_fn.argtypes = [
-                    ct.POINTER(_PTR), u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32, _PTR,
-                ]
-                self.pa_opt41_meta_dev_fn.restype = ct.c_int
-                self.pa_opt41_meta_dev_ptr = ct.cast(self.pa_opt41_meta_dev_fn, _PTR).value
-            else:
-                self.pa_opt41_meta_dev_ptr = 0
             self.enable_opt41_mirrorless_meta = (
                 os.environ.get("MK_TPOT41_OPT41_MIRRORLESS_META", "0") == "1"
-                and self.pa_opt41_meta_dev_fn is not None
-                and (not self.opcmd.enabled or getattr(self.opcmd, "has_opt41_meta_dev", False))
+                and self.pa_opt41_meta_fn is not None
+                and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
             )
             self.pa_opt41_vmeta_fn = getattr(self.pa_bridge_lib, "run_pa_opt41_verify_in_graph_meta", None)
             if self.pa_opt41_vmeta_fn is not None:
@@ -1748,9 +1719,17 @@ class Tpot41TargetRuntime:
         else:
             merge_mode = 1
             x_in, post_in, comb_in = pending
-            x_c = x_in.contiguous()
-            post_in_c = post_in.float().contiguous()
-            comb_in_c = comb_in.float().contiguous()
+            x_c = x_in if x_in.is_contiguous() else x_in.contiguous()
+            post_in_c = (
+                post_in
+                if (post_in.dtype == torch.float32 and post_in.is_contiguous())
+                else post_in.float().contiguous()
+            )
+            comb_in_c = (
+                comb_in
+                if (comb_in.dtype == torch.float32 and comb_in.is_contiguous())
+                else comb_in.float().contiguous()
+            )
             x_is_fp32 = 1 if x_c.dtype == torch.float32 else 0
             x_ptr = x_c.data_ptr()
             post_in_ptr = post_in_c.data_ptr()
@@ -3495,6 +3474,7 @@ class Tpot41TargetRuntime:
 
             def _fast_init_forward_metadata_in_graph(self_b, forward_batch):
                 fm = self_b.forward_metadata
+                fm._tpot41_src_cache = None
                 if not getattr(fm, "dsv41_verify_metadata_in_graph", False):
                     return orig_init_in_graph(forward_batch)
                 low_ratios = tuple(self_b._dsv41_low_ratios())
@@ -3514,6 +3494,7 @@ class Tpot41TargetRuntime:
                 if (
                     getattr(forward_batch, "batch_size", 0) == 1
                     and forward_batch.forward_mode.is_target_verify()
+                    and getattr(forward_batch, "ragged_verify_layout", None) is None
                     and t_tok == 6
                     and int(out_loc.numel()) == 6
                     and set(low_ratios) == {1, 2}
@@ -3804,7 +3785,7 @@ class Tpot41TargetRuntime:
             def _fast_dsv41_index_k_store(self_b, layer, latent):
                 fm = self_b.forward_metadata
                 cache = getattr(fm, "_tpot41_src_cache", None)
-                if cache is None or latent is None:
+                if cache is None or latent is None or int(latent.shape[0]) != 6:
                     return orig_idx_k_store(layer, latent)
                 from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
                 from sgl_kernel_npu.operators import data_move as npu_data_move_ops
@@ -3995,12 +3976,14 @@ class Tpot41TargetRuntime:
             prof_meta_us = [0.0, 0]
 
             def _fast_target_apply_meta(self_b, *, metadata_key, forward_batch, in_capture):
+                rt._pa_step_cache = None
                 if (
                     not in_capture
                     and not getattr(self_b, "is_draft_worker", False)
                     and getattr(self_b, "is_hybrid_swa", False)
                     and getattr(forward_batch, "batch_size", 0) == 1
                     and forward_batch.forward_mode.is_target_verify()
+                    and getattr(forward_batch, "ragged_verify_layout", None) is None
                     and not (
                         getattr(forward_batch, "actual_forward_mode", None)
                         or forward_batch.forward_mode
@@ -4029,6 +4012,7 @@ class Tpot41TargetRuntime:
                         n_loc = min(int(out_loc.numel()), int(metadata.swa_loc.numel()))
                         full_to_swa = getattr(self_b, "full_to_swa_index_mapping", None)
                         pool_map = getattr(self_b.token_to_kv_pool, "full_to_swa_index_mapping", None)
+                        table_cap_pages = int(metadata.block_tables.shape[1])
 
                         if mirrorless_ok:
                             if (
@@ -4037,7 +4021,7 @@ class Tpot41TargetRuntime:
                             ):
                                 max_seq_pages = min(
                                     (int(self_b.req_to_token.shape[1]) + page_size - 1) // page_size,
-                                    int(metadata.block_tables.shape[1]),
+                                    table_cap_pages,
                                 )
                                 used_ml = _call_opt41_replay_meta(
                                     rt.opcmd, rt.pa_opt41_meta_fn, rt.pa_opt41_meta_ptr, rt.device,
@@ -4045,9 +4029,9 @@ class Tpot41TargetRuntime:
                                     req_pool_indices=req_idx,
                                     full_to_swa_mapping=full_to_swa,
                                     out_cache_loc=out_loc if n_loc > 0 else None,
-                                    block_tables=metadata.block_tables if max_seq_pages > 0 else None,
-                                    block_tables_swa=metadata.block_tables_swa if max_seq_pages > 0 else None,
-                                    swa_page_table=metadata.swa_page_table if max_seq_pages > 0 else None,
+                                    block_tables=metadata.block_tables if table_cap_pages > 0 else None,
+                                    block_tables_swa=metadata.block_tables_swa if table_cap_pages > 0 else None,
+                                    swa_page_table=metadata.swa_page_table if table_cap_pages > 0 else None,
                                     cycle_tbl=cycle_tbl,
                                     actual_seq_lengths_kv=metadata.actual_seq_lengths_kv,
                                     start_pos=metadata.start_pos,
@@ -4056,13 +4040,13 @@ class Tpot41TargetRuntime:
                                     swa_loc_out=metadata.swa_loc if n_loc > 0 else None,
                                     page_size=page_size,
                                     max_seq_pages=max_seq_pages,
+                                    clear_to_pages=table_cap_pages,
                                     n_loc=n_loc,
                                     seqused_val=n_tok,
                                     seq_lens_dev=forward_batch.seq_lens,
-                                    fn_dev=rt.pa_opt41_meta_dev_fn,
-                                    fn_dev_ptr=rt.pa_opt41_meta_dev_ptr,
                                 )
                                 if used_ml:
+                                    last_const_state[0] = None
                                     if (
                                         os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
                                         and not opt41_verified[0]
@@ -4071,9 +4055,9 @@ class Tpot41TargetRuntime:
                                         live_now = int(forward_batch.seq_lens[0].item())
                                         pages_chk = min((live_now + n_tok + page_size - 1) // page_size, max_seq_pages) if live_now > 0 else 0
                                         snaps = {
-                                            "bt": metadata.block_tables[:1, :pages_chk].clone() if pages_chk > 0 else None,
-                                            "bts": metadata.block_tables_swa[:1, :pages_chk].clone() if pages_chk > 0 else None,
-                                            "spt": metadata.swa_page_table[:1, :pages_chk].clone() if pages_chk > 0 else None,
+                                            "bt": metadata.block_tables[:1, :table_cap_pages].clone() if table_cap_pages > 0 else None,
+                                            "bts": metadata.block_tables_swa[:1, :table_cap_pages].clone() if table_cap_pages > 0 else None,
+                                            "spt": metadata.swa_page_table[:1, :table_cap_pages].clone() if table_cap_pages > 0 else None,
                                             "sl": metadata.swa_loc[:n_loc].clone() if n_loc > 0 else None,
                                             "act": metadata.actual_seq_lengths_kv.clone(),
                                             "sp": metadata.start_pos.clone(),
@@ -4082,17 +4066,22 @@ class Tpot41TargetRuntime:
                                         }
                                         orig_apply(metadata_key=metadata_key, forward_batch=forward_batch, in_capture=in_capture)
                                         if rt.rank == 0:
-                                            d_bt = int((snaps["bt"] != metadata.block_tables[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
-                                            d_bts = int((snaps["bts"] != metadata.block_tables_swa[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
-                                            d_spt = int((snaps["spt"] != metadata.swa_page_table[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            d_bt = int((snaps["bt"][:, :pages_chk] != metadata.block_tables[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            d_bts = int((snaps["bts"][:, :pages_chk] != metadata.block_tables_swa[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            d_spt = int((snaps["spt"][:, :pages_chk] != metadata.swa_page_table[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            tail_nz = (
+                                                int((snaps["bt"][:, pages_chk:] != 0).sum().item())
+                                                + int((snaps["bts"][:, pages_chk:] != 0).sum().item())
+                                                + int((snaps["spt"][:, pages_chk:] != 0).sum().item())
+                                            ) if table_cap_pages > pages_chk else 0
                                             d_sl = int((snaps["sl"] != metadata.swa_loc[:n_loc]).sum().item()) if n_loc > 0 else 0
                                             d_act = int((snaps["act"] != metadata.actual_seq_lengths_kv).sum().item())
                                             d_sp = int((snaps["sp"] != metadata.start_pos).sum().item())
                                             d_su = int((snaps["su"] != metadata.seqused).sum().item())
                                             d_lm = int((snaps["lm"] != mask_buf).sum().item()) if mask_buf is not None else 0
                                             print(
-                                                f"[sgl_npu_mega][s6_parity] OPT41_TARGET_META_MIRRORLESS (pages={pages_chk}, n_loc={n_loc}): "
-                                                f"bt={d_bt} bts={d_bts} spt={d_spt} swa_loc={d_sl} act={d_act} sp={d_sp} su={d_su} lm={d_lm}",
+                                                f"[sgl_npu_mega][s6_parity] OPT41_TARGET_META_MIRRORLESS (pages={pages_chk}/{table_cap_pages}, n_loc={n_loc}): "
+                                                f"bt={d_bt} bts={d_bts} spt={d_spt} tail_nz={tail_nz} swa_loc={d_sl} act={d_act} sp={d_sp} su={d_su} lm={d_lm}",
                                                 flush=True,
                                             )
                                     self_b.forward_metadata = metadata
@@ -4104,6 +4093,7 @@ class Tpot41TargetRuntime:
                                             flush=True,
                                         )
                                     return
+                            last_const_state[0] = None
                             return orig_apply(metadata_key=metadata_key, forward_batch=forward_batch, in_capture=in_capture)
 
                         live_len = int(seq_lens_cpu[0].item())
@@ -4114,7 +4104,7 @@ class Tpot41TargetRuntime:
                         )
                         max_seq_pages = min(
                             (max_len + page_size - 1) // page_size,
-                            int(metadata.block_tables.shape[1]),
+                            table_cap_pages,
                         )
                         seqused_val = n_tok if live_len > 0 else 0
                         mask_val = 1 if final_len > n_tok else 0
@@ -4133,9 +4123,9 @@ class Tpot41TargetRuntime:
                                 req_pool_indices=req_idx,
                                 full_to_swa_mapping=full_to_swa,
                                 out_cache_loc=out_loc if n_loc > 0 else None,
-                                block_tables=metadata.block_tables if max_seq_pages > 0 else None,
-                                block_tables_swa=metadata.block_tables_swa if max_seq_pages > 0 else None,
-                                swa_page_table=metadata.swa_page_table if max_seq_pages > 0 else None,
+                                block_tables=metadata.block_tables if table_cap_pages > 0 else None,
+                                block_tables_swa=metadata.block_tables_swa if table_cap_pages > 0 else None,
+                                swa_page_table=metadata.swa_page_table if table_cap_pages > 0 else None,
                                 cycle_tbl=cycle_tbl,
                                 actual_seq_lengths_kv=metadata.actual_seq_lengths_kv,
                                 start_pos=metadata.start_pos,
@@ -4144,6 +4134,7 @@ class Tpot41TargetRuntime:
                                 swa_loc_out=metadata.swa_loc if n_loc > 0 else None,
                                 page_size=page_size,
                                 max_seq_pages=max_seq_pages,
+                                clear_to_pages=table_cap_pages,
                                 n_loc=n_loc,
                                 final_len_val=final_len if final_len > 0 else 1,
                                 live_len_val=live_len,
@@ -4196,6 +4187,10 @@ class Tpot41TargetRuntime:
                                 swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
                                 metadata.block_tables_swa[:1, :max_seq_pages].copy_(swa_src)
                                 metadata.swa_page_table[:1, :max_seq_pages].copy_(swa_src)
+                            if max_seq_pages < table_cap_pages:
+                                metadata.block_tables[:1, max_seq_pages:].fill_(0)
+                                metadata.block_tables_swa[:1, max_seq_pages:].fill_(0)
+                                metadata.swa_page_table[:1, max_seq_pages:].fill_(0)
 
                             if cycle_tbl is not None:
                                 cycle_tbl.copy_(req_idx)
@@ -4946,7 +4941,7 @@ class Tpot41DraftRuntime:
         self.build_dir = resolve_tpot41_build_dir()
         self.reducer = get_or_init_direct_reduce(self.build_dir)
         self.opcmd = self.reducer.opcmd
-        self._opcmd_keep: deque[Any] = deque(maxlen=64)
+        self._opcmd_keep: deque[Any] = deque(maxlen=128)
         self.rank = self.reducer.rank
         self.device = self.reducer.device
 
@@ -5010,19 +5005,10 @@ class Tpot41DraftRuntime:
             and self.pa_opt41_meta_fn is not None
             and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
         )
-        self.pa_opt41_meta_dev_fn = getattr(self.bridge_lib, "run_pa_opt41_replay_meta_dev", None)
-        if self.pa_opt41_meta_dev_fn is not None:
-            self.pa_opt41_meta_dev_fn.argtypes = [
-                ct.POINTER(_PTR), u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32, _PTR,
-            ]
-            self.pa_opt41_meta_dev_fn.restype = ct.c_int
-            self.pa_opt41_meta_dev_ptr = ct.cast(self.pa_opt41_meta_dev_fn, _PTR).value
-        else:
-            self.pa_opt41_meta_dev_ptr = 0
         self.enable_opt41_mirrorless_meta = (
             os.environ.get("MK_TPOT41_OPT41_MIRRORLESS_META", "0") == "1"
-            and self.pa_opt41_meta_dev_fn is not None
-            and (not self.opcmd.enabled or getattr(self.opcmd, "has_opt41_meta_dev", False))
+            and self.pa_opt41_meta_fn is not None
+            and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
         )
 
         stages = model.stages
@@ -5786,6 +5772,7 @@ class Tpot41DraftRuntime:
                 and getattr(self_b, "is_hybrid_swa", False)
                 and getattr(forward_batch, "batch_size", 0) == 1
                 and forward_batch.forward_mode.is_target_verify()
+                and getattr(forward_batch, "ragged_verify_layout", None) is None
                 and not (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
                 and metadata_key in self_b.graph_metadata
             ):
@@ -5793,6 +5780,7 @@ class Tpot41DraftRuntime:
                 swa_pt = getattr(metadata, "swa_page_table", None)
                 if swa_pt is not None:
                     page_size = int(self_b.page_size)
+                    table_cap_pages = int(swa_pt.shape[1])
                     seq_lens_cpu = forward_batch.seq_lens_cpu
                     if seq_lens_cpu is not None:
                         max_len = int(seq_lens_cpu[0].item()) + int(self_b.speculative_num_draft_tokens)
@@ -5801,11 +5789,11 @@ class Tpot41DraftRuntime:
                         max_len = (
                             int(hint) + page_size
                             if hint
-                            else int(swa_pt.shape[1]) * page_size
+                            else table_cap_pages * page_size
                         )
                     max_len = min(max_len, int(self_b.req_to_token.shape[1]))
-                    max_seq_pages = min((max_len + page_size - 1) // page_size, int(swa_pt.shape[1]))
-                    if max_seq_pages > 0:
+                    max_seq_pages = min((max_len + page_size - 1) // page_size, table_cap_pages)
+                    if table_cap_pages > 0:
                         used_opt41 = False
                         full_to_swa = getattr(self_b, "full_to_swa_index_mapping", None)
                         if rt.enable_opt41_meta and full_to_swa is not None:
@@ -5831,10 +5819,9 @@ class Tpot41DraftRuntime:
                                 swa_loc_out=None,
                                 page_size=page_size,
                                 max_seq_pages=max_seq_pages,
+                                clear_to_pages=table_cap_pages,
                                 seqused_val=int(self_b.speculative_num_draft_tokens) if use_draft_dev else 0,
                                 seq_lens_dev=forward_batch.seq_lens if use_draft_dev else None,
-                                fn_dev=rt.pa_opt41_meta_dev_fn,
-                                fn_dev_ptr=rt.pa_opt41_meta_dev_ptr,
                             )
                             if used_opt41 and not logged_draft_opt41[0] and rt.rank == 0:
                                 logged_draft_opt41[0] = True
@@ -5843,12 +5830,15 @@ class Tpot41DraftRuntime:
                                     flush=True,
                                 )
                         if not used_opt41:
-                            full_page_locs = self_b.req_to_token[
-                                forward_batch.req_pool_indices[:1],
-                                0 : max_len : page_size,
-                            ]
-                            swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
-                            swa_pt[:1, :max_seq_pages].copy_(swa_src)
+                            if max_seq_pages > 0:
+                                full_page_locs = self_b.req_to_token[
+                                    forward_batch.req_pool_indices[:1],
+                                    0 : max_len : page_size,
+                                ]
+                                swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
+                                swa_pt[:1, :max_seq_pages].copy_(swa_src)
+                            if max_seq_pages < table_cap_pages:
+                                swa_pt[:1, max_seq_pages:].fill_(0)
                     self_b.forward_metadata = metadata
                     self_b.graph_mode = True
                     return
