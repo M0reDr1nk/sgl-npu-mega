@@ -961,13 +961,18 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
 
             if self._profile_replay:
                 rank = dist.get_rank() if dist.is_initialized() else 0
-                cnt = getattr(self, "_tpot41_prof_cnt", 0) + 1
-                self._tpot41_prof_cnt = cnt
+                cnts = getattr(self, "_tpot41_prof_cnts", None)
+                if cnts is None:
+                    cnts = {}
+                    self._tpot41_prof_cnts = cnts
+                cnt = cnts.get(shape_key, 0) + 1
+                cnts[shape_key] = cnt
                 if rank == 0 and 15 <= cnt <= 35:
-                    evs = getattr(self, "_tpot41_prof_evs", None)
-                    if evs is None:
-                        evs = []
-                        self._tpot41_prof_evs = evs
+                    evs_map = getattr(self, "_tpot41_prof_evs_map", None)
+                    if evs_map is None:
+                        evs_map = {}
+                        self._tpot41_prof_evs_map = evs_map
+                    evs = evs_map.setdefault(shape_key, [])
                     e0 = torch.npu.Event(enable_timing=True)
                     e1 = torch.npu.Event(enable_timing=True)
                     e0.record()
@@ -978,8 +983,9 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                         torch.npu.synchronize()
                         ms = [a.elapsed_time(b) for a, b in evs]
                         role = "draft" if self._draft else "target"
+                        bs_sz = getattr(shape_key, "size", shape_key)
                         print(
-                            f"[sgl_npu_mega][tpot41][prof] role={role} n={len(ms)} "
+                            f"[sgl_npu_mega][tpot41][prof] role={role} bs={bs_sz} n={len(ms)} "
                             f"avg={sum(ms)/len(ms):.3f}ms min={min(ms):.3f}ms max={max(ms):.3f}ms",
                             flush=True,
                         )

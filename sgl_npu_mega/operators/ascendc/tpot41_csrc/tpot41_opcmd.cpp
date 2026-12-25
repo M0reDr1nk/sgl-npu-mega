@@ -523,4 +523,41 @@ int opcmd_pa_opt41_replay_meta(
     });
 }
 
+int opcmd_pa_opt41_replay_meta_batch(
+    void* fn_ptr, void** ptrs14,
+    uint32_t bs, uint32_t req_stride, uint32_t bt_stride, uint32_t page_size,
+    uint32_t max_seq_pages_packed, uint32_t map_len, uint32_t n_loc_packed,
+    uint32_t n_tok, uint32_t dtype_flags) {
+    if (!fn_ptr || !ptrs14) return -1;
+    using FnT = int (*)(
+        void**, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+        uint32_t, uint32_t, uint32_t, uint32_t, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 14> p{};
+    for (size_t i = 0; i < 14; ++i) p[i] = ptrs14[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_opt41_meta_bs", s, [fn, p, bs, req_stride, bt_stride, page_size, max_seq_pages_packed, map_len, n_loc_packed, n_tok, dtype_flags](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), bs, req_stride, bt_stride, page_size, max_seq_pages_packed,
+            map_len, n_loc_packed, n_tok, dtype_flags, st);
+    });
+}
+
+int opcmd_moe_ffn_mb(
+    void* fn_ptr, void** ptrs26,
+    uint32_t rows, uint32_t rank, uint32_t flags,
+    float temp, float scale, float eps, float rms, void** wins8) {
+    if (!fn_ptr || !ptrs26 || !wins8) return -1;
+    using FnT = int (*)(void**, uint32_t, uint32_t, uint32_t, float, float, float, float, void**, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 26> p{};
+    for (size_t i = 0; i < 26; ++i) p[i] = ptrs26[i];
+    std::array<void*, 8> w{};
+    for (size_t i = 0; i < 8; ++i) w[i] = wins8[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_moe_mb", s, [fn, p, w, rows, rank, flags, temp, scale, eps, rms](aclrtStream st) mutable -> int {
+        return fn(p.data(), rows, rank, flags, temp, scale, eps, rms, w.data(), st);
+    });
+}
+
 }  // extern "C"
