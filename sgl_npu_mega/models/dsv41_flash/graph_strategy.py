@@ -678,6 +678,11 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
         self._draft = draft
         self._owned_keys = set()
         self._native_ops = None
+        self._use_tpot41 = os.environ.get("MK_DSV41_TPOT41", "1") == "1"
+        self._torch_profile = os.environ.get("MK_TPOT41_TORCH_PROFILE", "0") == "1"
+        self._profile_replay = os.environ.get("MK_TPOT41_PROFILE_REPLAY", "0") == "1"
+        self._hit_key = "dsv41_tpot41_draft" if draft else "dsv41_tpot41_target"
+        self._fast_hit_logged = False
 
     def _get_native_ops(self) -> dict:
         if self._native_ops is None:
@@ -703,6 +708,41 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                         model_runner, "attn_backend", None
                     )
                     target_rt.attach_attn_backend(attn_be)
+                    for hook in getattr(model_runner, "capture_tail_hooks", ()):
+                        hobj = getattr(hook, "__self__", None)
+                        if type(hobj).__name__ == "DsparkVerifyEpilogue":
+                            target_rt.attach_draft_seed_from_epilogue(hobj, model_path)
+                            target_rt.attach_verify_epilogue(hobj)
+                        for cell in getattr(hook, "__closure__", None) or ():
+                            try:
+                                cobj = cell.cell_contents
+                            except ValueError:
+                                continue
+                            if type(cobj).__name__ == "DsparkVerifyEpilogue":
+                                target_rt.attach_draft_seed_from_epilogue(cobj, model_path)
+                                target_rt.attach_verify_epilogue(cobj)
+                    if (
+                        getattr(target_rt, "_greedy_verify_epilogue_hooked", False)
+                        and runner is not None
+                        and not getattr(runner, "_tpot41_greedy_guard_hooked", False)
+                    ):
+                        orig_can_run = runner.can_run_graph
+
+                        def _tpot41_greedy_can_run(forward_batch):
+                            if forward_batch.forward_mode.is_target_verify():
+                                if getattr(forward_batch, "return_logprob", False):
+                                    return False
+                                si = getattr(forward_batch, "sampling_info", None)
+                                facts = getattr(si, "facts", None) if si is not None else None
+                                if facts is not None and (
+                                    not getattr(facts, "all_greedy", False)
+                                    or getattr(facts, "edits_logits", False)
+                                ):
+                                    return False
+                            return orig_can_run(forward_batch)
+
+                        runner.can_run_graph = _tpot41_greedy_can_run
+                        runner._tpot41_greedy_guard_hooked = True
             elif os.environ.get("MK_TPOT41_DRAFT", "0") == "1":
                 from .tpot41_runtime import Tpot41DraftRuntime
 
@@ -857,13 +897,20 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
         return backend.can_run_native(forward_batch, shape_key)
 
     def replay(self, backend, shape_key, static_forward_batch, **kwargs):
-        if os.environ.get("MK_DSV41_TPOT41", "1") == "1":
-            self._npu_binding.hit(
-                "dsv41_tpot41_draft" if self._draft else "dsv41_tpot41_target",
-                shape=shape_key,
-            )
+        if self._use_tpot41:
+            if not self._torch_profile and not self._profile_replay:
+                if not self._fast_hit_logged:
+                    self._fast_hit_logged = True
+                    self._npu_binding.hit(self._hit_key, shape=shape_key)
+                graphs = getattr(backend, "_graphs", None)
+                if graphs is not None:
+                    g = graphs.get(shape_key)
+                    if g is not None:
+                        g.replay()
+                        return backend._outputs[shape_key]
+            self._npu_binding.hit(self._hit_key, shape=shape_key)
             tprof_stop = False
-            if os.environ.get("MK_TPOT41_TORCH_PROFILE", "0") == "1" and not self._draft:
+            if self._torch_profile and not self._draft:
                 rank = dist.get_rank() if dist.is_initialized() else 0
                 if rank == 0:
                     pcnt = getattr(self, "_tpot41_tprof_cnt", 0) + 1
@@ -892,7 +939,7 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                     elif pcnt == 26 and getattr(self, "_tpot41_tprof", None) is not None:
                         tprof_stop = True
 
-            if os.environ.get("MK_TPOT41_PROFILE_REPLAY", "0") == "1":
+            if self._profile_replay:
                 rank = dist.get_rank() if dist.is_initialized() else 0
                 cnt = getattr(self, "_tpot41_prof_cnt", 0) + 1
                 self._tpot41_prof_cnt = cnt

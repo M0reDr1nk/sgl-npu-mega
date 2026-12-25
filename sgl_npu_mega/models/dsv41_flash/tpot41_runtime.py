@@ -119,6 +119,30 @@ def _mx4_lut(device: torch.device) -> torch.Tensor:
     return torch.stack((codes[byte & 15], codes[byte >> 4])).to(device).contiguous()
 
 
+def _quantize_e2m1_e8m0(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Quantize FP32 [N, K] (K%32==0) to hardware MXFP4 (packed E2M1 + E8M0), matching vocab.asc:vf_mx4_encode_256."""
+    y = x.float().contiguous().unflatten(-1, (-1, 32))
+    mag = y.abs()
+    peak = mag.amax(-1, keepdim=True).clamp_min_(1.0e-4)
+    q_bits = (peak * (1.0 / 6.0)).view(torch.int32)
+    exps = (q_bits + 0x7FFFFF) >> 23
+    inv = ((254 - exps) << 23).view(torch.float32)
+    a = mag * inv
+    c = (
+        (a >= 0.25).to(torch.uint8)
+        + (a >= 0.75).to(torch.uint8)
+        + (a >= 1.25).to(torch.uint8)
+        + (a >= 1.75).to(torch.uint8)
+        + (a >= 2.5).to(torch.uint8)
+        + (a >= 3.5).to(torch.uint8)
+        + (a >= 5.0).to(torch.uint8)
+    )
+    sign = (y < 0.0).to(torch.uint8) << 3
+    nib = (c | sign).reshape(x.shape[0], -1, 2)
+    packed = (nib[..., 0] | (nib[..., 1] << 4)).contiguous()
+    return packed, exps.squeeze(-1).to(torch.uint8).contiguous()
+
+
 def _quantize_e4m3_e8m0(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     y = x.float().contiguous().unflatten(-1, (-1, 32))
     mag = y.abs()
@@ -733,6 +757,63 @@ class _OpCmdBridge:
         if self.has_seed_sgl_mx8:
             lib.opcmd_seed_sgl_mx8.argtypes = [_PTR, pp, u32, f32, f32, u64]
             lib.opcmd_seed_sgl_mx8.restype = i32
+        self.has_vocab_top1_mx8 = hasattr(lib, "opcmd_vocab_top1_mx8")
+        if self.has_vocab_top1_mx8:
+            lib.opcmd_vocab_top1_mx8.argtypes = [_PTR] * 7 + [u32, u32, u32, u32]
+            lib.opcmd_vocab_top1_mx8.restype = i32
+        self.has_vocab_top1_mx4 = hasattr(lib, "opcmd_vocab_top1_mx4")
+        if self.has_vocab_top1_mx4:
+            lib.opcmd_vocab_top1_mx4.argtypes = [_PTR] * 6 + [u32, u32, u32, u32]
+            lib.opcmd_vocab_top1_mx4.restype = i32
+        self.has_draft_attn_pa_ori = hasattr(lib, "opcmd_draft_attn_pa_ori_comm")
+        if self.has_draft_attn_pa_ori:
+            lib.opcmd_draft_attn_pa_ori_comm.argtypes = [
+                _PTR, pp, _PTR, _PTR, u32, u32, u32, u32, u32,
+                f32, f32, f32, u32, u32, pp,
+            ]
+            lib.opcmd_draft_attn_pa_ori_comm.restype = i32
+        self.has_comm_allgather_pick = hasattr(lib, "opcmd_comm_allgather_pick")
+        if self.has_comm_allgather_pick:
+            lib.opcmd_comm_allgather_pick.argtypes = [_PTR, _PTR, _PTR, _PTR, u32, u32, pp]
+            lib.opcmd_comm_allgather_pick.restype = i32
+        self.has_attn_pa_ori = (
+            hasattr(lib, "opcmd_attn_hc_pa_ori_comm")
+            and hasattr(lib, "opcmd_attn_pa_ori_comm")
+        )
+        if self.has_attn_pa_ori:
+            lib.opcmd_attn_hc_pa_ori_comm.argtypes = [
+                _PTR, pp, _PTR, _PTR, _PTR, u32, u64,
+                u32, u32, u32, u32, u32, f32, u32, f32, f32, u32, u32, u32, pp,
+            ]
+            lib.opcmd_attn_hc_pa_ori_comm.restype = i32
+            lib.opcmd_attn_pa_ori_comm.argtypes = [
+                _PTR, pp, u32, u64, u32, u32, u32, u32, f32, u32, u32, pp,
+            ]
+            lib.opcmd_attn_pa_ori_comm.restype = i32
+        self.has_opt41_meta = hasattr(lib, "opcmd_pa_opt41_replay_meta")
+        if self.has_opt41_meta:
+            lib.opcmd_pa_opt41_replay_meta.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32,
+            ]
+            lib.opcmd_pa_opt41_replay_meta.restype = i32
+        self.has_opt41_meta_dev = hasattr(lib, "opcmd_pa_opt41_replay_meta_dev")
+        if self.has_opt41_meta_dev:
+            lib.opcmd_pa_opt41_replay_meta_dev.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32,
+            ]
+            lib.opcmd_pa_opt41_replay_meta_dev.restype = i32
+        self.has_opt41_verify_in_graph = hasattr(lib, "opcmd_pa_opt41_verify_in_graph_meta")
+        if self.has_opt41_verify_in_graph:
+            lib.opcmd_pa_opt41_verify_in_graph_meta.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u32, u32, u32, u32,
+            ]
+            lib.opcmd_pa_opt41_verify_in_graph_meta.restype = i32
+        self.has_attn_pa_ori_cmp = hasattr(lib, "opcmd_attn_pa_ori_cmp_comm")
+        if self.has_attn_pa_ori_cmp:
+            lib.opcmd_attn_pa_ori_cmp_comm.argtypes = [
+                _PTR, pp, u32, u64, u32, u32, u32, u32, u32, f32, u32, u32, pp,
+            ]
+            lib.opcmd_attn_pa_ori_cmp_comm.restype = i32
 
         self.lib = lib
         self.enabled = True
@@ -872,6 +953,129 @@ def _target_scratch_spec(t: int = 6) -> dict[str, tuple[torch.dtype, tuple[int, 
         next_post=vec,
         next_comb=mix,
     )
+
+
+_OPT41_P13 = (_PTR * 13)()
+_OPT41_P14 = (_PTR * 14)()
+
+
+def _call_opt41_replay_meta(
+    opcmd: Any,
+    fn: Any,
+    fn_ptr: int,
+    device: Any,
+    *,
+    req_to_token: torch.Tensor,
+    req_pool_indices: torch.Tensor,
+    full_to_swa_mapping: torch.Tensor,
+    out_cache_loc: torch.Tensor | None,
+    block_tables: torch.Tensor | None,
+    block_tables_swa: torch.Tensor | None,
+    swa_page_table: torch.Tensor | None,
+    cycle_tbl: torch.Tensor | None,
+    actual_seq_lengths_kv: torch.Tensor | None,
+    start_pos: torch.Tensor | None,
+    seqused: torch.Tensor | None,
+    live_mask_buf: torch.Tensor | None,
+    swa_loc_out: torch.Tensor | None,
+    page_size: int,
+    max_seq_pages: int,
+    n_loc: int = 0,
+    final_len_val: int = 0,
+    live_len_val: int = 0,
+    seqused_val: int = 0,
+    mask_val: int = 0,
+    seq_lens_dev: torch.Tensor | None = None,
+    fn_dev: Any = None,
+    fn_dev_ptr: int = 0,
+) -> bool:
+    """Invoke 1-AIV OPT-41B SGLang bs=1 replay metadata kernel; returns False to fall back."""
+    use_dev = seq_lens_dev is not None
+    if use_dev:
+        if fn_dev is None or page_size <= 0 or not seq_lens_dev.is_contiguous():
+            return False
+    elif fn is None or page_size <= 0:
+        return False
+    if req_to_token.ndim != 2 or req_to_token.stride(1) != 1:
+        return False
+    if not full_to_swa_mapping.is_contiguous():
+        return False
+    tensors = (
+        req_to_token,
+        req_pool_indices,
+        full_to_swa_mapping,
+        out_cache_loc,
+        block_tables,
+        block_tables_swa,
+        swa_page_table,
+        cycle_tbl,
+        actual_seq_lengths_kv,
+        start_pos,
+        seqused,
+        live_mask_buf,
+        swa_loc_out,
+    )
+    dtype_flags = 0
+    parr = _OPT41_P14 if use_dev else _OPT41_P13
+    for i, t in enumerate(tensors):
+        if t is None:
+            parr[i] = 0
+            continue
+        if t.dtype == torch.int64:
+            dtype_flags |= 1 << i
+        elif i == 11 and t.dtype in (torch.bool, torch.uint8):
+            dtype_flags |= 1 << 16
+        elif t.dtype != torch.int32:
+            return False
+        if i != 0:
+            if i in (4, 5, 6):
+                if t.stride(-1) != 1:
+                    return False
+            elif not t.is_contiguous():
+                return False
+        parr[i] = t.data_ptr()
+    if use_dev:
+        if seq_lens_dev.dtype == torch.int64:
+            dtype_flags |= 1 << 17
+        elif seq_lens_dev.dtype != torch.int32:
+            return False
+        parr[13] = seq_lens_dev.data_ptr()
+    if cycle_tbl is not None and int(cycle_tbl.numel()) != 1:
+        return False
+    n_act = int(actual_seq_lengths_kv.numel()) if actual_seq_lengths_kv is not None else 0
+    n_sp = int(start_pos.numel()) if start_pos is not None else 0
+    n_su = int(seqused.numel()) if seqused is not None else 0
+    n_lm = int(live_mask_buf.numel()) if live_mask_buf is not None else 0
+    if max(n_act, n_sp, n_su, n_lm) > 255:
+        return False
+    counts_packed = (n_act & 0xFF) | ((n_sp & 0xFF) << 8) | ((n_su & 0xFF) << 16) | ((n_lm & 0xFF) << 24)
+    req_stride = int(req_to_token.stride(0))
+    map_len = int(full_to_swa_mapping.numel())
+    if use_dev:
+        if opcmd is not None and opcmd.enabled and getattr(opcmd, "has_opt41_meta_dev", False):
+            rc = opcmd.lib.opcmd_pa_opt41_replay_meta_dev(
+                fn_dev_ptr, parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
+                final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags,
+            )
+        else:
+            stream = int(torch.npu.current_stream(device).npu_stream)
+            rc = fn_dev(
+                parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
+                final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags, stream,
+            )
+        return rc == 0
+    if opcmd is not None and opcmd.enabled and opcmd.has_opt41_meta:
+        rc = opcmd.lib.opcmd_pa_opt41_replay_meta(
+            fn_ptr, parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
+            final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags,
+        )
+    else:
+        stream = int(torch.npu.current_stream(device).npu_stream)
+        rc = fn(
+            parr, req_stride, page_size, max_seq_pages, map_len, n_loc,
+            final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags, stream,
+        )
+    return rc == 0
 
 
 class Tpot41TargetRuntime:
@@ -1043,6 +1247,57 @@ class Tpot41TargetRuntime:
             self.pa_scatter_ori_fn.argtypes = [_PTR, _PTR, _PTR, u32, u32, u64, _PTR]
             self.pa_scatter_ori_fn.restype = ct.c_int
             self.pa_scatter_ori_ptr = ct.cast(self.pa_scatter_ori_fn, _PTR).value
+            i32 = ct.c_int
+            self.pa_opt41_meta_fn = getattr(self.pa_bridge_lib, "run_pa_opt41_replay_meta", None)
+            if self.pa_opt41_meta_fn is not None:
+                self.pa_opt41_meta_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32, _PTR,
+                ]
+                self.pa_opt41_meta_fn.restype = ct.c_int
+                self.pa_opt41_meta_ptr = ct.cast(self.pa_opt41_meta_fn, _PTR).value
+            else:
+                self.pa_opt41_meta_ptr = 0
+            self.enable_opt41_meta = (
+                os.environ.get("MK_TPOT41_OPT41_META", "0") == "1"
+                and self.pa_opt41_meta_fn is not None
+                and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
+            )
+            self.pa_opt41_meta_dev_fn = getattr(self.pa_bridge_lib, "run_pa_opt41_replay_meta_dev", None)
+            if self.pa_opt41_meta_dev_fn is not None:
+                self.pa_opt41_meta_dev_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32, _PTR,
+                ]
+                self.pa_opt41_meta_dev_fn.restype = ct.c_int
+                self.pa_opt41_meta_dev_ptr = ct.cast(self.pa_opt41_meta_dev_fn, _PTR).value
+            else:
+                self.pa_opt41_meta_dev_ptr = 0
+            self.enable_opt41_mirrorless_meta = (
+                os.environ.get("MK_TPOT41_OPT41_MIRRORLESS_META", "0") == "1"
+                and self.pa_opt41_meta_dev_fn is not None
+                and (not self.opcmd.enabled or getattr(self.opcmd, "has_opt41_meta_dev", False))
+            )
+            self.pa_opt41_vmeta_fn = getattr(self.pa_bridge_lib, "run_pa_opt41_verify_in_graph_meta", None)
+            if self.pa_opt41_vmeta_fn is not None:
+                self.pa_opt41_vmeta_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u32, u32, u32, u32, _PTR,
+                ]
+                self.pa_opt41_vmeta_fn.restype = ct.c_int
+                self.pa_opt41_vmeta_ptr = ct.cast(self.pa_opt41_vmeta_fn, _PTR).value
+            else:
+                self.pa_opt41_vmeta_ptr = 0
+            self.enable_opt41_verify_in_graph = (
+                os.environ.get("MK_TPOT41_OPT41_VERIFY_IN_GRAPH", "0") == "1"
+                and self.pa_opt41_vmeta_fn is not None
+                and (not self.opcmd.enabled or self.opcmd.has_opt41_verify_in_graph)
+            )
+            self.enable_opt41_fast_sources = (
+                os.environ.get("MK_TPOT41_OPT41_FAST_SOURCES", "0") == "1"
+                and self.enable_opt41_verify_in_graph
+            )
+            self._vmeta_kv_c1 = _alloc_aligned((1,), torch.int32, self.device, 32)
+            self._vmeta_cmp_c2 = _alloc_aligned((1,), torch.int32, self.device, 32)
+            self._vmeta_res_c2 = _alloc_aligned((1,), torch.int32, self.device, 32)
+            self._vmeta_vis_c1 = _alloc_aligned((6, 1), torch.int32, self.device, 32)
 
             attn_so = (self.build_dir / "libattn_normal.so").resolve(strict=True)
             self.attn_normal_lib = ct.CDLL(str(attn_so))
@@ -1054,6 +1309,54 @@ class Tpot41TargetRuntime:
             ]
             self.attn_pa_hc_comm_fn.restype = ct.c_int
             self.attn_pa_hc_comm_ptr = ct.cast(self.attn_pa_hc_comm_fn, _PTR).value
+            self.attn_pa_hc_ori_comm_fn = getattr(self.attn_normal_lib, "ag_run_hc_pa_ori_mx8_comm", None)
+            if self.attn_pa_hc_ori_comm_fn is not None:
+                self.attn_pa_hc_ori_comm_fn.argtypes = [
+                    ct.POINTER(_PTR), _PTR, _PTR, _PTR, u32, u64,
+                    u32, u32, u32, u32, u32, f32, u32, f32, f32, u32, u32,
+                    u32, ct.POINTER(_PTR), _PTR,
+                ]
+                self.attn_pa_hc_ori_comm_fn.restype = ct.c_int
+                self.attn_pa_hc_ori_comm_ptr = ct.cast(self.attn_pa_hc_ori_comm_fn, _PTR).value
+            else:
+                self.attn_pa_hc_ori_comm_ptr = 0
+            self.attn_pa_ori_comm_fn = getattr(self.attn_normal_lib, "ag_run_pa_ori_mx8_comm", None)
+            if self.attn_pa_ori_comm_fn is not None:
+                self.attn_pa_ori_comm_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u64,
+                    u32, u32, u32, u32, f32, u32, u32, ct.POINTER(_PTR), _PTR,
+                ]
+                self.attn_pa_ori_comm_fn.restype = ct.c_int
+                self.attn_pa_ori_comm_ptr = ct.cast(self.attn_pa_ori_comm_fn, _PTR).value
+            else:
+                self.attn_pa_ori_comm_ptr = 0
+            self.attn_pa_ori_cmp_comm_fn = getattr(self.attn_normal_lib, "ag_run_pa_ori_cmp_mx8_comm", None)
+            if self.attn_pa_ori_cmp_comm_fn is not None:
+                self.attn_pa_ori_cmp_comm_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u64, u32,
+                    u32, u32, u32, u32, f32, u32, u32, ct.POINTER(_PTR), _PTR,
+                ]
+                self.attn_pa_ori_cmp_comm_fn.restype = ct.c_int
+                self.attn_pa_ori_cmp_comm_ptr = ct.cast(self.attn_pa_ori_cmp_comm_fn, _PTR).value
+            else:
+                self.attn_pa_ori_cmp_comm_ptr = 0
+            self.enable_inline_pa_ori = (
+                os.environ.get("MK_TPOT41_INLINE_PA_ORI", "0") == "1"
+                and self.attn_pa_hc_ori_comm_fn is not None
+                and self.attn_pa_ori_comm_fn is not None
+                and (not self.opcmd.enabled or self.opcmd.has_attn_pa_ori)
+            )
+            self.enable_inline_pa_cmp = (
+                self.enable_inline_pa_ori
+                and os.environ.get("MK_TPOT41_INLINE_PA_CMP", "0") == "1"
+                and self.attn_pa_ori_cmp_comm_fn is not None
+                and (not self.opcmd.enabled or self.opcmd.has_attn_pa_ori_cmp)
+            )
+            self._inline_pa_ori_logged = False
+            self._inline_pa_ori_verified_hc = False
+            self._inline_pa_ori_verified_from_x = False
+            self._inline_pa_cmp_logged = False
+            self._inline_pa_cmp_verified = False
             if self.enable_indexed_hybrid:
                 self.attn_pa_comm_fn = self.attn_normal_lib.ag_run_pa_mx8_comm
                 self.attn_pa_comm_fn.argtypes = (
@@ -1419,9 +1722,11 @@ class Tpot41TargetRuntime:
             if rc != 0:
                 raise RuntimeError(f"run_pa_gather_cmp_kv failed at L{layer_id} (rc={rc})")
 
-        rc = self._call_gather_ori(ori_kv, swa_pt)
-        if rc != 0:
-            raise RuntimeError(f"run_pa_gather_ori_kv failed at L{layer_id} (rc={rc})")
+        use_inline_ori = self.enable_inline_pa_ori
+        if not use_inline_ori:
+            rc = self._call_gather_ori(ori_kv, swa_pt)
+            if rc != 0:
+                raise RuntimeError(f"run_pa_gather_ori_kv failed at L{layer_id} (rc={rc})")
 
         h_c = h if h.is_contiguous() else h.contiguous()
         pre_keep = None
@@ -1457,6 +1762,111 @@ class Tpot41TargetRuntime:
         cp_stride = 512 * 512 if c_ratio > 0 else 0
         out_f32 = pa["out_f32"]
         tap_ptr = tap_out.data_ptr() if (tap_out is not None and merge_mode == 1) else 0
+        rank, win_arr = self.reducer.windows()
+
+        if use_inline_ori:
+            do_verify = (
+                os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                and not self._inline_pa_ori_verified_hc
+                and not torch.npu.is_current_stream_capturing()
+            )
+            ori_bak = valid_slots = None
+            if do_verify:
+                self._inline_pa_ori_verified_hc = True
+                ori_2d = ori_kv.view(-1, 544)
+                loc6 = swa_loc[:6].long()
+                valid_slots = torch.unique(loc6[(loc6 >= 0) & (loc6 < ori_2d.shape[0])])
+                if valid_slots.numel() > 0:
+                    ori_bak = ori_2d[valid_slots].clone()
+            max_pages_flags = (int(swa_pt.shape[1]) & 0x7FFFFFFF) | (
+                (1 if swa_loc.dtype == torch.int64 else 0) << 31
+            )
+            max_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+            arr35 = (_PTR * 35)(
+                pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+                pa["qn"].data_ptr(), pa["kn"].data_ptr(),
+                pa["b_q"].data_ptr(), pa["sb_q"].data_ptr(),
+                pa["b_a"].data_ptr(), pa["sb_a"].data_ptr(),
+                pa["b_b"].data_ptr(), pa["sb_b"].data_ptr(),
+                self.pa_ring.data_ptr(), self.pa_cp.data_ptr(),
+                pa["table"].data_ptr(), pa["sink"].data_ptr(),
+                out_f32.data_ptr(), self.pa_attn_ws.data_ptr(),
+                h_c.data_ptr(), pre_ptr, hc["fn_dual"].data_ptr(),
+                x_ptr, post_in_ptr, comb_in_ptr,
+                hc["base"].data_ptr(), hc["scale"].data_ptr(), hc["norm"].data_ptr(),
+                res_ptr, 0, tap_ptr,
+                hc["nxt"].data_ptr(), hc["post"].data_ptr(), hc["comb"].data_ptr(),
+                ori_kv.data_ptr(), swa_pt.data_ptr(),
+                self.pa_lut_fp8.data_ptr(), swa_loc.data_ptr(),
+            )
+            if self.opcmd.enabled:
+                self._opcmd_keep.extend((h_c, pre_keep, x_c, post_in_c, comb_in_c, tap_out, swa_pt, swa_loc))
+                rc = self.opcmd.lib.opcmd_attn_hc_pa_ori_comm(
+                    self.attn_pa_hc_ori_comm_ptr,
+                    arr35,
+                    self.pa_pos_i64.data_ptr(),
+                    self.pa_win_mask.data_ptr(),
+                    self.pa_cmp_mask.data_ptr(),
+                    max_pages_flags, max_slots,
+                    0, ncp, cp_stride, 6, merge_mode,
+                    pa["eps"], x_is_fp32, hc["eps"], hc["rms_eps"], hc["rounds"], 9,
+                    rank, win_arr,
+                )
+            else:
+                rc = self.attn_pa_hc_ori_comm_fn(
+                    arr35,
+                    self.pa_pos_i64.data_ptr(),
+                    self.pa_win_mask.data_ptr(),
+                    self.pa_cmp_mask.data_ptr(),
+                    max_pages_flags, max_slots,
+                    0, ncp, cp_stride, 6, merge_mode,
+                    pa["eps"], x_is_fp32, hc["eps"], hc["rms_eps"], hc["rounds"], 9,
+                    rank, win_arr, stream,
+                )
+            if rc != 0:
+                raise RuntimeError(f"ag_run_hc_pa_ori_mx8_comm failed at L{layer_id} (rc={rc})")
+            if not self._inline_pa_ori_logged and self.rank == 0:
+                self._inline_pa_ori_logged = True
+                print(
+                    "[sgl_npu_mega][tpot41] ACTIVE: Stage 6D Inline PA Ori-KV Gather+Scatter "
+                    "(eliminates 80 pa_kv_bridge launches/step)",
+                    flush=True,
+                )
+            if do_verify:
+                out_inl = out_f32.clone()
+                ring_inl = self.pa_ring.clone()
+                mask_inl = self.pa_win_mask.clone()
+                ori_inl = ori_kv.view(-1, 544)[valid_slots].clone() if valid_slots is not None and valid_slots.numel() > 0 else None
+                if ori_bak is not None and valid_slots is not None:
+                    ori_kv.view(-1, 544)[valid_slots] = ori_bak
+                rc_g = self._call_gather_ori(ori_kv, swa_pt)
+                arr31 = (_PTR * 31)(*[arr35[i] for i in range(31)])
+                if self.opcmd.enabled:
+                    rc_a = self.opcmd.lib.opcmd_attn_hc_pa_comm(
+                        self.attn_pa_hc_comm_ptr, arr31,
+                        self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(), self.pa_cmp_mask.data_ptr(),
+                        0, ncp, cp_stride, 6, merge_mode,
+                        pa["eps"], x_is_fp32, hc["eps"], hc["rms_eps"], hc["rounds"], 9, rank, win_arr,
+                    )
+                else:
+                    rc_a = self.attn_pa_hc_comm_fn(
+                        arr31, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(), self.pa_cmp_mask.data_ptr(),
+                        0, ncp, cp_stride, 6, merge_mode,
+                        pa["eps"], x_is_fp32, hc["eps"], hc["rms_eps"], hc["rounds"], 9, rank, win_arr, stream,
+                    )
+                rc_s = self._call_scatter_ori(swa_loc, ori_kv, 6)
+                if self.rank == 0:
+                    out_err = float((out_inl - out_f32).abs().max().item())
+                    ring_err = float((ring_inl.float() - self.pa_ring.float()).abs().max().item())
+                    mask_err = float((mask_inl - self.pa_win_mask).abs().max().item())
+                    scat_diff = int((ori_inl != ori_kv.view(-1, 544)[valid_slots]).sum().item()) if ori_inl is not None else 0
+                    print(
+                        f"[sgl_npu_mega][s6_parity] INLINE_PA_ORI_HC L{layer_id} (rc={rc_g}/{rc_a}/{rc_s}): "
+                        f"out_err={out_err:.6f} ring_err={ring_err:.6f} mask_err={mask_err:.6f} scatter_byte_diff={scat_diff}",
+                        flush=True,
+                    )
+            return res_out, out_f32.view(6, D), hc["nxt"][:6], hc["post"][:6], hc["comb"][:6]
+
         arr = (_PTR * 31)(
             pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
             pa["qn"].data_ptr(), pa["kn"].data_ptr(),
@@ -1472,7 +1882,6 @@ class Tpot41TargetRuntime:
             res_ptr, 0, tap_ptr,
             hc["nxt"].data_ptr(), hc["post"].data_ptr(), hc["comb"].data_ptr(),
         )
-        rank, win_arr = self.reducer.windows()
         if self.opcmd.enabled:
             self._opcmd_keep.extend((h_c, pre_keep, x_c, post_in_c, comb_in_c, tap_out))
             rc = self.opcmd.lib.opcmd_attn_hc_pa_comm(
@@ -1530,13 +1939,50 @@ class Tpot41TargetRuntime:
         pool = attn_backend.token_to_kv_pool
         swa_pt, swa_loc, _ = self._get_pa_step_meta(positions, forward_batch, attn_backend)
         ori_kv = pool.get_swa_buffer(layer_id).view(torch.uint8)
+        out_f32 = pa["out_f32"]
+        rank, win_arr = self.reducer.windows()
+        x_c = x if x.is_contiguous() else x.contiguous()
+        if self.enable_inline_pa_ori:
+            max_pages_flags = (int(swa_pt.shape[1]) & 0x7FFFFFFF) | (
+                (1 if swa_loc.dtype == torch.int64 else 0) << 31
+            )
+            max_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+            p24 = (_PTR * 24)(
+                x_c.data_ptr(),
+                pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+                pa["qn"].data_ptr(), pa["kn"].data_ptr(),
+                pa["b_q"].data_ptr(), pa["sb_q"].data_ptr(),
+                pa["b_a"].data_ptr(), pa["sb_a"].data_ptr(),
+                pa["b_b"].data_ptr(), pa["sb_b"].data_ptr(),
+                self.pa_ring.data_ptr(), self.pa_cp.data_ptr(),
+                pa["table"].data_ptr(), pa["sink"].data_ptr(),
+                out_f32.data_ptr(), self.pa_attn_ws.data_ptr(),
+                self.pa_pos_i64.data_ptr(),
+                self.pa_win_mask.data_ptr(),
+                self.pa_cmp_mask.data_ptr(),
+                ori_kv.data_ptr(), swa_pt.data_ptr(),
+                self.pa_lut_fp8.data_ptr(), swa_loc.data_ptr(),
+            )
+            if self.opcmd.enabled:
+                self._opcmd_keep.extend((x_c, swa_pt, swa_loc))
+                rc = self.opcmd.lib.opcmd_attn_pa_ori_comm(
+                    self.attn_pa_ori_comm_ptr, p24, max_pages_flags, max_slots,
+                    0, 0, 0, 6, pa["eps"], 9, rank, win_arr,
+                )
+            else:
+                stream = int(torch.npu.current_stream(self.device).npu_stream)
+                rc = self.attn_pa_ori_comm_fn(
+                    p24, max_pages_flags, max_slots,
+                    0, 0, 0, 6, pa["eps"], 9, rank, win_arr, stream,
+                )
+            if rc != 0:
+                raise RuntimeError(f"Normal(from_x) ag_run_pa_ori_mx8_comm failed at L{layer_id} (rc={rc})")
+            return out_f32.view(6, D)
+
         rc = self._call_gather_ori(ori_kv, swa_pt)
         if rc != 0:
             raise RuntimeError(f"Normal(from_x) run_pa_gather_ori_kv failed at L{layer_id} (rc={rc})")
 
-        out_f32 = pa["out_f32"]
-        rank, win_arr = self.reducer.windows()
-        x_c = x if x.is_contiguous() else x.contiguous()
         if self.opcmd.enabled:
             self._opcmd_keep.append(x_c)
             p20 = (_PTR * 20)(
@@ -1700,6 +2146,24 @@ class Tpot41TargetRuntime:
                     f"[sgl_npu_mega][tpot41] ACTIVE: Fused 8-Layer Indexed Q Prologue (libattn_normal.so, layers={sorted(self.idx_q_layers)})",
                     flush=True,
                 )
+            if (
+                os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                and not getattr(self, "_s5f_par_idxq_done", False)
+                and not torch.npu.is_current_stream_capturing()
+                and hasattr(attn_backend, "_tpot41_orig_dsv41_index_q")
+            ):
+                self._s5f_par_idxq_done = True
+                ref_ql, _ = sa.wq_a(x) if not getattr(sa, "fuse_wqa_wkv", False) else (sa.wqkv_a(x)[0][..., : sa.q_lora_rank], None)
+                ref_ql = sa.q_norm(ref_ql)
+                ref_qp, ref_qs, ref_hw = attn_backend._tpot41_orig_dsv41_index_q(sa, x, ref_ql, positions)
+                qp_match = float((self.idx_q_packed == ref_qp).float().mean().item())
+                qs_match = float((self.idx_q_scale.view(6, 32, 2, 2) == ref_qs).float().mean().item())
+                hw_err = float((self.idx_head_w - ref_hw).abs().max().item())
+                if self.rank == 0:
+                    print(
+                        f"[sgl_npu_mega][s5f_parity] FUSED_INDEX_Q L{layer_id}: qp_exact={qp_match:.4f} qs_exact={qs_match:.4f} hw_max_err={hw_err:.6f}",
+                        flush=True,
+                    )
             self._prof_end("idx_hc", e_hc)
 
             e_src = self._prof_begin("idx_sources")
@@ -1749,6 +2213,8 @@ class Tpot41TargetRuntime:
         ori_kv = pool.get_swa_buffer(layer_id).view(torch.uint8)
 
         c_ratio = pa["compress_ratio"]
+        cmp_kv = cmp_pt = topk = topk_len = None
+        use_inline_cmp = self.enable_inline_pa_cmp and c_ratio > 0
         if c_ratio > 0:
             cmp_kv = pool.get_compress_buffer(layer_id, False).view(torch.uint8)
             cmp_pt, topk_len = self._get_cmp_meta(fm, c_ratio, cmp_cache)
@@ -1759,19 +2225,190 @@ class Tpot41TargetRuntime:
             )
             if topk.dtype != torch.int32 or not topk.is_contiguous():
                 topk = topk.to(torch.int32).contiguous()
-            rc = self._call_gather_cmp(cmp_kv, cmp_pt, topk, topk_len, 6)
-            if rc != 0:
-                raise RuntimeError(f"Indexed hybrid run_pa_gather_cmp_kv failed at L{layer_id} (rc={rc})")
-
-        rc = self._call_gather_ori(ori_kv, swa_pt)
-        if rc != 0:
-            raise RuntimeError(f"Indexed hybrid run_pa_gather_ori_kv failed at L{layer_id} (rc={rc})")
+            if not use_inline_cmp:
+                rc = self._call_gather_cmp(cmp_kv, cmp_pt, topk, topk_len, 6)
+                if rc != 0:
+                    raise RuntimeError(f"Indexed hybrid run_pa_gather_cmp_kv failed at L{layer_id} (rc={rc})")
 
         ncp = 512 if c_ratio > 0 else 0
         cp_stride = 512 * 512 if c_ratio > 0 else 0
         out_f32 = pa["out_f32"]
         rank, win_arr = self.reducer.windows()
         x_c = x.contiguous()
+        if use_inline_cmp:
+            do_verify_cmp = (
+                os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                and not self._inline_pa_cmp_verified
+                and not torch.npu.is_current_stream_capturing()
+            )
+            ori_bak = valid_slots = None
+            if do_verify_cmp:
+                self._inline_pa_cmp_verified = True
+                ori_2d = ori_kv.view(-1, 544)
+                loc6 = swa_loc[:6].long()
+                valid_slots = torch.unique(loc6[(loc6 >= 0) & (loc6 < ori_2d.shape[0])])
+                if valid_slots.numel() > 0:
+                    ori_bak = ori_2d[valid_slots].clone()
+            max_pages_flags = (int(swa_pt.shape[1]) & 0x7FFFFFFF) | (
+                (1 if swa_loc.dtype == torch.int64 else 0) << 31
+            )
+            max_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+            cmp_ps = int(cmp_kv.shape[1])
+            cmp_mp = int(cmp_pt.shape[1])
+            cmp_page_max = ((cmp_ps & 0xFFFF) << 16) | (cmp_mp & 0xFFFF)
+            p29 = (_PTR * 29)(
+                x_c.data_ptr(),
+                pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+                pa["qn"].data_ptr(), pa["kn"].data_ptr(),
+                pa["b_q"].data_ptr(), pa["sb_q"].data_ptr(),
+                pa["b_a"].data_ptr(), pa["sb_a"].data_ptr(),
+                pa["b_b"].data_ptr(), pa["sb_b"].data_ptr(),
+                self.pa_ring.data_ptr(), self.pa_cp.data_ptr(),
+                pa["table"].data_ptr(), pa["sink"].data_ptr(),
+                out_f32.data_ptr(), self.pa_attn_ws.data_ptr(),
+                self.pa_pos_i64.data_ptr(),
+                self.pa_win_mask.data_ptr(),
+                self.pa_cmp_mask.data_ptr(),
+                ori_kv.data_ptr(), swa_pt.data_ptr(),
+                self.pa_lut_fp8.data_ptr(), swa_loc.data_ptr(),
+                cmp_kv.data_ptr(), cmp_pt.data_ptr(),
+                topk.data_ptr(), topk_len.data_ptr() if topk_len is not None else 0,
+                self.pa_lut_fp4.data_ptr(),
+            )
+            if self.opcmd.enabled:
+                self._opcmd_keep.extend((x_c, swa_pt, swa_loc, cmp_pt, topk))
+                if topk_len is not None:
+                    self._opcmd_keep.append(topk_len)
+                rc = self.opcmd.lib.opcmd_attn_pa_ori_cmp_comm(
+                    self.attn_pa_ori_cmp_comm_ptr, p29, max_pages_flags, max_slots, cmp_page_max,
+                    0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr,
+                )
+            else:
+                rc = self.attn_pa_ori_cmp_comm_fn(
+                    p29, max_pages_flags, max_slots, cmp_page_max,
+                    0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr, stream,
+                )
+            if rc != 0:
+                raise RuntimeError(f"ag_run_pa_ori_cmp_mx8_comm failed at L{layer_id} (rc={rc})")
+            if not self._inline_pa_cmp_logged and self.rank == 0:
+                self._inline_pa_cmp_logged = True
+                print(
+                    "[sgl_npu_mega][tpot41] ACTIVE: Stage 6E-2b Inline PA Cmp-KV Gather "
+                    "(eliminates 8 pa_gather_cmp_kv launches/step)",
+                    flush=True,
+                )
+            if do_verify_cmp:
+                out_inl = out_f32.clone()
+                cp_inl = self.pa_cp.clone()
+                cm_inl = self.pa_cmp_mask.clone()
+                if ori_bak is not None and valid_slots is not None:
+                    ori_kv.view(-1, 544)[valid_slots] = ori_bak
+                rc_gc = self._call_gather_cmp(cmp_kv, cmp_pt, topk, topk_len, 6)
+                p24 = (_PTR * 24)(*[p29[i] for i in range(24)])
+                if self.opcmd.enabled:
+                    rc_a = self.opcmd.lib.opcmd_attn_pa_ori_comm(
+                        self.attn_pa_ori_comm_ptr, p24, max_pages_flags, max_slots,
+                        0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr,
+                    )
+                else:
+                    rc_a = self.attn_pa_ori_comm_fn(
+                        p24, max_pages_flags, max_slots,
+                        0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr, stream,
+                    )
+                if self.rank == 0:
+                    o_err = float((out_inl - out_f32).abs().max().item())
+                    cp_err = float((cp_inl.float() - self.pa_cp.float()).abs().max().item())
+                    cm_err = float((cm_inl - self.pa_cmp_mask).abs().max().item())
+                    print(
+                        f"[sgl_npu_mega][s6_parity] INLINE_PA_CMP_X L{layer_id} (rc={rc_gc}/{rc_a}): "
+                        f"out_err={o_err:.6f} cp_err={cp_err:.6f} cmp_mask_err={cm_err:.6f}",
+                        flush=True,
+                    )
+            self._prof_end("idx_pa_attn", e_pa)
+            return residual, out_f32.view(6, D), pre_for_ffn, attn_post, attn_comb
+        if self.enable_inline_pa_ori:
+            do_verify = (
+                os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                and not self._inline_pa_ori_verified_from_x
+                and not torch.npu.is_current_stream_capturing()
+            )
+            ori_bak = valid_slots = None
+            if do_verify:
+                self._inline_pa_ori_verified_from_x = True
+                ori_2d = ori_kv.view(-1, 544)
+                loc6 = swa_loc[:6].long()
+                valid_slots = torch.unique(loc6[(loc6 >= 0) & (loc6 < ori_2d.shape[0])])
+                if valid_slots.numel() > 0:
+                    ori_bak = ori_2d[valid_slots].clone()
+            max_pages_flags = (int(swa_pt.shape[1]) & 0x7FFFFFFF) | (
+                (1 if swa_loc.dtype == torch.int64 else 0) << 31
+            )
+            max_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+            p24 = (_PTR * 24)(
+                x_c.data_ptr(),
+                pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+                pa["qn"].data_ptr(), pa["kn"].data_ptr(),
+                pa["b_q"].data_ptr(), pa["sb_q"].data_ptr(),
+                pa["b_a"].data_ptr(), pa["sb_a"].data_ptr(),
+                pa["b_b"].data_ptr(), pa["sb_b"].data_ptr(),
+                self.pa_ring.data_ptr(), self.pa_cp.data_ptr(),
+                pa["table"].data_ptr(), pa["sink"].data_ptr(),
+                out_f32.data_ptr(), self.pa_attn_ws.data_ptr(),
+                self.pa_pos_i64.data_ptr(),
+                self.pa_win_mask.data_ptr(),
+                self.pa_cmp_mask.data_ptr(),
+                ori_kv.data_ptr(), swa_pt.data_ptr(),
+                self.pa_lut_fp8.data_ptr(), swa_loc.data_ptr(),
+            )
+            if self.opcmd.enabled:
+                self._opcmd_keep.extend((x_c, swa_pt, swa_loc))
+                rc = self.opcmd.lib.opcmd_attn_pa_ori_comm(
+                    self.attn_pa_ori_comm_ptr, p24, max_pages_flags, max_slots,
+                    0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr,
+                )
+            else:
+                rc = self.attn_pa_ori_comm_fn(
+                    p24, max_pages_flags, max_slots,
+                    0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr, stream,
+                )
+            if rc != 0:
+                raise RuntimeError(f"ag_run_pa_ori_mx8_comm failed at L{layer_id} (rc={rc})")
+            if do_verify:
+                out_inl = out_f32.clone()
+                ring_inl = self.pa_ring.clone()
+                mask_inl = self.pa_win_mask.clone()
+                ori_inl = ori_kv.view(-1, 544)[valid_slots].clone() if valid_slots is not None and valid_slots.numel() > 0 else None
+                if ori_bak is not None and valid_slots is not None:
+                    ori_kv.view(-1, 544)[valid_slots] = ori_bak
+                rc_g = self._call_gather_ori(ori_kv, swa_pt)
+                p20 = (_PTR * 20)(*[p24[i] for i in range(20)])
+                if self.opcmd.enabled:
+                    rc_a = self.opcmd.lib.opcmd_attn_pa_comm(
+                        self.attn_pa_comm_ptr, p20, 0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr
+                    )
+                else:
+                    rc_a = self.attn_pa_comm_fn(
+                        *[p24[i] for i in range(20)],
+                        0, ncp, cp_stride, 6, pa["eps"], 9, rank, win_arr, stream,
+                    )
+                rc_s = self._call_scatter_ori(swa_loc, ori_kv, 6)
+                if self.rank == 0:
+                    out_err = float((out_inl - out_f32).abs().max().item())
+                    ring_err = float((ring_inl.float() - self.pa_ring.float()).abs().max().item())
+                    mask_err = float((mask_inl - self.pa_win_mask).abs().max().item())
+                    scat_diff = int((ori_inl != ori_kv.view(-1, 544)[valid_slots]).sum().item()) if ori_inl is not None else 0
+                    print(
+                        f"[sgl_npu_mega][s6_parity] INLINE_PA_ORI_X L{layer_id} (rc={rc_g}/{rc_a}/{rc_s}): "
+                        f"out_err={out_err:.6f} ring_err={ring_err:.6f} mask_err={mask_err:.6f} scatter_byte_diff={scat_diff}",
+                        flush=True,
+                    )
+            self._prof_end("idx_pa_attn", e_pa)
+            return residual, out_f32.view(6, D), pre_for_ffn, attn_post, attn_comb
+
+        rc = self._call_gather_ori(ori_kv, swa_pt)
+        if rc != 0:
+            raise RuntimeError(f"Indexed hybrid run_pa_gather_ori_kv failed at L{layer_id} (rc={rc})")
+
         if self.opcmd.enabled:
             self._opcmd_keep.append(x_c)
             p20 = (_PTR * 20)(
@@ -2228,7 +2865,7 @@ class Tpot41TargetRuntime:
         self._mte_embed_state = dict(lib=comm_lib, fn=fn, fn_ptr=fn_ptr, out=out_buf, ids=ids_i64, logged=False)
         orig_fwd = embed.forward
         rt = self
-        from sglang.srt.layers.dp_attention import get_attn_tp_context
+        from sglang.srt.layers.layer_boundary import get_attn_tp_context
 
         def _mte_embed_fwd(self_e, input_: torch.Tensor) -> torch.Tensor:
             if (
@@ -2260,6 +2897,16 @@ class Tpot41TargetRuntime:
                 if not rt._mte_embed_state["logged"] and rt.rank == 0:
                     rt._mte_embed_state["logged"] = True
                     print(f"[sgl_npu_mega][tpot41] ACTIVE: Target MTE embed_tokens (libcomm.so, T={n}, 0 HCCL)", flush=True)
+                if (
+                    os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                    and not getattr(rt, "_s5f_par_temb_done", False)
+                    and not torch.npu.is_current_stream_capturing()
+                ):
+                    rt._s5f_par_temb_done = True
+                    ref_emb = orig_fwd(input_)
+                    emb_err = float((out_buf[:n].float() - ref_emb.float()).abs().max().item())
+                    if rt.rank == 0:
+                        print(f"[sgl_npu_mega][s5f_parity] TARGET_MTE_EMBED T={n}: max_err={emb_err:.6f}", flush=True)
                 return out_buf[:n]
             return orig_fwd(input_)
 
@@ -2838,6 +3485,500 @@ class Tpot41TargetRuntime:
             _fast_dsv41_attn_kernel_meta, attn_backend
         )
 
+        # Stage 6E-2a: Replace ~74 PyTorch/Triton ops (~125 us/step) inside Target Graph's
+        # `init_forward_metadata_in_graph` with 1x 1-AIV AscendC kernel + only the consumed QLI/QSLI metadata calls.
+        orig_init_in_graph = getattr(attn_backend, "init_forward_metadata_in_graph", None)
+        if orig_init_in_graph is not None and self.enable_opt41_verify_in_graph:
+            rt_v = self
+            logged_vmeta = [False]
+            verified_vmeta = [False]
+
+            def _fast_init_forward_metadata_in_graph(self_b, forward_batch):
+                fm = self_b.forward_metadata
+                if not getattr(fm, "dsv41_verify_metadata_in_graph", False):
+                    return orig_init_in_graph(forward_batch)
+                low_ratios = tuple(self_b._dsv41_low_ratios())
+                cand_ratio = self_b._dsv41_candidate_ratio()
+                page_size = int(self_b.page_size)
+                positions = forward_batch.positions.reshape(-1)
+                out_loc = forward_batch.out_cache_loc.reshape(-1)
+                t_tok = int(positions.numel())
+                bt = getattr(fm, "block_tables", None)
+                pt1 = getattr(fm, "c1_index_page_table", None)
+                pt2 = getattr(fm, "c2_index_page_table", None)
+                pos_c1 = getattr(fm, "positions_cmp_padding_c1", None)
+                loc_c1 = getattr(fm, "c1_loc", None)
+                pos_c2 = getattr(fm, "positions_cmp_padding_c2", None)
+                loc_c2 = getattr(fm, "c2_loc", None)
+                live_mask = getattr(fm, "dsv41_live_mask_buf", None)
+                if (
+                    getattr(forward_batch, "batch_size", 0) == 1
+                    and forward_batch.forward_mode.is_target_verify()
+                    and t_tok == 6
+                    and int(out_loc.numel()) == 6
+                    and set(low_ratios) == {1, 2}
+                    and cand_ratio == 1
+                    and page_size == 128
+                    and bt is not None
+                    and pt1 is not None
+                    and pt2 is not None
+                    and pos_c1 is not None
+                    and loc_c1 is not None
+                    and pos_c2 is not None
+                    and loc_c2 is not None
+                    and int(pt1.shape[1]) == int(bt.shape[1]) * 2
+                    and int(pt2.shape[1]) == int(bt.shape[1])
+                    and fm.actual_seq_lengths_q_pa is not None
+                ):
+                    tl1 = getattr(fm, "dsv41_cmp_topk_length_c1", None)
+                    if tl1 is None or tl1.shape[0] != 6:
+                        tl1 = torch.empty((6, 1), dtype=torch.int32, device=positions.device)
+                        fm.dsv41_cmp_topk_length_c1 = tl1
+                    tl2 = getattr(fm, "dsv41_cmp_topk_length_c2", None)
+                    if tl2 is None or tl2.shape[0] != 6:
+                        tl2 = torch.empty((6, 1), dtype=torch.int32, device=positions.device)
+                        fm.dsv41_cmp_topk_length_c2 = tl2
+                    tensors = (
+                        positions, out_loc, live_mask, bt, fm.actual_seq_lengths_kv, fm.seqused,
+                        pos_c1, loc_c1, tl1, pt1,
+                        pos_c2, loc_c2, tl2, pt2,
+                        rt_v._vmeta_kv_c1, rt_v._vmeta_cmp_c2, rt_v._vmeta_res_c2, rt_v._vmeta_vis_c1,
+                    )
+                    dflags = 0
+                    ptrs = [0] * 18
+                    ok = True
+                    for idx_t, ten in enumerate(tensors):
+                        if ten is None:
+                            continue
+                        if not ten.is_contiguous():
+                            ok = False
+                            break
+                        if ten.dtype == torch.int64:
+                            dflags |= 1 << idx_t
+                        elif idx_t == 2 and ten.dtype in (torch.bool, torch.uint8):
+                            dflags |= 1 << 16
+                        elif ten.dtype != torch.int32:
+                            ok = False
+                            break
+                        ptrs[idx_t] = ten.data_ptr()
+                    if ok:
+                        from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops
+
+                        cand_block = int(self_b._dsv41_candidate_block_size)
+                        cand_topk_blocks = int(self_b._dsv41_candidate_topk_blocks)
+                        index_topk = int(self_b._dsv4_index_topk)
+                        cap_c2 = int(pos_c2.shape[0])
+                        max_pages = int(bt.shape[1])
+                        p18 = (_PTR * 18)(*ptrs)
+                        if rt_v.opcmd.enabled:
+                            rc = rt_v.opcmd.lib.opcmd_pa_opt41_verify_in_graph_meta(
+                                rt_v.pa_opt41_vmeta_ptr, p18,
+                                6, cap_c2, page_size, max_pages, index_topk, cand_block, cand_topk_blocks, dflags,
+                            )
+                        else:
+                            stream = int(torch.npu.current_stream(rt_v.device).npu_stream)
+                            rc = rt_v.pa_opt41_vmeta_fn(
+                                p18, 6, cap_c2, page_size, max_pages, index_topk, cand_block, cand_topk_blocks, dflags, stream,
+                            )
+                        if rc != 0:
+                            raise RuntimeError(f"run_pa_opt41_verify_in_graph_meta failed (rc={rc})")
+
+                        ds41 = _ds41_ops()
+                        cu_q = fm.actual_seq_lengths_q_pa
+                        nh_q = self_b._dsv4_index_n_heads
+                        hd = self_b._dsv4_index_head_dim
+                        src_layers = tuple(getattr(self_b, "_dsv41_index_source_layers", ()))
+                        c_ratios = getattr(self_b, "_dsv4_compress_ratios", ())
+                        cand_src = int(getattr(self_b, "_dsv41_candidate_source_layer", -1))
+                        need_plain_c1 = any(
+                            int(c_ratios[lid]) == 1 and int(lid) != cand_src and (cand_src < 0 or int(lid) < cand_src)
+                            for lid in src_layers
+                            if 0 <= int(lid) < len(c_ratios)
+                        )
+                        out_meta = {}
+                        out_meta["c2a_qli_metadata"] = ds41.quant_lightning_indexer_metadata_dsl(
+                            cu_seqlens_q=cu_q,
+                            seqused_q=None,
+                            seqused_k=rt_v._vmeta_cmp_c2,
+                            cmp_residual_k=rt_v._vmeta_res_c2,
+                            batch_size=1,
+                            num_heads_q=nh_q,
+                            num_heads_k=1,
+                            head_dim=hd,
+                            topk=index_topk,
+                            mask_mode=3,
+                            cmp_ratio=2,
+                            layout_q="TND",
+                            layout_k="PA_BBND",
+                        )
+                        if need_plain_c1:
+                            out_meta["c1a_qli_metadata"] = ds41.quant_lightning_indexer_metadata_dsl(
+                                cu_seqlens_q=cu_q,
+                                seqused_q=None,
+                                seqused_k=rt_v._vmeta_kv_c1,
+                                cmp_residual_k=None,
+                                batch_size=1,
+                                num_heads_q=nh_q,
+                                num_heads_k=1,
+                                head_dim=hd,
+                                topk=index_topk,
+                                mask_mode=3,
+                                cmp_ratio=1,
+                                layout_q="TND",
+                                layout_k="PA_BBND",
+                            )
+                        out_meta["c1a_qli_candidate_metadata"] = ds41.quant_lightning_indexer_metadata_dsl(
+                            cu_seqlens_q=cu_q,
+                            seqused_q=None,
+                            seqused_k=rt_v._vmeta_kv_c1,
+                            cmp_residual_k=None,
+                            batch_size=1,
+                            num_heads_q=nh_q,
+                            num_heads_k=1,
+                            head_dim=hd,
+                            topk=index_topk,
+                            mask_mode=3,
+                            cmp_ratio=1,
+                            layout_q="TND",
+                            layout_k="PA_BBND",
+                            candidate_topk_blocks=cand_topk_blocks,
+                            candidate_block_size=cand_block,
+                        )
+                        if self_b._dsv41_has_candidate_consumers():
+                            out_meta["c1a_qsli_metadata"] = ds41.quant_sparse_lightning_indexer_metadata_dsl(
+                                candidate_block_length=rt_v._vmeta_vis_c1,
+                                cu_seqlens_q=cu_q,
+                                seqused_q=None,
+                                seqused_k=rt_v._vmeta_kv_c1,
+                                cmp_residual_k=None,
+                                batch_size=1,
+                                num_heads_q=nh_q,
+                                num_heads_k=1,
+                                head_dim=hd,
+                                topk=index_topk,
+                                quant_mode=1,
+                                candidate_block_size=cand_block,
+                                mask_mode=3,
+                                cmp_ratio=1,
+                                layout_q="TND",
+                                layout_k="PA_BBND",
+                            )
+                        for k_m, v_m in out_meta.items():
+                            buf_m = fm.kernel_metadata.get(k_m)
+                            if buf_m is not None and buf_m.shape == v_m.shape:
+                                buf_m.copy_(v_m)
+                            else:
+                                fm.kernel_metadata[k_m] = v_m
+
+                        if rt_v.enable_opt41_fast_sources:
+                            fm._tpot41_src_cache = {
+                                "kv_c1": rt_v._vmeta_kv_c1,
+                                "cmp_c2": rt_v._vmeta_cmp_c2,
+                                "res_c2": rt_v._vmeta_res_c2,
+                                "pt_i32": {},
+                                "loc_i64": {},
+                                "rope": {},
+                            }
+
+                        if not logged_vmeta[0] and rt_v.rank == 0:
+                            logged_vmeta[0] = True
+                            print(
+                                f"[sgl_npu_mega][tpot41] ACTIVE: Stage 6E-2a 1-AIV In-Graph VerifyMeta "
+                                f"(replaces 74 ops, plain_c1_qli={need_plain_c1})",
+                                flush=True,
+                            )
+                        if (
+                            os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                            and not verified_vmeta[0]
+                            and not torch.npu.is_current_stream_capturing()
+                        ):
+                            verified_vmeta[0] = True
+                            snaps = {
+                                "pos1": pos_c1.clone(), "loc1": loc_c1.clone(), "tl1": tl1.clone(), "pt1": pt1.clone(),
+                                "pos2": pos_c2.clone(), "loc2": loc_c2.clone(), "tl2": tl2.clone(), "pt2": pt2.clone(),
+                                "qli2": fm.kernel_metadata["c2a_qli_metadata"].clone(),
+                                "qlic1": fm.kernel_metadata["c1a_qli_candidate_metadata"].clone(),
+                                "qsli1": fm.kernel_metadata["c1a_qsli_metadata"].clone(),
+                            }
+                            orig_init_in_graph(forward_batch)
+                            if rt_v.rank == 0:
+                                diffs = {
+                                    "pos1": int((snaps["pos1"] != pos_c1).sum().item()),
+                                    "loc1": int((snaps["loc1"] != loc_c1).sum().item()),
+                                    "tl1": int((snaps["tl1"] != tl1).sum().item()),
+                                    "pt1": int((snaps["pt1"] != pt1).sum().item()),
+                                    "pos2": int((snaps["pos2"] != pos_c2).sum().item()),
+                                    "loc2": int((snaps["loc2"] != loc_c2).sum().item()),
+                                    "tl2": int((snaps["tl2"] != tl2).sum().item()),
+                                    "pt2": int((snaps["pt2"] != pt2).sum().item()),
+                                    "qli2": int((snaps["qli2"] != fm.kernel_metadata["c2a_qli_metadata"]).sum().item()),
+                                    "qlic1": int((snaps["qlic1"] != fm.kernel_metadata["c1a_qli_candidate_metadata"]).sum().item()),
+                                    "qsli1": int((snaps["qsli1"] != fm.kernel_metadata["c1a_qsli_metadata"]).sum().item()),
+                                }
+                                print(f"[sgl_npu_mega][s6_parity] OPT41_VERIFY_IN_GRAPH: {diffs}", flush=True)
+                        return
+                return orig_init_in_graph(forward_batch)
+
+            attn_backend.init_forward_metadata_in_graph = types.MethodType(
+                _fast_init_forward_metadata_in_graph, attn_backend
+            )
+
+        # Stage 6E-3b: Eliminate redundant FloorDiv/FloorMod/Cast/GatherV2 inside forward_low_ratio_sources
+        # for bs=1 T=6 verify graph by reusing 1-AIV VerifyMeta outputs + per-step cached RoPE/page_table/k_norm.
+        if (
+            self.enable_opt41_fast_sources
+            and hasattr(attn_backend, "_low_ratio_compress")
+            and hasattr(attn_backend, "_dsv41_index_k_store")
+            and hasattr(attn_backend, "_dsv41_index_full_topk")
+            and hasattr(attn_backend, "_dsv41_index_qsli_topk")
+        ):
+            orig_lr_compress = attn_backend._low_ratio_compress
+            orig_idx_k_store = attn_backend._dsv41_index_k_store
+            orig_idx_full = attn_backend._dsv41_index_full_topk
+            orig_idx_qsli = attn_backend._dsv41_index_qsli_topk
+            rt_s = self
+            logged_fast_src = [False]
+
+            def _get_cached_rope(cache, layer, ratio, positions, kv_dtype):
+                from sglang.srt.hardware_backend.npu.dsv4.dsv4_rope import Dsv4NpuRoPE
+                freqs_cis = layer.freqs_cis
+                key = (id(freqs_cis), ratio)
+                entry = cache["rope"].get(key)
+                if entry is None:
+                    table = Dsv4NpuRoPE.for_freqs(freqs_cis, getattr(layer, "rotary_emb", None))
+                    cos_f32, sin_f32 = table.get_cos_sin(
+                        positions, torch.float32, view_4d=False, allow_build=False, cache_dtype=torch.float32
+                    )
+                    rope_dim = cos_f32.shape[-1]
+                    cos_4d = cos_f32.view(-1, 1, 1, rope_dim).to(kv_dtype)
+                    sin_4d = sin_f32.view(-1, 1, 1, rope_dim).to(kv_dtype)
+                    entry = (cos_f32, sin_f32, cos_4d, sin_4d, rope_dim)
+                    cache["rope"][key] = entry
+                return entry
+
+            def _fast_low_ratio_compress(self_b, layer, x, pos, forward_batch):
+                fm = self_b.forward_metadata
+                cache = getattr(fm, "_tpot41_src_cache", None)
+                if (
+                    cache is None
+                    or getattr(forward_batch, "batch_size", 0) != 1
+                    or not forward_batch.forward_mode.is_target_verify()
+                    or int(x.shape[0]) != 6
+                ):
+                    return orig_lr_compress(layer, x, pos, forward_batch)
+                from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
+                from sglang.srt.hardware_backend.npu.dsv4.dsv4_rope import Dsv4NpuRoPE
+                from sgl_kernel_npu.operators import norm as npu_norm_ops
+
+                if not is_npu_arch35():
+                    return orig_lr_compress(layer, x, pos, forward_batch)
+                ratio = layer.compress_ratio
+                compressor = layer.compressor
+                if ratio == 1:
+                    kv, _ = compressor.project(x)
+                else:
+                    state_pool = self_b.token_to_kv_pool._get_state_pool(layer.layer_id, False)
+                    kv = _ds41_ops().compressor(
+                        x=x.view(-1, x.shape[-1]),
+                        wkv=compressor.wkv.weight,
+                        wgate=compressor.wgate.weight,
+                        seqused=fm.seqused,
+                        start_pos=fm.start_pos,
+                        cmp_ratio=ratio,
+                        cu_seqlens=fm.actual_seq_lengths_q_pa,
+                        state_cache=state_pool.state_cache_3d,
+                        state_block_table=fm.dsv4_cycle_state_block_table,
+                    )
+                out_dim = kv.shape[-1]
+                kv = npu_norm_ops.rms_norm(kv, compressor.norm.weight, compressor.norm.eps)[0]
+                latent = kv.clone()
+                positions_cmp = getattr(fm, f"positions_cmp_padding_c{ratio}")
+                _, _, cos_4d, sin_4d, rope_dim = _get_cached_rope(cache, layer, ratio, positions_cmp, kv.dtype)
+                Dsv4NpuRoPE.apply_rotary_mul_inplace(
+                    kv.view(-1, 1, out_dim), None, cos_4d, sin_4d, qk_nope_dim=out_dim - rope_dim
+                )
+                slot = getattr(fm, f"c{ratio}_loc")
+                self_b.token_to_kv_pool.set_compress_buffer(layer.layer_id, slot, kv, None, False)
+                return latent
+
+            def _fast_dsv41_index_k_store(self_b, layer, latent):
+                fm = self_b.forward_metadata
+                cache = getattr(fm, "_tpot41_src_cache", None)
+                if cache is None or latent is None:
+                    return orig_idx_k_store(layer, latent)
+                from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
+                from sgl_kernel_npu.operators import data_move as npu_data_move_ops
+                import torch_npu
+
+                if not is_npu_arch35():
+                    return orig_idx_k_store(layer, latent)
+                indexer = layer.indexer
+                ratio = layer.compress_ratio
+                pool = self_b.token_to_kv_pool
+                cache_index = getattr(fm, f"c{ratio}_loc")
+                positions_cmp = getattr(fm, f"positions_cmp_padding_c{ratio}")
+                cos_f32, sin_f32, _, _, _ = _get_cached_rope(cache, layer, ratio, positions_cmp, latent.dtype)
+                knorm_f32 = getattr(indexer, "_tpot41_knorm_f32", None)
+                if knorm_f32 is None:
+                    knorm_f32 = indexer.k_norm.weight.to(torch.float32)
+                    if not torch.npu.is_current_stream_capturing():
+                        indexer._tpot41_knorm_f32 = knorm_f32
+                loc_i64 = cache_index if cache_index.dtype == torch.int64 else cache["loc_i64"].get(ratio)
+                if loc_i64 is None:
+                    loc_i64 = cache_index.to(torch.int64)
+                    cache["loc_i64"][ratio] = loc_i64
+                _ds41_ops().indexer_prologue_k_dsl(
+                    latent=latent.reshape(-1, latent.shape[-1]),
+                    wk=npu_data_move_ops.format_cast(indexer.wk.weight, torch_npu.Format.FRACTAL_NZ),
+                    norm_weight=knorm_f32,
+                    rope_sin=sin_f32,
+                    rope_cos=cos_f32,
+                    cache_index=loc_i64,
+                    norm_eps=indexer.k_norm.eps,
+                    k_cache=pool.get_index_k(layer.layer_id),
+                    k_scale_cache=pool.get_index_scale(layer.layer_id),
+                    storage_mode=0,
+                )
+
+            def _fast_dsv41_index_full_topk(self_b, layer, x, q_lora, pos, forward_batch, *, candidate: bool = False):
+                fm = self_b.forward_metadata
+                cache = getattr(fm, "_tpot41_src_cache", None)
+                if (
+                    cache is None
+                    or getattr(forward_batch, "batch_size", 0) != 1
+                    or not forward_batch.forward_mode.is_target_verify()
+                    or int(q_lora.shape[0]) != 6
+                ):
+                    return orig_idx_full(layer, x, q_lora, pos, forward_batch, candidate=candidate)
+                from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
+
+                if not is_npu_arch35():
+                    return orig_idx_full(layer, x, q_lora, pos, forward_batch, candidate=candidate)
+                indexer = layer.indexer
+                ratio = layer.compress_ratio
+                pool = self_b.token_to_kv_pool
+                t = 6
+                packed_dim = indexer.index_head_dim // 2
+                q_packed, descale_q, w = self_b._dsv41_index_q(layer, x, q_lora, pos)
+                k = pool.get_index_k(layer.layer_id)
+                k_scale = pool.get_index_scale(layer.layer_id)
+                pages, page_rows = k.shape[0], k.shape[1]
+                k = k.view(pages, page_rows, 1, packed_dim)
+                descale_k = k_scale.view(torch.uint8).view(pages, page_rows, 1, 2, 2)
+                page_table = getattr(fm, f"c{ratio}_index_page_table")
+                bt_i32 = page_table if page_table.dtype == torch.int32 else cache["pt_i32"].get(ratio)
+                if bt_i32 is None:
+                    bt_i32 = page_table.to(torch.int32)
+                    cache["pt_i32"][ratio] = bt_i32
+                seqused_k = cache["kv_c1"] if ratio == 1 else cache["cmp_c2"]
+                cmp_res_k = None if ratio == 1 else cache["res_c2"]
+                topk = self_b._dsv4_index_topk
+                key = f"c{ratio}a_qli_candidate_metadata" if candidate else f"c{ratio}a_qli_metadata"
+                metadata = fm.kernel_metadata[key]
+                result = _ds41_ops().quant_lightning_indexer_dsl(
+                    q=q_packed,
+                    k=k,
+                    w=w,
+                    descale_q=descale_q,
+                    descale_k=descale_k,
+                    cu_seqlens_q=fm.actual_seq_lengths_q_pa,
+                    cu_seqlens_k=None,
+                    seqused_q=None,
+                    seqused_k=seqused_k,
+                    cmp_residual_k=cmp_res_k,
+                    block_table=bt_i32,
+                    output_idx_offset=None,
+                    metadata=metadata,
+                    topk=topk,
+                    quant_mode=1,
+                    max_seqlen_q=-1,
+                    mask_mode=3,
+                    cmp_ratio=ratio,
+                    layout_q="TND",
+                    layout_k="PA_BBND",
+                    return_value=False,
+                    candidate_topk_blocks=indexer.candidate_topk_blocks if candidate else -1,
+                    candidate_block_size=indexer.candidate_block_size if candidate else -1,
+                )
+                indices, _, candidate_indices, candidate_lengths = result
+                scored = indices.view(t, topk)
+                if scored.dtype != torch.int32:
+                    scored = scored.to(torch.int32)
+                if not logged_fast_src[0] and rt_s.rank == 0:
+                    logged_fast_src[0] = True
+                    print(
+                        "[sgl_npu_mega][tpot41] ACTIVE: Stage 6E-3b Fast Low-Ratio Sources "
+                        "(cached RoPE + k_norm_f32 + 1-AIV seqused_k/cmp_res/pt_i32)",
+                        flush=True,
+                    )
+                if not candidate:
+                    return scored, None
+                return scored, (candidate_indices, candidate_lengths)
+
+            def _fast_dsv41_index_qsli_topk(self_b, layer, x, q_lora, pos, forward_batch):
+                fm = self_b.forward_metadata
+                cache = getattr(fm, "_tpot41_src_cache", None)
+                if (
+                    cache is None
+                    or getattr(forward_batch, "batch_size", 0) != 1
+                    or not forward_batch.forward_mode.is_target_verify()
+                    or int(q_lora.shape[0]) != 6
+                ):
+                    return orig_idx_qsli(layer, x, q_lora, pos, forward_batch)
+                from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
+
+                if not is_npu_arch35():
+                    return orig_idx_qsli(layer, x, q_lora, pos, forward_batch)
+                indexer = layer.indexer
+                ratio = layer.compress_ratio
+                t = 6
+                candidate_indices, candidate_lengths = fm.dsv41_candidate_blocks
+                q_packed, descale_q, w = self_b._dsv41_index_q(layer, x, q_lora, pos)
+                page_table = getattr(fm, f"c{ratio}_index_page_table")
+                bt_i32 = page_table if page_table.dtype == torch.int32 else cache["pt_i32"].get(ratio)
+                if bt_i32 is None:
+                    bt_i32 = page_table.to(torch.int32)
+                    cache["pt_i32"][ratio] = bt_i32
+                seqused_k = cache["kv_c1"] if ratio == 1 else cache["cmp_c2"]
+                metadata = fm.kernel_metadata[f"c{ratio}a_qsli_metadata"]
+                topk = self_b._dsv4_index_topk
+                pool = self_b.token_to_kv_pool
+                indices, _ = _ds41_ops().quant_sparse_lightning_indexer_dsl(
+                    q=q_packed,
+                    k=pool.get_index_k(layer.layer_id),
+                    descale_k=pool.get_index_scale(layer.layer_id),
+                    w=w,
+                    descale_q=descale_q,
+                    candidate_block_indices=candidate_indices,
+                    candidate_block_length=candidate_lengths,
+                    cu_seqlens_q=fm.actual_seq_lengths_q_pa,
+                    cu_seqlens_k=None,
+                    seqused_q=None,
+                    seqused_k=seqused_k,
+                    cmp_residual_k=None,
+                    block_table=bt_i32,
+                    output_idx_offset=None,
+                    metadata=metadata,
+                    topk=topk,
+                    candidate_block_size=indexer.candidate_block_size,
+                    quant_mode=1,
+                    max_seqlen_q=-1,
+                    mask_mode=3,
+                    cmp_ratio=ratio,
+                    layout_q="TND",
+                    layout_k="PA_BBND",
+                    return_value=False,
+                )
+                scored = indices.view(t, topk)
+                if scored.dtype != torch.int32:
+                    scored = scored.to(torch.int32)
+                return scored
+
+            attn_backend._low_ratio_compress = types.MethodType(_fast_low_ratio_compress, attn_backend)
+            attn_backend._dsv41_index_k_store = types.MethodType(_fast_dsv41_index_k_store, attn_backend)
+            attn_backend._dsv41_index_full_topk = types.MethodType(_fast_dsv41_index_full_topk, attn_backend)
+            attn_backend._dsv41_index_qsli_topk = types.MethodType(_fast_dsv41_index_qsli_topk, attn_backend)
+
         # Target out-of-graph FastMeta: collapse ~25-30 replay metadata ops + 3 full-width .fill_(0)
         # + duplicate swa_page_table copy down to ~6 minimal ops on bs=1 non-idle verify replay.
         orig_apply = getattr(attn_backend, "_apply_dsv4_graph_metadata", None)
@@ -2849,6 +3990,9 @@ class Tpot41TargetRuntime:
             rt = self
             last_const_state: list[tuple[int, int] | None] = [None]
             logged_replay_fast = [False]
+            opt41_verified = [False]
+            prof_step_en = os.environ.get("MK_TPOT41_PROF_STEP", "0") == "1"
+            prof_meta_us = [0.0, 0]
 
             def _fast_target_apply_meta(self_b, *, metadata_key, forward_batch, in_capture):
                 if (
@@ -2865,15 +4009,105 @@ class Tpot41TargetRuntime:
                 ):
                     metadata = self_b.graph_metadata[metadata_key]
                     seq_lens_cpu = forward_batch.seq_lens_cpu
+                    mirrorless_ok = (
+                        seq_lens_cpu is None
+                        and rt.enable_opt41_mirrorless_meta
+                        and forward_batch.seq_lens is not None
+                    )
                     if (
                         getattr(metadata, "dsv41_verify_metadata_in_graph", False)
-                        and seq_lens_cpu is not None
+                        and (seq_lens_cpu is not None or mirrorless_ok)
                         and not getattr(metadata, "dsv4_explicit_state_block_tables", None)
                     ):
-                        live_len = int(seq_lens_cpu[0].item())
+                        t0 = time.perf_counter() if (prof_step_en and rt.rank == 0) else 0.0
                         n_tok = int(self_b._dsv4_graph_tokens_per_req)
-                        final_len = live_len + n_tok if live_len > 0 else 0
                         page_size = int(self_b.page_size)
+                        req_idx = forward_batch.req_pool_indices[:1]
+                        cycle_tbl = getattr(metadata, "dsv4_cycle_state_block_table", None)
+                        mask_buf = getattr(metadata, "dsv41_live_mask_buf", None)
+                        out_loc = forward_batch.out_cache_loc
+                        n_loc = min(int(out_loc.numel()), int(metadata.swa_loc.numel()))
+                        full_to_swa = getattr(self_b, "full_to_swa_index_mapping", None)
+                        pool_map = getattr(self_b.token_to_kv_pool, "full_to_swa_index_mapping", None)
+
+                        if mirrorless_ok:
+                            if (
+                                full_to_swa is not None
+                                and (pool_map is None or pool_map.data_ptr() == full_to_swa.data_ptr())
+                            ):
+                                max_seq_pages = min(
+                                    (int(self_b.req_to_token.shape[1]) + page_size - 1) // page_size,
+                                    int(metadata.block_tables.shape[1]),
+                                )
+                                used_ml = _call_opt41_replay_meta(
+                                    rt.opcmd, rt.pa_opt41_meta_fn, rt.pa_opt41_meta_ptr, rt.device,
+                                    req_to_token=self_b.req_to_token,
+                                    req_pool_indices=req_idx,
+                                    full_to_swa_mapping=full_to_swa,
+                                    out_cache_loc=out_loc if n_loc > 0 else None,
+                                    block_tables=metadata.block_tables if max_seq_pages > 0 else None,
+                                    block_tables_swa=metadata.block_tables_swa if max_seq_pages > 0 else None,
+                                    swa_page_table=metadata.swa_page_table if max_seq_pages > 0 else None,
+                                    cycle_tbl=cycle_tbl,
+                                    actual_seq_lengths_kv=metadata.actual_seq_lengths_kv,
+                                    start_pos=metadata.start_pos,
+                                    seqused=metadata.seqused,
+                                    live_mask_buf=mask_buf,
+                                    swa_loc_out=metadata.swa_loc if n_loc > 0 else None,
+                                    page_size=page_size,
+                                    max_seq_pages=max_seq_pages,
+                                    n_loc=n_loc,
+                                    seqused_val=n_tok,
+                                    seq_lens_dev=forward_batch.seq_lens,
+                                    fn_dev=rt.pa_opt41_meta_dev_fn,
+                                    fn_dev_ptr=rt.pa_opt41_meta_dev_ptr,
+                                )
+                                if used_ml:
+                                    if (
+                                        os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                                        and not opt41_verified[0]
+                                    ):
+                                        opt41_verified[0] = True
+                                        live_now = int(forward_batch.seq_lens[0].item())
+                                        pages_chk = min((live_now + n_tok + page_size - 1) // page_size, max_seq_pages) if live_now > 0 else 0
+                                        snaps = {
+                                            "bt": metadata.block_tables[:1, :pages_chk].clone() if pages_chk > 0 else None,
+                                            "bts": metadata.block_tables_swa[:1, :pages_chk].clone() if pages_chk > 0 else None,
+                                            "spt": metadata.swa_page_table[:1, :pages_chk].clone() if pages_chk > 0 else None,
+                                            "sl": metadata.swa_loc[:n_loc].clone() if n_loc > 0 else None,
+                                            "act": metadata.actual_seq_lengths_kv.clone(),
+                                            "sp": metadata.start_pos.clone(),
+                                            "su": metadata.seqused.clone(),
+                                            "lm": mask_buf.clone() if mask_buf is not None else None,
+                                        }
+                                        orig_apply(metadata_key=metadata_key, forward_batch=forward_batch, in_capture=in_capture)
+                                        if rt.rank == 0:
+                                            d_bt = int((snaps["bt"] != metadata.block_tables[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            d_bts = int((snaps["bts"] != metadata.block_tables_swa[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            d_spt = int((snaps["spt"] != metadata.swa_page_table[:1, :pages_chk]).sum().item()) if pages_chk > 0 else 0
+                                            d_sl = int((snaps["sl"] != metadata.swa_loc[:n_loc]).sum().item()) if n_loc > 0 else 0
+                                            d_act = int((snaps["act"] != metadata.actual_seq_lengths_kv).sum().item())
+                                            d_sp = int((snaps["sp"] != metadata.start_pos).sum().item())
+                                            d_su = int((snaps["su"] != metadata.seqused).sum().item())
+                                            d_lm = int((snaps["lm"] != mask_buf).sum().item()) if mask_buf is not None else 0
+                                            print(
+                                                f"[sgl_npu_mega][s6_parity] OPT41_TARGET_META_MIRRORLESS (pages={pages_chk}, n_loc={n_loc}): "
+                                                f"bt={d_bt} bts={d_bts} spt={d_spt} swa_loc={d_sl} act={d_act} sp={d_sp} su={d_su} lm={d_lm}",
+                                                flush=True,
+                                            )
+                                    self_b.forward_metadata = metadata
+                                    self_b.graph_mode = True
+                                    if not logged_replay_fast[0] and rt.rank == 0:
+                                        logged_replay_fast[0] = True
+                                        print(
+                                            f"[sgl_npu_mega][tpot41] ACTIVE: Target Replay FastMeta (1-AIV OPT-41B Mirrorless, bs=1, n_tok={n_tok})",
+                                            flush=True,
+                                        )
+                                    return
+                            return orig_apply(metadata_key=metadata_key, forward_batch=forward_batch, in_capture=in_capture)
+
+                        live_len = int(seq_lens_cpu[0].item())
+                        final_len = live_len + n_tok if live_len > 0 else 0
                         max_len = min(
                             live_len + int(self_b.speculative_num_draft_tokens),
                             int(self_b.req_to_token.shape[1]),
@@ -2882,50 +4116,121 @@ class Tpot41TargetRuntime:
                             (max_len + page_size - 1) // page_size,
                             int(metadata.block_tables.shape[1]),
                         )
-                        req_idx = forward_batch.req_pool_indices[:1]
-                        if max_seq_pages > 0:
-                            full_page_locs = self_b.req_to_token[
-                                req_idx, 0 : max_len : page_size
-                            ]
-                            metadata.block_tables[:1, :max_seq_pages].copy_(
-                                full_page_locs // page_size
-                            )
-                            swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
-                            metadata.block_tables_swa[:1, :max_seq_pages].copy_(swa_src)
-                            metadata.swa_page_table[:1, :max_seq_pages].copy_(swa_src)
-
-                        cycle_tbl = getattr(metadata, "dsv4_cycle_state_block_table", None)
-                        if cycle_tbl is not None:
-                            cycle_tbl.copy_(req_idx)
-
-                        metadata.seq_lens_cpu_int = self_b._seq_lens_cpu_int_view(1)
-                        metadata.seq_lens_cpu_int[0] = final_len
-                        metadata.actual_seq_lengths_kv.fill_(final_len if final_len > 0 else 1)
-                        metadata.start_pos.fill_(live_len)
-
                         seqused_val = n_tok if live_len > 0 else 0
                         mask_val = 1 if final_len > n_tok else 0
                         cur_state = (seqused_val, mask_val)
-                        if last_const_state[0] != cur_state:
-                            metadata.seqused.fill_(seqused_val)
-                            mask_buf = getattr(metadata, "dsv41_live_mask_buf", None)
-                            if mask_buf is not None:
-                                mask_buf.fill_(mask_val)
-                            last_const_state[0] = cur_state
+                        update_const = last_const_state[0] != cur_state
 
-                        swa_loc = self_b.token_to_kv_pool.translate_loc_from_full_to_swa(
-                            forward_batch.out_cache_loc
-                        )
-                        n_loc = min(int(swa_loc.numel()), int(metadata.swa_loc.numel()))
-                        if n_loc > 0:
-                            metadata.swa_loc[:n_loc].copy_(swa_loc[:n_loc])
+                        used_opt41 = False
+                        if (
+                            rt.enable_opt41_meta
+                            and full_to_swa is not None
+                            and (pool_map is None or pool_map.data_ptr() == full_to_swa.data_ptr())
+                        ):
+                            used_opt41 = _call_opt41_replay_meta(
+                                rt.opcmd, rt.pa_opt41_meta_fn, rt.pa_opt41_meta_ptr, rt.device,
+                                req_to_token=self_b.req_to_token,
+                                req_pool_indices=req_idx,
+                                full_to_swa_mapping=full_to_swa,
+                                out_cache_loc=out_loc if n_loc > 0 else None,
+                                block_tables=metadata.block_tables if max_seq_pages > 0 else None,
+                                block_tables_swa=metadata.block_tables_swa if max_seq_pages > 0 else None,
+                                swa_page_table=metadata.swa_page_table if max_seq_pages > 0 else None,
+                                cycle_tbl=cycle_tbl,
+                                actual_seq_lengths_kv=metadata.actual_seq_lengths_kv,
+                                start_pos=metadata.start_pos,
+                                seqused=metadata.seqused if update_const else None,
+                                live_mask_buf=mask_buf if (update_const and mask_buf is not None) else None,
+                                swa_loc_out=metadata.swa_loc if n_loc > 0 else None,
+                                page_size=page_size,
+                                max_seq_pages=max_seq_pages,
+                                n_loc=n_loc,
+                                final_len_val=final_len if final_len > 0 else 1,
+                                live_len_val=live_len,
+                                seqused_val=seqused_val,
+                                mask_val=mask_val,
+                            )
+                            if used_opt41:
+                                if update_const:
+                                    last_const_state[0] = cur_state
+                                if (
+                                    os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                                    and not opt41_verified[0]
+                                ):
+                                    opt41_verified[0] = True
+                                    bt_k = metadata.block_tables[:1, :max_seq_pages].clone() if max_seq_pages > 0 else None
+                                    bts_k = metadata.block_tables_swa[:1, :max_seq_pages].clone() if max_seq_pages > 0 else None
+                                    spt_k = metadata.swa_page_table[:1, :max_seq_pages].clone() if max_seq_pages > 0 else None
+                                    sl_k = metadata.swa_loc[:n_loc].clone() if n_loc > 0 else None
+                                    act_k = metadata.actual_seq_lengths_kv.clone()
+                                    sp_k = metadata.start_pos.clone()
+                                    # Compare against reference PyTorch path
+                                    if max_seq_pages > 0:
+                                        fpl = self_b.req_to_token[req_idx, 0 : max_len : page_size]
+                                        bt_r = fpl // page_size
+                                        swa_r = full_to_swa[fpl] // page_size
+                                    else:
+                                        bt_r = swa_r = None
+                                    sl_r = self_b.token_to_kv_pool.translate_loc_from_full_to_swa(out_loc)[:n_loc] if n_loc > 0 else None
+                                    if rt.rank == 0:
+                                        d_bt = int((bt_k != bt_r).sum().item()) if bt_k is not None else 0
+                                        d_bts = int((bts_k != swa_r).sum().item()) if bts_k is not None else 0
+                                        d_spt = int((spt_k != swa_r).sum().item()) if spt_k is not None else 0
+                                        d_sl = int((sl_k != sl_r).sum().item()) if sl_k is not None else 0
+                                        d_act = int((act_k != (final_len if final_len > 0 else 1)).sum().item())
+                                        d_sp = int((sp_k != live_len).sum().item())
+                                        print(
+                                            f"[sgl_npu_mega][s6_parity] OPT41_TARGET_META (pages={max_seq_pages}, n_loc={n_loc}): "
+                                            f"bt={d_bt} bts={d_bts} spt={d_spt} swa_loc={d_sl} act={d_act} sp={d_sp}",
+                                            flush=True,
+                                        )
 
+                        if not used_opt41:
+                            if max_seq_pages > 0:
+                                full_page_locs = self_b.req_to_token[
+                                    req_idx, 0 : max_len : page_size
+                                ]
+                                metadata.block_tables[:1, :max_seq_pages].copy_(
+                                    full_page_locs // page_size
+                                )
+                                swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
+                                metadata.block_tables_swa[:1, :max_seq_pages].copy_(swa_src)
+                                metadata.swa_page_table[:1, :max_seq_pages].copy_(swa_src)
+
+                            if cycle_tbl is not None:
+                                cycle_tbl.copy_(req_idx)
+
+                            metadata.actual_seq_lengths_kv.fill_(final_len if final_len > 0 else 1)
+                            metadata.start_pos.fill_(live_len)
+
+                            if update_const:
+                                metadata.seqused.fill_(seqused_val)
+                                if mask_buf is not None:
+                                    mask_buf.fill_(mask_val)
+                                last_const_state[0] = cur_state
+
+                            swa_loc = self_b.token_to_kv_pool.translate_loc_from_full_to_swa(out_loc)
+                            if n_loc > 0:
+                                metadata.swa_loc[:n_loc].copy_(swa_loc[:n_loc])
+
+                        metadata.seq_lens_cpu_int = self_b._seq_lens_cpu_int_view(1)
+                        metadata.seq_lens_cpu_int[0] = final_len
                         self_b.forward_metadata = metadata
                         self_b.graph_mode = True
+                        if prof_step_en and rt.rank == 0:
+                            prof_meta_us[0] += (time.perf_counter() - t0) * 1e6
+                            prof_meta_us[1] += 1
+                            if prof_meta_us[1] % 50 == 0:
+                                print(
+                                    f"[sgl_npu_mega][prof_step] target_meta avg={prof_meta_us[0]/prof_meta_us[1]:.1f} us "
+                                    f"(n={prof_meta_us[1]}, opt41={used_opt41})",
+                                    flush=True,
+                                )
                         if not logged_replay_fast[0] and rt.rank == 0:
                             logged_replay_fast[0] = True
+                            tag = "1-AIV OPT-41B" if used_opt41 else "PyTorch"
                             print(
-                                f"[sgl_npu_mega][tpot41] ACTIVE: Target Replay FastMeta (bs=1, n_tok={n_tok})",
+                                f"[sgl_npu_mega][tpot41] ACTIVE: Target Replay FastMeta ({tag}, bs=1, n_tok={n_tok})",
                                 flush=True,
                             )
                         return
@@ -3062,6 +4367,231 @@ class Tpot41TargetRuntime:
                 f"[sgl_npu_mega][tpot41] Hooked Target verify_lm_head MXFP8 (libvocab.so, N={n_local}, +85 MB)",
                 flush=True,
             )
+
+        # Stage 6B/6E: Zero-HCCL Greedy Verify Head (ag_vocab_head_top1_mx4/mx8 + 1-AIV UbMem ag_comm_allgather_pick)
+        # Replaces 1.55 MB logits HCCL AllGather + 3.1 MB FP32 cast + full-vocab argmax + 3x tp_sync broadcasts (-300 us/step).
+        self._greedy_verify_active = False
+        self._greedy_verify_epilogue_hooked = False
+        self.lm_greedy_dummy = None
+        use_top1_mx4 = (
+            os.environ.get("MK_TPOT41_GREEDY_VERIFY_MX4", "0") == "1"
+            and hasattr(self.vocab_lib, "ag_vocab_head_top1_mx4")
+            and (not self.opcmd.enabled or self.opcmd.has_vocab_top1_mx4)
+        )
+        if (
+            os.environ.get("MK_TPOT41_GREEDY_VERIFY", "0") == "1"
+            and w.data.dtype == torch.bfloat16
+            and w.data.is_contiguous()
+            and (use_top1_mx4 or hasattr(self.vocab_lib, "ag_vocab_head_top1_mx8"))
+            and (
+                not self.opcmd.enabled
+                or (
+                    (self.opcmd.has_vocab_top1_mx4 if use_top1_mx4 else self.opcmd.has_vocab_top1_mx8)
+                    and self.opcmd.has_comm_allgather_pick
+                )
+            )
+        ):
+            comm_so = self.build_dir / "libcomm.so"
+            if comm_so.is_file():
+                comm_lib = getattr(self, "_comm_lib", None) or ct.CDLL(str(comm_so.resolve(strict=True)))
+                pick_fn = getattr(comm_lib, "ag_comm_allgather_pick", None)
+                if pick_fn is not None:
+                    self._comm_lib = comm_lib
+                    self._greedy_top1_mx4 = use_top1_mx4
+                    if use_top1_mx4:
+                        n_pad4 = ((n_local + 63) // 64) * 64
+                        w_pad4 = w.data[:n_local].to(torch.float32)
+                        if n_pad4 != n_local:
+                            w_pad4 = torch.nn.functional.pad(w_pad4, (0, 0, 0, n_pad4 - n_local))
+                        raw4, sc4 = _quantize_e2m1_e8m0(w_pad4)
+                        nt4, kt4 = n_pad4 // 64, D // 512
+                        wb4 = (
+                            raw4.reshape(nt4, 4, 16, kt4, 8, 32)
+                            .permute(0, 3, 4, 1, 2, 5)
+                            .contiguous()
+                            .view(nt4, kt4 * 16384)
+                        )
+                        ws4 = (
+                            sc4.reshape(nt4, 4, 16, kt4, 8, 2)
+                            .permute(0, 3, 1, 4, 2, 5)
+                            .contiguous()
+                            .view(nt4, kt4 * 1024)
+                        )
+                        self.lm_b_mx4 = torch.cat([ws4, wb4], dim=1).contiguous()
+                        del w_pad4, raw4, sc4, wb4, ws4
+                        top1_fn = self.vocab_lib.ag_vocab_head_top1_mx4
+                        top1_fn.argtypes = [_PTR] * 5 + [u32, u32, u32, u32, _PTR]
+                    else:
+                        self.lm_b_mx4 = None
+                        top1_fn = self.vocab_lib.ag_vocab_head_top1_mx8
+                        top1_fn.argtypes = [_PTR] * 6 + [u32, u32, u32, u32, _PTR]
+                    top1_fn.restype = ct.c_int
+                    pick_fn.argtypes = [_PTR, _PTR, _PTR, u32, u32, ct.POINTER(_PTR), _PTR]
+                    pick_fn.restype = ct.c_int
+                    self.vocab_top1_fn = top1_fn
+                    self.vocab_top1_fn_ptr = ct.cast(top1_fn, _PTR).value
+                    self.comm_pick_fn = pick_fn
+                    self.comm_pick_fn_ptr = ct.cast(pick_fn, _PTR).value
+                    self.lm_w_bf16 = w.data[:n_local]
+                    self.lm_v_start = v_start
+                    self.lm_top1_pairs = _alloc_aligned((8, 2), torch.float32, dev, 64)
+                    self.lm_top1_ids = _alloc_aligned((8,), torch.int64, dev, 64)
+                    self.lm_greedy_dummy = torch.empty((6, 1), dtype=torch.bfloat16, device=dev)
+                    self._greedy_verify_active = True
+
+                    orig_get_logits = logits_proc._get_logits
+                    logged_gv = [False]
+                    par_gv = [False]
+                    gv_tag = "MX4" if use_top1_mx4 else "MX8"
+
+                    def _tpot41_greedy_get_logits(
+                        self_lp,
+                        hidden_states,
+                        lm_head_arg,
+                        logits_metadata,
+                        embedding_bias=None,
+                        use_logits_buffer=True,
+                    ):
+                        t = int(hidden_states.shape[0])
+                        is_cap = torch.npu.is_current_stream_capturing()
+                        want_par = (
+                            not is_cap
+                            and os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                            and not par_gv[0]
+                        )
+                        if (
+                            rt._greedy_verify_epilogue_hooked
+                            and embedding_bias is None
+                            and logits_metadata.forward_mode.is_target_verify()
+                            and t == 6
+                            and int(hidden_states.shape[-1]) == D
+                            and (is_cap or want_par)
+                        ):
+                            if not (
+                                hidden_states.dtype == torch.float32
+                                and hidden_states.data_ptr() == rt.lm_x_f32.data_ptr()
+                            ):
+                                rt.lm_x_f32[:t].copy_(hidden_states)
+                            rank, win_arr = rt.reducer.windows()
+                            if rt.opcmd.enabled:
+                                if rt._greedy_top1_mx4:
+                                    rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx4(
+                                        rt.vocab_top1_fn_ptr,
+                                        rt.lm_x_f32.data_ptr(),
+                                        rt.lm_b_mx4.data_ptr(),
+                                        rt.lm_w_bf16.data_ptr(),
+                                        rt.lm_top1_pairs.data_ptr(),
+                                        rt.lm_ws.data_ptr(),
+                                        t,
+                                        rt.lm_n_local,
+                                        D,
+                                        rt.lm_v_start,
+                                    )
+                                else:
+                                    rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx8(
+                                        rt.vocab_top1_fn_ptr,
+                                        rt.lm_x_f32.data_ptr(),
+                                        rt.lm_b_mx.data_ptr(),
+                                        rt.lm_sb_mx.data_ptr(),
+                                        rt.lm_w_bf16.data_ptr(),
+                                        rt.lm_top1_pairs.data_ptr(),
+                                        rt.lm_ws.data_ptr(),
+                                        t,
+                                        rt.lm_n_local,
+                                        D,
+                                        rt.lm_v_start,
+                                    )
+                                rc2 = rt.opcmd.lib.opcmd_comm_allgather_pick(
+                                    rt.comm_pick_fn_ptr,
+                                    rt.lm_top1_ids.data_ptr(),
+                                    rt.lm_top1_pairs.data_ptr(),
+                                    0,
+                                    t | 0x100,
+                                    rank,
+                                    win_arr,
+                                )
+                            else:
+                                stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                                if rt._greedy_top1_mx4:
+                                    rc1 = rt.vocab_top1_fn(
+                                        rt.lm_x_f32.data_ptr(),
+                                        rt.lm_b_mx4.data_ptr(),
+                                        rt.lm_w_bf16.data_ptr(),
+                                        rt.lm_top1_pairs.data_ptr(),
+                                        rt.lm_ws.data_ptr(),
+                                        t,
+                                        rt.lm_n_local,
+                                        D,
+                                        rt.lm_v_start,
+                                        _PTR(stream),
+                                    )
+                                else:
+                                    rc1 = rt.vocab_top1_fn(
+                                        rt.lm_x_f32.data_ptr(),
+                                        rt.lm_b_mx.data_ptr(),
+                                        rt.lm_sb_mx.data_ptr(),
+                                        rt.lm_w_bf16.data_ptr(),
+                                        rt.lm_top1_pairs.data_ptr(),
+                                        rt.lm_ws.data_ptr(),
+                                        t,
+                                        rt.lm_n_local,
+                                        D,
+                                        rt.lm_v_start,
+                                        _PTR(stream),
+                                    )
+                                rc2 = rt.comm_pick_fn(
+                                    rt.lm_top1_ids.data_ptr(),
+                                    rt.lm_top1_pairs.data_ptr(),
+                                    0,
+                                    t | 0x100,
+                                    rank,
+                                    win_arr,
+                                    _PTR(stream),
+                                )
+                            if rc1 != 0 or rc2 != 0:
+                                raise RuntimeError(f"Greedy verify head ({gv_tag}) failed (rc1={rc1}, rc2={rc2})")
+                            if not logged_gv[0] and rt.rank == 0:
+                                logged_gv[0] = True
+                                print(
+                                    f"[sgl_npu_mega][tpot41] ACTIVE: Zero-HCCL Greedy Verify Head "
+                                    f"(ag_vocab_head_top1_{gv_tag.lower()} + ag_comm_allgather_pick, B={t}, 0 HCCL)",
+                                    flush=True,
+                                )
+                            if want_par:
+                                par_gv[0] = True
+                                ref_logits = orig_get_logits(
+                                    hidden_states,
+                                    lm_head_arg,
+                                    logits_metadata,
+                                    embedding_bias,
+                                    use_logits_buffer,
+                                )
+                                ref_ids = ref_logits.argmax(dim=-1)
+                                got_ids = rt.lm_top1_ids[:t]
+                                eq = int((got_ids == ref_ids).sum().item())
+                                if rt.rank == 0:
+                                    print(
+                                        f"[sgl_npu_mega][s5f_parity] GREEDY_HEAD_TOP1_{gv_tag} B={t}: "
+                                        f"exact={eq}/{t} got={got_ids.tolist()} ref={ref_ids.tolist()}",
+                                        flush=True,
+                                    )
+                                return ref_logits
+                            return rt.lm_greedy_dummy
+                        return orig_get_logits(
+                            hidden_states,
+                            lm_head_arg,
+                            logits_metadata,
+                            embedding_bias,
+                            use_logits_buffer,
+                        )
+
+                    logits_proc._get_logits = types.MethodType(_tpot41_greedy_get_logits, logits_proc)
+                    if self.rank == 0:
+                        print(
+                            f"[sgl_npu_mega][tpot41] Hooked Zero-HCCL Greedy Verify Head "
+                            f"(ag_vocab_head_top1_{gv_tag.lower()} + ag_comm_allgather_pick, offset={v_start})",
+                            flush=True,
+                        )
         return True
 
     def _init_fused_head(self, model: Any) -> bool:
@@ -3108,7 +4638,7 @@ class Tpot41TargetRuntime:
         self._fused_head_enabled = True
 
         from sglang.kernels.ops.layernorm import mhc as mhc_ops_mod
-        from sglang.srt.models import deepseek_v4_mhc as dsv4_mhc
+        from sglang.srt.hardware_backend.npu.dsv4 import dsv4_mhc
 
         orig_combine = getattr(mhc_ops_mod, "_tpot41_orig_mhc_combine", mhc_ops_mod.mhc_combine)
         mhc_ops_mod._tpot41_orig_mhc_combine = orig_combine
@@ -3176,6 +4706,19 @@ class Tpot41TargetRuntime:
                         "[sgl_npu_mega][tpot41] ACTIVE: Fused L39 Head Input (libspec.so run_ag_head_input -> lm_x_f32, B=6)",
                         flush=True,
                     )
+                if (
+                    os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                    and not getattr(rt, "_s5f_par_head_done", False)
+                    and not torch.npu.is_current_stream_capturing()
+                ):
+                    rt._s5f_par_head_done = True
+                    ref_post = dsv4_mhc.post_torch(summed_moe.to(torch.bfloat16), res_after_attn, ffn_post, ffn_comb)
+                    ref_comb = orig_combine(ref_post.flatten(1), last_pre, 4, res_after_attn.dtype)
+                    ref_norm = orig_norm_fwd(ref_comb)
+                    hd_err = float((rt.lm_x_f32[:6] - ref_norm.float()).abs().max().item())
+                    hd_cos = float(torch.nn.functional.cosine_similarity(rt.lm_x_f32[:6].flatten(), ref_norm.float().flatten(), dim=0).item())
+                    if rt.rank == 0:
+                        print(f"[sgl_npu_mega][s5f_parity] FUSED_HEAD B=6: max_err={hd_err:.6f} cos={hd_cos:.6f}", flush=True)
                 return rt.lm_x_f32[:6]
             return orig_norm_fwd(x, *args, **kwargs)
 
@@ -3186,6 +4729,102 @@ class Tpot41TargetRuntime:
                 flush=True,
             )
         return True
+
+    def attach_verify_epilogue(self, epilogue: Any) -> bool:
+        """Hook `DsparkVerifyEpilogue._accept` to consume UbMem `lm_top1_ids` directly (0 HCCL broadcasts)."""
+        if not getattr(self, "_greedy_verify_active", False) or epilogue is None:
+            return False
+        if getattr(epilogue, "_tpot41_greedy_accept_hooked", False):
+            self._greedy_verify_epilogue_hooked = True
+            return True
+        from sglang.kernels.ops.speculative.dspark.dspark_accept import AcceptGreedy
+        from sglang.srt.speculative.dspark_components.dspark_verify import build_block_accept
+        from sglang.srt.speculative.spec_tp_sync import SpecTpSyncSite
+
+        class _NoOpTpSync:
+            @staticmethod
+            def sync(*_args: Any, **_kwargs: Any) -> None:
+                return None
+
+        noop_sync = _NoOpTpSync()
+        orig_accept = epilogue._accept
+        rt = self
+        logged_acc = [False]
+
+        def _tpot41_accept(
+            self_e, *, candidates, logits, draft_tokens, seq_lens, cutoff_verify_lens=None
+        ):
+            if (
+                rt.lm_greedy_dummy is not None
+                and logits is rt.lm_greedy_dummy
+                and not self_e.simulate_fold
+                and self_e.simulated_num_correct_drafts is None
+                and int(candidates.numel()) == 6
+            ):
+                bs = int(candidates.shape[0])
+                correct_len, bonus, cap_trim_lens = AcceptGreedy.execute(
+                    candidates=candidates,
+                    target_logits=logits,
+                    verify_num_draft_tokens=self_e.stride,
+                    cutoff_verify_lens=cutoff_verify_lens,
+                    target_predict=rt.lm_top1_ids[:6],
+                )
+                accept = build_block_accept(
+                    correct_len=correct_len,
+                    bonus=bonus,
+                    cap_trim_lens=cap_trim_lens,
+                    prefix_lens=seq_lens[:bs],
+                    draft_tokens=draft_tokens,
+                    gamma=self_e.gamma,
+                    verify_num_draft_tokens=self_e.stride,
+                    tp_sync=noop_sync,
+                    sync_site=SpecTpSyncSite.DSPARK_ACCEPT_GRAPH,
+                    simulated_num_correct_drafts=None,
+                    target_logits=None,
+                    out=self_e.read_accept(bs),
+                    block_accept_lens_out=self_e.read_block_accept_lens(bs),
+                )
+                if not logged_acc[0] and rt.rank == 0:
+                    logged_acc[0] = True
+                    print(
+                        "[sgl_npu_mega][tpot41] ACTIVE: Zero-HCCL In-Graph AcceptGreedy (0 tp_sync broadcasts)",
+                        flush=True,
+                    )
+                return accept.accept_lens
+            return orig_accept(
+                candidates=candidates,
+                logits=logits,
+                draft_tokens=draft_tokens,
+                seq_lens=seq_lens,
+                cutoff_verify_lens=cutoff_verify_lens,
+            )
+
+        epilogue._accept = types.MethodType(_tpot41_accept, epilogue)
+        epilogue._tpot41_greedy_accept_hooked = True
+        self._greedy_verify_epilogue_hooked = True
+        if self.rank == 0:
+            print(
+                "[sgl_npu_mega][tpot41] Hooked DsparkVerifyEpilogue._accept (Zero-HCCL UbMem target_predict)",
+                flush=True,
+            )
+        return True
+
+    def attach_draft_seed_from_epilogue(self, epilogue: Any, model_path: str | Path) -> bool:
+        """Hook `draft_model.write_target_hidden_kv` BEFORE Target Graph capture records `DsparkVerifyEpilogue`."""
+        ctx = getattr(epilogue, "commit_ctx", None)
+        draft_model = getattr(ctx, "draft_model", None)
+        if draft_model is None:
+            return False
+        return _attach_fused_draft_seed_to_model(
+            draft_model,
+            model_path,
+            device=self.device,
+            rank=self.rank,
+            build_dir=self.build_dir,
+            opcmd=self.opcmd,
+            opcmd_keep=self._opcmd_keep,
+            fallback_rope=getattr(self, "rope_uncomp", None),
+        )
 
     @classmethod
     def attach(cls, model: Any, model_path: str | Path) -> Tpot41TargetRuntime:
@@ -3327,6 +4966,23 @@ class Tpot41DraftRuntime:
         self.attn_pa_fn.restype = ct.c_int
         self.attn_pa_fn_ptr = ct.cast(self.attn_pa_fn, _PTR).value
 
+        self.attn_pa_ori_fn = getattr(self.attn_lib, "draft_attn_hc_pa_ori_comm", None)
+        if self.attn_pa_ori_fn is not None:
+            self.attn_pa_ori_fn.argtypes = [
+                ct.POINTER(_PTR), _PTR, _PTR, u32, u32, u32, u32, u32,
+                f32, f32, f32, u32, u32, ct.POINTER(_PTR), _PTR,
+            ]
+            self.attn_pa_ori_fn.restype = ct.c_int
+            self.attn_pa_ori_fn_ptr = ct.cast(self.attn_pa_ori_fn, _PTR).value
+        else:
+            self.attn_pa_ori_fn_ptr = 0
+        self.enable_draft_inline_pa_ori = (
+            os.environ.get("MK_TPOT41_DRAFT_INLINE_PA_ORI", "0") == "1"
+            and self.attn_pa_ori_fn is not None
+            and (not self.opcmd.enabled or self.opcmd.has_draft_attn_pa_ori)
+        )
+        self._draft_inline_pa_ori_verified = False
+
         self.bridge_lib = ct.CDLL(str((self.build_dir / "libpa_kv_bridge.so").resolve(strict=True)))
         self.pa_gather_ori_fn = self.bridge_lib.run_pa_gather_ori_kv
         self.pa_gather_ori_fn.argtypes = [_PTR, _PTR, _PTR, _PTR, _PTR, _PTR, u32, _PTR]
@@ -3339,6 +4995,35 @@ class Tpot41DraftRuntime:
             self.pa_gather_ori_v4_ptr = ct.cast(self.pa_gather_ori_v4_fn, _PTR).value
         else:
             self.pa_gather_ori_v4_ptr = 0
+        i32 = ct.c_int
+        self.pa_opt41_meta_fn = getattr(self.bridge_lib, "run_pa_opt41_replay_meta", None)
+        if self.pa_opt41_meta_fn is not None:
+            self.pa_opt41_meta_fn.argtypes = [
+                ct.POINTER(_PTR), u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32, _PTR,
+            ]
+            self.pa_opt41_meta_fn.restype = ct.c_int
+            self.pa_opt41_meta_ptr = ct.cast(self.pa_opt41_meta_fn, _PTR).value
+        else:
+            self.pa_opt41_meta_ptr = 0
+        self.enable_opt41_meta = (
+            os.environ.get("MK_TPOT41_OPT41_META", "0") == "1"
+            and self.pa_opt41_meta_fn is not None
+            and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
+        )
+        self.pa_opt41_meta_dev_fn = getattr(self.bridge_lib, "run_pa_opt41_replay_meta_dev", None)
+        if self.pa_opt41_meta_dev_fn is not None:
+            self.pa_opt41_meta_dev_fn.argtypes = [
+                ct.POINTER(_PTR), u32, u32, u32, u32, u32, i32, i32, i32, i32, u32, u32, _PTR,
+            ]
+            self.pa_opt41_meta_dev_fn.restype = ct.c_int
+            self.pa_opt41_meta_dev_ptr = ct.cast(self.pa_opt41_meta_dev_fn, _PTR).value
+        else:
+            self.pa_opt41_meta_dev_ptr = 0
+        self.enable_opt41_mirrorless_meta = (
+            os.environ.get("MK_TPOT41_OPT41_MIRRORLESS_META", "0") == "1"
+            and self.pa_opt41_meta_dev_fn is not None
+            and (not self.opcmd.enabled or getattr(self.opcmd, "has_opt41_meta_dev", False))
+        )
 
         stages = model.stages
         hf_cfg = getattr(model, "config", None)
@@ -3743,37 +5428,6 @@ class Tpot41DraftRuntime:
         for s_idx, ent in enumerate(self.stage_entries):
             ori_kv = pool.get_swa_buffer(ent["layer_id"]).view(torch.uint8)
             row_bytes = int(ori_kv.shape[-1])
-            if row_bytes == 608:
-                if self.pa_gather_ori_v4_fn is None:
-                    raise RuntimeError(
-                        "Draft ori_kv is 608B (V4_FP8) but libpa_kv_bridge.so lacks run_pa_gather_ori_kv_v4"
-                    )
-                gather_fn, gather_ptr = self.pa_gather_ori_v4_fn, self.pa_gather_ori_v4_ptr
-            elif row_bytes == 544:
-                gather_fn, gather_ptr = self.pa_gather_ori_fn, self.pa_gather_ori_ptr
-            else:
-                raise RuntimeError(f"Unsupported Draft ori_kv row width: {row_bytes} bytes")
-            if self.opcmd.enabled:
-                rc = self.opcmd.lib.opcmd_pa_gather_ori(
-                    gather_ptr,
-                    ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_pos_i64.data_ptr(),
-                    self.pa_lut_fp8.data_ptr(), self.pa_ring.data_ptr(), self.pa_win_mask.data_ptr(),
-                    int(swa_pt.shape[1]),
-                )
-            else:
-                rc = gather_fn(
-                    ori_kv.data_ptr(),
-                    swa_pt.data_ptr(),
-                    self.pa_pos_i64.data_ptr(),
-                    self.pa_lut_fp8.data_ptr(),
-                    self.pa_ring.data_ptr(),
-                    self.pa_win_mask.data_ptr(),
-                    int(swa_pt.shape[1]),
-                    stream,
-                )
-            if rc != 0:
-                raise RuntimeError(f"Draft run_pa_gather_ori_kv (row={row_bytes}B) failed at stage {s_idx} (rc={rc})")
-
             aw = ent["attn_w"]
             if pending is None:
                 merge_mode = 0
@@ -3783,48 +5437,170 @@ class Tpot41DraftRuntime:
                 x_in, post_in, comb_in = pending
                 x_ptr, post_ptr, comb_ptr = x_in.data_ptr(), post_in.data_ptr(), comb_in.data_ptr()
 
-            aptrs = (_PTR * 42)(
-                0,
-                aw["b_in"].data_ptr(), aw["sb_in"].data_ptr(),
-                ent["q_norm"].data_ptr(), ent["kv_norm"].data_ptr(),
-                aw["b_q"].data_ptr(), aw["sb_q"].data_ptr(),
-                aw["b_a"].data_ptr(), aw["sb_a"].data_ptr(),
-                aw["b_b"].data_ptr(), aw["sb_b"].data_ptr(),
-                self.pa_ring.data_ptr(), self.rope_table.data_ptr(), ent["sink"].data_ptr(),
-                ent["attn_out_f32"].data_ptr(),
-                sh["a_x"].data_ptr(), sh["sa_x"].data_ptr(),
-                sh["both_f32"].data_ptr(),
-                sh["a_qr"].data_ptr(), sh["sa_qr"].data_ptr(),
-                sh["q_f32"].data_ptr(),
-                sh["new_kv"].data_ptr(),
-                sh["tmp_attn"].data_ptr(),
-                sh["a_mix"].data_ptr(), sh["sa_mix"].data_ptr(),
-                sh["down_f32"].data_ptr(),
-                sh["a_down"].data_ptr(), sh["sa_down"].data_ptr(),
-                dh.data_ptr(), dpre.data_ptr(), ent["fn_dual"].data_ptr(),
-                x_ptr, post_ptr, comb_ptr,
-                ent["hc_base"].data_ptr(), ent["hc_scale"].data_ptr(), ent["hc_norm"].data_ptr(),
-                ent["attn_res_out"].data_ptr(),
-                ent["attn_next_pre"].data_ptr(), ent["attn_next_post"].data_ptr(), ent["attn_next_comb"].data_ptr(),
-                sh["tmp_hc"].data_ptr(),
-            )
-            if self.opcmd.enabled:
-                rc = self.opcmd.lib.opcmd_draft_attn_pa_comm(
-                    self.attn_pa_fn_ptr,
-                    aptrs, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
-                    0, self.max_rope_pos, 5, merge_mode,
-                    ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
-                    rank, win_arr,
+            use_inline_v4 = self.enable_draft_inline_pa_ori and row_bytes == 608
+            if use_inline_v4:
+                aptrs45 = (_PTR * 45)(
+                    0,
+                    aw["b_in"].data_ptr(), aw["sb_in"].data_ptr(),
+                    ent["q_norm"].data_ptr(), ent["kv_norm"].data_ptr(),
+                    aw["b_q"].data_ptr(), aw["sb_q"].data_ptr(),
+                    aw["b_a"].data_ptr(), aw["sb_a"].data_ptr(),
+                    aw["b_b"].data_ptr(), aw["sb_b"].data_ptr(),
+                    self.pa_ring.data_ptr(), self.rope_table.data_ptr(), ent["sink"].data_ptr(),
+                    ent["attn_out_f32"].data_ptr(),
+                    sh["a_x"].data_ptr(), sh["sa_x"].data_ptr(),
+                    sh["both_f32"].data_ptr(),
+                    sh["a_qr"].data_ptr(), sh["sa_qr"].data_ptr(),
+                    sh["q_f32"].data_ptr(),
+                    sh["new_kv"].data_ptr(),
+                    sh["tmp_attn"].data_ptr(),
+                    sh["a_mix"].data_ptr(), sh["sa_mix"].data_ptr(),
+                    sh["down_f32"].data_ptr(),
+                    sh["a_down"].data_ptr(), sh["sa_down"].data_ptr(),
+                    dh.data_ptr(), dpre.data_ptr(), ent["fn_dual"].data_ptr(),
+                    x_ptr, post_ptr, comb_ptr,
+                    ent["hc_base"].data_ptr(), ent["hc_scale"].data_ptr(), ent["hc_norm"].data_ptr(),
+                    ent["attn_res_out"].data_ptr(),
+                    ent["attn_next_pre"].data_ptr(), ent["attn_next_post"].data_ptr(), ent["attn_next_comb"].data_ptr(),
+                    sh["tmp_hc"].data_ptr(),
+                    ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_lut_fp8.data_ptr(),
                 )
+                if self.opcmd.enabled:
+                    rc = self.opcmd.lib.opcmd_draft_attn_pa_ori_comm(
+                        self.attn_pa_ori_fn_ptr,
+                        aptrs45, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
+                        int(swa_pt.shape[1]), 0, self.max_rope_pos, 5, merge_mode,
+                        ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                        rank, win_arr,
+                    )
+                else:
+                    rc = self.attn_pa_ori_fn(
+                        aptrs45, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
+                        int(swa_pt.shape[1]), 0, self.max_rope_pos, 5, merge_mode,
+                        ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                        rank, win_arr, stream,
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"draft_attn_hc_pa_ori_comm failed at stage {s_idx} (rc={rc})")
+                if (
+                    os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                    and not self._draft_inline_pa_ori_verified
+                    and not torch.npu.is_current_stream_capturing()
+                ):
+                    self._draft_inline_pa_ori_verified = True
+                    out_inl = ent["attn_out_f32"].clone()
+                    ring_inl = self.pa_ring.clone()
+                    mask_inl = self.pa_win_mask.clone()
+                    aptrs42 = (_PTR * 42)(*[aptrs45[i] for i in range(42)])
+                    if self.opcmd.enabled:
+                        rc_g = self.opcmd.lib.opcmd_pa_gather_ori(
+                            self.pa_gather_ori_v4_ptr,
+                            ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_pos_i64.data_ptr(),
+                            self.pa_lut_fp8.data_ptr(), self.pa_ring.data_ptr(), self.pa_win_mask.data_ptr(),
+                            int(swa_pt.shape[1]),
+                        )
+                        rc_a = self.opcmd.lib.opcmd_draft_attn_pa_comm(
+                            self.attn_pa_fn_ptr,
+                            aptrs42, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
+                            0, self.max_rope_pos, 5, merge_mode,
+                            ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                            rank, win_arr,
+                        )
+                    else:
+                        rc_g = self.pa_gather_ori_v4_fn(
+                            ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_pos_i64.data_ptr(),
+                            self.pa_lut_fp8.data_ptr(), self.pa_ring.data_ptr(), self.pa_win_mask.data_ptr(),
+                            int(swa_pt.shape[1]), stream,
+                        )
+                        rc_a = self.attn_pa_fn(
+                            aptrs42, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
+                            0, self.max_rope_pos, 5, merge_mode,
+                            ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                            rank, win_arr, stream,
+                        )
+                    if self.rank == 0:
+                        o_err = float((out_inl - ent["attn_out_f32"]).abs().max().item())
+                        r_err = float((ring_inl.float() - self.pa_ring.float()).abs().max().item())
+                        m_err = float((mask_inl - self.pa_win_mask).abs().max().item())
+                        print(
+                            f"[sgl_npu_mega][s6_parity] DRAFT_INLINE_PA_ORI S{s_idx} (rc={rc_g}/{rc_a}): "
+                            f"out_err={o_err:.6f} ring_err={r_err:.6f} mask_err={m_err:.6f}",
+                            flush=True,
+                        )
             else:
-                rc = self.attn_pa_fn(
-                    aptrs, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
-                    0, self.max_rope_pos, 5, merge_mode,
-                    ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
-                    rank, win_arr, stream,
+                if row_bytes == 608:
+                    if self.pa_gather_ori_v4_fn is None:
+                        raise RuntimeError(
+                            "Draft ori_kv is 608B (V4_FP8) but libpa_kv_bridge.so lacks run_pa_gather_ori_kv_v4"
+                        )
+                    gather_fn, gather_ptr = self.pa_gather_ori_v4_fn, self.pa_gather_ori_v4_ptr
+                elif row_bytes == 544:
+                    gather_fn, gather_ptr = self.pa_gather_ori_fn, self.pa_gather_ori_ptr
+                else:
+                    raise RuntimeError(f"Unsupported Draft ori_kv row width: {row_bytes} bytes")
+                if self.opcmd.enabled:
+                    rc = self.opcmd.lib.opcmd_pa_gather_ori(
+                        gather_ptr,
+                        ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_pos_i64.data_ptr(),
+                        self.pa_lut_fp8.data_ptr(), self.pa_ring.data_ptr(), self.pa_win_mask.data_ptr(),
+                        int(swa_pt.shape[1]),
+                    )
+                else:
+                    rc = gather_fn(
+                        ori_kv.data_ptr(),
+                        swa_pt.data_ptr(),
+                        self.pa_pos_i64.data_ptr(),
+                        self.pa_lut_fp8.data_ptr(),
+                        self.pa_ring.data_ptr(),
+                        self.pa_win_mask.data_ptr(),
+                        int(swa_pt.shape[1]),
+                        stream,
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"Draft run_pa_gather_ori_kv (row={row_bytes}B) failed at stage {s_idx} (rc={rc})")
+
+                aptrs = (_PTR * 42)(
+                    0,
+                    aw["b_in"].data_ptr(), aw["sb_in"].data_ptr(),
+                    ent["q_norm"].data_ptr(), ent["kv_norm"].data_ptr(),
+                    aw["b_q"].data_ptr(), aw["sb_q"].data_ptr(),
+                    aw["b_a"].data_ptr(), aw["sb_a"].data_ptr(),
+                    aw["b_b"].data_ptr(), aw["sb_b"].data_ptr(),
+                    self.pa_ring.data_ptr(), self.rope_table.data_ptr(), ent["sink"].data_ptr(),
+                    ent["attn_out_f32"].data_ptr(),
+                    sh["a_x"].data_ptr(), sh["sa_x"].data_ptr(),
+                    sh["both_f32"].data_ptr(),
+                    sh["a_qr"].data_ptr(), sh["sa_qr"].data_ptr(),
+                    sh["q_f32"].data_ptr(),
+                    sh["new_kv"].data_ptr(),
+                    sh["tmp_attn"].data_ptr(),
+                    sh["a_mix"].data_ptr(), sh["sa_mix"].data_ptr(),
+                    sh["down_f32"].data_ptr(),
+                    sh["a_down"].data_ptr(), sh["sa_down"].data_ptr(),
+                    dh.data_ptr(), dpre.data_ptr(), ent["fn_dual"].data_ptr(),
+                    x_ptr, post_ptr, comb_ptr,
+                    ent["hc_base"].data_ptr(), ent["hc_scale"].data_ptr(), ent["hc_norm"].data_ptr(),
+                    ent["attn_res_out"].data_ptr(),
+                    ent["attn_next_pre"].data_ptr(), ent["attn_next_post"].data_ptr(), ent["attn_next_comb"].data_ptr(),
+                    sh["tmp_hc"].data_ptr(),
                 )
-            if rc != 0:
-                raise RuntimeError(f"draft_attn_hc_pa_comm failed at stage {s_idx} (rc={rc})")
+                if self.opcmd.enabled:
+                    rc = self.opcmd.lib.opcmd_draft_attn_pa_comm(
+                        self.attn_pa_fn_ptr,
+                        aptrs, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
+                        0, self.max_rope_pos, 5, merge_mode,
+                        ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                        rank, win_arr,
+                    )
+                else:
+                    rc = self.attn_pa_fn(
+                        aptrs, self.pa_pos_i64.data_ptr(), self.pa_win_mask.data_ptr(),
+                        0, self.max_rope_pos, 5, merge_mode,
+                        ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                        rank, win_arr, stream,
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"draft_attn_hc_pa_comm failed at stage {s_idx} (rc={rc})")
 
             dh_mid = dh if merge_mode == 0 else ent["attn_res_out"]
             fv = ent["ffn_v"]
@@ -4000,6 +5776,9 @@ class Tpot41DraftRuntime:
         if orig_apply is None:
             return False
 
+        rt = self
+        logged_draft_opt41 = [False]
+
         def _fast_draft_apply_meta(self_b, *, metadata_key, forward_batch, in_capture):
             if (
                 not in_capture
@@ -4027,12 +5806,49 @@ class Tpot41DraftRuntime:
                     max_len = min(max_len, int(self_b.req_to_token.shape[1]))
                     max_seq_pages = min((max_len + page_size - 1) // page_size, int(swa_pt.shape[1]))
                     if max_seq_pages > 0:
-                        full_page_locs = self_b.req_to_token[
-                            forward_batch.req_pool_indices[:1],
-                            0 : max_len : page_size,
-                        ]
-                        swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
-                        swa_pt[:1, :max_seq_pages].copy_(swa_src)
+                        used_opt41 = False
+                        full_to_swa = getattr(self_b, "full_to_swa_index_mapping", None)
+                        if rt.enable_opt41_meta and full_to_swa is not None:
+                            use_draft_dev = (
+                                seq_lens_cpu is None
+                                and rt.enable_opt41_mirrorless_meta
+                                and forward_batch.seq_lens is not None
+                            )
+                            used_opt41 = _call_opt41_replay_meta(
+                                rt.opcmd, rt.pa_opt41_meta_fn, rt.pa_opt41_meta_ptr, rt.device,
+                                req_to_token=self_b.req_to_token,
+                                req_pool_indices=forward_batch.req_pool_indices[:1],
+                                full_to_swa_mapping=full_to_swa,
+                                out_cache_loc=None,
+                                block_tables=None,
+                                block_tables_swa=None,
+                                swa_page_table=swa_pt,
+                                cycle_tbl=None,
+                                actual_seq_lengths_kv=None,
+                                start_pos=None,
+                                seqused=None,
+                                live_mask_buf=None,
+                                swa_loc_out=None,
+                                page_size=page_size,
+                                max_seq_pages=max_seq_pages,
+                                seqused_val=int(self_b.speculative_num_draft_tokens) if use_draft_dev else 0,
+                                seq_lens_dev=forward_batch.seq_lens if use_draft_dev else None,
+                                fn_dev=rt.pa_opt41_meta_dev_fn,
+                                fn_dev_ptr=rt.pa_opt41_meta_dev_ptr,
+                            )
+                            if used_opt41 and not logged_draft_opt41[0] and rt.rank == 0:
+                                logged_draft_opt41[0] = True
+                                print(
+                                    "[sgl_npu_mega][tpot41] ACTIVE: Draft Replay FastMeta (1-AIV OPT-41B)",
+                                    flush=True,
+                                )
+                        if not used_opt41:
+                            full_page_locs = self_b.req_to_token[
+                                forward_batch.req_pool_indices[:1],
+                                0 : max_len : page_size,
+                            ]
+                            swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
+                            swa_pt[:1, :max_seq_pages].copy_(swa_src)
                     self_b.forward_metadata = metadata
                     self_b.graph_mode = True
                     return
@@ -4096,7 +5912,7 @@ class Tpot41DraftRuntime:
         self._draft_mte_embed = dict(lib=comm_lib, fn=fn, fn_ptr=fn_ptr, out=out_buf, ids=ids_i64, logged=False)
         orig_fwd = embed.forward
         rt = self
-        from sglang.srt.layers.dp_attention import get_attn_tp_context
+        from sglang.srt.layers.layer_boundary import get_attn_tp_context
 
         def _draft_mte_embed_fwd(self_e, input_: torch.Tensor) -> torch.Tensor:
             if (
@@ -4128,6 +5944,16 @@ class Tpot41DraftRuntime:
                 if not rt._draft_mte_embed["logged"] and rt.rank == 0:
                     rt._draft_mte_embed["logged"] = True
                     print(f"[sgl_npu_mega][tpot41] ACTIVE: Draft MTE embed_tokens (libcomm.so, T={n}, 0 HCCL)", flush=True)
+                if (
+                    os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                    and not getattr(rt, "_s5f_par_demb_done", False)
+                    and not torch.npu.is_current_stream_capturing()
+                ):
+                    rt._s5f_par_demb_done = True
+                    ref_emb = orig_fwd(input_)
+                    emb_err = float((out_buf[:n].float() - ref_emb.float()).abs().max().item())
+                    if rt.rank == 0:
+                        print(f"[sgl_npu_mega][s5f_parity] DRAFT_MTE_EMBED T={n}: max_err={emb_err:.6f}", flush=True)
                 return out_buf[:n]
             return orig_fwd(input_)
 
@@ -4138,131 +5964,16 @@ class Tpot41DraftRuntime:
 
     def _init_draft_seed(self, model: Any, model_path: str | Path) -> bool:
         """Fuse post-verify `draft_model.write_target_hidden_kv` into 1 `libspec.so:run_ag_seed_sgl_mx8` kernel (-95 us/step)."""
-        if os.environ.get("MK_TPOT41_FUSED_DRAFT_SEED", "1") != "1":
-            return False
-        if self.opcmd.enabled and not self.opcmd.has_seed_sgl_mx8:
-            return False
-        spec_so = self.build_dir / "libspec.so"
-        stages = getattr(model, "stages", None)
-        if not spec_so.is_file() or stages is None or len(stages) != 3 or not hasattr(model, "write_target_hidden_kv"):
-            return False
-
-        spec_lib = ct.CDLL(str(spec_so.resolve(strict=True)))
-        seed_fn = getattr(spec_lib, "run_ag_seed_sgl_mx8", None)
-        if seed_fn is None:
-            return False
-        u32, u64, f32 = ct.c_uint32, ct.c_uint64, ct.c_float
-        seed_fn.argtypes = [ct.POINTER(_PTR), u32, f32, f32, u64, _PTR]
-        seed_fn.restype = ct.c_int
-        seed_fn_ptr = ct.cast(seed_fn, _PTR).value
-
-        dev = self.device
-        reader = _SafetensorSliceReader(model_path)
-        try:
-            b_wm, sb_wm = reader._load_proj_mx8_slice(("mtp.0.main_proj",), None, self.rank, 80, dev)
-            b_wk, sb_wk = reader._load_proj_mx8_slice(
-                ("mtp.0.attn.wkv", "mtp.1.attn.wkv", "mtp.2.attn.wkv"), None, self.rank, 48, dev
-            )
-        finally:
-            reader.close()
-
-        mn_f32 = _alloc_aligned((D,), torch.float32, dev, 64)
-        mn_f32.copy_(stages[0].main_norm.weight.data.float())
-        kn_f32 = _alloc_aligned((3, 512), torch.float32, dev, 64)
-        for si, stg in enumerate(stages):
-            kn_f32[si].copy_(stg.self_attn.kv_norm.weight.data.float())
-        fc0 = getattr(stages[0].self_attn, "freqs_cis", None)
-        if fc0 is not None and fc0.is_complex() and int(fc0.shape[-1]) == 32:
-            table_f32 = torch.stack((fc0.real.float(), fc0.imag.float()), dim=1).contiguous().to(dev)
-        else:
-            table_f32 = self.rope_draft
-
-        eps_main = float(getattr(stages[0].main_norm, "variance_epsilon", getattr(stages[0].main_norm, "eps", 1e-6)))
-        eps_kv = float(getattr(stages[0].self_attn, "eps", 1e-6))
-
-        a_x = _alloc_aligned((60 * 4096,), torch.uint8, dev, 64)
-        sa_x = _alloc_aligned((60 * 128,), torch.uint8, dev, 64)
-        main_f32 = _alloc_aligned((16, D), torch.float32, dev, 64)
-        a_main = _alloc_aligned((40 * 2048,), torch.uint8, dev, 64)
-        sa_main = _alloc_aligned((40 * 64,), torch.uint8, dev, 64)
-        sa_tmp = _alloc_aligned((16 * 32,), torch.uint8, dev, 64)
-        kv_f32 = _alloc_aligned((16, 1536), torch.float32, dev, 64)
-        pos_i64 = _alloc_aligned((8,), torch.int64, dev, 64)
-        loc_i32 = _alloc_aligned((8,), torch.int32, dev, 64)
-
-        self._draft_seed = dict(
-            lib=spec_lib, fn=seed_fn, fn_ptr=seed_fn_ptr,
-            b_wm=b_wm, sb_wm=sb_wm, mn_f32=mn_f32,
-            b_wk=b_wk, sb_wk=sb_wk, kn_f32=kn_f32, table_f32=table_f32,
-            a_x=a_x, sa_x=sa_x, main_f32=main_f32,
-            a_main=a_main, sa_main=sa_main, sa_tmp=sa_tmp, kv_f32=kv_f32,
-            pos_i64=pos_i64, loc_i32=loc_i32,
-            eps_main=eps_main, eps_kv=eps_kv, logged=False,
+        return _attach_fused_draft_seed_to_model(
+            model,
+            model_path,
+            device=self.device,
+            rank=self.rank,
+            build_dir=self.build_dir,
+            opcmd=self.opcmd,
+            opcmd_keep=self._opcmd_keep,
+            fallback_rope=getattr(self, "rope_table", None),
         )
-
-        orig_write = getattr(model, "_tpot41_orig_write_target_hidden_kv", model.write_target_hidden_kv)
-        model._tpot41_orig_write_target_hidden_kv = orig_write
-        rt = self
-
-        def _tpot41_write_target_hidden_kv(
-            self_m, *, main_hidden: torch.Tensor, swa_loc: torch.Tensor, positions: torch.Tensor, pool: Any
-        ) -> None:
-            t = int(main_hidden.shape[0])
-            swa_pool = getattr(pool, "swa_kv_pool", None)
-            layout = getattr(swa_pool, "layout", None)
-            if (
-                1 <= t <= 6
-                and main_hidden.ndim == 2
-                and int(main_hidden.shape[1]) == 3 * D
-                and main_hidden.dtype == torch.bfloat16
-                and positions.ndim == 1
-                and swa_loc.ndim == 1
-                and layout is not None
-                and getattr(layout, "name", "") == "V4_FP8"
-            ):
-                sd = rt._draft_seed
-                hid_c = main_hidden if main_hidden.is_contiguous() else main_hidden.contiguous()
-                sd["pos_i64"][:t].copy_(positions[:t])
-                sd["loc_i32"][:t].copy_(swa_loc[:t])
-                ori0 = pool.get_swa_buffer(self_m.stages[0].self_attn.layer_id).view(torch.uint8)
-                ori1 = pool.get_swa_buffer(self_m.stages[1].self_attn.layer_id).view(torch.uint8)
-                ori2 = pool.get_swa_buffer(self_m.stages[2].self_attn.layer_id).view(torch.uint8)
-                max_slots = int(ori0.numel() // 608)
-                p20 = (_PTR * 20)(
-                    hid_c.data_ptr(),
-                    sd["b_wm"].data_ptr(), sd["sb_wm"].data_ptr(), sd["mn_f32"].data_ptr(),
-                    sd["b_wk"].data_ptr(), sd["sb_wk"].data_ptr(), sd["kn_f32"].data_ptr(), sd["table_f32"].data_ptr(),
-                    ori0.data_ptr(), ori1.data_ptr(), ori2.data_ptr(),
-                    sd["a_x"].data_ptr(), sd["sa_x"].data_ptr(), sd["main_f32"].data_ptr(),
-                    sd["a_main"].data_ptr(), sd["sa_main"].data_ptr(), sd["sa_tmp"].data_ptr(), sd["kv_f32"].data_ptr(),
-                    sd["pos_i64"].data_ptr(), sd["loc_i32"].data_ptr(),
-                )
-                if rt.opcmd.enabled:
-                    rt._opcmd_keep.append(hid_c)
-                    rc = rt.opcmd.lib.opcmd_seed_sgl_mx8(
-                        sd["fn_ptr"], p20, t, sd["eps_main"], sd["eps_kv"], max_slots
-                    )
-                else:
-                    stream = int(torch.npu.current_stream(dev).npu_stream)
-                    rc = sd["fn"](p20, t, sd["eps_main"], sd["eps_kv"], max_slots, _PTR(stream))
-                if rc != 0:
-                    raise RuntimeError(f"libspec.so run_ag_seed_sgl_mx8 failed (rc={rc})")
-                if not sd["logged"] and rt.rank == 0:
-                    sd["logged"] = True
-                    print(
-                        f"[sgl_npu_mega][tpot41] ACTIVE: Fused Draft Seed (libspec.so run_ag_seed_sgl_mx8 -> 3x 608B V4_FP8, T={t})",
-                        flush=True,
-                    )
-                return
-            return orig_write(main_hidden=main_hidden, swa_loc=swa_loc, positions=positions, pool=pool)
-
-        model.write_target_hidden_kv = types.MethodType(_tpot41_write_target_hidden_kv, model)
-        if self.rank == 0:
-            print(
-                "[sgl_npu_mega][tpot41] Hooked Fused Draft Seed (libspec.so run_ag_seed_sgl_mx8 -> 3x 608B V4_FP8, +90 MB)",
-                flush=True,
-            )
-        return True
 
     @classmethod
     def attach(cls, model: Any, model_path: str | Path) -> Tpot41DraftRuntime:
@@ -4275,6 +5986,176 @@ class Tpot41DraftRuntime:
         rt._init_draft_seed(model, model_path)
         setattr(model, _ATTACHED_DRAFT_RUNTIME_ATTR, rt)
         return rt
+
+
+def _attach_fused_draft_seed_to_model(
+    model: Any,
+    model_path: str | Path,
+    *,
+    device: torch.device,
+    rank: int,
+    build_dir: Path,
+    opcmd: Any,
+    opcmd_keep: list[Any],
+    fallback_rope: torch.Tensor | None = None,
+) -> bool:
+    """Idempotently hook `draft_model.write_target_hidden_kv` -> `libspec.so:run_ag_seed_sgl_mx8`."""
+    if os.environ.get("MK_TPOT41_FUSED_DRAFT_SEED", "1") != "1":
+        return False
+    if getattr(model, "_tpot41_draft_seed_state", None) is not None:
+        return True
+    if opcmd.enabled and not opcmd.has_seed_sgl_mx8:
+        return False
+    spec_so = build_dir / "libspec.so"
+    stages = getattr(model, "stages", None)
+    if not spec_so.is_file() or stages is None or len(stages) != 3 or not hasattr(model, "write_target_hidden_kv"):
+        return False
+
+    spec_lib = ct.CDLL(str(spec_so.resolve(strict=True)))
+    seed_fn = getattr(spec_lib, "run_ag_seed_sgl_mx8", None)
+    if seed_fn is None:
+        return False
+    u32, u64, f32 = ct.c_uint32, ct.c_uint64, ct.c_float
+    seed_fn.argtypes = [ct.POINTER(_PTR), u32, f32, f32, u64, _PTR]
+    seed_fn.restype = ct.c_int
+    seed_fn_ptr = ct.cast(seed_fn, _PTR).value
+
+    dev = device
+    reader = _SafetensorSliceReader(model_path)
+    try:
+        b_wm, sb_wm = reader._load_proj_mx8_slice(("mtp.0.main_proj",), None, rank, 80, dev)
+        b_wk, sb_wk = reader._load_proj_mx8_slice(
+            ("mtp.0.attn.wkv", "mtp.1.attn.wkv", "mtp.2.attn.wkv"), None, rank, 48, dev
+        )
+    finally:
+        reader.close()
+
+    mn_f32 = _alloc_aligned((D,), torch.float32, dev, 64)
+    mn_f32.copy_(stages[0].main_norm.weight.data.float())
+    kn_f32 = _alloc_aligned((3, 512), torch.float32, dev, 64)
+    for si, stg in enumerate(stages):
+        kn_f32[si].copy_(stg.self_attn.kv_norm.weight.data.float())
+    fc0 = getattr(stages[0].self_attn, "freqs_cis", None)
+    if fc0 is not None and fc0.is_complex() and int(fc0.shape[-1]) == 32:
+        table_f32 = torch.stack((fc0.real.float(), fc0.imag.float()), dim=1).contiguous().to(dev)
+    elif fallback_rope is not None:
+        table_f32 = fallback_rope
+    else:
+        return False
+
+    eps_main = float(getattr(stages[0].main_norm, "variance_epsilon", getattr(stages[0].main_norm, "eps", 1e-6)))
+    eps_kv = float(getattr(stages[0].self_attn, "eps", 1e-6))
+
+    a_x = _alloc_aligned((60 * 4096,), torch.uint8, dev, 64)
+    sa_x = _alloc_aligned((60 * 128,), torch.uint8, dev, 64)
+    main_f32 = _alloc_aligned((16, D), torch.float32, dev, 64)
+    a_main = _alloc_aligned((40 * 2048,), torch.uint8, dev, 64)
+    sa_main = _alloc_aligned((40 * 64,), torch.uint8, dev, 64)
+    sa_tmp = _alloc_aligned((16 * 32,), torch.uint8, dev, 64)
+    kv_f32 = _alloc_aligned((16, 1536), torch.float32, dev, 64)
+    pos_i64 = _alloc_aligned((8,), torch.int64, dev, 64)
+    loc_i32 = _alloc_aligned((8,), torch.int32, dev, 64)
+
+    sd = dict(
+        lib=spec_lib, fn=seed_fn, fn_ptr=seed_fn_ptr,
+        b_wm=b_wm, sb_wm=sb_wm, mn_f32=mn_f32,
+        b_wk=b_wk, sb_wk=sb_wk, kn_f32=kn_f32, table_f32=table_f32,
+        a_x=a_x, sa_x=sa_x, main_f32=main_f32,
+        a_main=a_main, sa_main=sa_main, sa_tmp=sa_tmp, kv_f32=kv_f32,
+        pos_i64=pos_i64, loc_i32=loc_i32,
+        eps_main=eps_main, eps_kv=eps_kv, logged=False, par_done=False,
+    )
+    model._tpot41_draft_seed_state = sd
+
+    orig_write = getattr(model, "_tpot41_orig_write_target_hidden_kv", model.write_target_hidden_kv)
+    model._tpot41_orig_write_target_hidden_kv = orig_write
+
+    def _tpot41_write_target_hidden_kv(
+        self_m, *, main_hidden: torch.Tensor, swa_loc: torch.Tensor, positions: torch.Tensor, pool: Any
+    ) -> None:
+        t = int(main_hidden.shape[0])
+        pos_1d = positions.reshape(-1)
+        loc_1d = swa_loc.reshape(-1)
+        if (
+            1 <= t <= 6
+            and main_hidden.ndim == 2
+            and int(main_hidden.shape[1]) == 3 * D
+            and main_hidden.dtype == torch.bfloat16
+            and int(pos_1d.numel()) >= t
+            and int(loc_1d.numel()) >= t
+            and not getattr(pool, "uniform_fp8", False)
+            and hasattr(pool, "get_swa_buffer")
+        ):
+            ori0 = pool.get_swa_buffer(self_m.stages[0].self_attn.layer_id).view(torch.uint8)
+            if int(ori0.shape[-1]) == 608:
+                ori1 = pool.get_swa_buffer(self_m.stages[1].self_attn.layer_id).view(torch.uint8)
+                ori2 = pool.get_swa_buffer(self_m.stages[2].self_attn.layer_id).view(torch.uint8)
+                hid_c = main_hidden if main_hidden.is_contiguous() else main_hidden.contiguous()
+                sd["pos_i64"][:t].copy_(pos_1d[:t])
+                sd["loc_i32"][:t].copy_(loc_1d[:t])
+                max_slots = int(ori0.numel() // 608)
+                do_par = (
+                    os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                    and not sd["par_done"]
+                    and not torch.npu.is_current_stream_capturing()
+                )
+                ref_s0 = None
+                slots_list: list[int] = []
+                if do_par:
+                    slots_list = [int(x) for x in loc_1d[:t].tolist() if 0 <= int(x) < max_slots]
+                    if slots_list:
+                        sd["par_done"] = True
+                        orig_write(main_hidden=main_hidden, swa_loc=swa_loc, positions=positions, pool=pool)
+                        ref_s0 = ori0.view(-1, 608)[slots_list].clone()
+                p20 = (_PTR * 20)(
+                    hid_c.data_ptr(),
+                    sd["b_wm"].data_ptr(), sd["sb_wm"].data_ptr(), sd["mn_f32"].data_ptr(),
+                    sd["b_wk"].data_ptr(), sd["sb_wk"].data_ptr(), sd["kn_f32"].data_ptr(), sd["table_f32"].data_ptr(),
+                    ori0.data_ptr(), ori1.data_ptr(), ori2.data_ptr(),
+                    sd["a_x"].data_ptr(), sd["sa_x"].data_ptr(), sd["main_f32"].data_ptr(),
+                    sd["a_main"].data_ptr(), sd["sa_main"].data_ptr(), sd["sa_tmp"].data_ptr(), sd["kv_f32"].data_ptr(),
+                    sd["pos_i64"].data_ptr(), sd["loc_i32"].data_ptr(),
+                )
+                if opcmd.enabled:
+                    opcmd_keep.append(hid_c)
+                    rc = opcmd.lib.opcmd_seed_sgl_mx8(
+                        sd["fn_ptr"], p20, t, sd["eps_main"], sd["eps_kv"], max_slots
+                    )
+                else:
+                    stream = int(torch.npu.current_stream(dev).npu_stream)
+                    rc = sd["fn"](p20, t, sd["eps_main"], sd["eps_kv"], max_slots, _PTR(stream))
+                if rc != 0:
+                    raise RuntimeError(f"libspec.so run_ag_seed_sgl_mx8 failed (rc={rc})")
+                if not sd["logged"] and rank == 0:
+                    sd["logged"] = True
+                    print(
+                        f"[sgl_npu_mega][tpot41] ACTIVE: Fused Draft Seed (libspec.so run_ag_seed_sgl_mx8 -> 3x 608B V4_FP8, T={t})",
+                        flush=True,
+                    )
+                if ref_s0 is not None and rank == 0:
+                    got_s0 = ori0.view(-1, 608)[slots_list]
+                    rope_err = float((got_s0[:, :128].view(torch.bfloat16).float() - ref_s0[:, :128].view(torch.bfloat16).float()).abs().max().item())
+                    def _deq_nope(r):
+                        fp8 = r[:, 128:576].view(torch.float8_e4m3fn).float().view(-1, 7, 64)
+                        sc = r[:, 576:590].view(torch.bfloat16).float().view(-1, 7, 1)
+                        return (fp8 * sc).reshape(-1, 448)
+                    dn_g, dn_r = _deq_nope(got_s0), _deq_nope(ref_s0)
+                    nope_err = float((dn_g - dn_r).abs().max().item())
+                    nope_cos = float(torch.nn.functional.cosine_similarity(dn_g.flatten(), dn_r.flatten(), dim=0).item())
+                    print(
+                        f"[sgl_npu_mega][s5f_parity] FUSED_DRAFT_SEED T={t} slots={len(slots_list)}: rope_max_err={rope_err:.5f} nope_max_err={nope_err:.5f} nope_cos={nope_cos:.6f}",
+                        flush=True,
+                    )
+                return
+        return orig_write(main_hidden=main_hidden, swa_loc=swa_loc, positions=positions, pool=pool)
+
+    model.write_target_hidden_kv = types.MethodType(_tpot41_write_target_hidden_kv, model)
+    if rank == 0:
+        print(
+            "[sgl_npu_mega][tpot41] Hooked Fused Draft Seed (libspec.so run_ag_seed_sgl_mx8 -> 3x 608B V4_FP8, +90 MB)",
+            flush=True,
+        )
+    return True
 
 
 if __name__ == "__main__":

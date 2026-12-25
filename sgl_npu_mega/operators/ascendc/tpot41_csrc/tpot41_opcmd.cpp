@@ -340,4 +340,180 @@ int opcmd_seed_sgl_mx8(
     });
 }
 
+int opcmd_vocab_top1_mx8(
+    void* fn_ptr, void* x, void* b_mx, void* sb_mx, void* w_bf16, void* out, void* ws,
+    uint32_t B, uint32_t N, uint32_t D, uint32_t offset) {
+    using FnT = int (*)(void*, void*, void*, void*, void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_vocab_top1_mx8", s, [=](aclrtStream st) -> int {
+        return fn(x, b_mx, sb_mx, w_bf16, out, ws, B, N, D, offset, st);
+    });
+}
+
+int opcmd_vocab_top1_mx4(
+    void* fn_ptr, void* x, void* b_mx4, void* w_bf16, void* out, void* ws,
+    uint32_t B, uint32_t N, uint32_t D, uint32_t offset) {
+    using FnT = int (*)(void*, void*, void*, void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_vocab_top1_mx4", s, [=](aclrtStream st) -> int {
+        return fn(x, b_mx4, w_bf16, out, ws, B, N, D, offset, st);
+    });
+}
+
+int opcmd_draft_attn_pa_ori_comm(
+    void* fn_ptr, void** ptrs45, void* pos, void* win_mask, uint32_t max_pages,
+    uint32_t pos0, uint32_t max_pos, uint32_t rows, uint32_t merge_mode,
+    float eps, float hc_eps, float hc_rms_eps, uint32_t hc_rounds,
+    uint32_t rank, void** wins8) {
+    using FnT = int (*)(
+        void**, void*, void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+        float, float, float, uint32_t, uint32_t, void**, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 45> p{};
+    for (size_t i = 0; i < 45; ++i) p[i] = ptrs45[i];
+    std::array<void*, 8> w{};
+    for (size_t i = 0; i < 8; ++i) w[i] = wins8[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_draft_attn_pa_ori", s, [fn, p, w, pos, win_mask, max_pages, pos0, max_pos, rows, merge_mode, eps, hc_eps, hc_rms_eps, hc_rounds, rank](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), pos, win_mask, max_pages, pos0, max_pos, rows, merge_mode,
+            eps, hc_eps, hc_rms_eps, hc_rounds, rank, w.data(), st);
+    });
+}
+
+int opcmd_comm_allgather_pick(
+    void* fn_ptr, void* out_token, void* pair_src, void* opt_dst_pairs,
+    uint32_t B, uint32_t rank, void** wins8) {
+    using FnT = int (*)(void*, const void*, void*, uint32_t, uint32_t, void**, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 8> w{};
+    for (size_t i = 0; i < 8; ++i) w[i] = wins8[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_comm_ag_pick", s, [fn, out_token, pair_src, opt_dst_pairs, B, rank, w](aclrtStream st) mutable -> int {
+        return fn(out_token, pair_src, opt_dst_pairs, B, rank, w.data(), st);
+    });
+}
+
+int opcmd_attn_hc_pa_ori_comm(
+    void* fn_ptr, void** ptrs35, void* pos, void* win_mask, void* cmp_mask,
+    uint32_t pa_max_pages_flags, uint64_t pa_max_slots,
+    uint32_t pos0, uint32_t ncp, uint32_t cp_stride, uint32_t T, uint32_t merge_mode,
+    float eps, uint32_t x_is_fp32, float hc_eps, float hc_rms_eps,
+    uint32_t hc_rounds, uint32_t stop_stage, uint32_t rank, void** wins8) {
+    using FnT = int (*)(
+        void**, void*, void*, void*, uint32_t, uint64_t,
+        uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, float, uint32_t,
+        float, float, uint32_t, uint32_t, uint32_t, void**, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 35> p{};
+    for (size_t i = 0; i < 35; ++i) p[i] = ptrs35[i];
+    std::array<void*, 8> w{};
+    for (size_t i = 0; i < 8; ++i) w[i] = wins8[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_attn_hc_pa_ori", s, [fn, p, w, pos, win_mask, cmp_mask, pa_max_pages_flags, pa_max_slots, pos0, ncp, cp_stride, T, merge_mode, eps, x_is_fp32, hc_eps, hc_rms_eps, hc_rounds, stop_stage, rank](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), pos, win_mask, cmp_mask, pa_max_pages_flags, pa_max_slots,
+            pos0, ncp, cp_stride, T, merge_mode,
+            eps, x_is_fp32, hc_eps, hc_rms_eps, hc_rounds, stop_stage, rank, w.data(), st);
+    });
+}
+
+int opcmd_attn_pa_ori_comm(
+    void* fn_ptr, void** ptrs24, uint32_t pa_max_pages_flags, uint64_t pa_max_slots,
+    uint32_t pos0, uint32_t ncp, uint32_t cp_stride, uint32_t T,
+    float eps, uint32_t stop_stage, uint32_t rank, void** wins8) {
+    using FnT = int (*)(
+        void**, uint32_t, uint64_t,
+        uint32_t, uint32_t, uint32_t, uint32_t, float, uint32_t, uint32_t, void**, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 24> p{};
+    for (size_t i = 0; i < 24; ++i) p[i] = ptrs24[i];
+    std::array<void*, 8> w{};
+    for (size_t i = 0; i < 8; ++i) w[i] = wins8[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_attn_pa_ori", s, [fn, p, w, pa_max_pages_flags, pa_max_slots, pos0, ncp, cp_stride, T, eps, stop_stage, rank](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), pa_max_pages_flags, pa_max_slots,
+            pos0, ncp, cp_stride, T, eps, stop_stage, rank, w.data(), st);
+    });
+}
+
+int opcmd_attn_pa_ori_cmp_comm(
+    void* fn_ptr, void** ptrs29, uint32_t pa_max_pages_flags, uint64_t pa_max_slots, uint32_t pa_cmp_page_max,
+    uint32_t pos0, uint32_t ncp, uint32_t cp_stride, uint32_t T,
+    float eps, uint32_t stop_stage, uint32_t rank, void** wins8) {
+    using FnT = int (*)(
+        void**, uint32_t, uint64_t, uint32_t,
+        uint32_t, uint32_t, uint32_t, uint32_t, float, uint32_t, uint32_t, void**, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 29> p{};
+    for (size_t i = 0; i < 29; ++i) p[i] = ptrs29[i];
+    std::array<void*, 8> w{};
+    for (size_t i = 0; i < 8; ++i) w[i] = wins8[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_attn_pa_ori_cmp", s, [fn, p, w, pa_max_pages_flags, pa_max_slots, pa_cmp_page_max, pos0, ncp, cp_stride, T, eps, stop_stage, rank](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), pa_max_pages_flags, pa_max_slots, pa_cmp_page_max,
+            pos0, ncp, cp_stride, T, eps, stop_stage, rank, w.data(), st);
+    });
+}
+
+int opcmd_pa_opt41_verify_in_graph_meta(
+    void* fn_ptr, void** ptrs18,
+    uint32_t T, uint32_t cap_c2, uint32_t page_size, uint32_t max_pages,
+    uint32_t index_topk, uint32_t cand_step, uint32_t cand_topk_blocks, uint32_t dtype_flags) {
+    using FnT = int (*)(
+        void**, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 18> p{};
+    for (size_t i = 0; i < 18; ++i) p[i] = ptrs18[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_opt41_vmeta", s, [fn, p, T, cap_c2, page_size, max_pages, index_topk, cand_step, cand_topk_blocks, dtype_flags](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), T, cap_c2, page_size, max_pages, index_topk, cand_step, cand_topk_blocks, dtype_flags, st);
+    });
+}
+
+int opcmd_pa_opt41_replay_meta(
+    void* fn_ptr, void** ptrs13,
+    uint32_t req_stride, uint32_t page_size, uint32_t max_seq_pages,
+    uint32_t map_len, uint32_t n_loc,
+    int32_t final_len_val, int32_t live_len_val, int32_t seqused_val, int32_t mask_val,
+    uint32_t counts_packed, uint32_t dtype_flags) {
+    using FnT = int (*)(
+        void**, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+        int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 13> p{};
+    for (size_t i = 0; i < 13; ++i) p[i] = ptrs13[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_opt41_meta", s, [fn, p, req_stride, page_size, max_seq_pages, map_len, n_loc, final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), req_stride, page_size, max_seq_pages, map_len, n_loc,
+            final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags, st);
+    });
+}
+
+int opcmd_pa_opt41_replay_meta_dev(
+    void* fn_ptr, void** ptrs14,
+    uint32_t req_stride, uint32_t page_size, uint32_t max_seq_pages,
+    uint32_t map_len, uint32_t n_loc,
+    int32_t final_len_val, int32_t live_len_val, int32_t seqused_val, int32_t mask_val,
+    uint32_t counts_packed, uint32_t dtype_flags) {
+    using FnT = int (*)(
+        void**, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+        int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, void*);
+    auto fn = reinterpret_cast<FnT>(fn_ptr);
+    std::array<void*, 14> p{};
+    for (size_t i = 0; i < 14; ++i) p[i] = ptrs14[i];
+    aclrtStream s = capture_current_stream();
+    return enqueue_opcmd("tpot41_opt41_meta_dev", s, [fn, p, req_stride, page_size, max_seq_pages, map_len, n_loc, final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags](aclrtStream st) mutable -> int {
+        return fn(
+            p.data(), req_stride, page_size, max_seq_pages, map_len, n_loc,
+            final_len_val, live_len_val, seqused_val, mask_val, counts_packed, dtype_flags, st);
+    });
+}
+
 }  // extern "C"

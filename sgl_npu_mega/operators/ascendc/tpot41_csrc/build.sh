@@ -41,7 +41,7 @@ do
     [[ -d "$sub" ]] && ASC_INC+=(-I"$sub")
 done
 
-COMMON_FLAGS=(-std=c++17 -O2 -fPIC -shared --npu-arch=dav-3510 -DASCENDC_DUMP=0)
+COMMON_FLAGS=(-std=c++17 -O3 -fomit-frame-pointer -fno-exceptions -fno-math-errno -fPIC -shared --npu-arch=dav-3510 -DASCENDC_DUMP=0)
 MTE_FLAGS=(-DV41_MTE_BLOCKS=16 -DV41_MTE_BANKS=2 -DV41_MTE_POLL_LIMIT=8388608)
 HCCL_LIBS=(-L"$ASC/lib64" -lhccl -lascendcl)
 [[ -e "$ASC/lib64/libhcomm.so" ]] && HCCL_LIBS+=(-lhcomm)
@@ -82,7 +82,7 @@ if [[ -f "$DIR/tpot41_opcmd.cpp" ]] && command -v python3 >/dev/null 2>&1; then
         TORCH_DIR="$(python3 -c 'import os, torch; print(os.path.dirname(torch.__file__))')"
         NPU_DIR="$(python3 -c 'import os, torch_npu; print(os.path.dirname(torch_npu.__file__))')"
         ABI="$(python3 -c 'import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))')"
-        g++ -std=c++17 -O2 -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI="$ABI" \
+        g++ -std=c++17 -O3 -fPIC -shared -D_GLIBCXX_USE_CXX11_ABI="$ABI" \
             -I"$ASC/include" -I"$TORCH_DIR/include" -I"$TORCH_DIR/include/torch/csrc/api/include" -I"$NPU_DIR/include" \
             "$DIR/tpot41_opcmd.cpp" \
             -L"$ASC/lib64" -L"$TORCH_DIR/lib" -L"$NPU_DIR/lib" \
