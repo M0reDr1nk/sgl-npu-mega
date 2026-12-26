@@ -16,8 +16,12 @@ echo "$@"
 """
 
 
-def run(*args, python=None, profile="auto", steps="7"):
-    env = dict(os.environ, MODEL="/tmp/unused-checkpoint", MODEL_PROFILE=profile, STEPS=steps)
+def run(*args, python=None, profile="auto", steps="7", model="/tmp/unused-checkpoint", extra_env=None):
+    env = dict(os.environ, MODEL=model, MODEL_PROFILE=profile, STEPS=steps)
+    env.pop("SPECULATIVE_ALGORITHM", None)
+    env.pop("DSPARK_BLOCK_SIZE", None)
+    if extra_env:
+        env.update(extra_env)
     if python is not None:
         env["PYTHON"] = python
     return subprocess.run(
@@ -149,6 +153,76 @@ class LaunchModeTests(unittest.TestCase):
             self.assertIn(mode, result.stdout)
         self.assertIn("SGLANG_NPU_MK_DRAFT_DECODE", result.stdout)
         self.assertIn("SGLANG_NPU_FUSE_DRAFT_DECODE", result.stdout)
+
+    def test_auto_profile_detects_dsv41_flash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp)
+            (model / "config.json").write_text(
+                '{"architectures": ["DeepseekV41ForCausalLM"], "model_type": "deepseek_v41", "dspark_block_size": 5}',
+                encoding="utf-8",
+            )
+            cfg = config(model=model.as_posix(), profile="auto")
+        self.assertEqual(cfg["model_profile"], "dsv41_flash")
+        self.assertEqual(cfg["speculative_algorithm"], "DSPARK")
+        self.assertEqual(cfg["dspark_block_size"], "5")
+
+    def test_dsv41_flash_launches_with_dspark_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "python3"
+            stub.write_text(STUB, encoding="utf-8", newline="\n")
+            stub.chmod(0o755)
+            result = run(
+                "sglang_spec",
+                python=stub.as_posix(),
+                profile="dsv41_flash",
+                extra_env={"DSPARK_BLOCK_SIZE": "5"},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--speculative-algorithm DSPARK", result.stdout)
+        self.assertIn("--speculative-dspark-block-size 5", result.stdout)
+        self.assertIn("--speculative-num-steps 1", result.stdout)
+        self.assertIn("--speculative-num-draft-tokens 6", result.stdout)
+        self.assertNotIn("--speculative-algorithm NEXTN", result.stdout)
+        self.assertNotIn("--quantization modelslim", result.stdout)
+        self.assertIn("--context-length 8192", result.stdout)
+        self.assertIn("--mem-fraction-static 0.80", result.stdout)
+
+    def test_dspark_block_size_sets_verify_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "python3"
+            stub.write_text(STUB, encoding="utf-8", newline="\n")
+            stub.chmod(0o755)
+            result = run(
+                "mega_spec_no_fuse_draft",
+                python=stub.as_posix(),
+                profile="dsv41_flash",
+                extra_env={"DSPARK_BLOCK_SIZE": "7"},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--enable-npu-megakernel", result.stdout)
+        self.assertIn("--speculative-dspark-block-size 7", result.stdout)
+        self.assertIn("--speculative-num-draft-tokens 8", result.stdout)
+
+    def test_dsv41_gamma_comes_from_checkpoint_when_unset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "ckpt"
+            model.mkdir()
+            (model / "config.json").write_text(
+                '{"architectures": ["DeepseekV41ForCausalLM"], "dspark_block_size": 4}',
+                encoding="utf-8",
+            )
+            stub = Path(tmp) / "python3"
+            stub.write_text(STUB, encoding="utf-8", newline="\n")
+            stub.chmod(0o755)
+            result = run(
+                "sglang_spec",
+                python=stub.as_posix(),
+                profile="auto",
+                model=model.as_posix(),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--speculative-dspark-block-size 4", result.stdout)
+        self.assertIn("--speculative-num-draft-tokens 5", result.stdout)
 
 
 if __name__ == "__main__":

@@ -73,3 +73,19 @@ quality:
     assert len(plan.groups) == 1
     assert plan.groups[0].perf_points == []
     assert len(plan.groups[0].quality_points) == 1
+
+
+def test_dsv41_flash_perf_plan_uses_dspark_steps():
+    cfg = load_config("configs/runs/dsv41_flash_perf.yml")
+    plan = build_plan(cfg, "configs/runs/dsv41_flash_perf.yml")
+    assert cfg.get("model.profile") == "dsv41_flash"
+    assert cfg.get("server.speculative_algorithm") == "DSPARK"
+    assert {group.server.mode for group in plan.groups} == {
+        "sglang_spec",
+        "mega_spec_no_fuse_draft",
+    }
+    assert all(group.server.steps == 1 for group in plan.groups)
+    assert all(group.server.context_length == 8192 for group in plan.groups)
+    points = [point for group in plan.groups for point in group.perf_points]
+    assert points
+    assert all(point.workload.isl == 100 and point.workload.osl == 1000 for point in points)

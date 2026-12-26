@@ -73,6 +73,7 @@ class PluginSurfaceTests(unittest.TestCase):
             }),
             patch("sgl_npu_mega.integration.arg_gate.install_arg_gate"),
             patch("sgl_npu_mega.integration.profile_follow.install_profile_follow"),
+            patch("sgl_npu_mega.integration.mxfp4_pad.install_mxfp4_odd_k_pad"),
         ):
             register()
         self.assertEqual(
@@ -82,6 +83,8 @@ class PluginSurfaceTests(unittest.TestCase):
                 "GlmMoeDsaForCausalLMNextN": "sgl_npu_mega.models.glm52.spec:NEXTN",
                 "Glm5NextForConditionalGeneration": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:TARGET",
                 "Glm5NextForConditionalGenerationNextN": "sgl_npu_mega.models.glm53_flash.glm53_flash_spec:NEXTN",
+                "DeepseekV4ForCausalLM": "sgl_npu_mega.models.dsv41_flash.spec:TARGET",
+                "DeepseekV4ForCausalLMDSpark": "sgl_npu_mega.models.dsv41_flash.spec:NEXTN",
                 "ExampleTarget": "example.spec:TARGET",
             },
         )

@@ -1,0 +1,25 @@
+# DeepSeek-V4.1-Flash. Including this file is enough to serve the model:
+# launch.sh detects the architecture, turns on DSPARK, and fills gamma /
+# verify width from the checkpoint. DSPARK always uses steps=1.
+
+model:
+  name: DeepSeek-V4.1-Flash
+  # Override at runtime via `-o model.path=/your/checkpoint/dir`.
+  path: /data/xupengpeng/weights/DeepSeek-V4.1-Flash-1214
+  served_name: ${model.path}
+  tokenizer: ${model.path}
+  reasoning: true
+  profile: dsv41_flash
+
+server:
+  speculative_algorithm: DSPARK
+  steps: 1
+  mem: 0.80
+  context_length: 8192
+
+quality:
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  max_out_len: 1024
+  few_shot_num: 4

@@ -14,7 +14,7 @@ from typing import Any
 
 from ..config import Config, ConfigError
 from ..schemas import ServerKey
-from ..server import ServerProcess
+from ..server import ServerProcess, apply_launch_config_env
 
 _DISPATCH_RE = re.compile(r"Ascend MK dispatch=([a-z_]+)")
 
@@ -60,6 +60,7 @@ class SGLangStack:
                 ),
             }
         )
+        apply_launch_config_env(env, self.cfg)
         return env
 
     def resolve_mode(self, mode: str) -> str:

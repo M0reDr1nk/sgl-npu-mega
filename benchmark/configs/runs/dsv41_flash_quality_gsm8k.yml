@@ -1,0 +1,30 @@
+include:
+  - configs/defaults.yml
+  - configs/models/dsv41-flash.yml
+  - configs/stacks/sglang-megakernel.yml
+
+# GSM8K 200 questions, BS=1, DeepSeek-V4.1-Flash + DSPARK on the MK path.
+run:
+  id: dsv41_flash_quality_gsm8k
+  suites: [quality]
+  perf_scope: npu_external
+  modes: [mega_spec_no_fuse_draft]
+  matrix:
+    - {concurrency: 1, graph_bs: [1]}
+
+quality:
+  enabled: true
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  limit: 200
+  max_out_len: 1024
+  few_shot_num: 4
+  generation_kwargs:
+    temperature: 0
+    top_k: 1
+
+server:
+  load_timeout: 5400
+  env:
+    ENABLE_RADIX_CACHE: "1"

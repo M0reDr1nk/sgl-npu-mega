@@ -17,6 +17,26 @@ from . import devices
 from .config import Config
 from .schemas import ServerKey
 
+
+def apply_launch_config_env(env: dict[str, str], cfg: Config) -> None:
+    """Copy YAML launch switches into the environment ``scripts/launch.sh`` reads."""
+    profile = cfg.get("model.profile") or cfg.get("server.model_profile")
+    if profile:
+        env["MODEL_PROFILE"] = str(profile)
+    algorithm = cfg.get("server.speculative_algorithm")
+    if algorithm:
+        env["SPECULATIVE_ALGORITHM"] = str(algorithm)
+    gamma = cfg.get("server.dspark_block_size")
+    if gamma is not None and gamma != "":
+        env["DSPARK_BLOCK_SIZE"] = str(gamma)
+    extra_env = cfg.get("server.env") or {}
+    if isinstance(extra_env, dict):
+        for key, value in extra_env.items():
+            if value is None:
+                continue
+            env[str(key)] = str(value)
+
+
 _BOOT_SCRIPT = r"""
 if [[ -n "${CANN_ENV:-}" && -f "$CANN_ENV" ]]; then
     source "$CANN_ENV" >/dev/null 2>&1 || true
@@ -89,6 +109,7 @@ class ServerProcess:
                 "CUDA_GRAPH_BS": self.key.graph_bs,
             }
         )
+        apply_launch_config_env(env, self.cfg)
         return env
 
     def start(self) -> None:
