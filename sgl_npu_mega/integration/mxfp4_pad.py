@@ -32,9 +32,11 @@ logger = logging.getLogger(__name__)
 _PROCESS_ATTR = "process_npu_fp4_expert_weights"
 _UE8M0_LAYOUT_ATTR = "_layout_npu_arch35_ue8m0_weights"
 _FP8_LINEAR_CLS = "Fp8LinearMethod"
+_SYMM_WORKSPACE_ATTR = "is_symm_workspace_supported"
 _WRAP_FLAG = "_sgl_npu_mega_mxfp4_pad"
 _MXFP8_LAYOUT_WRAP_FLAG = "_sgl_npu_mega_mxfp8_layout_pad"
 _MXFP8_APPLY_WRAP_FLAG = "_sgl_npu_mega_mxfp8_apply_pad"
+_SYMM_WORKSPACE_WRAP_FLAG = "_sgl_npu_mega_symm_workspace_npu_guard"
 _MXFP8_PAD_K_ATTR = "_sgl_npu_mega_mxfp8_pad_k"
 _MXFP8_GROUP_SIZE = 32
 
@@ -42,16 +44,19 @@ _MOE_UTILS_MOD = "sglang.srt.hardware_backend.npu.quantization.moe_utils"
 _FP4_MOE_MOD = "sglang.srt.hardware_backend.npu.quantization.fp4_moe_methods"
 _LINEAR_UTILS_MOD = "sglang.srt.hardware_backend.npu.quantization.linear_utils"
 _FP8_MOD = "sglang.srt.layers.quantization.fp8"
+_SYMM_WORKSPACE_MOD = "sglang.srt.distributed.device_communicators.symm_workspace"
 
 _HOST_MODULES = (
     _MOE_UTILS_MOD,
     _FP4_MOE_MOD,
     _LINEAR_UTILS_MOD,
     _FP8_MOD,
+    _SYMM_WORKSPACE_MOD,
 )
 _mxfp4_installed = False  # pylint: disable=invalid-name
 _mxfp8_layout_installed = False  # pylint: disable=invalid-name
 _mxfp8_apply_installed = False  # pylint: disable=invalid-name
+_symm_workspace_installed = False  # pylint: disable=invalid-name
 _finder: "_HostModuleFinder | None" = None  # pylint: disable=invalid-name
 
 
@@ -221,6 +226,20 @@ def _wrap_fp8_linear_apply(original):
     return wrapped
 
 
+def _wrap_symm_workspace_supported(original):
+    if getattr(original, _SYMM_WORKSPACE_WRAP_FLAG, False):
+        return original
+
+    def wrapped(group, device, *args, **kwargs):
+        if getattr(device, "type", None) != "cuda":
+            return False
+        return original(group, device, *args, **kwargs)
+
+    setattr(wrapped, _SYMM_WORKSPACE_WRAP_FLAG, True)
+    wrapped.__wrapped__ = original
+    return wrapped
+
+
 def _bind(module: Any, wrapped) -> None:
     if module is None or not hasattr(module, _PROCESS_ATTR):
         return
@@ -296,16 +315,39 @@ def _try_wrap_mxfp8_apply() -> bool:
     return True
 
 
+def _try_wrap_symm_workspace() -> bool:
+    global _symm_workspace_installed
+    symm_mod = _fully_loaded(_SYMM_WORKSPACE_MOD, _SYMM_WORKSPACE_ATTR)
+    if symm_mod is None:
+        return False
+    original = getattr(symm_mod, _SYMM_WORKSPACE_ATTR)
+    wrapped = _wrap_symm_workspace_supported(original)
+    if getattr(symm_mod, _SYMM_WORKSPACE_ATTR) is not wrapped:
+        setattr(symm_mod, _SYMM_WORKSPACE_ATTR, wrapped)
+    if not _symm_workspace_installed:
+        logger.info(
+            "[sgl_npu_mega] NPU guard installed on %s", _SYMM_WORKSPACE_ATTR
+        )
+    _symm_workspace_installed = True
+    return True
+
+
 def _all_installed() -> bool:
-    return _mxfp4_installed and _mxfp8_layout_installed and _mxfp8_apply_installed
+    return (
+        _mxfp4_installed
+        and _mxfp8_layout_installed
+        and _mxfp8_apply_installed
+        and _symm_workspace_installed
+    )
 
 
 def _try_wrap() -> bool:
-    """Wrap any loaded host FP4/MXFP8 helpers; return True if any are active."""
+    """Wrap any loaded host FP4/MXFP8/symm helpers; return True if any are active."""
     mxfp4 = _try_wrap_mxfp4()
     mxfp8_layout = _try_wrap_mxfp8_layout()
     mxfp8_apply = _try_wrap_mxfp8_apply()
-    return mxfp4 or mxfp8_layout or mxfp8_apply
+    symm = _try_wrap_symm_workspace()
+    return mxfp4 or mxfp8_layout or mxfp8_apply or symm
 
 
 class _WrapLoader(importlib.abc.Loader):
@@ -371,10 +413,11 @@ def install_mxfp4_odd_k_pad() -> bool:
 
 def reset_for_tests() -> None:
     """Reset module-level pad-hook state (test isolation only)."""
-    global _mxfp4_installed, _mxfp8_layout_installed, _mxfp8_apply_installed, _finder
+    global _mxfp4_installed, _mxfp8_layout_installed, _mxfp8_apply_installed, _symm_workspace_installed, _finder
     _mxfp4_installed = False
     _mxfp8_layout_installed = False
     _mxfp8_apply_installed = False
+    _symm_workspace_installed = False
     if _finder is not None:
         try:
             sys.meta_path.remove(_finder)

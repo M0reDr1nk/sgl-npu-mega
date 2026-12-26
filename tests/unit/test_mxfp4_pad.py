@@ -257,3 +257,31 @@ class Mxfp8LinearPadTests(unittest.TestCase):
             out_plain = method.apply(plain_layer, x_dense)
             self.assertIs(out_plain, x_dense)
 
+
+class SymmWorkspaceGuardTests(unittest.TestCase):
+    def tearDown(self):
+        mxfp4_pad.reset_for_tests()
+
+    def test_non_cuda_returns_false_without_calling_host(self):
+        called = []
+
+        def orig_supported(group, device):
+            called.append(device.type)
+            return True
+
+        symm_mod = SimpleNamespace(is_symm_workspace_supported=orig_supported)
+        with patch.dict(
+            sys.modules,
+            {"sglang.srt.distributed.device_communicators.symm_workspace": symm_mod},
+        ):
+            self.assertTrue(mxfp4_pad.install_mxfp4_odd_k_pad())
+            self.assertFalse(
+                symm_mod.is_symm_workspace_supported("g", SimpleNamespace(type="npu"))
+            )
+            self.assertEqual(called, [])
+            self.assertTrue(
+                symm_mod.is_symm_workspace_supported("g", SimpleNamespace(type="cuda"))
+            )
+            self.assertEqual(called, ["cuda"])
+
+
