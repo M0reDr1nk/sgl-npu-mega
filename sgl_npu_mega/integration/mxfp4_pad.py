@@ -1,17 +1,23 @@
-"""Pad odd MXFP4 TP intermediate shards before SGLang reshapes expert scales.
+"""Pad odd MXFP4/MXFP8 TP intermediate shards before SGLang reshapes scales.
 
 DeepSeek-V4.1-Flash TP8 shards the 2304-wide expert intermediate to 288.
-MXFP4 scales then have ``K/32 = 9``, which the installed SGLang reshape
-rejects because ``[E, K/64, N, 2]`` needs an even ``K/32``. The working
-DSV4.1 SGLang tree zero-pads that shard to 320 before the reshape.
+- Routed MXFP4 experts have ``K/32 = 9``, which the installed SGLang reshape
+  rejects because ``[E, K/64, N, 2]`` needs an even ``K/32``.
+- Shared-expert MXFP8 ``down_proj`` has ``K = 288`` (divisible by 32, not 64),
+  which the installed Ascend 950 UE8M0 layout rejects because
+  ``[K/64, N, 2]`` needs ``K % 64 == 0``.
 
-This module installs the same pad from the plugin, without editing SGLang.
-The pad is a no-op when ``K/32`` is already even, so a host that already
-pads stays unchanged.
+This module installs both pads from the plugin without editing SGLang:
+1. Zero-pad odd MXFP4 expert shards (288 -> 320) before
+   ``process_npu_fp4_expert_weights``.
+2. Zero-pad odd MXFP8 UE8M0 linear weights/scales (288 -> 320) in
+   ``_layout_npu_arch35_ue8m0_weights``, and zero-pad the matching activation
+   in ``Fp8LinearMethod.apply`` using a plugin-private attribute so an
+   already-patched host never double-pads.
 
 Plugin ``register()`` runs while SGLang is still importing, so this hook
-does not import the host FP4 helpers itself. It wraps them if they are
-already loaded, otherwise it waits until those modules finish importing.
+does not import the host quantization helpers itself. It wraps them if they
+are already loaded, otherwise it waits until those modules finish importing.
 """
 
 from __future__ import annotations
@@ -19,18 +25,33 @@ from __future__ import annotations
 import importlib.abc
 import logging
 import sys
-from typing import Any
+from typing import Any, Callable, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
 _PROCESS_ATTR = "process_npu_fp4_expert_weights"
+_UE8M0_LAYOUT_ATTR = "_layout_npu_arch35_ue8m0_weights"
+_FP8_LINEAR_CLS = "Fp8LinearMethod"
 _WRAP_FLAG = "_sgl_npu_mega_mxfp4_pad"
+_MXFP8_LAYOUT_WRAP_FLAG = "_sgl_npu_mega_mxfp8_layout_pad"
+_MXFP8_APPLY_WRAP_FLAG = "_sgl_npu_mega_mxfp8_apply_pad"
+_MXFP8_PAD_K_ATTR = "_sgl_npu_mega_mxfp8_pad_k"
+_MXFP8_GROUP_SIZE = 32
+
+_MOE_UTILS_MOD = "sglang.srt.hardware_backend.npu.quantization.moe_utils"
+_FP4_MOE_MOD = "sglang.srt.hardware_backend.npu.quantization.fp4_moe_methods"
+_LINEAR_UTILS_MOD = "sglang.srt.hardware_backend.npu.quantization.linear_utils"
+_FP8_MOD = "sglang.srt.layers.quantization.fp8"
+
 _HOST_MODULES = (
-    "sglang.srt.hardware_backend.npu.quantization.moe_utils",
-    "sglang.srt.hardware_backend.npu.quantization.fp4_moe_methods",
-    "sglang.srt.layers.quantization.fp8",
+    _MOE_UTILS_MOD,
+    _FP4_MOE_MOD,
+    _LINEAR_UTILS_MOD,
+    _FP8_MOD,
 )
-_installed = False  # pylint: disable=invalid-name
+_mxfp4_installed = False  # pylint: disable=invalid-name
+_mxfp8_layout_installed = False  # pylint: disable=invalid-name
+_mxfp8_apply_installed = False  # pylint: disable=invalid-name
 _finder: "_HostModuleFinder | None" = None  # pylint: disable=invalid-name
 
 
@@ -71,6 +92,89 @@ def pad_odd_mxfp4_tp_intermediate(layer: Any) -> None:
     layer.w2_weight_scale_inv.data = torch.nn.functional.pad(w2_sc, (0, 1)).contiguous()
 
 
+def layout_npu_arch35_ue8m0_odd_k_weights(
+    layer: Any,
+    weight_block_size: Sequence[int],
+    *,
+    batch_wo_a_fn: Optional[Callable[[Any], None]] = None,
+) -> None:
+    """Layout UE8M0 MXFP8 linear weights when K is divisible by 32 but not 64."""
+    import torch
+
+    block_n, block_k = weight_block_size
+    group_size = _MXFP8_GROUP_SIZE
+    n_dim, k_dim = layer.weight.shape
+    if block_k % group_size != 0:
+        raise ValueError(
+            f"UE8M0 block K size must be divisible by {group_size}, got {block_k}."
+        )
+    if k_dim % group_size != 0:
+        raise ValueError(
+            "NPU Ascend 950 MXFP8 linear requires K to be divisible by "
+            f"{group_size}, got {k_dim}."
+        )
+    pad_k = (2 * group_size - (k_dim % (2 * group_size))) % (2 * group_size)
+
+    expected_scale_shape = (
+        (n_dim + block_n - 1) // block_n,
+        (k_dim + block_k - 1) // block_k,
+    )
+    checkpoint_scale = layer.weight_scale_inv.data
+    if tuple(checkpoint_scale.shape) != expected_scale_shape:
+        raise ValueError(
+            "Unexpected UE8M0 scale shape: "
+            f"got {tuple(checkpoint_scale.shape)}, expected {expected_scale_shape}."
+        )
+
+    e8m0_dtype = getattr(torch, "float8_e8m0fnu", None)
+    if e8m0_dtype is not None and checkpoint_scale.dtype == e8m0_dtype:
+        scale_u8 = checkpoint_scale.view(torch.uint8)
+    elif checkpoint_scale.dtype == torch.uint8:
+        scale_u8 = checkpoint_scale
+    elif checkpoint_scale.dtype == torch.float32:
+        scale_u8 = ((checkpoint_scale.view(torch.int32) >> 23) & 0xFF).to(torch.uint8)
+    else:
+        raise TypeError(
+            "UE8M0 checkpoint scales must be float8_e8m0fnu, uint8, or float32, "
+            f"got {checkpoint_scale.dtype}."
+        )
+
+    scale_u8 = scale_u8.repeat_interleave(block_n, dim=0)[:n_dim]
+    scale_u8 = scale_u8.repeat_interleave(block_k // group_size, dim=1)
+    scale_u8 = scale_u8[:, : k_dim // group_size]
+    if pad_k > 0:
+        layer.weight.data = torch.nn.functional.pad(
+            layer.weight.data, (0, pad_k)
+        ).contiguous()
+        scale_u8 = torch.nn.functional.pad(
+            scale_u8, (0, pad_k // group_size)
+        ).contiguous()
+        k_dim += pad_k
+        setattr(layer, _MXFP8_PAD_K_ATTR, pad_k)
+
+    # Keep transpose views: Ascend 950 scans the row-major source K-major.
+    layer.weight.data = layer.weight.data.transpose(0, 1)
+    layer.weight_scale_inv.data = scale_u8.reshape(
+        n_dim, k_dim // (2 * group_size), 2
+    ).transpose(0, 1)
+    layer.weight_scale_inv.format_ue8m0 = True
+
+    if getattr(layer, "_dsv4_npu_arch35_mxfp8_wo_a", False) and batch_wo_a_fn is not None:
+        batch_wo_a_fn(layer)
+
+
+def pad_mxfp8_linear_input(x: Any, pad_k: int) -> Any:
+    """Zero-pad activation (or (q, scale) tuple) along K for padded MXFP8 linear."""
+    import torch
+
+    if isinstance(x, tuple):
+        return (
+            torch.nn.functional.pad(x[0], (0, pad_k)),
+            torch.nn.functional.pad(x[1], (0, pad_k // _MXFP8_GROUP_SIZE)),
+        )
+    return torch.nn.functional.pad(x, (0, pad_k))
+
+
 def _wrap_process(original):
     if getattr(original, _WRAP_FLAG, False):
         return original
@@ -84,6 +188,39 @@ def _wrap_process(original):
     return wrapped
 
 
+def _wrap_ue8m0_layout(original, batch_wo_a_fn):
+    if getattr(original, _MXFP8_LAYOUT_WRAP_FLAG, False):
+        return original
+
+    def wrapped(layer, weight_block_size, *args, **kwargs):
+        k_dim = int(layer.weight.shape[1])
+        if k_dim % (2 * _MXFP8_GROUP_SIZE) != 0 and k_dim % _MXFP8_GROUP_SIZE == 0:
+            layout_npu_arch35_ue8m0_odd_k_weights(
+                layer, weight_block_size, batch_wo_a_fn=batch_wo_a_fn
+            )
+            return None
+        return original(layer, weight_block_size, *args, **kwargs)
+
+    setattr(wrapped, _MXFP8_LAYOUT_WRAP_FLAG, True)
+    wrapped.__wrapped__ = original
+    return wrapped
+
+
+def _wrap_fp8_linear_apply(original):
+    if getattr(original, _MXFP8_APPLY_WRAP_FLAG, False):
+        return original
+
+    def wrapped(self, layer, x, *args, **kwargs):
+        pad_k = getattr(layer, _MXFP8_PAD_K_ATTR, 0)
+        if pad_k > 0:
+            x = pad_mxfp8_linear_input(x, pad_k)
+        return original(self, layer, x, *args, **kwargs)
+
+    setattr(wrapped, _MXFP8_APPLY_WRAP_FLAG, True)
+    wrapped.__wrapped__ = original
+    return wrapped
+
+
 def _bind(module: Any, wrapped) -> None:
     if module is None or not hasattr(module, _PROCESS_ATTR):
         return
@@ -93,36 +230,86 @@ def _bind(module: Any, wrapped) -> None:
     setattr(module, _PROCESS_ATTR, wrapped)
 
 
-def _fully_loaded(name: str):
+def _fully_loaded(name: str, attr: str):
     module = sys.modules.get(name)
-    if module is None or not hasattr(module, _PROCESS_ATTR):
+    if module is None or not hasattr(module, attr):
         return None
     return module
 
 
-def _try_wrap() -> bool:
-    """Wrap host FP4 post-load if ``moe_utils`` has finished importing."""
-    global _installed
-    moe_utils = _fully_loaded(_HOST_MODULES[0])
+def _try_wrap_mxfp4() -> bool:
+    global _mxfp4_installed
+    moe_utils = _fully_loaded(_MOE_UTILS_MOD, _PROCESS_ATTR)
     if moe_utils is None:
         return False
     original = getattr(moe_utils, _PROCESS_ATTR)
     wrapped = _wrap_process(original)
     _bind(moe_utils, wrapped)
-    for name in _HOST_MODULES[1:]:
+    for name in (_FP4_MOE_MOD, _FP8_MOD):
         _bind(sys.modules.get(name), wrapped)
     for module in list(sys.modules.values()):
         current = getattr(module, _PROCESS_ATTR, None) if module is not None else None
         if current is original:
             _bind(module, wrapped)
-    if not _installed:
+    if not _mxfp4_installed:
         logger.info("[sgl_npu_mega] MXFP4 odd-K pad installed on %s", _PROCESS_ATTR)
-    _installed = True
+    _mxfp4_installed = True
     return True
 
 
+def _try_wrap_mxfp8_layout() -> bool:
+    global _mxfp8_layout_installed
+    linear_utils = _fully_loaded(_LINEAR_UTILS_MOD, _UE8M0_LAYOUT_ATTR)
+    if linear_utils is None:
+        return False
+    original = getattr(linear_utils, _UE8M0_LAYOUT_ATTR)
+    batch_wo_a_fn = getattr(linear_utils, "batch_npu_arch35_wo_a_weights", None)
+    wrapped = _wrap_ue8m0_layout(original, batch_wo_a_fn)
+    if getattr(linear_utils, _UE8M0_LAYOUT_ATTR) is not wrapped:
+        setattr(linear_utils, _UE8M0_LAYOUT_ATTR, wrapped)
+    if not _mxfp8_layout_installed:
+        logger.info(
+            "[sgl_npu_mega] MXFP8 odd-K pad installed on %s", _UE8M0_LAYOUT_ATTR
+        )
+    _mxfp8_layout_installed = True
+    return True
+
+
+def _try_wrap_mxfp8_apply() -> bool:
+    global _mxfp8_apply_installed
+    fp8_mod = _fully_loaded(_FP8_MOD, _FP8_LINEAR_CLS)
+    if fp8_mod is None:
+        return False
+    cls = getattr(fp8_mod, _FP8_LINEAR_CLS)
+    original = getattr(cls, "apply", None)
+    if original is None:
+        return False
+    wrapped = _wrap_fp8_linear_apply(original)
+    if cls.apply is not wrapped:
+        cls.apply = wrapped
+    if not _mxfp8_apply_installed:
+        logger.info(
+            "[sgl_npu_mega] MXFP8 odd-K input pad installed on %s.apply",
+            _FP8_LINEAR_CLS,
+        )
+    _mxfp8_apply_installed = True
+    return True
+
+
+def _all_installed() -> bool:
+    return _mxfp4_installed and _mxfp8_layout_installed and _mxfp8_apply_installed
+
+
+def _try_wrap() -> bool:
+    """Wrap any loaded host FP4/MXFP8 helpers; return True if any are active."""
+    mxfp4 = _try_wrap_mxfp4()
+    mxfp8_layout = _try_wrap_mxfp8_layout()
+    mxfp8_apply = _try_wrap_mxfp8_apply()
+    return mxfp4 or mxfp8_layout or mxfp8_apply
+
+
 class _WrapLoader(importlib.abc.Loader):
-    """Load the host module, then wrap its FP4 post-load helper."""
+    """Load the host module, then wrap its FP4/MXFP8 helpers."""
 
     def __init__(self, loader):
         self._loader = loader
@@ -137,10 +324,10 @@ class _WrapLoader(importlib.abc.Loader):
 
 
 class _HostModuleFinder(importlib.abc.MetaPathFinder):
-    """Defer the pad wrap until SGLang imports the FP4 helpers."""
+    """Defer the pad wraps until SGLang imports the quantization helpers."""
 
     def find_spec(self, fullname, path=None, target=None):
-        if _installed or fullname not in _HOST_MODULES:
+        if _all_installed() or fullname not in _HOST_MODULES:
             return None
         spec = None
         for finder in sys.meta_path:
@@ -167,25 +354,27 @@ def _ensure_finder() -> None:
 
 
 def install_mxfp4_odd_k_pad() -> bool:
-    """Wrap SGLang's FP4 expert post-load so odd TP shards are padded first.
+    """Wrap SGLang's FP4 expert and MXFP8 linear helpers for odd TP shards.
 
-    Never raises and never imports the host FP4 helpers during plugin
+    Never raises and never imports the host quantization helpers during plugin
     registration. A host without those helpers keeps serving as before.
     """
     try:
-        if _try_wrap():
-            return True
-        _ensure_finder()
+        _try_wrap()
+        if not _all_installed():
+            _ensure_finder()
     except Exception:
-        logger.exception("[sgl_npu_mega] MXFP4 odd-K pad is not installed")
+        logger.exception("[sgl_npu_mega] MXFP4/MXFP8 odd-K pad is not installed")
         return False
     return True
 
 
 def reset_for_tests() -> None:
     """Reset module-level pad-hook state (test isolation only)."""
-    global _installed, _finder
-    _installed = False
+    global _mxfp4_installed, _mxfp8_layout_installed, _mxfp8_apply_installed, _finder
+    _mxfp4_installed = False
+    _mxfp8_layout_installed = False
+    _mxfp8_apply_installed = False
     if _finder is not None:
         try:
             sys.meta_path.remove(_finder)
