@@ -4639,6 +4639,8 @@ class Tpot41TargetRuntime:
                     def_pend = rt._deferred_pending.pop(lid, None)
                     tap_pend = rt._tap_pending.pop(lid, None)
                     tap_out = rt._tap_out.pop(lid, None)
+                    pre_exp_res: torch.Tensor | None = None
+                    attn_pre_expanded = False
                     if (
                         rt.enable_normal_attn_pa
                         and lid in rt.pa_attn_layers
@@ -7524,8 +7526,9 @@ class Tpot41TargetRuntime:
                         bs_arg = kwargs.get("bs")
                         batch_arg = kwargs.get("batch")
                         cached = getattr(rt, "_last_assign_draft_slice", None)
-                        if vw is not None and bs_arg is not None and cached is not None:
-                            pos_ptr, loc_ptr, c_bs, c_q, d_pos_2d, d_loc_2d = cached
+                        cached_slice = cached if isinstance(cached, tuple) else ()
+                        if vw is not None and bs_arg is not None and len(cached_slice) == 6:
+                            pos_ptr, loc_ptr, c_bs, c_q, d_pos_2d, d_loc_2d = cached_slice
                             vw_pos = getattr(vw, "positions_2d", None)
                             if (
                                 int(bs_arg) == c_bs
