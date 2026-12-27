@@ -204,6 +204,8 @@ if [[ "$model_profile" == "glm53_flash" ]]; then
   draft_args=(--speculative-draft-kv-cache-dtype bfloat16)
   watchdog=(--watchdog-timeout 600)
 elif [[ "$model_profile" == "dsv41_flash" ]]; then
+  # Reduce fragmentation during MXFP4 padding and format conversion before KV sizing.
+  export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"
   # Native FP8/FP4 checkpoint: leave quantization, KV dtype and page size to SGLang.
   tp_size=${TP_SIZE:-8}
   chunk_size=${CHUNKED_PREFILL_SIZE:-8192}
