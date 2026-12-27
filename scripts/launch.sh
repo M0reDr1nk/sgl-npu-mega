@@ -206,6 +206,10 @@ if [[ "$model_profile" == "glm53_flash" ]]; then
 elif [[ "$model_profile" == "dsv41_flash" ]]; then
   # Reduce fragmentation during MXFP4 padding and format conversion before KV sizing.
   export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"
+  # Packed TP8 weights are ~36 GiB/rank; keep the cache off a small container /tmp.
+  if [[ -z "${MK_TPOT41_PACK_CACHE:-}" && -n "${MODEL:-}" ]]; then
+    export MK_TPOT41_PACK_CACHE="$(dirname "$MODEL")/.tpot41_pack_cache"
+  fi
   # Native FP8/FP4 checkpoint: leave quantization, KV dtype and page size to SGLang.
   tp_size=${TP_SIZE:-8}
   chunk_size=${CHUNKED_PREFILL_SIZE:-8192}

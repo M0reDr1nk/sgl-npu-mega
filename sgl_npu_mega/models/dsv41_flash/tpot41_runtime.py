@@ -1937,15 +1937,41 @@ class Tpot41TargetRuntime:
             self.rope_comp = _build_rope_table(hf_cfg, True, max_rope_len, self.device)
 
         t_pack0 = time.perf_counter()
+        from sgl_npu_mega.models.dsv41_flash.pack_cache import PackCache
+
+        pack_cache = PackCache.open(
+            model_path,
+            self.rank,
+            world=WORLD,
+            flags={
+                "normal_attn_pa": bool(self.enable_normal_attn_pa),
+                "indexed_hybrid": bool(self.enable_indexed_hybrid),
+                "fused_index_q": bool(getattr(self, "enable_fused_index_q", False)),
+                "w13_hybrid_fp4": bool(getattr(self, "enable_w13_hybrid_fp4", False)),
+            },
+        )
+        if self.rank == 0:
+            if pack_cache is None:
+                print("[sgl_npu_mega][tpot41] Pack cache disabled", flush=True)
+            else:
+                print(f"[sgl_npu_mega][tpot41] Pack cache {pack_cache.root}", flush=True)
         reader = _SafetensorSliceReader(model_path)
         self.moe_layers: list[dict[str, Any]] = []
         self.hc_layers: list[dict[str, Any]] = []
+        cache_hits = 0
+        moe_keys = {"b", "sb", "db", "dsb", "shup", "shdown"}
         try:
             for idx, layer in enumerate(layers):
-                b, sb, db, dsb, shup, shdown = reader.load_layer_tp8_moe(
-                    idx, self.rank, self.device, group=self.reducer.device_group,
-                    native_mx4_w13=self.enable_w13_hybrid_fp4,
-                )
+                cached = pack_cache.load_layer(idx, self.device) if pack_cache is not None else None
+                layer_from_cache = cached is not None and moe_keys <= cached.keys()
+                if layer_from_cache:
+                    b, sb, db, dsb = cached["b"], cached["sb"], cached["db"], cached["dsb"]
+                    shup, shdown = cached["shup"], cached["shdown"]
+                else:
+                    b, sb, db, dsb, shup, shdown = reader.load_layer_tp8_moe(
+                        idx, self.rank, self.device, group=self.reducer.device_group,
+                        native_mx4_w13=self.enable_w13_hybrid_fp4,
+                    )
 
                 gate = layer.mlp.gate
                 gate_w = gate.weight.data.to(torch.bfloat16).contiguous()
@@ -2043,9 +2069,18 @@ class Tpot41TargetRuntime:
                         rounds=int(hc_cfg.sinkhorn_iters),
                     )
                 )
+                packed_layer = {
+                    "b": b, "sb": sb, "db": db, "dsb": dsb, "shup": shup, "shdown": shdown,
+                }
                 if self.enable_normal_attn_pa and (self.enable_indexed_hybrid or idx not in index_source_ids):
                     sa = layer.self_attn
-                    mxw = reader.load_layer_tp8_normal_attn(idx, self.rank, self.device)
+                    attn_keys = ("b_in", "sb_in", "b_q", "sb_q", "b_a", "sb_a", "b_b", "sb_b")
+                    if cached is not None and set(attn_keys) <= cached.keys():
+                        mxw = {name: cached[name] for name in attn_keys}
+                    else:
+                        mxw = reader.load_layer_tp8_normal_attn(idx, self.rank, self.device)
+                        layer_from_cache = False
+                    packed_layer.update(mxw)
                     c_ratio = int(getattr(sa, "compress_ratio", 0))
                     sink_slice = getattr(sa, "_attn_sink_local_slice", slice(self.rank * 8, (self.rank + 1) * 8))
                     sink_local = _alloc_aligned((8,), torch.float32, self.device, 64)
@@ -2068,9 +2103,15 @@ class Tpot41TargetRuntime:
                             and int(getattr(idxer, "index_head_dim", 0)) == 128
                             and int(getattr(idxer, "rope_head_dim", 0)) == 64
                         ):
-                            b_iq, sb_iq = reader._load_proj_mx8_slice(
-                                (f"layers.{idx}.attn.indexer.wq_b",), None, self.rank, 128, self.device
-                            )
+                            if cached is not None and {"b_idx_q", "sb_idx_q"} <= cached.keys():
+                                b_iq, sb_iq = cached["b_idx_q"], cached["sb_idx_q"]
+                            else:
+                                b_iq, sb_iq = reader._load_proj_mx8_slice(
+                                    (f"layers.{idx}.attn.indexer.wq_b",), None, self.rank, 128, self.device
+                                )
+                                layer_from_cache = False
+                            packed_layer["b_idx_q"] = b_iq
+                            packed_layer["sb_idx_q"] = sb_iq
                             w_proj = idxer.weights_proj.weight.data.to(torch.bfloat16).contiguous()
                             fc = getattr(sa, "freqs_cis", None)
                             if fc is not None and fc.is_complex() and int(fc.shape[-1]) == 32:
@@ -2090,11 +2131,23 @@ class Tpot41TargetRuntime:
                                 table=rtbl,
                                 hw_scale=float(idxer.head_weight_scale),
                             )
+                if layer_from_cache:
+                    cache_hits += 1
+                elif pack_cache is not None:
+                    try:
+                        pack_cache.save_layer(idx, packed_layer)
+                    except OSError as exc:
+                        if self.rank == 0:
+                            print(
+                                f"[sgl_npu_mega][tpot41] Pack cache save failed for layer {idx}: {exc}",
+                                flush=True,
+                            )
+                        pack_cache = None
                 if self.rank == 0 and (idx + 1) % 10 == 0:
                     free_gb, total_gb = (x / (1024**3) for x in torch.npu.mem_get_info())
                     print(
                         f"[sgl_npu_mega][tpot41] Packed {idx + 1}/{n_layers} layers in {time.perf_counter() - t_pack0:.1f}s "
-                        f"(HBM used={total_gb - free_gb:.2f}/{total_gb:.2f} GiB)",
+                        f"(HBM used={total_gb - free_gb:.2f}/{total_gb:.2f} GiB, cache hits={cache_hits})",
                         flush=True,
                     )
             self._init_fused_engram(model, reader)
@@ -2111,7 +2164,7 @@ class Tpot41TargetRuntime:
                 f"(sym-288 {sym} + libhc.so"
                 f"{f' + {len(self.pa_attn_layers)}x PA-NormalAttn' if self.enable_normal_attn_pa else ''}"
                 f"{' + OpCommand(async)' if self.opcmd.enabled else ''}) | "
-                f"HBM used={total_gb - free_gb:.2f}/{total_gb:.2f} GiB",
+                f"HBM used={total_gb - free_gb:.2f}/{total_gb:.2f} GiB, cache hits={cache_hits}/{n_layers}",
                 flush=True,
             )
 
