@@ -37,6 +37,14 @@ class HeadPadTest(unittest.TestCase):
             torch.testing.assert_close(sinks[:heads], sink)
             torch.testing.assert_close(out, q + 1)
             self.assertTrue(out.is_contiguous())
+        padded_q = torch.randn(3, 64, 4)
+        padded_sink = torch.arange(64).float()
+        backend = Backend(8)
+        out = backend._forward_low_ratio_attention(padded_q, None, None, padded_sink, 1)
+        seen_q, seen_sink = backend.inputs
+        self.assertEqual(seen_q.shape, (3, 64, 4))
+        self.assertEqual(seen_sink.shape, (64,))
+        torch.testing.assert_close(out, padded_q + 1)
         self.assertEqual(Backend(8, False)._dsv4_q_head_num, 8)
         module.is_npu_arch35 = lambda: False
         self.assertEqual(Backend(8)._dsv4_q_head_num, 8)

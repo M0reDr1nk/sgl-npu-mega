@@ -382,13 +382,23 @@ def _install_q_head_pad(module):
 
     def forward(self, q, layer, forward_batch, attn_sink, compress_ratio):
         heads = self._mega_local_q_heads
-        extra = self._dsv4_q_head_num - heads
+        kernel_heads = self._dsv4_q_head_num
+        extra = kernel_heads - heads
         if not extra:
             return original(self, q, layer, forward_batch, attn_sink, compress_ratio)
         from torch.nn.functional import pad
 
-        if q.shape[1] != heads or (attn_sink is not None and attn_sink.numel() != heads):
-            raise ValueError(f"Expected {heads} local MQSMLA query and sink heads")
+        q_heads = int(q.shape[1]) if q.ndim >= 2 else -1
+        sink_heads = None if attn_sink is None else int(attn_sink.numel())
+        # Newer SGLang already pads V4.1 A5 queries and sinks to the 64-head ABI.
+        if q_heads == kernel_heads and (sink_heads is None or sink_heads == kernel_heads):
+            return original(self, q, layer, forward_batch, attn_sink, compress_ratio)
+        if q_heads != heads or (sink_heads is not None and sink_heads != heads):
+            raise ValueError(
+                f"Expected {heads} local or {kernel_heads} kernel MQSMLA query and sink heads, "
+                f"got q={tuple(q.shape)} sink="
+                f"{None if attn_sink is None else tuple(attn_sink.shape)}"
+            )
         q = pad(q, (0, 0, 0, extra))
         if attn_sink is not None:
             attn_sink = pad(attn_sink.reshape(-1).float(), (0, extra))
