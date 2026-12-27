@@ -46,7 +46,9 @@ _LINEAR_UTILS_MOD = "sglang.srt.hardware_backend.npu.quantization.linear_utils"
 _FP8_MOD = "sglang.srt.layers.quantization.fp8"
 _SYMM_WORKSPACE_MOD = "sglang.srt.distributed.device_communicators.symm_workspace"
 
+_DSV4_MOD = "sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend"
 _HOST_MODULES = (
+    _DSV4_MOD,
     _MOE_UTILS_MOD,
     _FP4_MOE_MOD,
     _LINEAR_UTILS_MOD,
@@ -332,17 +334,66 @@ def _try_wrap_symm_workspace() -> bool:
     return True
 
 
+def _install_q_head_pad(module):
+    """Backport A5 MQSMLA's fixed 64-head ABI only on the legacy backend."""
+    if module is None:
+        return
+    cls = getattr(module, "DeepseekV4AscendAttnBackend", None)
+    if cls is None or hasattr(cls, "_dsv4_q_head_num"):
+        return
+    code = getattr(cls.__init__, "__code__", None)
+    if not code or not any(
+        isinstance(s, str) and "needs all 64 query heads" in s for s in code.co_consts
+    ):
+        return
+    original = cls._forward_low_ratio_attention
+
+    # The constructor assigns the local count before it identifies V4.1.
+    # Both eager and graph metadata read this same field after identification.
+    def kernel_heads(self):
+        heads = self._mega_local_q_heads
+        if (heads in (8, 16, 32)
+                and getattr(self, "_dsv4_is_v41_model", False)
+                and module.is_npu_arch35()):
+            return 64
+        return heads
+
+    def set_heads(self, heads):
+        self._mega_local_q_heads = heads
+
+    def forward(self, q, layer, forward_batch, attn_sink, compress_ratio):
+        heads = self._mega_local_q_heads
+        extra = self._dsv4_q_head_num - heads
+        if not extra:
+            return original(self, q, layer, forward_batch, attn_sink, compress_ratio)
+        from torch.nn.functional import pad
+
+        if q.shape[1] != heads or (attn_sink is not None and attn_sink.numel() != heads):
+            raise ValueError(f"Expected {heads} local MQSMLA query and sink heads")
+        q = pad(q, (0, 0, 0, extra))
+        if attn_sink is not None:
+            attn_sink = pad(attn_sink.reshape(-1).float(), (0, extra))
+        out = original(self, q, layer, forward_batch, attn_sink, compress_ratio)
+        return out[:, :heads, :].contiguous()
+
+    cls._dsv4_q_head_num = property(kernel_heads, set_heads)
+    cls._forward_low_ratio_attention = forward
+    logger.info("[sgl_npu_mega] Installed legacy A5 V4.1 MQSMLA head padding")
+
+
 def _all_installed() -> bool:
     return (
         _mxfp4_installed
         and _mxfp8_layout_installed
         and _mxfp8_apply_installed
         and _symm_workspace_installed
+        and hasattr(sys.modules.get(_DSV4_MOD), "DeepseekV4AscendAttnBackend")
     )
 
 
 def _try_wrap() -> bool:
     """Wrap any loaded host FP4/MXFP8/symm helpers; return True if any are active."""
+    _install_q_head_pad(sys.modules.get(_DSV4_MOD))
     mxfp4 = _try_wrap_mxfp4()
     mxfp8_layout = _try_wrap_mxfp8_layout()
     mxfp8_apply = _try_wrap_mxfp8_apply()
