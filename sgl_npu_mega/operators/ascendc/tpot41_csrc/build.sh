@@ -69,14 +69,16 @@ build_one moe_mb       "${MTE_FLAGS[@]}" "$DIR/moe_mb.asc" "${ACL_LIBS[@]}" & pi
 build_one draft_ffn    "${MTE_FLAGS[@]}" "$DIR/draft_ffn_host.cpp" "$DIR/draft_ffn.asc" "${HCCL_LIBS[@]}" & pids+=($!)
 build_one input        "${MTE_FLAGS[@]}" "$DIR/input_host.cpp" "$DIR/input.asc" "${HCCL_LIBS[@]}" & pids+=($!)
 build_one attn_normal  "$DIR/attn_normal.asc"  "${ACL_LIBS[@]}" & pids+=($!)
+build_one attn_normal_mb "${MTE_FLAGS[@]}" "$DIR/attn_normal_mb.asc" "${ACL_LIBS[@]}" & pids+=($!)
 build_one attn_indexed "$DIR/attn_indexed.asc" "${ACL_LIBS[@]}" & pids+=($!)
 build_one draft_attn   "$DIR/draft_attn.asc"   "${ACL_LIBS[@]}" & pids+=($!)
 build_one epilogue     "$DIR/epilogue.asc"     "${ACL_LIBS[@]}" & pids+=($!)
 build_one hc           "$DIR/hc.asc"           "${ACL_LIBS[@]}" & pids+=($!)
 build_one spec         "$DIR/spec.asc"         "${ACL_LIBS[@]}" & pids+=($!)
 build_one vocab        "$DIR/vocab.asc"        "${ACL_LIBS[@]}" & pids+=($!)
-build_one comm         "$DIR/comm.asc"         "${ACL_LIBS[@]}" & pids+=($!)
+build_one comm         "${MTE_FLAGS[@]}" "$DIR/comm.asc" "${ACL_LIBS[@]}" & pids+=($!)
 build_one pa_kv_bridge "$DIR/pa_kv_bridge.asc" "${ACL_LIBS[@]}" & pids+=($!)
+build_one low_ratio_k_mb "$DIR/low_ratio_k_mb.asc" "${ACL_LIBS[@]}" & pids+=($!)
 
 if [[ -f "$DIR/tpot41_opcmd.cpp" ]] && command -v python3 >/dev/null 2>&1; then
     (

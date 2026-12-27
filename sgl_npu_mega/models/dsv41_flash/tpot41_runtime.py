@@ -64,6 +64,9 @@ _FFN_ARGTYPES = [
 _DIRECT_REDUCE_SINGLETON: Tpot41DirectReduce | None = None
 _ATTACHED_RUNTIME_ATTR = "_sgl_npu_mega_tpot41_rt"
 _ATTACHED_DRAFT_RUNTIME_ATTR = "_sgl_npu_mega_tpot41_draft_rt"
+_MTE64_EMBED_MARKERS: dict[int, torch.Tensor] = {}
+_MTE64_EXPAND_HC_HOOKED: bool = False
+_LR_K_FUSED_SENTINEL = object()
 
 
 def resolve_tpot41_build_dir() -> Path:
@@ -117,6 +120,63 @@ def _mx4_lut(device: torch.device) -> torch.Tensor:
     codes = torch.cat((pos, -pos)).to(torch.float8_e4m3fn).view(torch.uint8)
     byte = torch.arange(256, device="cpu")
     return torch.stack((codes[byte & 15], codes[byte >> 4])).to(device).contiguous()
+
+
+def _mx4_hybrid_lut(device: torch.device) -> torch.Tensor:
+    """25x256B LUT for Wave-9 Single-Weight Hybrid W13 (FP8 + lossless 6-way FP4):
+      [0..1]   : legacy dec_lo / dec_hi (FP4x2 -> FP8, used by W2 & native W13 FP8 unpack)
+      [2..7]   : split6_lo[0..5] (FP8 -> FP4 nibble bits 0..3)
+      [8..13]  : split6_hi[0..5] (FP8 -> FP4 nibble bits 4..7)
+      [14..15] : idx_even, idx_odd (pack 256B -> 128B even/odd bytes)
+      [16..21] : shift_lut[0..5] (E8M0 scale offsets -8,-5,-2,+1,+4,+7 clamped to [0,254])
+      [22..24] : idx_even_k32, idx_odd_k32, even_byte_flag (native MX4Code -> FP8 fractal unpack)
+    """
+    dec = _mx4_lut(torch.device("cpu")).reshape(2, 256)
+    val_to_code = {v: i for i, v in enumerate((0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0))}
+    lut_lo = [[0] * 256 for _ in range(6)]
+    lut_hi = [[0] * 256 for _ in range(6)]
+    for b in range(256):
+        sgn = -1.0 if (b & 0x80) else 1.0
+        exp = (b >> 3) & 0xF
+        man = b & 0x7
+        if exp == 15 and man == 7:
+            continue
+        v = sgn * ((man / 8.0) * (2.0 ** -6) if exp == 0 else (1.0 + man / 8.0) * (2.0 ** (exp - 7)))
+        neg = v < 0.0
+        rem = int(round(abs(v) * 512.0))
+        digits = [0] * 6
+        for k in range(5):
+            r = rem & 7
+            rem >>= 3
+            if r <= 4:
+                digits[k] = r
+            else:
+                digits[k] = r - 8
+                rem += 1
+        if rem in (5, 7):
+            digits[5] = rem + 1
+            digits[4] -= 8
+        else:
+            digits[5] = rem
+        for k in range(6):
+            d = -digits[k] if neg else digits[k]
+            c = 0 if d == 0 else ((8 if d < 0 else 0) | val_to_code[abs(d) * 0.5])
+            lut_lo[k][b] = c
+            lut_hi[k][b] = c << 4
+
+    idx_e = [((2 * i) if i < 128 else 0) for i in range(256)]
+    idx_o = [((2 * i + 1) if i < 128 else 0) for i in range(256)]
+    shift_luts = [[max(0, min(254, b + off)) for b in range(256)] for off in (-8, -5, -2, 1, 4, 7)]
+    idx_even_k32 = [32 * (i >> 5) + ((i & 31) >> 1) for i in range(256)]
+    idx_odd_k32 = [32 * (i >> 5) + 16 + ((i & 31) >> 1) for i in range(256)]
+    even_flag = [i & 1 for i in range(256)]
+    rows_23 = torch.tensor(
+        lut_lo + lut_hi + [idx_e, idx_o] + shift_luts + [idx_even_k32, idx_odd_k32, even_flag],
+        dtype=torch.uint8,
+    )
+    out = _alloc_aligned((25, 256), torch.uint8, device, 512)
+    out.copy_(torch.cat([dec, rows_23], dim=0))
+    return out
 
 
 def _quantize_e2m1_e8m0(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -235,6 +295,8 @@ def redistribute_sym288(
     w2_q: torch.Tensor,
     w2_s: torch.Tensor,
     group: Any,
+    *,
+    native_mx4_w13: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Redistribute 48 rank-local experts into uniform 288-channel TP8 sym-288 NZ panels (8x less disk I/O)."""
     ep = int(w13_q.shape[0])  # 48
@@ -242,36 +304,62 @@ def redistribute_sym288(
     wq2 = u8_13.view(ep, 2, WORLD, H_LOCAL, D // 2).permute(2, 0, 1, 3, 4).contiguous()
     ws2 = s8_13.view(ep, 2, WORLD, H_LOCAL, D // 32).permute(2, 0, 1, 3, 4).contiguous()
 
-    wqm = wq2[:, :, :, :256, :].reshape(WORLD * ep * 4, 8, 2, 8, 20, 8, 16).permute(0, 4, 5, 1, 3, 6, 2).contiguous()
-    lo, hi = wqm[..., 0], wqm[..., 1]
-    bm_s = torch.stack(((lo & 15) | ((hi & 15) << 4), ((lo >> 4) & 15) | (hi & 240)), dim=-1).reshape(WORLD, -1).contiguous()
-    del wqm, lo, hi
-    bm_r = torch.empty_like(bm_s)
-    dist.all_to_all_single(bm_r, bm_s, group=group)
-    del bm_s
+    if native_mx4_w13:
+        bm_s = wq2[:, :, :, :256, :].reshape(WORLD * ep * 4, 8, 16, 10, 8, 32).permute(0, 3, 4, 1, 2, 5).reshape(WORLD, -1).contiguous()
+        bm_r = torch.empty_like(bm_s)
+        dist.all_to_all_single(bm_r, bm_s, group=group)
+        del bm_s
 
-    wqt = wq2[:, :, :, 256:, :].reshape(WORLD * ep, 4, 2, 8, 20, 8, 16).permute(0, 4, 5, 1, 3, 6, 2).contiguous()
-    del wq2
-    lot, hit = wqt[..., 0], wqt[..., 1]
-    bt_s = torch.stack(((lot & 15) | ((hit & 15) << 4), ((lot >> 4) & 15) | (hit & 240)), dim=-1).reshape(WORLD, -1).contiguous()
-    del wqt, lot, hit
-    bt_r = torch.empty_like(bt_s)
-    dist.all_to_all_single(bt_r, bt_s, group=group)
-    del bt_s
-    b = torch.cat([bm_r.reshape(-1), bt_r.reshape(-1)], dim=0).view(ep, 2 * H // 64, D // 256, 8192).contiguous()
-    del bm_r, bt_r
+        bt_s = wq2[:, :, :, 256:, :].reshape(WORLD * ep, 4, 16, 10, 8, 32).permute(0, 3, 4, 1, 2, 5).reshape(WORLD, -1).contiguous()
+        del wq2
+        bt_r = torch.empty_like(bt_s)
+        dist.all_to_all_single(bt_r, bt_s, group=group)
+        del bt_s
+        b = torch.cat([bm_r.reshape(-1), bt_r.reshape(-1)], dim=0).view(ep, 2 * H // 64, D // 256, 8192).contiguous()
+        del bm_r, bt_r
 
-    sbm_s = ws2[:, :, :, :256, :].reshape(WORLD, ep, 4, 8, 16, 20, 4, 2).permute(0, 1, 2, 5, 3, 6, 4, 7).reshape(WORLD, -1).contiguous()
-    sbm_r = torch.empty_like(sbm_s)
-    dist.all_to_all_single(sbm_r, sbm_s, group=group)
-    del sbm_s
-    sbt_s = ws2[:, :, :, 256:, :].reshape(WORLD, ep, 1, 4, 16, 20, 4, 2).permute(0, 1, 2, 5, 3, 6, 4, 7).reshape(WORLD, -1).contiguous()
-    del ws2
-    sbt_r = torch.empty_like(sbt_s)
-    dist.all_to_all_single(sbt_r, sbt_s, group=group)
-    del sbt_s
-    sb = torch.cat([sbm_r.reshape(-1), sbt_r.reshape(-1)], dim=0).view(ep, 2 * H // 64, D // 256, 512).contiguous()
-    del sbm_r, sbt_r
+        sbm_s = ws2[:, :, :, :256, :].reshape(WORLD, ep, 4, 8, 16, 10, 8, 2).permute(0, 1, 2, 5, 3, 6, 4, 7).reshape(WORLD, -1).contiguous()
+        sbm_r = torch.empty_like(sbm_s)
+        dist.all_to_all_single(sbm_r, sbm_s, group=group)
+        del sbm_s
+        sbt_s = ws2[:, :, :, 256:, :].reshape(WORLD, ep, 1, 4, 16, 10, 8, 2).permute(0, 1, 2, 5, 3, 6, 4, 7).reshape(WORLD, -1).contiguous()
+        del ws2
+        sbt_r = torch.empty_like(sbt_s)
+        dist.all_to_all_single(sbt_r, sbt_s, group=group)
+        del sbt_s
+        sb = torch.cat([sbm_r.reshape(-1), sbt_r.reshape(-1)], dim=0).view(ep, 2 * H // 64, D // 256, 512).contiguous()
+        del sbm_r, sbt_r
+    else:
+        wqm = wq2[:, :, :, :256, :].reshape(WORLD * ep * 4, 8, 2, 8, 20, 8, 16).permute(0, 4, 5, 1, 3, 6, 2).contiguous()
+        lo, hi = wqm[..., 0], wqm[..., 1]
+        bm_s = torch.stack(((lo & 15) | ((hi & 15) << 4), ((lo >> 4) & 15) | (hi & 240)), dim=-1).reshape(WORLD, -1).contiguous()
+        del wqm, lo, hi
+        bm_r = torch.empty_like(bm_s)
+        dist.all_to_all_single(bm_r, bm_s, group=group)
+        del bm_s
+
+        wqt = wq2[:, :, :, 256:, :].reshape(WORLD * ep, 4, 2, 8, 20, 8, 16).permute(0, 4, 5, 1, 3, 6, 2).contiguous()
+        del wq2
+        lot, hit = wqt[..., 0], wqt[..., 1]
+        bt_s = torch.stack(((lot & 15) | ((hit & 15) << 4), ((lot >> 4) & 15) | (hit & 240)), dim=-1).reshape(WORLD, -1).contiguous()
+        del wqt, lot, hit
+        bt_r = torch.empty_like(bt_s)
+        dist.all_to_all_single(bt_r, bt_s, group=group)
+        del bt_s
+        b = torch.cat([bm_r.reshape(-1), bt_r.reshape(-1)], dim=0).view(ep, 2 * H // 64, D // 256, 8192).contiguous()
+        del bm_r, bt_r
+
+        sbm_s = ws2[:, :, :, :256, :].reshape(WORLD, ep, 4, 8, 16, 20, 4, 2).permute(0, 1, 2, 5, 3, 6, 4, 7).reshape(WORLD, -1).contiguous()
+        sbm_r = torch.empty_like(sbm_s)
+        dist.all_to_all_single(sbm_r, sbm_s, group=group)
+        del sbm_s
+        sbt_s = ws2[:, :, :, 256:, :].reshape(WORLD, ep, 1, 4, 16, 20, 4, 2).permute(0, 1, 2, 5, 3, 6, 4, 7).reshape(WORLD, -1).contiguous()
+        del ws2
+        sbt_r = torch.empty_like(sbt_s)
+        dist.all_to_all_single(sbt_r, sbt_s, group=group)
+        del sbt_s
+        sb = torch.cat([sbm_r.reshape(-1), sbt_r.reshape(-1)], dim=0).view(ep, 2 * H // 64, D // 256, 512).contiguous()
+        del sbm_r, sbt_r
 
     u8_2, s8_2 = w2_q.view(torch.uint8), w2_s.view(torch.uint8)
     w2q = u8_2.view(ep, 64, 5, 2, 8, WORLD, 9, 16).permute(5, 0, 1, 6, 2, 4, 7, 3).contiguous()
@@ -299,6 +387,8 @@ def pack_sym288_local(
     w13_s: torch.Tensor,
     w2_q: torch.Tensor,
     w2_s: torch.Tensor,
+    *,
+    native_mx4_w13: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Pack rank-local Pure-TP8 MXFP4 slices directly into TPOT41 sym-288 NZ layout (zero all_to_all).
 
@@ -314,46 +404,77 @@ def pack_sym288_local(
     assert w2_q.shape == (e, D, H_LOCAL // 2), f"bad w2_q shape {tuple(w2_q.shape)}"
     assert w2_s.shape == (e, D, H_LOCAL // 32), f"bad w2_s shape {tuple(w2_s.shape)}"
 
-    wqm = (
-        w13_q[:, :, :256, :]
-        .reshape(e * 4, 8, 2, 8, 20, 8, 16)
-        .permute(0, 4, 5, 1, 3, 6, 2)
-        .contiguous()
-    )
-    lo, hi = wqm[..., 0], wqm[..., 1]
-    bm = torch.stack(
-        ((lo & 15) | ((hi & 15) << 4), ((lo >> 4) & 15) | (hi & 240)), dim=-1
-    ).reshape(-1)
-    del wqm, lo, hi
+    if native_mx4_w13:
+        bm = (
+            w13_q[:, :, :256, :]
+            .reshape(e * 4, 8, 16, 10, 8, 32)
+            .permute(0, 3, 4, 1, 2, 5)
+            .reshape(-1)
+        )
+        bt = (
+            w13_q[:, :, 256:, :]
+            .reshape(e, 4, 16, 10, 8, 32)
+            .permute(0, 3, 4, 1, 2, 5)
+            .reshape(-1)
+        )
+        b = torch.cat([bm, bt], dim=0).view(e // 8, 2 * H // 64, D // 256, 8192).contiguous()
+        del bm, bt
 
-    wqt = (
-        w13_q[:, :, 256:, :]
-        .reshape(e, 4, 2, 8, 20, 8, 16)
-        .permute(0, 4, 5, 1, 3, 6, 2)
-        .contiguous()
-    )
-    lot, hit = wqt[..., 0], wqt[..., 1]
-    bt = torch.stack(
-        ((lot & 15) | ((hit & 15) << 4), ((lot >> 4) & 15) | (hit & 240)), dim=-1
-    ).reshape(-1)
-    del wqt, lot, hit
-    b = torch.cat([bm, bt], dim=0).view(e // 8, 2 * H // 64, D // 256, 8192).contiguous()
-    del bm, bt
+        sbm = (
+            w13_s[:, :, :256, :]
+            .reshape(e, 4, 8, 16, 10, 8, 2)
+            .permute(0, 1, 4, 2, 5, 3, 6)
+            .reshape(-1)
+        )
+        sbt = (
+            w13_s[:, :, 256:, :]
+            .reshape(e, 1, 4, 16, 10, 8, 2)
+            .permute(0, 1, 4, 2, 5, 3, 6)
+            .reshape(-1)
+        )
+        sb = torch.cat([sbm, sbt], dim=0).view(e // 8, 2 * H // 64, D // 256, 512).contiguous()
+        del sbm, sbt
+    else:
+        wqm = (
+            w13_q[:, :, :256, :]
+            .reshape(e * 4, 8, 2, 8, 20, 8, 16)
+            .permute(0, 4, 5, 1, 3, 6, 2)
+            .contiguous()
+        )
+        lo, hi = wqm[..., 0], wqm[..., 1]
+        bm = torch.stack(
+            ((lo & 15) | ((hi & 15) << 4), ((lo >> 4) & 15) | (hi & 240)), dim=-1
+        ).reshape(-1)
+        del wqm, lo, hi
 
-    sbm = (
-        w13_s[:, :, :256, :]
-        .reshape(e, 4, 8, 16, 20, 4, 2)
-        .permute(0, 1, 4, 2, 5, 3, 6)
-        .reshape(-1)
-    )
-    sbt = (
-        w13_s[:, :, 256:, :]
-        .reshape(e, 1, 4, 16, 20, 4, 2)
-        .permute(0, 1, 4, 2, 5, 3, 6)
-        .reshape(-1)
-    )
-    sb = torch.cat([sbm, sbt], dim=0).view(e // 8, 2 * H // 64, D // 256, 512).contiguous()
-    del sbm, sbt
+        wqt = (
+            w13_q[:, :, 256:, :]
+            .reshape(e, 4, 2, 8, 20, 8, 16)
+            .permute(0, 4, 5, 1, 3, 6, 2)
+            .contiguous()
+        )
+        lot, hit = wqt[..., 0], wqt[..., 1]
+        bt = torch.stack(
+            ((lot & 15) | ((hit & 15) << 4), ((lot >> 4) & 15) | (hit & 240)), dim=-1
+        ).reshape(-1)
+        del wqt, lot, hit
+        b = torch.cat([bm, bt], dim=0).view(e // 8, 2 * H // 64, D // 256, 8192).contiguous()
+        del bm, bt
+
+        sbm = (
+            w13_s[:, :, :256, :]
+            .reshape(e, 4, 8, 16, 20, 4, 2)
+            .permute(0, 1, 4, 2, 5, 3, 6)
+            .reshape(-1)
+        )
+        sbt = (
+            w13_s[:, :, 256:, :]
+            .reshape(e, 1, 4, 16, 20, 4, 2)
+            .permute(0, 1, 4, 2, 5, 3, 6)
+            .reshape(-1)
+        )
+        sb = torch.cat([sbm, sbt], dim=0).view(e // 8, 2 * H // 64, D // 256, 512).contiguous()
+        del sbm, sbt
 
     w2q = (
         w2_q.view(e, 64, 5, 2, 8, 9, 16)
@@ -426,7 +547,13 @@ class _SafetensorSliceReader:
         return t, typ
 
     def load_layer_tp8_moe(
-        self, layer_id: int, rank: int, device: torch.device, group: Any = None
+        self,
+        layer_id: int,
+        rank: int,
+        device: torch.device,
+        group: Any = None,
+        *,
+        native_mx4_w13: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Load one layer's TP8 MXFP4 sym-288 experts (48 local experts + all_to_all -> 8x less disk I/O) + shared expert."""
         lo = rank * H_LOCAL
@@ -460,6 +587,7 @@ class _SafetensorSliceReader:
                 w2_q_cpu.to(device),
                 w2_s_cpu.to(device),
                 group,
+                native_mx4_w13=native_mx4_w13,
             )
             del w13_q_cpu, w13_s_cpu, w2_q_cpu, w2_s_cpu
         else:
@@ -489,6 +617,7 @@ class _SafetensorSliceReader:
                 w13_s_cpu.to(device),
                 w2_q_cpu.to(device),
                 w2_s_cpu.to(device),
+                native_mx4_w13=native_mx4_w13,
             )
             del w13_q_cpu, w13_s_cpu, w2_q_cpu, w2_s_cpu
 
@@ -674,6 +803,37 @@ class _SafetensorSliceReader:
         attn_w = dict(b_in=b_in, sb_in=sb_in, b_q=b_q, sb_q=sb_q, b_a=b_a, sb_a=sb_a, b_b=b_b, sb_b=sb_b)
         return moe_w, attn_w
 
+    def load_draft_stage_sym288_mb(
+        self, stage_id: int, rank: int, device: torch.device, *, native_mx4_w13: bool = False
+    ) -> dict[str, torch.Tensor]:
+        """Pack one Draft stage's 128 experts into rank-local sym-288 MXFP4 (~37 MB/stage, zero all_to_all)."""
+        lo, hi = rank * H_LOCAL, (rank + 1) * H_LOCAL
+        lo_b, hi_b = rank * (H_LOCAL // 2), (rank + 1) * (H_LOCAL // 2)
+        lo_s, hi_s = rank * (H_LOCAL // 32), (rank + 1) * (H_LOCAL // 32)
+        pfx = f"mtp.{stage_id}.ffn.experts."
+        w13_q = torch.empty((E_DRAFT, 2, H_LOCAL, D // 2), dtype=torch.uint8)
+        w13_s = torch.empty((E_DRAFT, 2, H_LOCAL, D // 32), dtype=torch.uint8)
+        w2_q = torch.empty((E_DRAFT, D, H_LOCAL // 2), dtype=torch.uint8)
+        w2_s = torch.empty((E_DRAFT, D, H_LOCAL // 32), dtype=torch.uint8)
+        for e in range(E_DRAFT):
+            t1, _ = self.get(f"{pfx}{e}.w1.weight")
+            t3, _ = self.get(f"{pfx}{e}.w3.weight")
+            s1, _ = self.get(f"{pfx}{e}.w1.scale")
+            s3, _ = self.get(f"{pfx}{e}.w3.scale")
+            t2, _ = self.get(f"{pfx}{e}.w2.weight")
+            s2, _ = self.get(f"{pfx}{e}.w2.scale")
+            w13_q[e, 0].copy_(t1.view(torch.uint8)[lo:hi])
+            w13_q[e, 1].copy_(t3.view(torch.uint8)[lo:hi])
+            w13_s[e, 0].copy_(s1.view(torch.uint8)[lo:hi])
+            w13_s[e, 1].copy_(s3.view(torch.uint8)[lo:hi])
+            w2_q[e].copy_(t2.view(torch.uint8)[:, lo_b:hi_b])
+            w2_s[e].copy_(s2.view(torch.uint8)[:, lo_s:hi_s])
+        b, sb, db, dsb = pack_sym288_local(
+            w13_q.to(device), w13_s.to(device), w2_q.to(device), w2_s.to(device),
+            native_mx4_w13=native_mx4_w13,
+        )
+        return dict(b=b, sb=sb, db=db, dsb=dsb)
+
     def close(self) -> None:
         self._files.clear()
         self._headers.clear()
@@ -753,6 +913,10 @@ class _OpCmdBridge:
         if self.has_indexed_q_prologue:
             lib.opcmd_indexed_q_prologue.argtypes = [_PTR, pp, u32, u32, u32, f32, f32, f32, u32, f32]
             lib.opcmd_indexed_q_prologue.restype = i32
+        self.has_indexed_q_prologue_mb = hasattr(lib, "opcmd_indexed_q_prologue_mb")
+        if self.has_indexed_q_prologue_mb:
+            lib.opcmd_indexed_q_prologue_mb.argtypes = [_PTR, pp, u32, u32, f32, f32, f32, u32, f32]
+            lib.opcmd_indexed_q_prologue_mb.restype = i32
         self.has_seed_sgl_mx8 = hasattr(lib, "opcmd_seed_sgl_mx8")
         if self.has_seed_sgl_mx8:
             lib.opcmd_seed_sgl_mx8.argtypes = [_PTR, pp, u32, f32, f32, u64]
@@ -808,6 +972,19 @@ class _OpCmdBridge:
                 _PTR, pp, u32, u32, u32, f32, f32, f32, f32, pp,
             ]
             lib.opcmd_moe_ffn_mb.restype = i32
+        self.has_attn_normal_mb = hasattr(lib, "opcmd_attn_normal_mb")
+        if self.has_attn_normal_mb:
+            lib.opcmd_attn_normal_mb.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u64, u32, u32, u32, u32, f32, u32, u32, pp,
+            ]
+            lib.opcmd_attn_normal_mb.restype = i32
+        self.has_attn_normal_mb_hc = hasattr(lib, "opcmd_attn_normal_mb_hc")
+        if self.has_attn_normal_mb_hc:
+            lib.opcmd_attn_normal_mb_hc.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u64, u32, u32, u32, u32,
+                f32, f32, f32, u32, u32, u32, pp,
+            ]
+            lib.opcmd_attn_normal_mb_hc.restype = i32
         self.has_opt41_verify_in_graph = hasattr(lib, "opcmd_pa_opt41_verify_in_graph_meta")
         if self.has_opt41_verify_in_graph:
             lib.opcmd_pa_opt41_verify_in_graph_meta.argtypes = [
@@ -820,6 +997,48 @@ class _OpCmdBridge:
                 _PTR, pp, u32, u64, u32, u32, u32, u32, u32, f32, u32, u32, pp,
             ]
             lib.opcmd_attn_pa_ori_cmp_comm.restype = i32
+        self.has_pa_assign_extend_uniform = hasattr(lib, "opcmd_pa_assign_extend_uniform")
+        if self.has_pa_assign_extend_uniform:
+            lib.opcmd_pa_assign_extend_uniform.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u32,
+            ]
+            lib.opcmd_pa_assign_extend_uniform.restype = i32
+        self.has_comm_embed_mte64 = hasattr(lib, "opcmd_comm_sharded_embed_mte64")
+        if self.has_comm_embed_mte64:
+            lib.opcmd_comm_sharded_embed_mte64.argtypes = [
+                _PTR, _PTR, _PTR, _PTR, u32, u32, u32, u32, u32, pp,
+            ]
+            lib.opcmd_comm_sharded_embed_mte64.restype = i32
+        self.has_vocab_top1_mx4_mb_mte = hasattr(lib, "opcmd_vocab_top1_mx4_mb_mte")
+        if self.has_vocab_top1_mx4_mb_mte:
+            lib.opcmd_vocab_top1_mx4_mb_mte.argtypes = [
+                _PTR, pp, f32, u32, u32, u32, u32, u32, pp,
+            ]
+            lib.opcmd_vocab_top1_mx4_mb_mte.restype = i32
+        self.has_pa_batch_small_copy = hasattr(lib, "opcmd_pa_batch_small_copy")
+        if self.has_pa_batch_small_copy:
+            lib.opcmd_pa_batch_small_copy.argtypes = [
+                _PTR, pp, pp, ct.POINTER(u32), u32,
+            ]
+            lib.opcmd_pa_batch_small_copy.restype = i32
+        self.has_pa_dspark_static_epilogue = hasattr(lib, "opcmd_pa_dspark_static_epilogue")
+        if self.has_pa_dspark_static_epilogue:
+            lib.opcmd_pa_dspark_static_epilogue.argtypes = [
+                _PTR, pp, u32, u32, u32, u32, u32,
+            ]
+            lib.opcmd_pa_dspark_static_epilogue.restype = i32
+        self.has_low_ratio_k_epilogue_mb = hasattr(lib, "opcmd_low_ratio_k_epilogue_mb")
+        if self.has_low_ratio_k_epilogue_mb:
+            lib.opcmd_low_ratio_k_epilogue_mb.argtypes = [
+                _PTR, pp, u32, u32, u32, f32, f32, u32,
+            ]
+            lib.opcmd_low_ratio_k_epilogue_mb.restype = i32
+        self.has_draft_tail_mx4_mb = hasattr(lib, "opcmd_draft_tail_mx4_mb")
+        if self.has_draft_tail_mx4_mb:
+            lib.opcmd_draft_tail_mx4_mb.argtypes = [
+                _PTR, pp, u32, u32, u32, f32, u32, pp,
+            ]
+            lib.opcmd_draft_tail_mx4_mb.restype = i32
 
         self.lib = lib
         self.enabled = True
@@ -900,6 +1119,13 @@ class Tpot41DirectReduce:
         if rc != 0 or int(rk.value) != self.rank:
             raise RuntimeError(f"v41_windows failed ({rc})")
         self._win_arr = arr
+        has_mb64_fn = getattr(self.moe_lib, "v41_has_mb64", None)
+        if has_mb64_fn is not None:
+            has_mb64_fn.argtypes = []
+            has_mb64_fn.restype = ct.c_int
+            self.has_mb64 = bool(has_mb64_fn())
+        else:
+            self.has_mb64 = False
 
     def windows(self) -> tuple[int, Any]:
         return self.rank, self._win_arr
@@ -1207,11 +1433,16 @@ class Tpot41TargetRuntime:
         self.rank = self.reducer.rank
         self.device = self.reducer.device
 
-        # libmoe.so (BF16-wire 1-RTT fast64 or exact via env)
+        # libmoe.so (BF16-wire 1-RTT fast64 or exact via env; native MX4Code single-weight when Hybrid W13 enabled)
         self.moe_lib = self.reducer.moe_lib
         mode = os.environ.get("MK_TPOT41_MOE_MODE", "bf16").lower()
+        self.enable_w13_hybrid_fp4 = (
+            os.environ.get("MK_TPOT41_W13_HYBRID_FP4", "0") == "1"
+            and mode == "bf16"
+            and hasattr(self.moe_lib, "project_ffn_tp8_bf16_mx4")
+        )
         sym = {
-            "bf16": "project_ffn_tp8_bf16",
+            "bf16": "project_ffn_tp8_bf16_mx4" if self.enable_w13_hybrid_fp4 else "project_ffn_tp8_bf16",
             "exact": "project_ffn_tp8_exact",
             "fp32": "project_ffn_tp8",
         }.get(mode, "project_ffn_tp8_bf16")
@@ -1261,6 +1492,73 @@ class Tpot41TargetRuntime:
                 self._moe_mb_logged = False
                 self.enable_moe_mb = True
 
+        # Optional libattn_normal_mb.so: native multi-batch (1 <= bs <= 8, T <= 64) PA Attention (Normal + Indexed)
+        self.enable_attn_normal_mb = False
+        self.enable_attn_mb_hc = False
+        self.attn_mb_lib = None
+        self.attn_mb_fn = None
+        self.attn_mb_fn_ptr = 0
+        self.attn_mb_hc_fn = None
+        self.attn_mb_hc_fn_ptr = 0
+        attn_mb_so = self.build_dir / "libattn_normal_mb.so"
+        if (
+            os.environ.get("MK_TPOT41_ATTN_MB", "1") == "1"
+            and attn_mb_so.is_file()
+            and (not self.opcmd.enabled or self.opcmd.has_attn_normal_mb)
+        ):
+            amb_lib = ct.CDLL(str(attn_mb_so.resolve(strict=True)))
+            amb_fn = getattr(amb_lib, "run_attn_normal_mb", None)
+            amb_ws_fn = getattr(amb_lib, "attn_normal_mb_ws_bytes", None)
+            if amb_fn is not None and amb_ws_fn is not None:
+                u32, u64, f32 = ct.c_uint32, ct.c_uint64, ct.c_float
+                amb_ws_fn.argtypes = []
+                amb_ws_fn.restype = u64
+                amb_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u64,
+                    u32, u32, u32, u32, f32, u32, u32, ct.POINTER(_PTR), _PTR,
+                ]
+                amb_fn.restype = ct.c_int
+                ws_bytes = int(amb_ws_fn())
+                self.attn_mb_lib = amb_lib
+                self.attn_mb_fn = amb_fn
+                self.attn_mb_fn_ptr = ct.cast(amb_fn, _PTR).value
+                self.attn_mb_ws = _alloc_aligned((ws_bytes,), torch.uint8, self.device, 64)
+                self.attn_mb_ws.zero_()
+                self.attn_mb_out = _alloc_aligned((64, D), torch.bfloat16, self.device, 64)
+                self.attn_mb_pos = _alloc_aligned((64,), torch.int64, self.device, 64)
+                self._attn_mb_logged = False
+                self._attn_mb_hc_logged = False
+                self._attn_mb_par_done = False
+                self._last_moe_pre_collapsed_lid = -1
+                self._last_assign_draft_slice = None
+                self.enable_attn_normal_mb = True
+                amb_hc_fn = getattr(amb_lib, "run_attn_normal_mb_hc", None)
+                if (
+                    os.environ.get("MK_TPOT41_ATTN_MB_HC", "1") == "1"
+                    and amb_hc_fn is not None
+                    and (not self.opcmd.enabled or self.opcmd.has_attn_normal_mb_hc)
+                ):
+                    amb_hc_fn.argtypes = [
+                        ct.POINTER(_PTR), u32, u32, u32, u32, u64,
+                        u32, u32, u32, u32, f32, f32, f32, u32, u32, u32, ct.POINTER(_PTR), _PTR,
+                    ]
+                    amb_hc_fn.restype = ct.c_int
+                    self.attn_mb_hc_fn = amb_hc_fn
+                    self.attn_mb_hc_fn_ptr = ct.cast(amb_hc_fn, _PTR).value
+                    self.enable_attn_mb_hc = True
+                idx_mb_fn = getattr(amb_lib, "run_indexed_q_prologue_mb", None)
+                if (
+                    os.environ.get("MK_TPOT41_FUSED_INDEX_Q_MB", "1") == "1"
+                    and idx_mb_fn is not None
+                    and (not self.opcmd.enabled or self.opcmd.has_indexed_q_prologue_mb)
+                ):
+                    idx_mb_fn.argtypes = [ct.POINTER(_PTR), u32, u32, f32, f32, f32, u32, f32, _PTR]
+                    idx_mb_fn.restype = ct.c_int
+                    self.idx_q_prologue_mb_fn = idx_mb_fn
+                    self.idx_q_prologue_mb_ptr = ct.cast(idx_mb_fn, _PTR).value
+                    self.enable_indexed_q_prologue_mb = True
+                    self._idx_q_mb_logged = False
+
         # libhc.so (Dual-BF16 Cube mHC Stage-0 boundary, merge=0/1)
         self.hc_lib = ct.CDLL(str((self.build_dir / "libhc.so").resolve(strict=True)))
         self.hc_cube_fn = self.hc_lib.run_ag_hc_boundary_cube
@@ -1277,19 +1575,31 @@ class Tpot41TargetRuntime:
             )
             self.hc_engram_fn.restype = ct.c_int
             self.hc_engram_fn_ptr = ct.cast(self.hc_engram_fn, _PTR).value
-        self.hc_tmp = _alloc_aligned((26624,), torch.float32, self.device, 64)
+        # Shared tmp workspace for libhc.so:
+        # - T <= 8: 26,624 f32 (part_cube + ssq16 + engram)
+        # - 9 <= T <= 64 (merge=0 / engram_mb): 106,496 f32 (426 KiB)
+        self.hc_tmp = _alloc_aligned((106496,), torch.float32, self.device, 64)
+        self.hc_mb_res = _alloc_aligned((64, 4, D), torch.bfloat16, self.device, 64)
         self.engram_fused: dict[str, Any] | None = None
         self._engram_step_ready = False
         self._deferred_pending: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
         self._engram_active: dict[int, bool] = {}
         self.fused_tap_layers: set[int] = set()
         self._tap_pending: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self._tap_mb_res: dict[int, torch.Tensor] = {}
         self._tap_out: dict[int, torch.Tensor] = {}
         self._fused_head_enabled = False
         self._head_pending: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
         self._head_pre: torch.Tensor | None = None
         self.head_marker: torch.Tensor | None = None
-        self.onehot_8 = _alloc_aligned((8, 4), torch.float32, self.device, 64)
+        self._head_mb_res: torch.Tensor | None = None
+        self._head_mb_pre: torch.Tensor | None = None
+        self.head_mb_marker: torch.Tensor | None = None
+        self.head_norm_bf16: torch.Tensor | None = None
+        self._greedy_top1_mx4_mb = False
+        self.vocab_top1_mx4_mb_mte_fn = None
+        self.vocab_top1_mx4_mb_mte_ptr = 0
+        self.onehot_8 = _alloc_aligned((64, 4), torch.float32, self.device, 64)
         self.onehot_8.zero_()
         self.onehot_8[:, 0] = 1.0
 
@@ -1306,7 +1616,7 @@ class Tpot41TargetRuntime:
                 self.materialize_after.add(i)
 
         # Shared read-only LUT & shared transient scratch across layers (serialized on one stream)
-        lut_buf = _mx4_lut(self.device)
+        lut_buf = _mx4_hybrid_lut(self.device) if self.enable_w13_hybrid_fp4 else _mx4_lut(self.device)
         scratch_spec = _target_scratch_spec(6)
         shared_scratch_keys = (
             "x", "a", "sa", "da", "dsa", "ids", "coeff", "up", "down",
@@ -1445,6 +1755,58 @@ class Tpot41TargetRuntime:
                 self.pa_opt41_vmeta_ptr = ct.cast(self.pa_opt41_vmeta_fn, _PTR).value
             else:
                 self.pa_opt41_vmeta_ptr = 0
+            self.pa_assign_extend_fn = getattr(self.pa_bridge_lib, "run_pa_assign_extend_uniform", None)
+            if self.pa_assign_extend_fn is not None:
+                self.pa_assign_extend_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u32, _PTR,
+                ]
+                self.pa_assign_extend_fn.restype = ct.c_int
+                self.pa_assign_extend_ptr = ct.cast(self.pa_assign_extend_fn, _PTR).value
+            else:
+                self.pa_assign_extend_ptr = 0
+            self.pa_small_copy_fn = getattr(self.pa_bridge_lib, "run_pa_batch_small_copy", None)
+            if self.pa_small_copy_fn is not None:
+                self.pa_small_copy_fn.argtypes = [
+                    ct.POINTER(_PTR), ct.POINTER(_PTR), ct.POINTER(u32), u32, _PTR,
+                ]
+                self.pa_small_copy_fn.restype = ct.c_int
+                self.pa_small_copy_ptr = ct.cast(self.pa_small_copy_fn, _PTR).value
+            else:
+                self.pa_small_copy_ptr = 0
+            self.pa_static_epi_fn = getattr(self.pa_bridge_lib, "run_pa_dspark_static_epilogue", None)
+            if self.pa_static_epi_fn is not None:
+                self.pa_static_epi_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u32, _PTR,
+                ]
+                self.pa_static_epi_fn.restype = ct.c_int
+                self.pa_static_epi_ptr = ct.cast(self.pa_static_epi_fn, _PTR).value
+            else:
+                self.pa_static_epi_ptr = 0
+            self.enable_fused_lr_k_epi = False
+            self.lr_k_lib = None
+            self.lr_k_fn = None
+            self.lr_k_ptr = 0
+            self.lr_k_ws = None
+            lr_k_so = self.build_dir / "liblow_ratio_k_mb.so"
+            if (
+                os.environ.get("MK_TPOT41_FUSED_LR_K_EPI", "1") == "1"
+                and lr_k_so.is_file()
+                and (not self.opcmd.enabled or self.opcmd.has_low_ratio_k_epilogue_mb)
+            ):
+                lr_k_lib = ct.CDLL(str(lr_k_so.resolve(strict=True)))
+                lr_k_fn = getattr(lr_k_lib, "run_low_ratio_k_epilogue_mb", None)
+                lr_ws_fn = getattr(lr_k_lib, "low_ratio_k_mb_ws_bytes", None)
+                if lr_k_fn is not None and lr_ws_fn is not None:
+                    lr_ws_fn.argtypes = []
+                    lr_ws_fn.restype = u64
+                    lr_k_fn.argtypes = [ct.POINTER(_PTR), u32, u32, u32, f32, f32, u32, _PTR]
+                    lr_k_fn.restype = ct.c_int
+                    self.lr_k_lib = lr_k_lib
+                    self.lr_k_fn = lr_k_fn
+                    self.lr_k_ptr = ct.cast(lr_k_fn, _PTR).value
+                    self.lr_k_ws = _alloc_aligned((max(int(lr_ws_fn()), 131072),), torch.uint8, self.device, 64)
+                    self.enable_fused_lr_k_epi = True
+            self._install_batch_small_copy_hook()
             self.enable_opt41_verify_in_graph = (
                 os.environ.get("MK_TPOT41_OPT41_VERIFY_IN_GRAPH", "0") == "1"
                 and self.pa_opt41_vmeta_fn is not None
@@ -1454,10 +1816,10 @@ class Tpot41TargetRuntime:
                 os.environ.get("MK_TPOT41_OPT41_FAST_SOURCES", "0") == "1"
                 and self.enable_opt41_verify_in_graph
             )
-            self._vmeta_kv_c1 = _alloc_aligned((1,), torch.int32, self.device, 32)
-            self._vmeta_cmp_c2 = _alloc_aligned((1,), torch.int32, self.device, 32)
-            self._vmeta_res_c2 = _alloc_aligned((1,), torch.int32, self.device, 32)
-            self._vmeta_vis_c1 = _alloc_aligned((6, 1), torch.int32, self.device, 32)
+            self._vmeta_kv_c1 = _alloc_aligned((16,), torch.int32, self.device, 32)
+            self._vmeta_cmp_c2 = _alloc_aligned((16,), torch.int32, self.device, 32)
+            self._vmeta_res_c2 = _alloc_aligned((16,), torch.int32, self.device, 32)
+            self._vmeta_vis_c1 = _alloc_aligned((64, 1), torch.int32, self.device, 32)
 
             attn_so = (self.build_dir / "libattn_normal.so").resolve(strict=True)
             self.attn_normal_lib = ct.CDLL(str(attn_so))
@@ -1544,10 +1906,10 @@ class Tpot41TargetRuntime:
             self._idx_q_backend_hooked = False
             self._idx_q_logged = False
             if self.enable_fused_index_q:
-                self.idx_q_packed = _alloc_aligned((6, 32, 64), torch.uint8, self.device, 64)
-                self.idx_q_scale = _alloc_aligned((6, 32, 4), torch.uint8, self.device, 64)
-                self.idx_head_w = _alloc_aligned((6, 32), torch.float32, self.device, 64)
-                self._dummy_qlora_6 = _alloc_aligned((6, 1280), torch.bfloat16, self.device, 64)
+                self.idx_q_packed = _alloc_aligned((64, 32, 64), torch.uint8, self.device, 64)
+                self.idx_q_scale = _alloc_aligned((64, 32, 4), torch.uint8, self.device, 64)
+                self.idx_head_w = _alloc_aligned((64, 32), torch.float32, self.device, 64)
+                self._dummy_qlora_6 = _alloc_aligned((64, 1280), torch.bfloat16, self.device, 64)
                 self._idx_rope_cache: dict[int, torch.Tensor] = {}
 
             self.pa_lut_fp8 = (
@@ -1581,7 +1943,8 @@ class Tpot41TargetRuntime:
         try:
             for idx, layer in enumerate(layers):
                 b, sb, db, dsb, shup, shdown = reader.load_layer_tp8_moe(
-                    idx, self.rank, self.device, group=self.reducer.device_group
+                    idx, self.rank, self.device, group=self.reducer.device_group,
+                    native_mx4_w13=self.enable_w13_hybrid_fp4,
                 )
 
                 gate = layer.mlp.gate
@@ -1592,6 +1955,7 @@ class Tpot41TargetRuntime:
 
                 ffn_fn = _alloc_aligned((24, 4 * D), torch.float32, self.device, 64)
                 ffn_fn.copy_(layer.hc_ffn_fn.data.float())
+                ffn_fn_dual = _pack_fn_dual(layer.hc_ffn_fn.data)
                 ffn_base = _alloc_aligned((32,), torch.float32, self.device, 64)
                 ffn_base.zero_()
                 ffn_base[:24].copy_(layer.hc_ffn_base.data.float())
@@ -1613,6 +1977,7 @@ class Tpot41TargetRuntime:
                     db=db,
                     dsb=dsb,
                     fn=ffn_fn,
+                    fn_dual=ffn_fn_dual,
                     base=ffn_base,
                     scale=ffn_scale,
                     norm=ffn_norm,
@@ -1647,7 +2012,7 @@ class Tpot41TargetRuntime:
                 mb_w_ptrs = (
                     v["gate"].data_ptr(), v["bias"].data_ptr(), v["shup"].data_ptr(), v["shdown"].data_ptr(),
                     v["b"].data_ptr(), v["sb"].data_ptr(), v["db"].data_ptr(), v["dsb"].data_ptr(),
-                    v["table"].data_ptr(), v["fn"].data_ptr(), v["base"].data_ptr(), v["scale"].data_ptr(),
+                    v["table"].data_ptr(), v["fn_dual"].data_ptr(), v["base"].data_ptr(), v["scale"].data_ptr(),
                     v["norm"].data_ptr(),
                 )
                 self.moe_layers.append(dict(v=v, ptrs=ptrs, scalars=scalars, mb_w_ptrs=mb_w_ptrs))
@@ -1668,11 +2033,11 @@ class Tpot41TargetRuntime:
                         scale=attn_scale,
                         norm=attn_norm,
                         res=_alloc_aligned((8, 4, D), torch.bfloat16, self.device, 64),
-                        y=_alloc_aligned((8, D), torch.bfloat16, self.device, 64),
-                        nxt=_alloc_aligned((8, 4), torch.float32, self.device, 64),
-                        post=_alloc_aligned((8, 4), torch.float32, self.device, 64),
-                        comb=_alloc_aligned((8, 4, 4), torch.float32, self.device, 64),
-                        pre_in=_alloc_aligned((8, 4), torch.float32, self.device, 64),
+                        y=_alloc_aligned((64, D), torch.bfloat16, self.device, 64),
+                        nxt=_alloc_aligned((64, 4), torch.float32, self.device, 64),
+                        post=_alloc_aligned((64, 4), torch.float32, self.device, 64),
+                        comb=_alloc_aligned((64, 4, 4), torch.float32, self.device, 64),
+                        pre_in=_alloc_aligned((64, 4), torch.float32, self.device, 64),
                         eps=float(hc_cfg.eps),
                         rms_eps=float(hc_cfg.rms_eps),
                         rounds=int(hc_cfg.sinkhorn_iters),
@@ -1716,6 +2081,8 @@ class Tpot41TargetRuntime:
                                     self._idx_rope_cache[fcid] = rtbl
                             else:
                                 rtbl = self.pa_attn_layers[idx]["table"]
+                            if getattr(idxer, "_tpot41_knorm_f32", None) is None and getattr(idxer, "k_norm", None) is not None:
+                                idxer._tpot41_knorm_f32 = idxer.k_norm.weight.data.to(torch.float32).contiguous()
                             self.idx_q_layers[idx] = dict(
                                 b_idx_q=b_iq,
                                 sb_idx_q=sb_iq,
@@ -2201,6 +2568,486 @@ class Tpot41TargetRuntime:
             raise RuntimeError(f"Normal(from_x) run_pa_scatter_ori_kv failed at L{layer_id} (rc={rc})")
         return out_f32.view(6, D)
 
+    def run_attn_normal_mb(
+        self,
+        layer_id: int,
+        x: torch.Tensor,
+        positions: torch.Tensor,
+        forward_batch: Any,
+        fuse_expand: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        skip_wqa: bool = False,
+    ) -> torch.Tensor | None:
+        """Run multi-batch (2 <= bs <= 8, T <= 64) PA Attention + 64-AIV 1-wave MTE AllReduce; returns None to fall back."""
+        from sglang.srt.model_executor.forward_context import get_attn_backend
+
+        pa = self.pa_attn_layers.get(layer_id)
+        if pa is None or not self.enable_attn_normal_mb:
+            return None
+        bs = int(getattr(forward_batch, "batch_size", 0))
+        t = int(x.shape[0])
+        if (
+            bs < 2
+            or bs > 8
+            or t <= 0
+            or t > 64
+            or (t % bs) != 0
+            or not forward_batch.forward_mode.is_target_verify()
+            or getattr(forward_batch, "ragged_verify_layout", None) is not None
+            or (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
+        ):
+            return None
+        n_tok = t // bs
+        if n_tok < 1 or n_tok > 8:
+            return None
+
+        attn_backend = get_attn_backend()
+        fm = attn_backend.forward_metadata
+        pool = attn_backend.token_to_kv_pool
+        if getattr(pool, "uniform_fp8", False):
+            return None
+        ori_kv = pool.get_swa_buffer(layer_id).view(torch.uint8)
+        if int(ori_kv.shape[-1]) != 544:
+            return None
+
+        swa_pt = fm.swa_page_table
+        if swa_pt is None or int(swa_pt.shape[0]) < bs:
+            return None
+        if swa_pt.dtype != torch.int32 or not swa_pt.is_contiguous():
+            swa_pt = swa_pt.to(torch.int32).contiguous()
+        swa_loc = attn_backend.get_swa_out_cache_loc(forward_batch).reshape(-1)
+        if int(swa_loc.numel()) < t:
+            return None
+        if not swa_loc.is_contiguous():
+            swa_loc = swa_loc.contiguous()
+
+        c_ratio = pa["compress_ratio"]
+        cmp_kv = cmp_pt = topk = topk_len = None
+        ncp = cmp_ps = cmp_pt_stride = cmp_mp = 0
+        if c_ratio > 0:
+            cmp_kv = pool.get_compress_buffer(layer_id, False).view(torch.uint8)
+            if int(cmp_kv.shape[-1]) != 320:
+                return None
+            cmp_pt = getattr(fm, f"c{c_ratio}_page_table", None)
+            topk_len = getattr(fm, f"dsv41_cmp_topk_length_c{c_ratio}", None)
+            if topk_len is None and hasattr(attn_backend, "_dsv41_cmp_topk_length"):
+                topk_len = attn_backend._dsv41_cmp_topk_length(forward_batch, c_ratio)
+            topk = (
+                attn_backend._dsv41_topk_for_layer(fm, layer_id, c_ratio)
+                if hasattr(attn_backend, "_dsv41_topk_for_layer")
+                else getattr(fm, f"c{c_ratio}_topk_indices", None)
+            )
+            if cmp_pt is None or topk is None or int(cmp_pt.shape[0]) < bs or int(topk.shape[0]) < t or int(topk.shape[1]) != 512:
+                return None
+            if cmp_pt.dtype != torch.int32 or not cmp_pt.is_contiguous():
+                cmp_pt = cmp_pt.to(torch.int32).contiguous()
+            if topk.dtype != torch.int32 or not topk.is_contiguous():
+                topk = topk.to(torch.int32).contiguous()
+            if topk_len is not None and (topk_len.dtype != torch.int32 or not topk_len.is_contiguous()):
+                topk_len = topk_len.to(torch.int32).contiguous()
+            ncp = 512
+            cmp_ps = int(cmp_kv.shape[1])
+            cmp_pt_stride = int(cmp_pt.stride(0))
+            cmp_mp = int(cmp_pt.shape[1])
+
+        x_c = x if (x.dtype == torch.bfloat16 and x.is_contiguous() and (x.data_ptr() & 31) == 0) else x.to(torch.bfloat16).contiguous()
+        pos_1d = positions.reshape(-1)
+        if pos_1d.dtype == torch.int64 and pos_1d.is_contiguous() and (pos_1d.data_ptr() & 31) == 0:
+            pos_t = pos_1d
+        else:
+            self.attn_mb_pos[:t].copy_(pos_1d[:t])
+            pos_t = self.attn_mb_pos
+
+        use_mte64 = getattr(self.reducer, "has_mb64", False) and os.environ.get("MK_TPOT41_MTE64", "1") == "1"
+        do_fuse_exp = (
+            fuse_expand is not None
+            and use_mte64
+            and os.environ.get("MK_TPOT41_FUSE_ATTN_MOE_EXP", "1") == "1"
+            and (fuse_expand[4].data_ptr() & 31) == 0
+        )
+        do_skip_wqa = skip_wqa and os.environ.get("MK_TPOT41_SKIP_INDEXED_WQA", "1") == "1"
+        flags = (
+            1  # with_comm
+            | (1 << 2)  # do_scatter_ori
+            | ((1 << 3) if swa_loc.dtype == torch.int64 else 0)
+            | ((1 << 4) if use_mte64 else 0)
+            | ((1 << 7) if do_fuse_exp else 0)
+            | ((1 << 13) if do_skip_wqa else 0)
+        )
+        max_ori_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+        base_ptrs = (
+            x_c.data_ptr(),
+            pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+            pa["qn"].data_ptr(), pa["kn"].data_ptr(),
+            pa["b_q"].data_ptr(), pa["sb_q"].data_ptr(),
+            pa["b_a"].data_ptr(), pa["sb_a"].data_ptr(),
+            pa["b_b"].data_ptr(), pa["sb_b"].data_ptr(),
+            pa["table"].data_ptr(), pa["sink"].data_ptr(),
+            self.attn_mb_out.data_ptr(), self.attn_mb_ws.data_ptr(),
+            pos_t.data_ptr(),
+            ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_lut_fp8.data_ptr(), swa_loc.data_ptr(),
+            cmp_kv.data_ptr() if cmp_kv is not None else 0,
+            cmp_pt.data_ptr() if cmp_pt is not None else 0,
+            topk.data_ptr() if topk is not None else 0,
+            topk_len.data_ptr() if topk_len is not None else 0,
+            self.pa_lut_fp4.data_ptr() if cmp_kv is not None else 0,
+        )
+        exp_keeps: tuple[Any, ...] = ()
+        if do_fuse_exp:
+            h_e, post_e, comb_e, pre_e, out_res_e = fuse_expand
+            if not (h_e.dtype == torch.bfloat16 and h_e.is_contiguous() and (h_e.data_ptr() & 31) == 0):
+                self.mb_h_in[:t].copy_(h_e.reshape(t, 4, D))
+                h_e = self.mb_h_in[:t]
+            if not (post_e.dtype == torch.float32 and post_e.is_contiguous() and (post_e.data_ptr() & 31) == 0):
+                self.mb_post_in[:t].copy_(post_e.reshape(t, 4))
+                post_e = self.mb_post_in[:t]
+            if not (comb_e.dtype == torch.float32 and comb_e.is_contiguous() and (comb_e.data_ptr() & 31) == 0):
+                self.mb_comb_in[:t].copy_(comb_e.reshape(t, 4, 4))
+                comb_e = self.mb_comb_in[:t]
+            if not (pre_e.dtype == torch.float32 and pre_e.is_contiguous() and (pre_e.data_ptr() & 31) == 0):
+                self.mb_pre_in[:t].copy_(pre_e.reshape(t, 4))
+                pre_e = self.mb_pre_in[:t]
+            p_arr = (_PTR * 31)(
+                *base_ptrs,
+                h_e.data_ptr(), post_e.data_ptr(), comb_e.data_ptr(), pre_e.data_ptr(),
+                out_res_e.data_ptr(), self.mb_ws_misc.data_ptr(),
+            )
+            exp_keeps = (h_e, post_e, comb_e, pre_e, out_res_e)
+        else:
+            p_arr = (_PTR * 25)(*base_ptrs)
+        self._last_attn_pre_expanded = do_fuse_exp
+        rank, win_arr = self.reducer.windows()
+        if self.opcmd.enabled:
+            self._opcmd_keep.extend((x_c, pos_t, swa_pt, swa_loc, cmp_pt, topk, topk_len, *exp_keeps))
+            rc = self.opcmd.lib.opcmd_attn_normal_mb(
+                self.attn_mb_fn_ptr, p_arr,
+                bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                ncp, cmp_ps, cmp_pt_stride, cmp_mp,
+                pa["eps"], rank, flags, win_arr,
+            )
+        else:
+            stream = int(torch.npu.current_stream(self.device).npu_stream)
+            rc = self.attn_mb_fn(
+                p_arr,
+                bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                ncp, cmp_ps, cmp_pt_stride, cmp_mp,
+                pa["eps"], rank, flags, win_arr, _PTR(stream),
+            )
+        if rc != 0:
+            raise RuntimeError(f"libattn_normal_mb.so failed at L{layer_id} bs={bs} n_tok={n_tok} (rc={rc})")
+        if not self._attn_mb_logged and self.rank == 0:
+            self._attn_mb_logged = True
+            print(
+                f"[sgl_npu_mega][tpot41] ACTIVE: Multi-Batch PA Attention "
+                f"(libattn_normal_mb.so, bs={bs}, T={t}, mte64={use_mte64}, fuse_exp={do_fuse_exp})",
+                flush=True,
+            )
+        if do_skip_wqa and not getattr(self, "_attn_mb_skip_wqa_logged", False) and self.rank == 0:
+            self._attn_mb_skip_wqa_logged = True
+            print(
+                f"[sgl_npu_mega][tpot41] ACTIVE: Skip duplicate wq_a/q_norm on Indexed Attention "
+                f"(kFlagSkipWqa=1<<13, L{layer_id}, bs={bs}, T={t})",
+                flush=True,
+            )
+        return self.attn_mb_out[:t]
+
+    def run_attn_normal_mb_hc(
+        self,
+        layer_id: int,
+        h: torch.Tensor,
+        pre: torch.Tensor | None,
+        positions: torch.Tensor,
+        forward_batch: Any,
+        tap_out: torch.Tensor | None = None,
+        out_res_exp: torch.Tensor | None = None,
+        pre_collapsed: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        """Fused multi-batch (2 <= bs <= 8, T <= 64) Stage-0 mHC + optional Aux Tap + PA Attention + RS+AG."""
+        from sglang.srt.model_executor.forward_context import get_attn_backend
+
+        pa = self.pa_attn_layers.get(layer_id)
+        if pa is None or not self.enable_attn_mb_hc:
+            return None
+        bs = int(getattr(forward_batch, "batch_size", 0))
+        t = int(h.shape[0])
+        if (
+            bs < 2
+            or bs > 8
+            or t <= 0
+            or t > 64
+            or (t % bs) != 0
+            or not forward_batch.forward_mode.is_target_verify()
+            or getattr(forward_batch, "ragged_verify_layout", None) is not None
+            or (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
+        ):
+            return None
+        n_tok = t // bs
+        if n_tok < 1 or n_tok > 8:
+            return None
+
+        attn_backend = get_attn_backend()
+        fm = attn_backend.forward_metadata
+        pool = attn_backend.token_to_kv_pool
+        if getattr(pool, "uniform_fp8", False):
+            return None
+        ori_kv = pool.get_swa_buffer(layer_id).view(torch.uint8)
+        if int(ori_kv.shape[-1]) != 544:
+            return None
+
+        swa_pt = fm.swa_page_table
+        if swa_pt is None or int(swa_pt.shape[0]) < bs:
+            return None
+        if swa_pt.dtype != torch.int32 or not swa_pt.is_contiguous():
+            swa_pt = swa_pt.to(torch.int32).contiguous()
+        swa_loc = attn_backend.get_swa_out_cache_loc(forward_batch).reshape(-1)
+        if int(swa_loc.numel()) < t:
+            return None
+        if not swa_loc.is_contiguous():
+            swa_loc = swa_loc.contiguous()
+
+        c_ratio = pa["compress_ratio"]
+        cmp_kv = cmp_pt = topk = topk_len = None
+        ncp = cmp_ps = cmp_pt_stride = cmp_mp = 0
+        if c_ratio > 0:
+            cmp_kv = pool.get_compress_buffer(layer_id, False).view(torch.uint8)
+            if int(cmp_kv.shape[-1]) != 320:
+                return None
+            cmp_pt = getattr(fm, f"c{c_ratio}_page_table", None)
+            topk_len = getattr(fm, f"dsv41_cmp_topk_length_c{c_ratio}", None)
+            if topk_len is None and hasattr(attn_backend, "_dsv41_cmp_topk_length"):
+                topk_len = attn_backend._dsv41_cmp_topk_length(forward_batch, c_ratio)
+            topk = (
+                attn_backend._dsv41_topk_for_layer(fm, layer_id, c_ratio)
+                if hasattr(attn_backend, "_dsv41_topk_for_layer")
+                else getattr(fm, f"c{c_ratio}_topk_indices", None)
+            )
+            if cmp_pt is None or topk is None or int(cmp_pt.shape[0]) < bs or int(topk.shape[0]) < t or int(topk.shape[1]) != 512:
+                return None
+            if cmp_pt.dtype != torch.int32 or not cmp_pt.is_contiguous():
+                cmp_pt = cmp_pt.to(torch.int32).contiguous()
+            if topk.dtype != torch.int32 or not topk.is_contiguous():
+                topk = topk.to(torch.int32).contiguous()
+            if topk_len is not None and (topk_len.dtype != torch.int32 or not topk_len.is_contiguous()):
+                topk_len = topk_len.to(torch.int32).contiguous()
+            ncp = 512
+            cmp_ps = int(cmp_kv.shape[1])
+            cmp_pt_stride = int(cmp_pt.stride(0))
+            cmp_mp = int(cmp_pt.shape[1])
+
+        hc = self.hc_layers[layer_id]
+        h_c = h if (h.dtype == torch.bfloat16 and h.is_contiguous() and (h.data_ptr() & 31) == 0) else h.to(torch.bfloat16).contiguous()
+        pre_keep = None
+        if pre is None:
+            pre_ptr = self.onehot_8.data_ptr()
+        elif pre.dtype == torch.float32 and pre.is_contiguous() and (pre.data_ptr() & 63) == 0:
+            pre_ptr = pre.data_ptr()
+            pre_keep = pre
+        else:
+            hc["pre_in"][:t].copy_(pre.reshape(t, 4))
+            pre_ptr = hc["pre_in"].data_ptr()
+
+        pos_1d = positions.reshape(-1)
+        if pos_1d.dtype == torch.int64 and pos_1d.is_contiguous() and (pos_1d.data_ptr() & 31) == 0:
+            pos_t = pos_1d
+        else:
+            self.attn_mb_pos[:t].copy_(pos_1d[:t])
+            pos_t = self.attn_mb_pos
+
+        use_mte64 = getattr(self.reducer, "has_mb64", False) and os.environ.get("MK_TPOT41_MTE64", "1") == "1"
+        do_fuse_exp = (
+            out_res_exp is not None
+            and use_mte64
+            and os.environ.get("MK_TPOT41_FUSE_ATTN_MOE_EXP", "1") == "1"
+            and (out_res_exp.data_ptr() & 31) == 0
+        )
+        flags = (
+            1
+            | (1 << 2)
+            | ((1 << 3) if swa_loc.dtype == torch.int64 else 0)
+            | ((1 << 4) if use_mte64 else 0)
+            | ((1 << 7) if do_fuse_exp else 0)
+            | ((1 << 12) if pre_collapsed else 0)
+        )
+        max_ori_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+        tap_ptr = tap_out.data_ptr() if tap_out is not None else 0
+        base34 = (
+            h_c.data_ptr(),
+            pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+            pa["qn"].data_ptr(), pa["kn"].data_ptr(),
+            pa["b_q"].data_ptr(), pa["sb_q"].data_ptr(),
+            pa["b_a"].data_ptr(), pa["sb_a"].data_ptr(),
+            pa["b_b"].data_ptr(), pa["sb_b"].data_ptr(),
+            pa["table"].data_ptr(), pa["sink"].data_ptr(),
+            self.attn_mb_out.data_ptr(), self.attn_mb_ws.data_ptr(),
+            pos_t.data_ptr(),
+            ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_lut_fp8.data_ptr(), swa_loc.data_ptr(),
+            cmp_kv.data_ptr() if cmp_kv is not None else 0,
+            cmp_pt.data_ptr() if cmp_pt is not None else 0,
+            topk.data_ptr() if topk is not None else 0,
+            topk_len.data_ptr() if topk_len is not None else 0,
+            self.pa_lut_fp4.data_ptr() if cmp_kv is not None else 0,
+            pre_ptr, hc["fn_dual"].data_ptr(),
+            hc["base"].data_ptr(), hc["scale"].data_ptr(), hc["norm"].data_ptr(),
+            hc["nxt"].data_ptr(), hc["post"].data_ptr(), hc["comb"].data_ptr(),
+            tap_ptr,
+        )
+        if do_fuse_exp:
+            p_hc = (_PTR * 36)(*base34, out_res_exp.data_ptr(), self.mb_ws_misc.data_ptr())
+        else:
+            p_hc = (_PTR * 34)(*base34)
+        self._last_attn_pre_expanded = do_fuse_exp
+        rank, win_arr = self.reducer.windows()
+        if self.opcmd.enabled:
+            self._opcmd_keep.extend((h_c, pre_keep, pos_t, swa_pt, swa_loc, cmp_pt, topk, topk_len, tap_out, out_res_exp))
+            rc = self.opcmd.lib.opcmd_attn_normal_mb_hc(
+                self.attn_mb_hc_fn_ptr, p_hc,
+                bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                ncp, cmp_ps, cmp_pt_stride, cmp_mp,
+                pa["eps"], hc["eps"], hc["rms_eps"], hc["rounds"],
+                rank, flags, win_arr,
+            )
+        else:
+            stream = int(torch.npu.current_stream(self.device).npu_stream)
+            rc = self.attn_mb_hc_fn(
+                p_hc,
+                bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                ncp, cmp_ps, cmp_pt_stride, cmp_mp,
+                pa["eps"], hc["eps"], hc["rms_eps"], hc["rounds"],
+                rank, flags, win_arr, _PTR(stream),
+            )
+        if rc != 0:
+            raise RuntimeError(f"libattn_normal_mb.so run_attn_normal_mb_hc failed at L{layer_id} bs={bs} n_tok={n_tok} (rc={rc})")
+        if not self._attn_mb_hc_logged and self.rank == 0:
+            self._attn_mb_hc_logged = True
+            print(
+                f"[sgl_npu_mega][tpot41] ACTIVE: Fused Multi-Batch mHC + PA Attention "
+                f"(run_attn_normal_mb_hc, bs={bs}, T={t}, mte64={use_mte64}, fuse_exp={do_fuse_exp}, pre_col={pre_collapsed})",
+                flush=True,
+            )
+        return h_c, self.attn_mb_out[:t], hc["nxt"][:t], hc["post"][:t], hc["comb"][:t]
+
+    def _ensure_idx_q_backend_hook(self, attn_backend: Any) -> None:
+        if not self._idx_q_backend_hooked and hasattr(attn_backend, "_dsv41_index_q"):
+            orig_idx_q = getattr(attn_backend, "_tpot41_orig_dsv41_index_q", attn_backend._dsv41_index_q)
+            attn_backend._tpot41_orig_dsv41_index_q = orig_idx_q
+            rt_ref = self
+
+            def _hooked_dsv41_index_q(self_b, layer_arg, x_arg, q_lora_arg, pos_arg):
+                lid_arg = getattr(layer_arg, "layer_id", None)
+                if lid_arg is not None and lid_arg in rt_ref._precomputed_index_q:
+                    precomp = rt_ref._precomputed_index_q[lid_arg]
+                    if int(x_arg.shape[0]) == int(precomp[0].shape[0]):
+                        return rt_ref._precomputed_index_q.pop(lid_arg)
+                return orig_idx_q(layer_arg, x_arg, q_lora_arg, pos_arg)
+
+            attn_backend._dsv41_index_q = types.MethodType(_hooked_dsv41_index_q, attn_backend)
+            self._idx_q_backend_hooked = True
+
+    def run_indexed_q_prologue_mb(
+        self,
+        layer_id: int,
+        h: torch.Tensor | None,
+        pre: torch.Tensor | None,
+        positions: torch.Tensor,
+        attn_backend: Any,
+        precomputed_hc: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        pre_collapsed: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        """Fused multi-batch (T <= 64) Indexed Q-Prologue: mHC (optional) + wq_a + weights_proj + q_norm + idx_wq_b + RoPE + MXFP4."""
+        if not getattr(self, "enable_indexed_q_prologue_mb", False):
+            return None
+        iq_entry = self.idx_q_layers.get(layer_id)
+        pa = self.pa_attn_layers.get(layer_id)
+        if iq_entry is None or pa is None:
+            return None
+
+        self._ensure_idx_q_backend_hook(attn_backend)
+        hc = self.hc_layers[layer_id]
+        if precomputed_hc is not None:
+            residual, x, pre_for_ffn, attn_post, attn_comb = precomputed_hc
+            t = int(x.shape[0])
+            if t < 1 or t > 64:
+                return None
+            with_hc = 0
+            h_c = pre_keep = None
+            h_ptr = pre_ptr = 0
+            y_c = x if (x.dtype == torch.bfloat16 and x.is_contiguous() and (x.data_ptr() & 31) == 0) else x.to(torch.bfloat16).contiguous()
+            y_ptr = y_c.data_ptr()
+        else:
+            if h is None:
+                return None
+            t = int(h.shape[0])
+            if t < 1 or t > 64:
+                return None
+            with_hc = 2 if pre_collapsed else 1
+            h_c = h if (h.dtype == torch.bfloat16 and h.is_contiguous() and (h.data_ptr() & 31) == 0) else h.to(torch.bfloat16).contiguous()
+            pre_keep = None
+            if pre is None:
+                pre_ptr = self.onehot_8.data_ptr()
+            elif pre.dtype == torch.float32 and pre.is_contiguous() and (pre.data_ptr() & 63) == 0:
+                pre_ptr = pre.data_ptr()
+                pre_keep = pre
+            else:
+                hc["pre_in"][:t].copy_(pre.reshape(t, 4))
+                pre_ptr = hc["pre_in"].data_ptr()
+            h_ptr = h_c.data_ptr()
+            residual = h_c
+            x = hc["y"][:t]
+            y_c = None
+            y_ptr = hc["y"].data_ptr()
+            pre_for_ffn = hc["nxt"][:t]
+            attn_post = hc["post"][:t]
+            attn_comb = hc["comb"][:t]
+
+        pos_1d = positions.reshape(-1)
+        if pos_1d.dtype == torch.int64 and pos_1d.is_contiguous() and (pos_1d.data_ptr() & 31) == 0:
+            pos_t = pos_1d
+        else:
+            self.attn_mb_pos[:t].copy_(pos_1d[:t])
+            pos_t = self.attn_mb_pos
+
+        p22 = (_PTR * 22)(
+            pa["b_in"].data_ptr(), pa["sb_in"].data_ptr(),
+            pa["qn"].data_ptr(),
+            iq_entry["b_idx_q"].data_ptr(), iq_entry["sb_idx_q"].data_ptr(),
+            iq_entry["w_proj"].data_ptr(), iq_entry["table"].data_ptr(),
+            pos_t.data_ptr(),
+            self.attn_mb_ws.data_ptr(),
+            h_ptr, pre_ptr, hc["fn_dual"].data_ptr(),
+            hc["base"].data_ptr(), hc["scale"].data_ptr(), hc["norm"].data_ptr(),
+            y_ptr,
+            hc["nxt"].data_ptr(), hc["post"].data_ptr(), hc["comb"].data_ptr(),
+            self.idx_q_packed.data_ptr(), self.idx_q_scale.data_ptr(), self.idx_head_w.data_ptr(),
+        )
+        if self.opcmd.enabled:
+            self._opcmd_keep.extend((h_c, pre_keep, y_c, pos_t))
+            rc = self.opcmd.lib.opcmd_indexed_q_prologue_mb(
+                self.idx_q_prologue_mb_ptr, p22,
+                t, with_hc,
+                pa["eps"], hc["eps"], hc["rms_eps"], hc["rounds"], iq_entry["hw_scale"],
+            )
+        else:
+            stream = int(torch.npu.current_stream(self.device).npu_stream)
+            rc = self.idx_q_prologue_mb_fn(
+                p22, t, with_hc,
+                pa["eps"], hc["eps"], hc["rms_eps"], hc["rounds"], iq_entry["hw_scale"],
+                _PTR(stream),
+            )
+        if rc != 0:
+            raise RuntimeError(f"run_indexed_q_prologue_mb failed at L{layer_id} T={t} with_hc={with_hc} (rc={rc})")
+        if not self._idx_q_mb_logged and self.rank == 0:
+            self._idx_q_mb_logged = True
+            print(
+                f"[sgl_npu_mega][tpot41] ACTIVE: Multi-Batch Fused 8-Layer Indexed Q Prologue "
+                f"(libattn_normal_mb.so, T={t}, layers={sorted(self.idx_q_layers)})",
+                flush=True,
+            )
+        self._precomputed_index_q[layer_id] = (
+            self.idx_q_packed[:t],
+            self.idx_q_scale[:t].view(t, 32, 2, 2),
+            self.idx_head_w[:t],
+        )
+        return residual, x, pre_for_ffn, attn_post, attn_comb
+
     def run_indexed_attn_pa_hybrid(
         self,
         layer_id: int,
@@ -2223,19 +3070,7 @@ class Tpot41TargetRuntime:
 
         iq_entry = self.idx_q_layers.get(layer_id) if getattr(self, "enable_fused_index_q", False) else None
         if iq_entry is not None:
-            if not self._idx_q_backend_hooked and hasattr(attn_backend, "_dsv41_index_q"):
-                orig_idx_q = getattr(attn_backend, "_tpot41_orig_dsv41_index_q", attn_backend._dsv41_index_q)
-                attn_backend._tpot41_orig_dsv41_index_q = orig_idx_q
-                rt_ref = self
-
-                def _hooked_dsv41_index_q(self_b, layer_arg, x_arg, q_lora_arg, pos_arg):
-                    lid_arg = getattr(layer_arg, "layer_id", None)
-                    if lid_arg is not None and lid_arg in rt_ref._precomputed_index_q and int(x_arg.shape[0]) == 6:
-                        return rt_ref._precomputed_index_q.pop(lid_arg)
-                    return orig_idx_q(layer_arg, x_arg, q_lora_arg, pos_arg)
-
-                attn_backend._dsv41_index_q = types.MethodType(_hooked_dsv41_index_q, attn_backend)
-                self._idx_q_backend_hooked = True
+            self._ensure_idx_q_backend_hook(attn_backend)
 
             hc = self.hc_layers[layer_id]
             if precomputed_hc is not None:
@@ -2330,9 +3165,9 @@ class Tpot41TargetRuntime:
                 ref_ql, _ = sa.wq_a(x) if not getattr(sa, "fuse_wqa_wkv", False) else (sa.wqkv_a(x)[0][..., : sa.q_lora_rank], None)
                 ref_ql = sa.q_norm(ref_ql)
                 ref_qp, ref_qs, ref_hw = attn_backend._tpot41_orig_dsv41_index_q(sa, x, ref_ql, positions)
-                qp_match = float((self.idx_q_packed == ref_qp).float().mean().item())
-                qs_match = float((self.idx_q_scale.view(6, 32, 2, 2) == ref_qs).float().mean().item())
-                hw_err = float((self.idx_head_w - ref_hw).abs().max().item())
+                qp_match = float((self.idx_q_packed[:6] == ref_qp).float().mean().item())
+                qs_match = float((self.idx_q_scale[:6].view(6, 32, 2, 2) == ref_qs).float().mean().item())
+                hw_err = float((self.idx_head_w[:6] - ref_hw).abs().max().item())
                 if self.rank == 0:
                     print(
                         f"[sgl_npu_mega][s5f_parity] FUSED_INDEX_Q L{layer_id}: qp_exact={qp_match:.4f} qs_exact={qs_match:.4f} hw_max_err={hw_err:.6f}",
@@ -2342,14 +3177,14 @@ class Tpot41TargetRuntime:
 
             e_src = self._prof_begin("idx_sources")
             self._precomputed_index_q[layer_id] = (
-                self.idx_q_packed,
-                self.idx_q_scale.view(6, 32, 2, 2),
-                self.idx_head_w,
+                self.idx_q_packed[:6],
+                self.idx_q_scale[:6].view(6, 32, 2, 2),
+                self.idx_head_w[:6],
             )
             attn_backend.forward_low_ratio_sources(
                 layer=sa,
                 x=x,
-                q_lora=self._dummy_qlora_6,
+                q_lora=self._dummy_qlora_6[:6],
                 positions=positions,
                 forward_batch=forward_batch,
             )
@@ -2726,11 +3561,11 @@ class Tpot41TargetRuntime:
         layer_id: int,
         h: torch.Tensor,
         pre: torch.Tensor | None,
-        pending: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        pending: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None,
         kv: torch.Tensor,
         qk: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Fused prev-FFN HcPending + Engram Gate + Attn HC boundary (`libhc.so:run_ag_hc_boundary_cube_engram`)."""
+        """Fused (optional prev-FFN HcPending) + Engram Gate + Attn HC boundary (`libhc.so:run_ag_hc_boundary_cube_engram`)."""
         hc = self.hc_layers[layer_id]
         t = int(h.shape[0])
         h_c = h if h.is_contiguous() else h.contiguous()
@@ -2743,11 +3578,19 @@ class Tpot41TargetRuntime:
         else:
             hc["pre_in"][:t].copy_(pre.reshape(t, 4))
             pre_ptr = hc["pre_in"].data_ptr()
-        x_in, post_in, comb_in = pending
-        x_c = x_in if x_in.is_contiguous() else x_in.contiguous()
-        post_in_c = post_in if (post_in.dtype == torch.float32 and post_in.is_contiguous()) else post_in.float().contiguous()
-        comb_in_c = comb_in if (comb_in.dtype == torch.float32 and comb_in.is_contiguous()) else comb_in.float().contiguous()
-        x_is_fp32 = 1 if x_c.dtype == torch.float32 else 0
+        if pending is not None:
+            x_in, post_in, comb_in = pending
+            x_c = x_in if x_in.is_contiguous() else x_in.contiguous()
+            post_in_c = post_in if (post_in.dtype == torch.float32 and post_in.is_contiguous()) else post_in.float().contiguous()
+            comb_in_c = comb_in if (comb_in.dtype == torch.float32 and comb_in.is_contiguous()) else comb_in.float().contiguous()
+            x_is_fp32 = 1 if x_c.dtype == torch.float32 else 0
+            x_ptr, post_ptr, comb_ptr = x_c.data_ptr(), post_in_c.data_ptr(), comb_in_c.data_ptr()
+            res_buf = hc["res"]
+        else:
+            x_c = post_in_c = comb_in_c = None
+            x_is_fp32 = 0
+            x_ptr = post_ptr = comb_ptr = 0
+            res_buf = self.hc_mb_res
         kv_c = kv if kv.is_contiguous() else kv.contiguous()
         qk_c = qk if qk.is_contiguous() else qk.contiguous()
 
@@ -2755,8 +3598,8 @@ class Tpot41TargetRuntime:
             self._opcmd_keep.extend((h_c, pre_keep, x_c, post_in_c, comb_in_c, kv_c, qk_c))
             a17 = (_PTR * 17)(
                 h_c.data_ptr(), pre_ptr, hc["fn_dual"].data_ptr(),
-                x_c.data_ptr(), post_in_c.data_ptr(), comb_in_c.data_ptr(),
-                hc["res"].data_ptr(), self.hc_tmp.data_ptr(),
+                x_ptr, post_ptr, comb_ptr,
+                res_buf.data_ptr(), self.hc_tmp.data_ptr(),
                 hc["base"].data_ptr(), hc["scale"].data_ptr(), hc["norm"].data_ptr(),
                 hc["y"].data_ptr(), hc["nxt"].data_ptr(), hc["post"].data_ptr(),
                 hc["comb"].data_ptr(), kv_c.data_ptr(), qk_c.data_ptr(),
@@ -2768,16 +3611,16 @@ class Tpot41TargetRuntime:
             stream = int(torch.npu.current_stream(self.device).npu_stream)
             rc = self.hc_engram_fn(
                 h_c.data_ptr(), pre_ptr, hc["fn_dual"].data_ptr(),
-                x_c.data_ptr(), post_in_c.data_ptr(), comb_in_c.data_ptr(),
-                hc["res"].data_ptr(), self.hc_tmp.data_ptr(),
+                x_ptr, post_ptr, comb_ptr,
+                res_buf.data_ptr(), self.hc_tmp.data_ptr(),
                 hc["base"].data_ptr(), hc["scale"].data_ptr(), hc["norm"].data_ptr(),
                 hc["y"].data_ptr(), hc["nxt"].data_ptr(), hc["post"].data_ptr(),
                 hc["comb"].data_ptr(), kv_c.data_ptr(), qk_c.data_ptr(),
                 t, 1, x_is_fp32, hc["eps"], hc["rms_eps"], hc["rounds"], stream,
             )
         if rc != 0:
-            raise RuntimeError(f"libhc.so run_ag_hc_boundary_cube_engram failed at L{layer_id} (rc={rc})")
-        return hc["res"][:t], hc["y"][:t], hc["nxt"][:t], hc["post"][:t], hc["comb"][:t]
+            raise RuntimeError(f"libhc.so run_ag_hc_boundary_cube_engram failed at L{layer_id} T={t} (rc={rc})")
+        return res_buf[:t], hc["y"][:t], hc["nxt"][:t], hc["post"][:t], hc["comb"][:t]
 
     def _init_fused_engram(self, model: Any, reader: _SafetensorSliceReader) -> bool:
         """Pack TP8-sharded L1+L14 Engram WKV (3200x6144 NZ, +39 MB) for `libinput.so:ag_input_engram_sgl_mte`."""
@@ -2890,8 +3733,8 @@ class Tpot41TargetRuntime:
         ws_bytes = int(input_lib.ag_input_ws_bytes())
         ws = _alloc_aligned((max(ws_bytes, 4 * 1024 * 1024),), torch.uint8, dev, 512)
         ws.zero_()
-        kv_out = _alloc_aligned((2, 6, 25600), torch.bfloat16, dev, 64)
-        hashes_buf = _alloc_aligned((6, 2, 24), torch.int64, dev, 64)
+        kv_out = _alloc_aligned((2, 64, 25600), torch.bfloat16, dev, 64)
+        hashes_buf = _alloc_aligned((64, 2, 24), torch.int64, dev, 64)
         hashes_buf.zero_()
 
         # Optional fused 4-gram hash inside ag_input_engram_sgl_hash_mte (eliminates 45 PyTorch EngramHasher ops + 29.5us Cummax!)
@@ -2940,7 +3783,7 @@ class Tpot41TargetRuntime:
                     image_token_id=img_id,
                     mm_pad_shift=int(MM_PAD_SHIFT_VALUE),
                     vocab_size=int(tmap.numel()),
-                    pos_i64=_alloc_aligned((9,), torch.int64, dev, 64),
+                    pos_i64=_alloc_aligned((64,), torch.int64, dev, 64),
                 )
 
         self.engram_fused = dict(
@@ -3033,10 +3876,75 @@ class Tpot41TargetRuntime:
         fn.restype = ct.c_int
         fn_ptr = ct.cast(fn, _PTR).value
 
+        fn_mte64 = None
+        fn_mte64_ptr = 0
+        if (
+            os.environ.get("MK_TPOT41_MTE64_EMBED", "1") == "1"
+            and getattr(self.reducer, "has_mb64", False)
+            and (not self.opcmd.enabled or self.opcmd.has_comm_embed_mte64)
+        ):
+            fn_mte64 = getattr(comm_lib, "ag_comm_sharded_embed_mte64", None)
+            if fn_mte64 is not None:
+                fn_mte64.argtypes = [_PTR, _PTR, _PTR, u32, u32, u32, u32, u32, ct.POINTER(_PTR), _PTR]
+                fn_mte64.restype = ct.c_int
+                fn_mte64_ptr = ct.cast(fn_mte64, _PTR).value
+
         dev = self.device
         out_buf = _alloc_aligned((64, D), torch.bfloat16, dev, 64)
         ids_i64 = _alloc_aligned((64,), torch.int64, dev, 64)
-        self._mte_embed_state = dict(lib=comm_lib, fn=fn, fn_ptr=fn_ptr, out=out_buf, ids=ids_i64, logged=False)
+        out4_buf = None
+        marker_buf = None
+        if fn_mte64 is not None:
+            out4_buf = _alloc_aligned((64, 4, D), torch.bfloat16, dev, 64)
+            marker_buf = _alloc_aligned((64, D), torch.bfloat16, dev, 64)
+            _MTE64_EMBED_MARKERS[marker_buf.data_ptr()] = out4_buf
+            from sglang.kernels.ops.layernorm import mhc as mhc_ops_mod
+
+            if not getattr(mhc_ops_mod, "_tpot41_hc_broadcast_hooked", False):
+                orig_hc_bcast = mhc_ops_mod.hc_broadcast
+
+                def _tpot41_hc_broadcast(x: torch.Tensor, hc_mult: int) -> torch.Tensor:
+                    if int(hc_mult) == 4 and isinstance(x, torch.Tensor) and x.ndim == 2:
+                        o4 = _MTE64_EMBED_MARKERS.get(x.data_ptr())
+                        if o4 is not None:
+                            return o4[: int(x.shape[0])]
+                    return orig_hc_bcast(x, hc_mult)
+
+                mhc_ops_mod.hc_broadcast = _tpot41_hc_broadcast
+                mhc_ops_mod._tpot41_hc_broadcast_hooked = True
+
+            global _MTE64_EXPAND_HC_HOOKED
+            if not _MTE64_EXPAND_HC_HOOKED:
+                try:
+                    from sglang.srt.models.deepseek_v4_dspark import DeepseekV4ForCausalLMDSpark
+
+                    if hasattr(DeepseekV4ForCausalLMDSpark, "_expand_hc"):
+                        if not getattr(DeepseekV4ForCausalLMDSpark, "_tpot41_expand_hc_hooked", False):
+                            orig_dspark_expand = DeepseekV4ForCausalLMDSpark._expand_hc
+
+                            def _tpot41_dspark_expand_hc(self_m, embeds: torch.Tensor) -> torch.Tensor:
+                                if (
+                                    int(getattr(self_m, "hc_mult", 0)) == 4
+                                    and isinstance(embeds, torch.Tensor)
+                                    and embeds.ndim == 2
+                                ):
+                                    o4 = _MTE64_EMBED_MARKERS.get(embeds.data_ptr())
+                                    if o4 is not None:
+                                        return o4[: int(embeds.shape[0])]
+                                return orig_dspark_expand(self_m, embeds)
+
+                            DeepseekV4ForCausalLMDSpark._expand_hc = _tpot41_dspark_expand_hc
+                            DeepseekV4ForCausalLMDSpark._tpot41_expand_hc_hooked = True
+                        _MTE64_EXPAND_HC_HOOKED = True
+                except Exception:
+                    pass
+
+        self._mte_embed_state = dict(
+            lib=comm_lib, fn=fn, fn_ptr=fn_ptr,
+            fn_mte64=fn_mte64, fn_mte64_ptr=fn_mte64_ptr,
+            out=out_buf, out4=out4_buf, marker=marker_buf, ids=ids_i64,
+            logged=False, logged_mte64=False,
+        )
         orig_fwd = embed.forward
         rt = self
         from sglang.srt.layers.layer_boundary import get_attn_tp_context
@@ -3048,12 +3956,52 @@ class Tpot41TargetRuntime:
                 and not get_attn_tp_context().input_scattered
             ):
                 n = int(input_.shape[0])
+                rank, win_arr = rt.reducer.windows()
+                if n > 9 and fn_mte64 is not None:
+                    if input_.dtype in (torch.int32, torch.int64) and input_.is_contiguous():
+                        id_t = input_
+                        id_is_i32 = 1 if input_.dtype == torch.int32 else 0
+                    else:
+                        ids_i64[:n].copy_(input_)
+                        id_t = ids_i64
+                        id_is_i32 = 0
+                    fuse_rep4 = (
+                        out4_buf is not None
+                        and marker_buf is not None
+                        and _MTE64_EXPAND_HC_HOOKED
+                        and torch.npu.is_current_stream_capturing()
+                    )
+                    dst_t = out4_buf if fuse_rep4 else out_buf
+                    rep_rows = 4 if fuse_rep4 else 1
+                    if rt.opcmd.enabled:
+                        rt._opcmd_keep.append(id_t)
+                        rc = rt.opcmd.lib.opcmd_comm_sharded_embed_mte64(
+                            fn_mte64_ptr, dst_t.data_ptr(), id_t.data_ptr(), self_e.weight.data.data_ptr(),
+                            n, rows_per_rank, rep_rows, id_is_i32, rank, win_arr,
+                        )
+                    else:
+                        stream = int(torch.npu.current_stream(dev).npu_stream)
+                        rc = fn_mte64(
+                            dst_t.data_ptr(), id_t.data_ptr(), self_e.weight.data.data_ptr(),
+                            n, rows_per_rank, rep_rows, id_is_i32, rank, win_arr, _PTR(stream),
+                        )
+                    if rc != 0:
+                        raise RuntimeError(f"libcomm.so ag_comm_sharded_embed_mte64 failed (rc={rc})")
+                    if not rt._mte_embed_state["logged_mte64"] and rt.rank == 0:
+                        rt._mte_embed_state["logged_mte64"] = True
+                        print(
+                            f"[sgl_npu_mega][tpot41] ACTIVE: MTE64 embed_tokens "
+                            f"(libcomm.so ag_comm_sharded_embed_mte64, T={n}, rep={rep_rows}, 1 wave)",
+                            flush=True,
+                        )
+                    if fuse_rep4:
+                        return marker_buf[:n]
+                    return out_buf[:n]
                 if input_.dtype == torch.int64 and input_.is_contiguous():
                     id_t = input_
                 else:
                     ids_i64[:n].copy_(input_)
                     id_t = ids_i64
-                rank, win_arr = rt.reducer.windows()
                 if rt.opcmd.enabled:
                     rt._opcmd_keep.append(id_t)
                     rc = rt.opcmd.lib.opcmd_comm_sharded_embed(
@@ -3085,16 +4033,23 @@ class Tpot41TargetRuntime:
             return orig_fwd(input_)
 
         embed.forward = types.MethodType(_mte_embed_fwd, embed)
+        embed._tpot41_mte_embed_hooked = True
         if self.rank == 0:
-            print(f"[sgl_npu_mega][tpot41] Hooked Target MTE embed_tokens (libcomm.so, rows/rank={rows_per_rank})", flush=True)
+            m64_lbl = " + MTE64 rep4 (T>9)" if fn_mte64 is not None else ""
+            print(
+                f"[sgl_npu_mega][tpot41] Hooked Target MTE embed_tokens (libcomm.so{m64_lbl}, rows/rank={rows_per_rank})",
+                flush=True,
+            )
         return True
 
     def run_fused_engram_hash_kv(self, input_ids: torch.Tensor, forward_batch: Any, hasher: Any) -> torch.Tensor:
-        """Compute 4-gram Engram hashes + L1+L14 [2, 6, 25600] BF16 KV in ONE kernel (`ag_input_engram_sgl_hash_mte`)."""
+        """Compute 4-gram Engram hashes + L1+L14 [2, T, 25600] BF16 KV in ONE kernel (`ag_input_engram_sgl_hash_mte`)."""
         ef = self.engram_fused
         assert ef is not None and ef["hash_cfg"] is not None
         hc = ef["hash_cfg"]
         rows = int(input_ids.shape[0])
+        bs = int(getattr(forward_batch, "batch_size", 1))
+        rows_arg = rows if bs <= 1 else (rows | (bs << 16))
         ids_c = input_ids if input_ids.is_contiguous() else input_ids.contiguous()
         ids_is_i32 = 1 if ids_c.dtype == torch.int32 else 0
         pos = forward_batch.positions
@@ -3125,23 +4080,24 @@ class Tpot41TargetRuntime:
         if self.opcmd.enabled and self.opcmd.has_engram_hash:
             self._opcmd_keep.extend((ids_c, pos_c, slot_c))
             rc = self.opcmd.lib.opcmd_engram_sgl_hash_mte(
-                hc["fn_ptr"], p18, rows, rank,
+                hc["fn_ptr"], p18, rows_arg, rank,
                 hc["pad_id"], hc["image_token_id"], hc["mm_pad_shift"],
                 hc["vocab_size"], flags, win_arr,
             )
         else:
             stream = int(torch.npu.current_stream(self.device).npu_stream)
             rc = hc["fn"](
-                p18, rows, rank,
+                p18, rows_arg, rank,
                 hc["pad_id"], hc["image_token_id"], hc["mm_pad_shift"],
                 hc["vocab_size"], flags, win_arr, _PTR(stream),
             )
         if rc != 0:
-            raise RuntimeError(f"libinput.so ag_input_engram_sgl_hash_mte failed (rc={rc})")
+            raise RuntimeError(f"libinput.so ag_input_engram_sgl_hash_mte failed (rc={rc}, bs={bs}, T={rows})")
+        ef["kv_cur"] = ef["kv"].view(-1)[: 2 * rows * 25600].view(2, rows, 25600)
         if not ef["logged"] and self.rank == 0:
             ef["logged"] = True
             print(
-                f"[sgl_npu_mega][tpot41] ACTIVE: Fused 4-Gram Hash + L1+L14 Engram (ag_input_engram_sgl_hash_mte + hc_boundary_cube_engram, rows={rows})",
+                f"[sgl_npu_mega][tpot41] ACTIVE: Fused 4-Gram Hash + L1+L14 Engram (ag_input_engram_sgl_hash_mte + hc_boundary_cube_engram, bs={bs}, rows={rows})",
                 flush=True,
             )
         return ef["hashes_buf"][:rows]
@@ -3181,6 +4137,7 @@ class Tpot41TargetRuntime:
             )
         if rc != 0:
             raise RuntimeError(f"libinput.so ag_input_engram_sgl_mte failed (rc={rc})")
+        ef["kv_cur"] = ef["kv"].view(-1)[: 2 * rows * 25600].view(2, rows, 25600)
         if not ef["logged"] and self.rank == 0:
             ef["logged"] = True
             print(
@@ -3242,60 +4199,88 @@ class Tpot41TargetRuntime:
         *,
         fuse_post: bool = True,
         with_comm: bool = True,
+        pre_expanded: bool = False,
+        next_attn_ws: torch.Tensor | None = None,
+        emit_next_tap: bool = False,
     ) -> None:
         rows = int(h.shape[0])
         entry = self.moe_layers[layer_id]
         scalars = entry["scalars"]
         attn_is_bf16 = attn.dtype == torch.bfloat16
 
-        if h.dtype == torch.bfloat16 and h.is_contiguous() and (h.data_ptr() & 31) == 0:
-            h_t = h
-        else:
-            self.mb_h_in[:rows].copy_(h.reshape(rows, 4, D))
+        if pre_expanded:
             h_t = self.mb_h_in[:rows]
-
-        if attn_is_bf16:
-            if attn.is_contiguous() and (attn.data_ptr() & 31) == 0:
-                attn_t = attn
-            else:
-                self.mb_attn_bf16_in[:rows].copy_(attn.reshape(rows, D))
-                attn_t = self.mb_attn_bf16_in[:rows]
-        else:
-            if attn.dtype == torch.float32 and attn.is_contiguous() and (attn.data_ptr() & 31) == 0:
-                attn_t = attn
-            else:
-                self.mb_attn_f32_in[:rows].copy_(attn.reshape(rows, D))
-                attn_t = self.mb_attn_f32_in[:rows]
-
-        if post.dtype == torch.float32 and post.is_contiguous() and (post.data_ptr() & 31) == 0:
-            post_t = post
-        else:
-            self.mb_post_in[:rows].copy_(post.reshape(rows, 4))
+            attn_t = self.mb_attn_bf16_in[:rows]
             post_t = self.mb_post_in[:rows]
-
-        if comb.dtype == torch.float32 and comb.is_contiguous() and (comb.data_ptr() & 31) == 0:
-            comb_t = comb
-        else:
-            self.mb_comb_in[:rows].copy_(comb.reshape(rows, 4, 4))
             comb_t = self.mb_comb_in[:rows]
-
-        if pre.dtype == torch.float32 and pre.is_contiguous() and (pre.data_ptr() & 31) == 0:
-            pre_t = pre
-        else:
-            self.mb_pre_in[:rows].copy_(pre.reshape(rows, 4))
             pre_t = self.mb_pre_in[:rows]
+        else:
+            if h.dtype == torch.bfloat16 and h.is_contiguous() and (h.data_ptr() & 31) == 0:
+                h_t = h
+            else:
+                self.mb_h_in[:rows].copy_(h.reshape(rows, 4, D))
+                h_t = self.mb_h_in[:rows]
 
-        flags = (1 if attn_is_bf16 else 0) | (2 if fuse_post else 0) | (4 if with_comm else 0)
-        p26 = (_PTR * 26)(
+            if attn_is_bf16:
+                if attn.is_contiguous() and (attn.data_ptr() & 31) == 0:
+                    attn_t = attn
+                else:
+                    self.mb_attn_bf16_in[:rows].copy_(attn.reshape(rows, D))
+                    attn_t = self.mb_attn_bf16_in[:rows]
+            else:
+                if attn.dtype == torch.float32 and attn.is_contiguous() and (attn.data_ptr() & 31) == 0:
+                    attn_t = attn
+                else:
+                    self.mb_attn_f32_in[:rows].copy_(attn.reshape(rows, D))
+                    attn_t = self.mb_attn_f32_in[:rows]
+
+            if post.dtype == torch.float32 and post.is_contiguous() and (post.data_ptr() & 31) == 0:
+                post_t = post
+            else:
+                self.mb_post_in[:rows].copy_(post.reshape(rows, 4))
+                post_t = self.mb_post_in[:rows]
+
+            if comb.dtype == torch.float32 and comb.is_contiguous() and (comb.data_ptr() & 31) == 0:
+                comb_t = comb
+            else:
+                self.mb_comb_in[:rows].copy_(comb.reshape(rows, 4, 4))
+                comb_t = self.mb_comb_in[:rows]
+
+            if pre.dtype == torch.float32 and pre.is_contiguous() and (pre.data_ptr() & 31) == 0:
+                pre_t = pre
+            else:
+                self.mb_pre_in[:rows].copy_(pre.reshape(rows, 4))
+                pre_t = self.mb_pre_in[:rows]
+
+        use_mte64 = with_comm and getattr(self.reducer, "has_mb64", False) and os.environ.get("MK_TPOT41_MTE64", "1") == "1"
+        do_emit_next = (
+            next_attn_ws is not None
+            and fuse_post
+            and with_comm
+            and use_mte64
+            and (next_attn_ws.data_ptr() & 31) == 0
+        )
+        flags = (
+            (1 if attn_is_bf16 else 0)
+            | (2 if fuse_post else 0)
+            | (4 if with_comm else 0)
+            | (8 if use_mte64 else 0)
+            | ((1 << 4) if do_emit_next else 0)
+            | ((1 << 5) if (do_emit_next and emit_next_tap) else 0)
+            | ((1 << 7) if pre_expanded else 0)
+            | ((1 << 13) if self.enable_w13_hybrid_fp4 else 0)
+        )
+        base26 = (
             *entry["mb_w_ptrs"],
             h_t.data_ptr(), attn_t.data_ptr(), post_t.data_ptr(), comb_t.data_ptr(), pre_t.data_ptr(),
             out_res.data_ptr(), self.mb_out_bf16.data_ptr(),
             out_pre.data_ptr(), self.mb_next_post.data_ptr(), self.mb_next_comb.data_ptr(),
             self.mb_ws_misc.data_ptr(), self.mb_ws_a_task.data_ptr(), self.mb_ws_sa_task.data_ptr(),
         )
+        p26 = (_PTR * 27)(*base26, next_attn_ws.data_ptr()) if do_emit_next else (_PTR * 26)(*base26)
         rank, win_arr = self.reducer.windows()
         if self.opcmd.enabled:
-            self._opcmd_keep.extend((h_t, attn_t, post_t, comb_t, pre_t, out_res, out_pre))
+            self._opcmd_keep.extend((h_t, attn_t, post_t, comb_t, pre_t, out_res, out_pre, next_attn_ws))
             rc = self.opcmd.lib.opcmd_moe_ffn_mb(
                 self.moe_mb_fn_ptr, p26, rows, rank, flags, *scalars, win_arr
             )
@@ -3307,7 +4292,7 @@ class Tpot41TargetRuntime:
         if not self._moe_mb_logged and self.rank == 0:
             self._moe_mb_logged = True
             print(
-                f"[sgl_npu_mega][tpot41] ACTIVE: Multi-Batch Grouped MoE (libmoe_mb.so, rows={rows}, fused_post={fuse_post})",
+                f"[sgl_npu_mega][tpot41] ACTIVE: Multi-Batch Grouped MoE (libmoe_mb.so, rows={rows}, fused_post={fuse_post}, pre_exp={pre_expanded}, emit_next={do_emit_next}, w13_hybrid_fp4={self.enable_w13_hybrid_fp4})",
                 flush=True,
             )
 
@@ -3319,14 +4304,22 @@ class Tpot41TargetRuntime:
         post: torch.Tensor,
         comb: torch.Tensor,
         pre: torch.Tensor,
+        *,
+        out_res: torch.Tensor | None = None,
+        pre_expanded: bool = False,
+        next_attn_ws: torch.Tensor | None = None,
+        emit_next_tap: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run multi-batch MoE + fused mHC post-merge in 1 launch for 1 <= T <= 64 (chunked by 64 for T > 64)."""
         t = int(h.shape[0])
-        out_res = torch.empty((t, 4, D), dtype=torch.bfloat16, device=self.device)
+        if out_res is None:
+            out_res = torch.empty((t, 4, D), dtype=torch.bfloat16, device=self.device)
         out_pre = torch.empty((t, 4), dtype=torch.float32, device=self.device)
         if t <= 64:
             self._run_moe_mb_chunk(
-                layer_id, h, attn, post, comb, pre, out_res, out_pre, fuse_post=True, with_comm=True
+                layer_id, h, attn, post, comb, pre, out_res, out_pre,
+                fuse_post=True, with_comm=True, pre_expanded=pre_expanded,
+                next_attn_ws=next_attn_ws, emit_next_tap=emit_next_tap,
             )
             return out_res, out_pre
         for lo in range(0, t, 64):
@@ -3397,10 +4390,20 @@ class Tpot41TargetRuntime:
             def _hooked_engram_hasher(self_h, input_ids, forward_batch):
                 rt._deferred_pending.clear()
                 rt._engram_active.clear()
+                n_rows = int(input_ids.shape[0])
+                bs_e = int(getattr(forward_batch, "batch_size", 0))
+                is_bs1_hash = (bs_e == 1 and n_rows == 6)
+                is_mb_hash = (
+                    2 <= bs_e <= 8
+                    and 9 <= n_rows <= 64
+                    and (n_rows % bs_e) == 0
+                    and 1 <= (n_rows // bs_e) <= 8
+                    and getattr(rt.reducer, "has_mb64", False)
+                    and os.environ.get("MK_TPOT41_FUSED_ENGRAM_MB", "1") == "1"
+                )
                 if (
                     ef["hash_cfg"] is not None
-                    and int(input_ids.shape[0]) == 6
-                    and getattr(forward_batch, "batch_size", 0) == 1
+                    and (is_bs1_hash or is_mb_hash)
                     and forward_batch.forward_mode.is_target_verify()
                     and not forward_batch.forward_mode.is_idle()
                     and getattr(forward_batch, "ragged_verify_layout", None) is None
@@ -3445,13 +4448,17 @@ class Tpot41TargetRuntime:
                         cp_all_tokens=False,
                         gate_basis=None,
                     ):
+                        bs_e = int(getattr(forward_batch, "batch_size", 0)) if forward_batch is not None else 0
+                        nx = int(x.shape[0])
                         if (
                             rt._engram_step_ready
                             and gate_basis is None
-                            and int(x.shape[0]) == 6
-                            and lid_e in rt._deferred_pending
-                            and getattr(forward_batch, "batch_size", 0) == 1
+                            and forward_batch is not None
                             and forward_batch.forward_mode.is_target_verify()
+                            and (
+                                (bs_e == 1 and nx == 6 and lid_e in rt._deferred_pending)
+                                or (2 <= bs_e <= 8 and 9 <= nx <= 64 and lid_e not in rt._deferred_pending)
+                            )
                         ):
                             rt._engram_active[lid_e] = True
                             return x
@@ -3480,32 +4487,59 @@ class Tpot41TargetRuntime:
             logged_tap = [False]
 
             def _hooked_mhc_stream_mean(x: torch.Tensor, out: torch.Tensor | None = None):
-                if rt._tap_pending and isinstance(x, torch.Tensor):
+                if isinstance(x, torch.Tensor):
                     x_ptr = x.data_ptr()
-                    matched_lid = None
-                    for tlid, tpend in rt._tap_pending.items():
-                        if tpend[1].data_ptr() == x_ptr:
-                            matched_lid = tlid
-                            break
-                    if matched_lid is not None:
-                        if (
-                            out is not None
-                            and out.dtype == torch.bfloat16
-                            and tuple(out.shape) == (6, D)
-                            and out.stride(0) == 3 * D
-                            and out.stride(1) == 1
-                        ):
-                            rt._tap_out[matched_lid] = out
-                            if not logged_tap[0] and rt.rank == 0:
-                                logged_tap[0] = True
-                                print(
-                                    f"[sgl_npu_mega][tpot41] ACTIVE: Fused DSpark Aux Tap (attn_normal tap_gm, layers={sorted(rt.fused_tap_layers)})",
-                                    flush=True,
-                                )
-                            return out
-                        # Fallback: materialize deferred pending residual before original mhc_stream_mean
-                        tpend = rt._tap_pending.pop(matched_lid)
-                        x = dsv4_mhc.post_torch(tpend[0].to(torch.bfloat16), tpend[1], tpend[2], tpend[3])
+                    if rt._tap_pending:
+                        matched_lid = None
+                        for tlid, tpend in rt._tap_pending.items():
+                            if tpend[1].data_ptr() == x_ptr:
+                                matched_lid = tlid
+                                break
+                        if matched_lid is not None:
+                            if (
+                                out is not None
+                                and out.dtype == torch.bfloat16
+                                and tuple(out.shape) == (6, D)
+                                and out.stride(0) == 3 * D
+                                and out.stride(1) == 1
+                            ):
+                                rt._tap_out[matched_lid] = out
+                                if not logged_tap[0] and rt.rank == 0:
+                                    logged_tap[0] = True
+                                    print(
+                                        f"[sgl_npu_mega][tpot41] ACTIVE: Fused DSpark Aux Tap (attn_normal tap_gm, layers={sorted(rt.fused_tap_layers)})",
+                                        flush=True,
+                                    )
+                                return out
+                            # Fallback: materialize deferred pending residual before original mhc_stream_mean
+                            tpend = rt._tap_pending.pop(matched_lid)
+                            x = dsv4_mhc.post_torch(tpend[0].to(torch.bfloat16), tpend[1], tpend[2], tpend[3])
+                    elif rt._tap_mb_res:
+                        matched_lid = None
+                        for tlid, tres in rt._tap_mb_res.items():
+                            if tres.data_ptr() == x_ptr:
+                                matched_lid = tlid
+                                break
+                        if matched_lid is not None:
+                            rt._tap_mb_res.pop(matched_lid, None)
+                            if (
+                                out is not None
+                                and out.dtype == torch.bfloat16
+                                and out.ndim == 2
+                                and int(out.shape[0]) == int(x.shape[0])
+                                and int(out.shape[1]) == D
+                                and out.stride(0) == 3 * D
+                                and out.stride(1) == 1
+                                and (out.data_ptr() & 31) == 0
+                            ):
+                                rt._tap_out[matched_lid] = out
+                                if not logged_tap[0] and rt.rank == 0:
+                                    logged_tap[0] = True
+                                    print(
+                                        f"[sgl_npu_mega][tpot41] ACTIVE: Fused DSpark Aux Tap (attn_normal_mb_hc tap_gm, layers={sorted(rt.fused_tap_layers)})",
+                                        flush=True,
+                                    )
+                                return out
                 return orig_stream_mean(x, out=out)
 
             mhc_ops_mod.mhc_stream_mean = _hooked_mhc_stream_mean
@@ -3528,9 +4562,11 @@ class Tpot41TargetRuntime:
                     if lid == 0:
                         rt._pa_step_cache = None
                         rt._tap_pending.clear()
+                        rt._tap_mb_res.clear()
                         rt._tap_out.clear()
                         rt._head_pending = None
                         rt._head_pre = None
+                        rt._last_moe_pre_collapsed_lid = -2
                         if getattr(rt, "_precomputed_index_q", None):
                             rt._precomputed_index_q.clear()
                         if rt.engram_fused is None:
@@ -3559,12 +4595,13 @@ class Tpot41TargetRuntime:
                     ):
                         if eng_active and def_pend is not None and rt.engram_fused is not None:
                             eidx = rt.engram_fused["layer_map"][lid]
+                            kv_e = rt.engram_fused.get("kv_cur", rt.engram_fused["kv"])[eidx]
                             hc_res = rt.run_attn_hc_cube_engram(
                                 lid,
                                 def_pend[1],
                                 state.pre,
                                 (def_pend[0], def_pend[2], def_pend[3]),
-                                rt.engram_fused["kv"][eidx],
+                                kv_e,
                                 rt.engram_fused["qk"][eidx],
                             )
                             if lid in rt.index_source_ids:
@@ -3604,46 +4641,235 @@ class Tpot41TargetRuntime:
                                 rt._prof_end("normal_pa_attn", e_na)
                             state.release()
                     else:
-                        if use_hc_cube and 1 <= t <= 8:
-                            if is_pending:
-                                residual, x, pre_for_ffn, attn_post, attn_comb = rt.run_attn_hc_cube(
-                                    lid,
-                                    streams.residual,
-                                    state.pre,
-                                    pending=(streams.rows, streams.post, streams.comb),
-                                )
-                            else:
-                                residual, x, pre_for_ffn, attn_post, attn_comb = rt.run_attn_hc_cube(
-                                    lid, streams, state.pre, pending=None
-                                )
+                        fused_mb_res = None
+                        bs_cur = int(getattr(forward_batch, "batch_size", 0))
+                        pre_collapsed_in = (lid > 0 and getattr(rt, "_last_moe_pre_collapsed_lid", -2) == lid - 1)
+                        rt._last_moe_pre_collapsed_lid = -2
+                        pre_exp_res: torch.Tensor | None = None
+                        attn_pre_expanded = False
+                        can_fuse_exp = (
+                            t != 6
+                            and rt.enable_moe_mb
+                            and 2 <= bs_cur <= 8
+                            and t <= 64
+                            and getattr(rt.reducer, "has_mb64", False)
+                            and os.environ.get("MK_TPOT41_MTE64", "1") == "1"
+                            and os.environ.get("MK_TPOT41_FUSE_ATTN_MOE_EXP", "1") == "1"
+                            and forward_batch.forward_mode.is_target_verify()
+                            and getattr(forward_batch, "ragged_verify_layout", None) is None
+                        )
+                        if (
+                            rt.enable_attn_mb_hc
+                            and not is_pending
+                            and not eng_active
+                            and lid in rt.pa_attn_layers
+                            and lid not in rt.index_source_ids
+                            and 2 <= bs_cur <= 8
+                            and t <= 64
+                            and forward_batch.forward_mode.is_target_verify()
+                            and getattr(forward_batch, "ragged_verify_layout", None) is None
+                        ):
+                            if can_fuse_exp:
+                                pre_exp_res = torch.empty((t, 4, D), dtype=torch.bfloat16, device=rt.device)
+                            fused_mb_res = rt.run_attn_normal_mb_hc(
+                                lid, streams, state.pre, positions, forward_batch,
+                                tap_out=tap_out, out_res_exp=pre_exp_res,
+                                pre_collapsed=pre_collapsed_in,
+                            )
+                        if fused_mb_res is not None:
+                            residual, y_attn, pre_for_ffn, attn_post, attn_comb = fused_mb_res
+                            attn_pre_expanded = bool(getattr(rt, "_last_attn_pre_expanded", False))
                             state.release()
                         else:
-                            if is_pending:
-                                state = state.materialized(self_layer.hc_cfg)
-                            residual = state.residual
-                            x = mhc.combine(self_layer.attn_hc, state, None)
-                            pre_for_ffn, attn_post, attn_comb = mhc.mix_stats_from_state(
-                                self_layer.attn_hc, residual, state, None
-                            )
-                            state.release()
+                            if tap_out is not None:
+                                from sglang.kernels.ops.layernorm import mhc as mhc_ops_mod
+                                _orig_sm = getattr(mhc_ops_mod, "_tpot41_orig_mhc_stream_mean", mhc_ops_mod.mhc_stream_mean)
+                                _orig_sm(streams.residual if is_pending else streams, out=tap_out)
+                            idx_q_mb_precomp = False
+                            if (
+                                rt.enable_attn_normal_mb
+                                and getattr(rt, "enable_indexed_q_prologue_mb", False)
+                                and not is_pending
+                                and not eng_active
+                                and tap_out is None
+                                and lid in rt.index_source_ids
+                                and lid in rt.idx_q_layers
+                                and 2 <= bs_cur <= 8
+                                and t <= 64
+                                and forward_batch.forward_mode.is_target_verify()
+                                and getattr(forward_batch, "ragged_verify_layout", None) is None
+                            ):
+                                from sglang.srt.model_executor.forward_context import get_attn_backend
 
-                        with self_layer.self_attn.maybe_use_decode_attn_tp(forward_batch):
-                            y_attn = self_layer.self_attn(
-                                x=x,
-                                positions=positions,
-                                forward_batch=forward_batch,
-                                x_quant=None,
-                                defer_all_reduce=False,
-                            )
+                                idx_res = rt.run_indexed_q_prologue_mb(
+                                    lid, streams, state.pre, positions, get_attn_backend(),
+                                    precomputed_hc=None, pre_collapsed=pre_collapsed_in,
+                                )
+                                if idx_res is not None:
+                                    residual, x, pre_for_ffn, attn_post, attn_comb = idx_res
+                                    idx_q_mb_precomp = True
+                                    state.release()
+                            if not idx_q_mb_precomp:
+                                if (
+                                    eng_active
+                                    and not is_pending
+                                    and 9 <= t <= 64
+                                    and rt.engram_fused is not None
+                                ):
+                                    eidx = rt.engram_fused["layer_map"][lid]
+                                    kv_e = rt.engram_fused.get("kv_cur", rt.engram_fused["kv"])[eidx]
+                                    residual, x, pre_for_ffn, attn_post, attn_comb = rt.run_attn_hc_cube_engram(
+                                        lid, streams, state.pre, None, kv_e, rt.engram_fused["qk"][eidx]
+                                    )
+                                    state.release()
+                                elif use_hc_cube and (1 <= t <= 8 or (not is_pending and 9 <= t <= 64)):
+                                    if is_pending:
+                                        residual, x, pre_for_ffn, attn_post, attn_comb = rt.run_attn_hc_cube(
+                                            lid,
+                                            streams.residual,
+                                            state.pre,
+                                            pending=(streams.rows, streams.post, streams.comb),
+                                        )
+                                    else:
+                                        residual, x, pre_for_ffn, attn_post, attn_comb = rt.run_attn_hc_cube(
+                                            lid, streams, state.pre, pending=None
+                                        )
+                                    state.release()
+                                else:
+                                    if is_pending:
+                                        state = state.materialized(self_layer.hc_cfg)
+                                    residual = state.residual
+                                    x = mhc.combine(self_layer.attn_hc, state, None)
+                                    pre_for_ffn, attn_post, attn_comb = mhc.mix_stats_from_state(
+                                        self_layer.attn_hc, residual, state, None
+                                    )
+                                    state.release()
+
+                            y_attn = None
+                            if (
+                                rt.enable_attn_normal_mb
+                                and lid in rt.pa_attn_layers
+                                and 2 <= bs_cur <= 8
+                                and t <= 64
+                                and forward_batch.forward_mode.is_target_verify()
+                                and getattr(forward_batch, "ragged_verify_layout", None) is None
+                            ):
+                                if lid in rt.index_source_ids:
+                                    from sglang.srt.model_executor.forward_context import get_attn_backend
+
+                                    attn_b = get_attn_backend()
+                                    sa = self_layer.self_attn
+                                    if not idx_q_mb_precomp and getattr(rt, "enable_indexed_q_prologue_mb", False) and lid in rt.idx_q_layers:
+                                        idx_res = rt.run_indexed_q_prologue_mb(
+                                            lid, None, None, positions, attn_b,
+                                            precomputed_hc=(residual, x, pre_for_ffn, attn_post, attn_comb),
+                                        )
+                                        if idx_res is not None:
+                                            idx_q_mb_precomp = True
+                                    if idx_q_mb_precomp:
+                                        attn_b.forward_low_ratio_sources(
+                                            layer=sa,
+                                            x=x,
+                                            q_lora=rt._dummy_qlora_6[:t],
+                                            positions=positions,
+                                            forward_batch=forward_batch,
+                                        )
+                                        rt._precomputed_index_q.pop(lid, None)
+                                    else:
+                                        if getattr(sa, "fuse_wqa_wkv", False):
+                                            qkv_a, _ = sa.wqkv_a(x)
+                                            q_lora = qkv_a[..., : sa.q_lora_rank]
+                                        else:
+                                            q_lora, _ = sa.wq_a(x)
+                                        q_lora = sa.q_norm(q_lora)
+                                        attn_b.forward_low_ratio_sources(
+                                            layer=sa,
+                                            x=x,
+                                            q_lora=q_lora,
+                                            positions=positions,
+                                            forward_batch=forward_batch,
+                                        )
+                                fuse_exp_arg = None
+                                if can_fuse_exp:
+                                    pre_exp_res = torch.empty((t, 4, D), dtype=torch.bfloat16, device=rt.device)
+                                    fuse_exp_arg = (residual, attn_post, attn_comb, pre_for_ffn, pre_exp_res)
+                                y_attn = rt.run_attn_normal_mb(
+                                    lid, x, positions, forward_batch, fuse_expand=fuse_exp_arg,
+                                    skip_wqa=idx_q_mb_precomp,
+                                )
+                                if y_attn is not None:
+                                    attn_pre_expanded = bool(getattr(rt, "_last_attn_pre_expanded", False))
+                            if y_attn is None:
+                                with self_layer.self_attn.maybe_use_decode_attn_tp(forward_batch):
+                                    y_attn = self_layer.self_attn(
+                                        x=x,
+                                        positions=positions,
+                                        forward_batch=forward_batch,
+                                        x_quant=None,
+                                        defer_all_reduce=False,
+                                    )
 
                     if t != 6 and rt.enable_moe_mb:
+                        bs_moe = int(getattr(forward_batch, "batch_size", 0))
+                        next_lid = lid + 1
+                        can_emit_next = (
+                            os.environ.get("MK_TPOT41_FUSE_MOE_ATTN_COLLAPSE", "0") == "1"
+                            and next_lid < len(rt.moe_layers)
+                            and next_lid in rt.pa_attn_layers
+                            and (rt.engram_fused is None or next_lid not in rt.engram_fused["layer_map"])
+                            and (
+                                (rt.enable_attn_mb_hc and next_lid not in rt.index_source_ids)
+                                or (
+                                    rt.enable_attn_normal_mb
+                                    and getattr(rt, "enable_indexed_q_prologue_mb", False)
+                                    and next_lid in rt.index_source_ids
+                                    and next_lid in rt.idx_q_layers
+                                )
+                            )
+                            and 2 <= bs_moe <= 8
+                            and t <= 64
+                            and forward_batch.forward_mode.is_target_verify()
+                            and getattr(forward_batch, "ragged_verify_layout", None) is None
+                            and getattr(rt.reducer, "has_mb64", False)
+                            and os.environ.get("MK_TPOT41_MTE64", "1") == "1"
+                        )
+                        emit_next_tap = can_emit_next and (next_lid in rt.fused_tap_layers)
                         e_moe = rt._prof_begin("moe_40")
                         out_residual, ffn_next_pre = rt.run_moe_fused_post(
-                            lid, residual, y_attn, attn_post, attn_comb, pre_for_ffn
+                            lid, residual, y_attn, attn_post, attn_comb, pre_for_ffn,
+                            out_res=pre_exp_res if attn_pre_expanded else None,
+                            pre_expanded=attn_pre_expanded,
+                            next_attn_ws=rt.attn_mb_ws if can_emit_next else None,
+                            emit_next_tap=emit_next_tap,
                         )
                         rt._prof_end("moe_40", e_moe)
+                        rt._last_moe_pre_collapsed_lid = lid if can_emit_next else -2
+                        if (
+                            (lid + 1) in rt.fused_tap_layers
+                            and rt.enable_attn_mb_hc
+                            and 2 <= bs_moe <= 8
+                            and t <= 64
+                            and forward_batch.forward_mode.is_target_verify()
+                            and getattr(forward_batch, "ragged_verify_layout", None) is None
+                        ):
+                            rt._tap_mb_res[lid + 1] = out_residual
                         if lid == len(rt.moe_layers) - 1:
                             rt._pa_step_cache = None
+                            if (
+                                rt._fused_head_enabled
+                                and rt._greedy_top1_mx4_mb
+                                and 2 <= bs_moe <= 8
+                                and t in (12, 24, 48)
+                                and forward_batch.forward_mode.is_target_verify()
+                                and getattr(forward_batch, "ragged_verify_layout", None) is None
+                                and torch.npu.is_current_stream_capturing()
+                                and (out_residual.data_ptr() & 31) == 0
+                            ):
+                                rt._head_mb_res = out_residual
+                                rt._head_mb_pre = None
+                            else:
+                                rt._head_mb_res = None
+                                rt._head_mb_pre = None
                         return mhc.HcState(out_residual, ffn_next_pre)
 
                     e_moe = rt._prof_begin("moe_40")
@@ -3749,6 +4975,163 @@ class Tpot41TargetRuntime:
 
             layer.forward_hc_pre_from_prev = types.MethodType(_make_forward(idx), layer)
 
+    def _install_batch_small_copy_hook(self) -> bool:
+        """Hook `cuda_graph_buffer_registry._grouped_foreach_copy_` to batch <=16 small (<=4 KiB) NPU copies into 1 AIV."""
+        if (
+            os.environ.get("MK_TPOT41_BATCH_SMALL_COPY", "0") != "1"
+            or getattr(self, "pa_small_copy_fn", None) is None
+            or (self.opcmd.enabled and not self.opcmd.has_pa_batch_small_copy)
+        ):
+            return False
+        try:
+            from sglang.srt.model_executor import cuda_graph_buffer_registry as buf_reg
+        except Exception:
+            return False
+        if getattr(buf_reg, "_tpot41_small_copy_hooked", False):
+            return True
+        orig_grouped_copy = buf_reg._grouped_foreach_copy_
+        rt = self
+        logged_sc = [False]
+
+        def _tpot41_grouped_foreach_copy_(dsts, srcs):
+            n = len(dsts)
+            if n >= 2 and len(srcs) == n:
+                fast_d = []
+                fast_s = []
+                fast_nb = []
+                slow_d = []
+                slow_s = []
+                for d, s in zip(dsts, srcs):
+                    nb = int(d.numel()) * int(d.element_size())
+                    if (
+                        len(fast_d) < 16
+                        and d.device.type == "npu"
+                        and s.device.type == "npu"
+                        and d.dtype == s.dtype
+                        and d.numel() == s.numel()
+                        and d.is_contiguous()
+                        and s.is_contiguous()
+                        and 0 < nb <= 4096
+                        and (nb & 3) == 0
+                        and (d.data_ptr() & 3) == 0
+                        and (s.data_ptr() & 3) == 0
+                    ):
+                        fast_d.append(d)
+                        fast_s.append(s)
+                        fast_nb.append(nb)
+                    else:
+                        slow_d.append(d)
+                        slow_s.append(s)
+                if len(fast_d) >= 2:
+                    cnt = len(fast_d)
+                    d_ptrs = (_PTR * 16)()
+                    s_ptrs = (_PTR * 16)()
+                    nb_arr = (ct.c_uint32 * 16)()
+                    for i in range(cnt):
+                        d_ptrs[i] = fast_d[i].data_ptr()
+                        s_ptrs[i] = fast_s[i].data_ptr()
+                        nb_arr[i] = fast_nb[i]
+                    if rt.opcmd.enabled:
+                        rt._opcmd_keep.extend(fast_d)
+                        rt._opcmd_keep.extend(fast_s)
+                        rc = rt.opcmd.lib.opcmd_pa_batch_small_copy(
+                            rt.pa_small_copy_ptr, d_ptrs, s_ptrs, nb_arr, cnt
+                        )
+                    else:
+                        stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                        rc = rt.pa_small_copy_fn(d_ptrs, s_ptrs, nb_arr, cnt, _PTR(stream))
+                    if rc == 0:
+                        if not logged_sc[0] and rt.rank == 0:
+                            logged_sc[0] = True
+                            print(
+                                f"[sgl_npu_mega][tpot41] ACTIVE: BatchSmallCopy "
+                                f"(libpa_kv_bridge.so run_pa_batch_small_copy, count={cnt})",
+                                flush=True,
+                            )
+                        if slow_d:
+                            orig_grouped_copy(slow_d, slow_s)
+                        return
+            return orig_grouped_copy(dsts, srcs)
+
+        buf_reg._grouped_foreach_copy_ = _tpot41_grouped_foreach_copy_
+        buf_reg._tpot41_small_copy_hooked = True
+        if self.rank == 0:
+            print(
+                "[sgl_npu_mega][tpot41] Hooked cuda_graph_buffer_registry._grouped_foreach_copy_ (1-AIV BatchSmallCopy)",
+                flush=True,
+            )
+        return True
+
+    @staticmethod
+    def _install_eager_mirrorless_fix(attn_backend: Any, rank: int, role_label: str) -> bool:
+        """Backfill A5 Target & Draft eager mirrorless SWA page table + final KV lens (+n_draft)."""
+        if attn_backend is None or getattr(attn_backend, "_tpot41_eager_ml_hooked", False):
+            return False
+        if (
+            getattr(attn_backend, "needs_cpu_seq_lens", True)
+            and os.environ.get("SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS", "1") != "0"
+        ):
+            return False
+        orig_init_fm = getattr(attn_backend, "init_forward_metadata", None)
+        if orig_init_fm is None:
+            return False
+        logged_eml = [False]
+
+        def _tpot41_eager_mirrorless_init_fm(self_b, forward_batch):
+            orig_init_fm(forward_batch)
+            if (
+                forward_batch is None
+                or getattr(forward_batch, "seq_lens_cpu", None) is not None
+                or forward_batch.forward_mode.is_idle()
+                or getattr(forward_batch, "ragged_verify_layout", None) is not None
+            ):
+                return
+            fm = getattr(self_b, "forward_metadata", None)
+            if fm is None:
+                return
+            fixed_any = False
+            if (
+                getattr(self_b, "is_hybrid_swa", False)
+                and getattr(fm, "block_tables_swa", None) is None
+                and getattr(self_b, "full_to_swa_index_mapping", None) is not None
+            ):
+                req_to_tok = getattr(self_b, "req_to_token", None)
+                if req_to_tok is None and getattr(self_b, "req_to_token_pool", None) is not None:
+                    req_to_tok = self_b.req_to_token_pool.req_to_token
+                if req_to_tok is not None:
+                    full_locs = req_to_tok[forward_batch.req_pool_indices, :: self_b.page_size]
+                    fm.block_tables_swa = (
+                        (self_b.full_to_swa_index_mapping[full_locs] // self_b.page_size)
+                        .to(torch.int32)
+                        .contiguous()
+                    )
+                    fm.swa_page_table = fm.block_tables_swa
+                    fixed_any = True
+            if (
+                forward_batch.forward_mode.is_target_verify()
+                and getattr(forward_batch, "spec_info", None) is not None
+                and getattr(fm, "seq_lens_cpu_int", None) is None
+            ):
+                n_draft = int(forward_batch.spec_info.draft_token_num)
+                prefix = forward_batch.seq_lens.to(torch.int32)
+                fm.actual_seq_lengths_kv = torch.where(prefix > 0, prefix + n_draft, prefix)
+                if hasattr(self_b, "_compute_kernel_metadata"):
+                    fm.kernel_metadata = self_b._compute_kernel_metadata(forward_batch)
+                fixed_any = True
+            if fixed_any and hasattr(self_b, "_inject_layer_split_live_pages"):
+                self_b._inject_layer_split_live_pages(forward_batch, fm)
+            if fixed_any and not logged_eml[0] and rank == 0:
+                logged_eml[0] = True
+                print(
+                    f"[sgl_npu_mega][tpot41] ACTIVE: Eager Mirrorless A5 SWA+KVLen fix "
+                    f"({role_label}, bs={int(getattr(forward_batch, 'batch_size', 0))})",
+                    flush=True,
+                )
+
+        attn_backend.init_forward_metadata = types.MethodType(_tpot41_eager_mirrorless_init_fm, attn_backend)
+        attn_backend._tpot41_eager_ml_hooked = True
+        return True
+
     def attach_attn_backend(self, attn_backend: Any) -> bool:
         """Skip dead MQSMLA metadata inside Target graph AND compress bs=1 replay _apply_dsv4_graph_metadata."""
         if os.environ.get("MK_TPOT41_FAST_META", "1") != "1":
@@ -3759,10 +5142,20 @@ class Tpot41TargetRuntime:
         if orig_fn is None:
             return False
 
+        rt_meta = self
+
         def _fast_dsv41_attn_kernel_meta(self_b, forward_batch):
+            bs = int(getattr(forward_batch, "batch_size", 0))
+            mb_ok = (
+                getattr(rt_meta, "enable_attn_normal_mb", False)
+                and 2 <= bs <= 8
+                and not getattr(getattr(self_b, "token_to_kv_pool", None), "uniform_fp8", False)
+                and getattr(forward_batch, "ragged_verify_layout", None) is None
+                and not (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
+            )
             if (
                 getattr(self_b, "graph_mode", False)
-                and getattr(forward_batch, "batch_size", 0) == 1
+                and (bs == 1 or mb_ok)
                 and forward_batch.forward_mode.is_target_verify()
             ):
                 # 40/40 Target layers use tpot41 PA kernels; only keep cmp_topk_length for IndexedAttn.
@@ -3802,12 +5195,13 @@ class Tpot41TargetRuntime:
                 pos_c2 = getattr(fm, "positions_cmp_padding_c2", None)
                 loc_c2 = getattr(fm, "c2_loc", None)
                 live_mask = getattr(fm, "dsv41_live_mask_buf", None)
+                bs = int(getattr(forward_batch, "batch_size", 0))
                 if (
-                    getattr(forward_batch, "batch_size", 0) == 1
+                    1 <= bs <= 8
                     and forward_batch.forward_mode.is_target_verify()
                     and getattr(forward_batch, "ragged_verify_layout", None) is None
-                    and t_tok == 6
-                    and int(out_loc.numel()) == 6
+                    and t_tok == bs * 6
+                    and int(out_loc.numel()) == t_tok
                     and set(low_ratios) == {1, 2}
                     and cand_ratio == 1
                     and page_size == 128
@@ -3818,23 +5212,30 @@ class Tpot41TargetRuntime:
                     and loc_c1 is not None
                     and pos_c2 is not None
                     and loc_c2 is not None
+                    and int(bt.shape[0]) == bs
+                    and int(pt1.shape[0]) == bs
+                    and int(pt2.shape[0]) == bs
                     and int(pt1.shape[1]) == int(bt.shape[1]) * 2
                     and int(pt2.shape[1]) == int(bt.shape[1])
                     and fm.actual_seq_lengths_q_pa is not None
                 ):
                     tl1 = getattr(fm, "dsv41_cmp_topk_length_c1", None)
-                    if tl1 is None or tl1.shape[0] != 6:
-                        tl1 = torch.empty((6, 1), dtype=torch.int32, device=positions.device)
+                    if tl1 is None or tl1.shape[0] != t_tok:
+                        tl1 = torch.empty((t_tok, 1), dtype=torch.int32, device=positions.device)
                         fm.dsv41_cmp_topk_length_c1 = tl1
                     tl2 = getattr(fm, "dsv41_cmp_topk_length_c2", None)
-                    if tl2 is None or tl2.shape[0] != 6:
-                        tl2 = torch.empty((6, 1), dtype=torch.int32, device=positions.device)
+                    if tl2 is None or tl2.shape[0] != t_tok:
+                        tl2 = torch.empty((t_tok, 1), dtype=torch.int32, device=positions.device)
                         fm.dsv41_cmp_topk_length_c2 = tl2
+                    kv_c1 = rt_v._vmeta_kv_c1[:bs]
+                    cmp_c2 = rt_v._vmeta_cmp_c2[:bs]
+                    res_c2 = rt_v._vmeta_res_c2[:bs]
+                    vis_c1 = rt_v._vmeta_vis_c1[:t_tok]
                     tensors = (
                         positions, out_loc, live_mask, bt, fm.actual_seq_lengths_kv, fm.seqused,
                         pos_c1, loc_c1, tl1, pt1,
                         pos_c2, loc_c2, tl2, pt2,
-                        rt_v._vmeta_kv_c1, rt_v._vmeta_cmp_c2, rt_v._vmeta_res_c2, rt_v._vmeta_vis_c1,
+                        kv_c1, cmp_c2, res_c2, vis_c1,
                     )
                     dflags = 0
                     ptrs = [0] * 18
@@ -3861,16 +5262,73 @@ class Tpot41TargetRuntime:
                         index_topk = int(self_b._dsv4_index_topk)
                         cap_c2 = int(pos_c2.shape[0])
                         max_pages = int(bt.shape[1])
+                        # W8b-2: For bs > 1 during capture, run 1-AIV replay_meta_batch INSIDE Target Graph
+                        # (buffers.req_pool_indices/seq_lens/out_cache_loc are already refreshed by fill_from before replay!)
+                        if (
+                            bs > 1
+                            and torch.npu.is_current_stream_capturing()
+                            and rt_v.enable_opt41_meta_batch
+                            and os.environ.get("MK_TPOT41_INGRAPH_REPLAY_META", "1") == "1"
+                            and getattr(self_b, "is_hybrid_swa", False)
+                            and not getattr(fm, "dsv4_explicit_state_block_tables", None)
+                            and getattr(forward_batch, "req_pool_indices", None) is not None
+                            and getattr(forward_batch, "seq_lens", None) is not None
+                        ):
+                            full_to_swa_ig = getattr(self_b, "full_to_swa_index_mapping", None)
+                            pool_map_ig = getattr(self_b.token_to_kv_pool, "full_to_swa_index_mapping", None)
+                            if (
+                                full_to_swa_ig is not None
+                                and (pool_map_ig is None or pool_map_ig.data_ptr() == full_to_swa_ig.data_ptr())
+                            ):
+                                n_tok_ig = int(self_b._dsv4_graph_tokens_per_req)
+                                max_seq_pages_ig = min(
+                                    (int(self_b.req_to_token.shape[1]) + page_size - 1) // page_size,
+                                    max_pages,
+                                )
+                                swa_loc_cap_ig = int(fm.swa_loc.numel())
+                                n_loc_ig = min(t_tok, swa_loc_cap_ig)
+                                used_ig = _call_opt41_replay_meta_batch(
+                                    rt_v.opcmd, rt_v.pa_opt41_meta_batch_fn, rt_v.pa_opt41_meta_batch_ptr, rt_v.device,
+                                    bs=bs,
+                                    req_to_token=self_b.req_to_token,
+                                    req_pool_indices=forward_batch.req_pool_indices[:bs],
+                                    full_to_swa_mapping=full_to_swa_ig,
+                                    out_cache_loc=out_loc if n_loc_ig > 0 else None,
+                                    block_tables=bt if max_pages > 0 else None,
+                                    block_tables_swa=fm.block_tables_swa if max_pages > 0 else None,
+                                    swa_page_table=fm.swa_page_table if max_pages > 0 else None,
+                                    cycle_tbl=getattr(fm, "dsv4_cycle_state_block_table", None),
+                                    actual_seq_lengths_kv=fm.actual_seq_lengths_kv,
+                                    start_pos=fm.start_pos,
+                                    seqused=fm.seqused,
+                                    live_mask_buf=live_mask,
+                                    swa_loc_out=fm.swa_loc if swa_loc_cap_ig > 0 else None,
+                                    seq_lens_dev=forward_batch.seq_lens[:bs],
+                                    page_size=page_size,
+                                    max_seq_pages=max_seq_pages_ig,
+                                    clear_to_pages=max_pages,
+                                    n_loc=n_loc_ig,
+                                    swa_loc_cap=swa_loc_cap_ig,
+                                    n_tok=n_tok_ig,
+                                )
+                                if used_ig:
+                                    fm._tpot41_in_graph_replay_meta = True
+                                    if rt_v.rank == 0:
+                                        print(
+                                            f"[sgl_npu_mega][tpot41] CAPTURED: In-Graph Target Replay FastMeta Batch (bs={bs}, max_pages={max_pages})",
+                                            flush=True,
+                                        )
+                        t_packed = t_tok if bs == 1 else (t_tok | (bs << 16))
                         p18 = (_PTR * 18)(*ptrs)
                         if rt_v.opcmd.enabled:
                             rc = rt_v.opcmd.lib.opcmd_pa_opt41_verify_in_graph_meta(
                                 rt_v.pa_opt41_vmeta_ptr, p18,
-                                6, cap_c2, page_size, max_pages, index_topk, cand_block, cand_topk_blocks, dflags,
+                                t_packed, cap_c2, page_size, max_pages, index_topk, cand_block, cand_topk_blocks, dflags,
                             )
                         else:
                             stream = int(torch.npu.current_stream(rt_v.device).npu_stream)
                             rc = rt_v.pa_opt41_vmeta_fn(
-                                p18, 6, cap_c2, page_size, max_pages, index_topk, cand_block, cand_topk_blocks, dflags, stream,
+                                p18, t_packed, cap_c2, page_size, max_pages, index_topk, cand_block, cand_topk_blocks, dflags, stream,
                             )
                         if rc != 0:
                             raise RuntimeError(f"run_pa_opt41_verify_in_graph_meta failed (rc={rc})")
@@ -3891,9 +5349,9 @@ class Tpot41TargetRuntime:
                         out_meta["c2a_qli_metadata"] = ds41.quant_lightning_indexer_metadata_dsl(
                             cu_seqlens_q=cu_q,
                             seqused_q=None,
-                            seqused_k=rt_v._vmeta_cmp_c2,
-                            cmp_residual_k=rt_v._vmeta_res_c2,
-                            batch_size=1,
+                            seqused_k=cmp_c2,
+                            cmp_residual_k=res_c2,
+                            batch_size=bs,
                             num_heads_q=nh_q,
                             num_heads_k=1,
                             head_dim=hd,
@@ -3907,9 +5365,9 @@ class Tpot41TargetRuntime:
                             out_meta["c1a_qli_metadata"] = ds41.quant_lightning_indexer_metadata_dsl(
                                 cu_seqlens_q=cu_q,
                                 seqused_q=None,
-                                seqused_k=rt_v._vmeta_kv_c1,
+                                seqused_k=kv_c1,
                                 cmp_residual_k=None,
-                                batch_size=1,
+                                batch_size=bs,
                                 num_heads_q=nh_q,
                                 num_heads_k=1,
                                 head_dim=hd,
@@ -3922,9 +5380,9 @@ class Tpot41TargetRuntime:
                         out_meta["c1a_qli_candidate_metadata"] = ds41.quant_lightning_indexer_metadata_dsl(
                             cu_seqlens_q=cu_q,
                             seqused_q=None,
-                            seqused_k=rt_v._vmeta_kv_c1,
+                            seqused_k=kv_c1,
                             cmp_residual_k=None,
-                            batch_size=1,
+                            batch_size=bs,
                             num_heads_q=nh_q,
                             num_heads_k=1,
                             head_dim=hd,
@@ -3938,12 +5396,12 @@ class Tpot41TargetRuntime:
                         )
                         if self_b._dsv41_has_candidate_consumers():
                             out_meta["c1a_qsli_metadata"] = ds41.quant_sparse_lightning_indexer_metadata_dsl(
-                                candidate_block_length=rt_v._vmeta_vis_c1,
+                                candidate_block_length=vis_c1,
                                 cu_seqlens_q=cu_q,
                                 seqused_q=None,
-                                seqused_k=rt_v._vmeta_kv_c1,
+                                seqused_k=kv_c1,
                                 cmp_residual_k=None,
-                                batch_size=1,
+                                batch_size=bs,
                                 num_heads_q=nh_q,
                                 num_heads_k=1,
                                 head_dim=hd,
@@ -3964,9 +5422,11 @@ class Tpot41TargetRuntime:
 
                         if rt_v.enable_opt41_fast_sources:
                             fm._tpot41_src_cache = {
-                                "kv_c1": rt_v._vmeta_kv_c1,
-                                "cmp_c2": rt_v._vmeta_cmp_c2,
-                                "res_c2": rt_v._vmeta_res_c2,
+                                "bs": bs,
+                                "t_tok": t_tok,
+                                "kv_c1": kv_c1,
+                                "cmp_c2": cmp_c2,
+                                "res_c2": res_c2,
                                 "pt_i32": {},
                                 "loc_i64": {},
                                 "rope": {},
@@ -3976,7 +5436,7 @@ class Tpot41TargetRuntime:
                             logged_vmeta[0] = True
                             print(
                                 f"[sgl_npu_mega][tpot41] ACTIVE: Stage 6E-2a 1-AIV In-Graph VerifyMeta "
-                                f"(replaces 74 ops, plain_c1_qli={need_plain_c1})",
+                                f"(bs={bs}, T={t_tok}, replaces 74 ops, plain_c1_qli={need_plain_c1})",
                                 flush=True,
                             )
                         if (
@@ -4051,11 +5511,12 @@ class Tpot41TargetRuntime:
             def _fast_low_ratio_compress(self_b, layer, x, pos, forward_batch):
                 fm = self_b.forward_metadata
                 cache = getattr(fm, "_tpot41_src_cache", None)
+                bs = int(getattr(forward_batch, "batch_size", 0))
                 if (
                     cache is None
-                    or getattr(forward_batch, "batch_size", 0) != 1
+                    or bs != cache.get("bs", 0)
                     or not forward_batch.forward_mode.is_target_verify()
-                    or int(x.shape[0]) != 6
+                    or int(x.shape[0]) != cache.get("t_tok", 0)
                 ):
                     return orig_lr_compress(layer, x, pos, forward_batch)
                 from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
@@ -4082,21 +5543,126 @@ class Tpot41TargetRuntime:
                         state_block_table=fm.dsv4_cycle_state_block_table,
                     )
                 out_dim = kv.shape[-1]
+                positions_cmp = getattr(fm, f"positions_cmp_padding_c{ratio}")
+                slot = getattr(fm, f"c{ratio}_loc")
+                t_cmp = int(kv.shape[0])
+                indexer = getattr(layer, "indexer", None)
+                if (
+                    rt_s.enable_fused_lr_k_epi
+                    and out_dim == 512
+                    and 1 <= t_cmp <= 64
+                    and layer.layer_id in rt_s.pa_attn_layers
+                    and indexer is not None
+                    and kv.dtype == torch.bfloat16
+                    and kv.is_contiguous()
+                    and (kv.data_ptr() & 31) == 0
+                    and compressor.norm.weight.dtype == torch.bfloat16
+                    and compressor.norm.weight.is_contiguous()
+                    and (compressor.norm.weight.data_ptr() & 31) == 0
+                    and positions_cmp.dtype == torch.int64
+                    and positions_cmp.is_contiguous()
+                    and (positions_cmp.data_ptr() & 31) == 0
+                    and int(positions_cmp.numel()) >= t_cmp
+                    and slot.dtype in (torch.int32, torch.int64)
+                    and slot.is_contiguous()
+                    and (slot.data_ptr() & 31) == 0
+                    and int(slot.numel()) == t_cmp
+                ):
+                    wk_w = indexer.wk.weight
+                    knorm_f32 = getattr(indexer, "_tpot41_knorm_f32", None)
+                    if knorm_f32 is None and not torch.npu.is_current_stream_capturing():
+                        knorm_f32 = indexer.k_norm.weight.data.to(torch.float32).contiguous()
+                        indexer._tpot41_knorm_f32 = knorm_f32
+                    pool = self_b.token_to_kv_pool
+                    cmp_buf = pool.get_compress_buffer(layer.layer_id)
+                    idx_k = pool.get_index_k(layer.layer_id)
+                    idx_sc = pool.get_index_scale(layer.layer_id)
+                    idx_ent = rt_s.idx_q_layers.get(layer.layer_id)
+                    rtbl = idx_ent["table"] if idx_ent is not None else rt_s.pa_attn_layers[layer.layer_id]["table"]
+                    if (
+                        knorm_f32 is not None
+                        and knorm_f32.dtype == torch.float32
+                        and knorm_f32.is_contiguous()
+                        and int(knorm_f32.numel()) == 128
+                        and (knorm_f32.data_ptr() & 31) == 0
+                        and wk_w.dtype == torch.bfloat16
+                        and wk_w.is_contiguous()
+                        and tuple(wk_w.shape) == (128, 512)
+                        and (wk_w.data_ptr() & 31) == 0
+                        and cmp_buf is not None
+                        and idx_k is not None
+                        and idx_sc is not None
+                    ):
+                        cmp_u8 = cmp_buf.view(torch.uint8)
+                        idx_k_u8 = idx_k.view(torch.uint8)
+                        idx_sc_u8 = idx_sc.view(torch.uint8)
+                        if (
+                            int(cmp_u8.shape[-1]) == 320
+                            and cmp_u8.is_contiguous()
+                            and (cmp_u8.data_ptr() & 31) == 0
+                            and idx_k_u8.is_contiguous()
+                            and (idx_k_u8.data_ptr() & 31) == 0
+                            and idx_sc_u8.is_contiguous()
+                            and (idx_k_u8.numel() % 64) == 0
+                            and (idx_sc_u8.numel() % 4) == 0
+                        ):
+                            max_cmp_slots = int(cmp_u8.numel() // 320)
+                            max_idx_slots = min(int(idx_k_u8.numel() // 64), int(idx_sc_u8.numel() // 4))
+                            loc_is_i64 = 1 if slot.dtype == torch.int64 else 0
+                            p11 = (_PTR * 11)(
+                                kv.data_ptr(),
+                                compressor.norm.weight.data_ptr(),
+                                rtbl.data_ptr(),
+                                positions_cmp.data_ptr(),
+                                slot.data_ptr(),
+                                wk_w.data_ptr(),
+                                knorm_f32.data_ptr(),
+                                rt_s.lr_k_ws.data_ptr(),
+                                cmp_u8.data_ptr(),
+                                idx_k_u8.data_ptr(),
+                                idx_sc_u8.data_ptr(),
+                            )
+                            if rt_s.opcmd.enabled:
+                                rt_s._opcmd_keep.extend((kv, positions_cmp, slot, cmp_u8, idx_k_u8, idx_sc_u8))
+                                rc = rt_s.opcmd.lib.opcmd_low_ratio_k_epilogue_mb(
+                                    rt_s.lr_k_ptr, p11, t_cmp, max_cmp_slots, max_idx_slots,
+                                    float(compressor.norm.eps), float(indexer.k_norm.eps), loc_is_i64,
+                                )
+                            else:
+                                stream = int(torch.npu.current_stream(rt_s.device).npu_stream)
+                                rc = rt_s.lr_k_fn(
+                                    p11, t_cmp, max_cmp_slots, max_idx_slots,
+                                    float(compressor.norm.eps), float(indexer.k_norm.eps), loc_is_i64, _PTR(stream),
+                                )
+                            if rc != 0:
+                                raise RuntimeError(f"liblow_ratio_k_mb.so run_low_ratio_k_epilogue_mb failed (rc={rc})")
+                            if not getattr(rt_s, "_lr_k_epi_logged", False) and rt_s.rank == 0:
+                                rt_s._lr_k_epi_logged = True
+                                print(
+                                    f"[sgl_npu_mega][tpot41] ACTIVE: Fused Low-Ratio K-Epilogue "
+                                    f"(liblow_ratio_k_mb.so, L{layer.layer_id} c{ratio} t_cmp={t_cmp})",
+                                    flush=True,
+                                )
+                            return _LR_K_FUSED_SENTINEL
                 kv = npu_norm_ops.rms_norm(kv, compressor.norm.weight, compressor.norm.eps)[0]
                 latent = kv.clone()
-                positions_cmp = getattr(fm, f"positions_cmp_padding_c{ratio}")
                 _, _, cos_4d, sin_4d, rope_dim = _get_cached_rope(cache, layer, ratio, positions_cmp, kv.dtype)
                 Dsv4NpuRoPE.apply_rotary_mul_inplace(
                     kv.view(-1, 1, out_dim), None, cos_4d, sin_4d, qk_nope_dim=out_dim - rope_dim
                 )
-                slot = getattr(fm, f"c{ratio}_loc")
                 self_b.token_to_kv_pool.set_compress_buffer(layer.layer_id, slot, kv, None, False)
                 return latent
 
             def _fast_dsv41_index_k_store(self_b, layer, latent):
+                if latent is _LR_K_FUSED_SENTINEL:
+                    return
                 fm = self_b.forward_metadata
                 cache = getattr(fm, "_tpot41_src_cache", None)
-                if cache is None or latent is None or int(latent.shape[0]) != 6:
+                if cache is None or latent is None:
+                    return orig_idx_k_store(layer, latent)
+                ratio = layer.compress_ratio
+                cache_index = getattr(fm, f"c{ratio}_loc", None)
+                if cache_index is None or int(latent.shape[0]) != int(cache_index.shape[0]):
                     return orig_idx_k_store(layer, latent)
                 from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
                 from sgl_kernel_npu.operators import data_move as npu_data_move_ops
@@ -4105,9 +5671,7 @@ class Tpot41TargetRuntime:
                 if not is_npu_arch35():
                     return orig_idx_k_store(layer, latent)
                 indexer = layer.indexer
-                ratio = layer.compress_ratio
                 pool = self_b.token_to_kv_pool
-                cache_index = getattr(fm, f"c{ratio}_loc")
                 positions_cmp = getattr(fm, f"positions_cmp_padding_c{ratio}")
                 cos_f32, sin_f32, _, _, _ = _get_cached_rope(cache, layer, ratio, positions_cmp, latent.dtype)
                 knorm_f32 = getattr(indexer, "_tpot41_knorm_f32", None)
@@ -4115,13 +5679,18 @@ class Tpot41TargetRuntime:
                     knorm_f32 = indexer.k_norm.weight.to(torch.float32)
                     if not torch.npu.is_current_stream_capturing():
                         indexer._tpot41_knorm_f32 = knorm_f32
+                wk_nz = getattr(indexer, "_tpot41_wk_nz", None)
+                if wk_nz is None:
+                    wk_nz = npu_data_move_ops.format_cast(indexer.wk.weight, torch_npu.Format.FRACTAL_NZ)
+                    if not torch.npu.is_current_stream_capturing():
+                        indexer._tpot41_wk_nz = wk_nz
                 loc_i64 = cache_index if cache_index.dtype == torch.int64 else cache["loc_i64"].get(ratio)
                 if loc_i64 is None:
                     loc_i64 = cache_index.to(torch.int64)
                     cache["loc_i64"][ratio] = loc_i64
                 _ds41_ops().indexer_prologue_k_dsl(
                     latent=latent.reshape(-1, latent.shape[-1]),
-                    wk=npu_data_move_ops.format_cast(indexer.wk.weight, torch_npu.Format.FRACTAL_NZ),
+                    wk=wk_nz,
                     norm_weight=knorm_f32,
                     rope_sin=sin_f32,
                     rope_cos=cos_f32,
@@ -4135,11 +5704,13 @@ class Tpot41TargetRuntime:
             def _fast_dsv41_index_full_topk(self_b, layer, x, q_lora, pos, forward_batch, *, candidate: bool = False):
                 fm = self_b.forward_metadata
                 cache = getattr(fm, "_tpot41_src_cache", None)
+                bs = int(getattr(forward_batch, "batch_size", 0))
+                t = int(q_lora.shape[0])
                 if (
                     cache is None
-                    or getattr(forward_batch, "batch_size", 0) != 1
+                    or bs != cache.get("bs", 0)
                     or not forward_batch.forward_mode.is_target_verify()
-                    or int(q_lora.shape[0]) != 6
+                    or t != cache.get("t_tok", 0)
                 ):
                     return orig_idx_full(layer, x, q_lora, pos, forward_batch, candidate=candidate)
                 from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
@@ -4149,7 +5720,6 @@ class Tpot41TargetRuntime:
                 indexer = layer.indexer
                 ratio = layer.compress_ratio
                 pool = self_b.token_to_kv_pool
-                t = 6
                 packed_dim = indexer.index_head_dim // 2
                 q_packed, descale_q, w = self_b._dsv41_index_q(layer, x, q_lora, pos)
                 k = pool.get_index_k(layer.layer_id)
@@ -4210,11 +5780,13 @@ class Tpot41TargetRuntime:
             def _fast_dsv41_index_qsli_topk(self_b, layer, x, q_lora, pos, forward_batch):
                 fm = self_b.forward_metadata
                 cache = getattr(fm, "_tpot41_src_cache", None)
+                bs = int(getattr(forward_batch, "batch_size", 0))
+                t = int(q_lora.shape[0])
                 if (
                     cache is None
-                    or getattr(forward_batch, "batch_size", 0) != 1
+                    or bs != cache.get("bs", 0)
                     or not forward_batch.forward_mode.is_target_verify()
-                    or int(q_lora.shape[0]) != 6
+                    or t != cache.get("t_tok", 0)
                 ):
                     return orig_idx_qsli(layer, x, q_lora, pos, forward_batch)
                 from sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend import _ds41_ops, is_npu_arch35
@@ -4223,7 +5795,6 @@ class Tpot41TargetRuntime:
                     return orig_idx_qsli(layer, x, q_lora, pos, forward_batch)
                 indexer = layer.indexer
                 ratio = layer.compress_ratio
-                t = 6
                 candidate_indices, candidate_lengths = fm.dsv41_candidate_blocks
                 q_packed, descale_q, w = self_b._dsv41_index_q(layer, x, q_lora, pos)
                 page_table = getattr(fm, f"c{ratio}_index_page_table")
@@ -4305,6 +5876,29 @@ class Tpot41TargetRuntime:
                     metadata = self_b.graph_metadata[metadata_key]
                     if bs > 1:
                         last_const_state[0] = None
+                        if (
+                            getattr(metadata, "_tpot41_in_graph_replay_meta", False)
+                            and (
+                                os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") != "1"
+                                or getattr(rt, "_opt41_mb_meta_verified", False)
+                            )
+                        ):
+                            seq_lens_cpu = forward_batch.seq_lens_cpu
+                            if seq_lens_cpu is not None:
+                                n_tok = int(self_b._dsv4_graph_tokens_per_req)
+                                sl_c = seq_lens_cpu[:bs].to(torch.int32)
+                                fin_c = torch.where(sl_c > 0, sl_c + n_tok, sl_c)
+                                metadata.seq_lens_cpu_int = self_b._seq_lens_cpu_int_view(bs)
+                                metadata.seq_lens_cpu_int.copy_(fin_c)
+                            self_b.forward_metadata = metadata
+                            self_b.graph_mode = True
+                            if not getattr(rt, "_mb_replay_meta_ig_logged", False) and rt.rank == 0:
+                                rt._mb_replay_meta_ig_logged = True
+                                print(
+                                    f"[sgl_npu_mega][tpot41] ACTIVE: Zero-Launch Target Replay FastMeta (runs inside Target Graph, bs={bs})",
+                                    flush=True,
+                                )
+                            return
                         seq_lens_dev = getattr(forward_batch, "seq_lens", None)
                         full_to_swa = getattr(self_b, "full_to_swa_index_mapping", None)
                         pool_map = getattr(self_b.token_to_kv_pool, "full_to_swa_index_mapping", None)
@@ -4326,7 +5920,12 @@ class Tpot41TargetRuntime:
                                     int(self_b.req_to_token.shape[1]),
                                 )
                             else:
-                                max_len = int(self_b.req_to_token.shape[1])
+                                hint = getattr(forward_batch, "max_seq_len_host", None)
+                                max_len = (
+                                    min(int(hint) + page_size, int(self_b.req_to_token.shape[1]))
+                                    if hint
+                                    else int(self_b.req_to_token.shape[1])
+                                )
                             max_seq_pages = min((max_len + page_size - 1) // page_size, table_cap_pages)
                             out_loc = forward_batch.out_cache_loc
                             swa_loc_cap = int(metadata.swa_loc.numel())
@@ -4663,6 +6262,19 @@ class Tpot41TargetRuntime:
             )
 
         attn_backend._tpot41_target_meta_hooked = True
+        if (
+            os.environ.get("SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS", "1") == "0"
+            and os.environ.get("MK_TPOT41_OPT41_MIRRORLESS_META", "0") == "1"
+            and getattr(attn_backend, "needs_cpu_seq_lens", False)
+        ):
+            attn_backend.needs_cpu_seq_lens = False
+            if self.rank == 0:
+                print(
+                    "[sgl_npu_mega][tpot41] FORCED Target attn_backend.needs_cpu_seq_lens=False "
+                    "(SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0 + MK_TPOT41_OPT41_MIRRORLESS_META=1)",
+                    flush=True,
+                )
+        Tpot41TargetRuntime._install_eager_mirrorless_fix(attn_backend, self.rank, "Target")
         if self.rank == 0:
             print(
                 "[sgl_npu_mega][tpot41] Hooked Target FastMeta (in-graph + bs=1 replay metadata fast path)",
@@ -4727,6 +6339,11 @@ class Tpot41TargetRuntime:
         del w_local, raw, scales, b_mx, sb_mx
 
         ws_bytes = int(self.vocab_lib.ag_vocab_top1_ws_bytes())
+        mx4_mb_ws_fn = getattr(self.vocab_lib, "ag_vocab_top1_mx4_mb_ws_bytes", None)
+        if mx4_mb_ws_fn is not None:
+            mx4_mb_ws_fn.argtypes = []
+            mx4_mb_ws_fn.restype = ct.c_uint64
+            ws_bytes = max(ws_bytes, int(mx4_mb_ws_fn()))
         self.lm_ws = _alloc_aligned((max(ws_bytes, 1024 * 1024),), torch.uint8, dev, 512)
         self.lm_ws.zero_()
         self.lm_max_b = 96
@@ -4796,6 +6413,11 @@ class Tpot41TargetRuntime:
             and hasattr(self.vocab_lib, "ag_vocab_head_top1_mx4")
             and (not self.opcmd.enabled or self.opcmd.has_vocab_top1_mx4)
         )
+        use_vocab_mx4_mb = (
+            os.environ.get("MK_TPOT41_VOCAB_MX4_MB", "1") == "1"
+            and hasattr(self.vocab_lib, "ag_vocab_head_top1_mx4_mb_mte")
+            and (not self.opcmd.enabled or self.opcmd.has_vocab_top1_mx4_mb_mte)
+        )
         if (
             os.environ.get("MK_TPOT41_GREEDY_VERIFY", "0") == "1"
             and w.data.dtype == torch.bfloat16
@@ -4816,7 +6438,8 @@ class Tpot41TargetRuntime:
                 if pick_fn is not None:
                     self._comm_lib = comm_lib
                     self._greedy_top1_mx4 = use_top1_mx4
-                    if use_top1_mx4:
+                    self._greedy_top1_mx4_mb = use_vocab_mx4_mb
+                    if use_top1_mx4 or use_vocab_mx4_mb:
                         n_pad4 = ((n_local + 63) // 64) * 64
                         w_pad4 = w.data[:n_local].to(torch.float32)
                         if n_pad4 != n_local:
@@ -4836,30 +6459,56 @@ class Tpot41TargetRuntime:
                             .view(nt4, kt4 * 1024)
                         )
                         self.lm_b_mx4 = torch.cat([ws4, wb4], dim=1).contiguous()
+                        lm_head._tpot41_lm_b_mx4 = self.lm_b_mx4
                         del w_pad4, raw4, sc4, wb4, ws4
+                    else:
+                        self.lm_b_mx4 = None
+                    if use_top1_mx4:
                         top1_fn = self.vocab_lib.ag_vocab_head_top1_mx4
                         top1_fn.argtypes = [_PTR] * 5 + [u32, u32, u32, u32, _PTR]
                     else:
-                        self.lm_b_mx4 = None
                         top1_fn = self.vocab_lib.ag_vocab_head_top1_mx8
                         top1_fn.argtypes = [_PTR] * 6 + [u32, u32, u32, u32, _PTR]
+                    if use_vocab_mx4_mb:
+                        mx4_mte_fn = self.vocab_lib.ag_vocab_head_top1_mx4_mb_mte
+                        mx4_mte_fn.argtypes = (
+                            [_PTR] * 4 + [ct.c_float] + [_PTR] * 5 + [u32] * 5 + [ct.POINTER(_PTR), _PTR]
+                        )
+                        mx4_mte_fn.restype = ct.c_int
+                        self.vocab_top1_mx4_mb_mte_fn = mx4_mte_fn
+                        self.vocab_top1_mx4_mb_mte_ptr = ct.cast(mx4_mte_fn, _PTR).value
+                    else:
+                        self.vocab_top1_mx4_mb_mte_fn = None
+                        self.vocab_top1_mx4_mb_mte_ptr = 0
                     top1_fn.restype = ct.c_int
                     pick_fn.argtypes = [_PTR, _PTR, _PTR, u32, u32, ct.POINTER(_PTR), _PTR]
                     pick_fn.restype = ct.c_int
                     self.vocab_top1_fn = top1_fn
                     self.vocab_top1_fn_ptr = ct.cast(top1_fn, _PTR).value
+                    top1_mb_fn = getattr(self.vocab_lib, "ag_vocab_head_top1_mx8_mb", None)
+                    if top1_mb_fn is not None and (not self.opcmd.enabled or self.opcmd.has_vocab_top1_mx8):
+                        top1_mb_fn.argtypes = [_PTR] * 6 + [u32, u32, u32, u32, _PTR]
+                        top1_mb_fn.restype = ct.c_int
+                        self.vocab_top1_mb_fn = top1_mb_fn
+                        self.vocab_top1_mb_fn_ptr = ct.cast(top1_mb_fn, _PTR).value
+                    else:
+                        self.vocab_top1_mb_fn = None
+                        self.vocab_top1_mb_fn_ptr = 0
                     self.comm_pick_fn = pick_fn
                     self.comm_pick_fn_ptr = ct.cast(pick_fn, _PTR).value
                     self.lm_w_bf16 = w.data[:n_local]
                     self.lm_v_start = v_start
-                    self.lm_top1_pairs = _alloc_aligned((8, 2), torch.float32, dev, 64)
-                    self.lm_top1_ids = _alloc_aligned((8,), torch.int64, dev, 64)
+                    self.lm_top1_pairs = _alloc_aligned((64, 2), torch.float32, dev, 64)
+                    self.lm_top1_ids = _alloc_aligned((64,), torch.int64, dev, 64)
                     self.lm_greedy_dummy = torch.empty((6, 1), dtype=torch.bfloat16, device=dev)
+                    self.lm_greedy_dummies = {1: self.lm_greedy_dummy}
+                    for _gbs in (2, 4, 8):
+                        self.lm_greedy_dummies[_gbs] = torch.empty((_gbs * 6, 1), dtype=torch.bfloat16, device=dev)
                     self._greedy_verify_active = True
 
                     orig_get_logits = logits_proc._get_logits
-                    logged_gv = [False]
-                    par_gv = [False]
+                    logged_gv = set()
+                    par_gv = set()
                     gv_tag = "MX4" if use_top1_mx4 else "MX8"
 
                     def _tpot41_greedy_get_logits(
@@ -4872,111 +6521,232 @@ class Tpot41TargetRuntime:
                     ):
                         t = int(hidden_states.shape[0])
                         is_cap = torch.npu.is_current_stream_capturing()
+                        is_bs1 = (t == 6)
+                        is_mb = (
+                            t in (12, 24, 48)
+                            and (rt.vocab_top1_mx4_mb_mte_fn is not None or rt.vocab_top1_mb_fn is not None)
+                            and t <= rt.lm_max_b
+                        )
                         want_par = (
                             not is_cap
                             and os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
-                            and not par_gv[0]
+                            and (t not in par_gv)
                         )
                         if (
                             rt._greedy_verify_epilogue_hooked
                             and embedding_bias is None
                             and logits_metadata.forward_mode.is_target_verify()
-                            and t == 6
+                            and (is_bs1 or is_mb)
                             and int(hidden_states.shape[-1]) == D
                             and (is_cap or want_par)
                         ):
-                            if not (
-                                hidden_states.dtype == torch.float32
-                                and hidden_states.data_ptr() == rt.lm_x_f32.data_ptr()
-                            ):
-                                rt.lm_x_f32[:t].copy_(hidden_states)
                             rank, win_arr = rt.reducer.windows()
-                            if rt.opcmd.enabled:
-                                if rt._greedy_top1_mx4:
-                                    rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx4(
-                                        rt.vocab_top1_fn_ptr,
-                                        rt.lm_x_f32.data_ptr(),
+                            use_mx4_mb_mte = (
+                                is_mb
+                                and rt._greedy_top1_mx4_mb
+                                and rt.vocab_top1_mx4_mb_mte_fn is not None
+                                and rt.lm_b_mx4 is not None
+                            )
+                            if use_mx4_mb_mte:
+                                is_fused_mb = (
+                                    rt.head_mb_marker is not None
+                                    and hidden_states.data_ptr() == rt.head_mb_marker.data_ptr()
+                                    and rt._head_mb_res is not None
+                                    and rt._head_mb_pre is not None
+                                    and rt.head_norm_bf16 is not None
+                                )
+                                if is_fused_mb:
+                                    h_res = rt._head_mb_res
+                                    pre_t = rt._head_mb_pre
+                                    rt._head_mb_res = None
+                                    rt._head_mb_pre = None
+                                    h_c = h_res if h_res.is_contiguous() else h_res.contiguous()
+                                    pre_c = pre_t if (pre_t.dtype == torch.float32 and pre_t.is_contiguous()) else pre_t.float().contiguous()
+                                    p9 = (_PTR * 9)(
+                                        0,
+                                        h_c.data_ptr(),
+                                        pre_c.data_ptr(),
+                                        rt.head_norm_bf16.data_ptr(),
                                         rt.lm_b_mx4.data_ptr(),
                                         rt.lm_w_bf16.data_ptr(),
-                                        rt.lm_top1_pairs.data_ptr(),
+                                        0,
+                                        rt.lm_top1_ids.data_ptr(),
                                         rt.lm_ws.data_ptr(),
-                                        t,
+                                    )
+                                    eps_val = float(getattr(rt, "head_eps", 1e-6))
+                                else:
+                                    rt._head_mb_res = None
+                                    rt._head_mb_pre = None
+                                    if not (
+                                        hidden_states.dtype == torch.float32
+                                        and hidden_states.data_ptr() == rt.lm_x_f32.data_ptr()
+                                    ):
+                                        rt.lm_x_f32[:t].copy_(hidden_states)
+                                    h_c = None
+                                    pre_c = None
+                                    p9 = (_PTR * 9)(
+                                        rt.lm_x_f32.data_ptr(),
+                                        0,
+                                        0,
+                                        0,
+                                        rt.lm_b_mx4.data_ptr(),
+                                        rt.lm_w_bf16.data_ptr(),
+                                        0,
+                                        rt.lm_top1_ids.data_ptr(),
+                                        rt.lm_ws.data_ptr(),
+                                    )
+                                    eps_val = 1e-6
+                                if rt.opcmd.enabled:
+                                    if is_fused_mb:
+                                        rt._opcmd_keep.extend((h_c, pre_c))
+                                    rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx4_mb_mte(
+                                        rt.vocab_top1_mx4_mb_mte_ptr,
+                                        p9,
+                                        eps_val,
+                                        t | 0x100,
                                         rt.lm_n_local,
                                         D,
                                         rt.lm_v_start,
+                                        rank,
+                                        win_arr,
                                     )
                                 else:
-                                    rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx8(
-                                        rt.vocab_top1_fn_ptr,
-                                        rt.lm_x_f32.data_ptr(),
-                                        rt.lm_b_mx.data_ptr(),
-                                        rt.lm_sb_mx.data_ptr(),
-                                        rt.lm_w_bf16.data_ptr(),
-                                        rt.lm_top1_pairs.data_ptr(),
-                                        rt.lm_ws.data_ptr(),
-                                        t,
-                                        rt.lm_n_local,
-                                        D,
-                                        rt.lm_v_start,
+                                    stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                                    rc1 = rt.vocab_top1_mx4_mb_mte_fn(
+                                        p9[0], p9[1], p9[2], p9[3], eps_val,
+                                        p9[4], p9[5],
+                                        p9[6], p9[7], p9[8],
+                                        t | 0x100, rt.lm_n_local, D, rt.lm_v_start,
+                                        rank, win_arr, _PTR(stream),
                                     )
-                                rc2 = rt.opcmd.lib.opcmd_comm_allgather_pick(
-                                    rt.comm_pick_fn_ptr,
-                                    rt.lm_top1_ids.data_ptr(),
-                                    rt.lm_top1_pairs.data_ptr(),
-                                    0,
-                                    t | 0x100,
-                                    rank,
-                                    win_arr,
-                                )
+                                rc2 = 0
                             else:
-                                stream = int(torch.npu.current_stream(rt.device).npu_stream)
-                                if rt._greedy_top1_mx4:
-                                    rc1 = rt.vocab_top1_fn(
-                                        rt.lm_x_f32.data_ptr(),
-                                        rt.lm_b_mx4.data_ptr(),
-                                        rt.lm_w_bf16.data_ptr(),
+                                if not (
+                                    hidden_states.dtype == torch.float32
+                                    and hidden_states.data_ptr() == rt.lm_x_f32.data_ptr()
+                                ):
+                                    rt.lm_x_f32[:t].copy_(hidden_states)
+                                if rt.opcmd.enabled:
+                                    if is_mb:
+                                        rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx8(
+                                            rt.vocab_top1_mb_fn_ptr,
+                                            rt.lm_x_f32.data_ptr(),
+                                            rt.lm_b_mx.data_ptr(),
+                                            rt.lm_sb_mx.data_ptr(),
+                                            rt.lm_out_f32.data_ptr(),
+                                            rt.lm_top1_pairs.data_ptr(),
+                                            rt.lm_ws.data_ptr(),
+                                            t,
+                                            rt.lm_n_local,
+                                            D,
+                                            rt.lm_v_start,
+                                        )
+                                    elif rt._greedy_top1_mx4:
+                                        rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx4(
+                                            rt.vocab_top1_fn_ptr,
+                                            rt.lm_x_f32.data_ptr(),
+                                            rt.lm_b_mx4.data_ptr(),
+                                            rt.lm_w_bf16.data_ptr(),
+                                            rt.lm_top1_pairs.data_ptr(),
+                                            rt.lm_ws.data_ptr(),
+                                            t,
+                                            rt.lm_n_local,
+                                            D,
+                                            rt.lm_v_start,
+                                        )
+                                    else:
+                                        rc1 = rt.opcmd.lib.opcmd_vocab_top1_mx8(
+                                            rt.vocab_top1_fn_ptr,
+                                            rt.lm_x_f32.data_ptr(),
+                                            rt.lm_b_mx.data_ptr(),
+                                            rt.lm_sb_mx.data_ptr(),
+                                            rt.lm_w_bf16.data_ptr(),
+                                            rt.lm_top1_pairs.data_ptr(),
+                                            rt.lm_ws.data_ptr(),
+                                            t,
+                                            rt.lm_n_local,
+                                            D,
+                                            rt.lm_v_start,
+                                        )
+                                    rc2 = rt.opcmd.lib.opcmd_comm_allgather_pick(
+                                        rt.comm_pick_fn_ptr,
+                                        rt.lm_top1_ids.data_ptr(),
                                         rt.lm_top1_pairs.data_ptr(),
-                                        rt.lm_ws.data_ptr(),
-                                        t,
-                                        rt.lm_n_local,
-                                        D,
-                                        rt.lm_v_start,
-                                        _PTR(stream),
+                                        0,
+                                        t | 0x100,
+                                        rank,
+                                        win_arr,
                                     )
                                 else:
-                                    rc1 = rt.vocab_top1_fn(
-                                        rt.lm_x_f32.data_ptr(),
-                                        rt.lm_b_mx.data_ptr(),
-                                        rt.lm_sb_mx.data_ptr(),
-                                        rt.lm_w_bf16.data_ptr(),
+                                    stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                                    if is_mb:
+                                        rc1 = rt.vocab_top1_mb_fn(
+                                            rt.lm_x_f32.data_ptr(),
+                                            rt.lm_b_mx.data_ptr(),
+                                            rt.lm_sb_mx.data_ptr(),
+                                            rt.lm_out_f32.data_ptr(),
+                                            rt.lm_top1_pairs.data_ptr(),
+                                            rt.lm_ws.data_ptr(),
+                                            t,
+                                            rt.lm_n_local,
+                                            D,
+                                            rt.lm_v_start,
+                                            _PTR(stream),
+                                        )
+                                    elif rt._greedy_top1_mx4:
+                                        rc1 = rt.vocab_top1_fn(
+                                            rt.lm_x_f32.data_ptr(),
+                                            rt.lm_b_mx4.data_ptr(),
+                                            rt.lm_w_bf16.data_ptr(),
+                                            rt.lm_top1_pairs.data_ptr(),
+                                            rt.lm_ws.data_ptr(),
+                                            t,
+                                            rt.lm_n_local,
+                                            D,
+                                            rt.lm_v_start,
+                                            _PTR(stream),
+                                        )
+                                    else:
+                                        rc1 = rt.vocab_top1_fn(
+                                            rt.lm_x_f32.data_ptr(),
+                                            rt.lm_b_mx.data_ptr(),
+                                            rt.lm_sb_mx.data_ptr(),
+                                            rt.lm_w_bf16.data_ptr(),
+                                            rt.lm_top1_pairs.data_ptr(),
+                                            rt.lm_ws.data_ptr(),
+                                            t,
+                                            rt.lm_n_local,
+                                            D,
+                                            rt.lm_v_start,
+                                            _PTR(stream),
+                                        )
+                                    rc2 = rt.comm_pick_fn(
+                                        rt.lm_top1_ids.data_ptr(),
                                         rt.lm_top1_pairs.data_ptr(),
-                                        rt.lm_ws.data_ptr(),
-                                        t,
-                                        rt.lm_n_local,
-                                        D,
-                                        rt.lm_v_start,
+                                        0,
+                                        t | 0x100,
+                                        rank,
+                                        win_arr,
                                         _PTR(stream),
                                     )
-                                rc2 = rt.comm_pick_fn(
-                                    rt.lm_top1_ids.data_ptr(),
-                                    rt.lm_top1_pairs.data_ptr(),
-                                    0,
-                                    t | 0x100,
-                                    rank,
-                                    win_arr,
-                                    _PTR(stream),
-                                )
                             if rc1 != 0 or rc2 != 0:
-                                raise RuntimeError(f"Greedy verify head ({gv_tag}) failed (rc1={rc1}, rc2={rc2})")
-                            if not logged_gv[0] and rt.rank == 0:
-                                logged_gv[0] = True
+                                tag_err = "MX4_MB_MTE" if use_mx4_mb_mte else ("MX8_MB" if is_mb else gv_tag)
+                                raise RuntimeError(f"Greedy verify head ({tag_err}) failed (rc1={rc1}, rc2={rc2})")
+                            if t not in logged_gv and rt.rank == 0:
+                                logged_gv.add(t)
+                                if use_mx4_mb_mte:
+                                    fn_lbl = f"ag_vocab_head_top1_mx4_mb_mte(fused_l39={int(is_fused_mb)})"
+                                elif is_mb:
+                                    fn_lbl = "ag_vocab_head_top1_mx8_mb + ag_comm_allgather_pick"
+                                else:
+                                    fn_lbl = f"ag_vocab_head_top1_{gv_tag.lower()} + ag_comm_allgather_pick"
                                 print(
                                     f"[sgl_npu_mega][tpot41] ACTIVE: Zero-HCCL Greedy Verify Head "
-                                    f"(ag_vocab_head_top1_{gv_tag.lower()} + ag_comm_allgather_pick, B={t}, 0 HCCL)",
+                                    f"({fn_lbl}, B={t}, 0 HCCL)",
                                     flush=True,
                                 )
                             if want_par:
-                                par_gv[0] = True
+                                par_gv.add(t)
                                 ref_logits = orig_get_logits(
                                     hidden_states,
                                     lm_head_arg,
@@ -4989,12 +6759,12 @@ class Tpot41TargetRuntime:
                                 eq = int((got_ids == ref_ids).sum().item())
                                 if rt.rank == 0:
                                     print(
-                                        f"[sgl_npu_mega][s5f_parity] GREEDY_HEAD_TOP1_{gv_tag} B={t}: "
-                                        f"exact={eq}/{t} got={got_ids.tolist()} ref={ref_ids.tolist()}",
+                                        f"[sgl_npu_mega][s5f_parity] GREEDY_HEAD_TOP1_{'MX8_MB' if is_mb else gv_tag} B={t}: "
+                                        f"exact={eq}/{t} got={got_ids[:12].tolist()} ref={ref_ids[:12].tolist()}",
                                         flush=True,
                                     )
                                 return ref_logits
-                            return rt.lm_greedy_dummy
+                            return rt.lm_greedy_dummies[t // 6]
                         return orig_get_logits(
                             hidden_states,
                             lm_head_arg,
@@ -5049,8 +6819,11 @@ class Tpot41TargetRuntime:
         self.head_input_fn_ptr = ct.cast(head_fn, _PTR).value
         self.head_norm_f32 = _alloc_aligned((D,), torch.float32, dev, 64)
         self.head_norm_f32.copy_(norm_w.data.float())
+        self.head_norm_bf16 = _alloc_aligned((D,), torch.bfloat16, dev, 64)
+        self.head_norm_bf16.copy_(norm_w.data.to(torch.bfloat16))
         self.head_tmp_ssq = _alloc_aligned((8 * 512,), torch.float32, dev, 64)
         self.head_marker = _alloc_aligned((6, D), torch.bfloat16, dev, 64)
+        self.head_mb_marker = _alloc_aligned((64, D), torch.bfloat16, dev, 64)
         self.head_eps = float(getattr(norm_mod, "variance_epsilon", getattr(norm_mod, "eps", 1e-6)))
         self.materialize_after.discard(len(self.moe_layers) - 1)
         self._fused_head_enabled = True
@@ -5075,6 +6848,18 @@ class Tpot41TargetRuntime:
                     hp = rt._head_pending
                     rt._head_pending = None
                     x_flat = dsv4_mhc.post_torch(hp[0].to(torch.bfloat16), hp[1], hp[2], hp[3]).flatten(1)
+            if rt._head_mb_res is not None and isinstance(x_flat, torch.Tensor):
+                if (
+                    x_flat.data_ptr() == rt._head_mb_res.data_ptr()
+                    and int(hc_mult) == 4
+                    and int(x_flat.shape[0]) in (12, 24, 48)
+                    and rt.head_mb_marker is not None
+                    and torch.npu.is_current_stream_capturing()
+                ):
+                    rt._head_mb_pre = pre
+                    return rt.head_mb_marker[: int(x_flat.shape[0])]
+                rt._head_mb_res = None
+                rt._head_mb_pre = None
             return orig_combine(x_flat, pre, hc_mult, out_dtype)
 
         mhc_ops_mod.mhc_combine = _hooked_mhc_combine
@@ -5084,6 +6869,16 @@ class Tpot41TargetRuntime:
         logged_head = [False]
 
         def _hooked_norm_fwd(self_n, x: torch.Tensor, *args, **kwargs):
+            if (
+                rt.head_mb_marker is not None
+                and isinstance(x, torch.Tensor)
+                and x.data_ptr() == rt.head_mb_marker.data_ptr()
+                and rt._head_mb_res is not None
+                and rt._head_mb_pre is not None
+                and not args
+                and not kwargs
+            ):
+                return x
             if (
                 x is rt.head_marker
                 and rt._head_pending is not None
@@ -5172,20 +6967,22 @@ class Tpot41TargetRuntime:
         def _tpot41_accept(
             self_e, *, candidates, logits, draft_tokens, seq_lens, cutoff_verify_lens=None
         ):
+            bs = int(candidates.shape[0])
+            t_cand = int(candidates.numel())
+            dummy_for_bs = getattr(rt, "lm_greedy_dummies", {}).get(bs)
             if (
-                rt.lm_greedy_dummy is not None
-                and logits is rt.lm_greedy_dummy
+                dummy_for_bs is not None
+                and logits is dummy_for_bs
                 and not self_e.simulate_fold
                 and self_e.simulated_num_correct_drafts is None
-                and int(candidates.numel()) == 6
+                and t_cand == bs * 6
             ):
-                bs = int(candidates.shape[0])
                 correct_len, bonus, cap_trim_lens = AcceptGreedy.execute(
                     candidates=candidates,
                     target_logits=logits,
                     verify_num_draft_tokens=self_e.stride,
                     cutoff_verify_lens=cutoff_verify_lens,
-                    target_predict=rt.lm_top1_ids[:6],
+                    target_predict=rt.lm_top1_ids[:t_cand],
                 )
                 accept = build_block_accept(
                     correct_len=correct_len,
@@ -5205,7 +7002,7 @@ class Tpot41TargetRuntime:
                 if not logged_acc[0] and rt.rank == 0:
                     logged_acc[0] = True
                     print(
-                        "[sgl_npu_mega][tpot41] ACTIVE: Zero-HCCL In-Graph AcceptGreedy (0 tp_sync broadcasts)",
+                        f"[sgl_npu_mega][tpot41] ACTIVE: Zero-HCCL In-Graph AcceptGreedy (bs={bs}, 0 tp_sync broadcasts)",
                         flush=True,
                     )
                 return accept.accept_lens
@@ -5220,6 +7017,170 @@ class Tpot41TargetRuntime:
         epilogue._accept = types.MethodType(_tpot41_accept, epilogue)
         epilogue._tpot41_greedy_accept_hooked = True
         self._greedy_verify_epilogue_hooked = True
+        if (
+            os.environ.get("MK_TPOT41_FUSED_STATIC_EPILOGUE", "1") == "1"
+            and getattr(self, "pa_static_epi_fn", None) is not None
+            and (not self.opcmd.enabled or self.opcmd.has_pa_dspark_static_epilogue)
+            and hasattr(epilogue, "_static_epilogue")
+            and not getattr(epilogue, "_tpot41_static_epi_hooked", False)
+        ):
+            from sglang.srt.configs.model_execution import draft_model_scope
+
+            orig_static_epi = epilogue._static_epilogue
+            logged_sepi = [False]
+
+            def _tpot41_static_epilogue(self_e, out, forward_batch) -> None:
+                bs = int(forward_batch.batch_size)
+                t_cand = int(forward_batch.input_ids.numel())
+                dummy_for_bs = getattr(rt, "lm_greedy_dummies", {}).get(bs)
+                ctx = self_e.commit_ctx
+                kv_inj = getattr(ctx, "kv_injector", None) if ctx is not None else None
+                draft_model = getattr(ctx, "draft_model", None) if ctx is not None else None
+                sd = getattr(draft_model, "_tpot41_draft_seed_state", None) if draft_model is not None else None
+                if (
+                    1 <= bs <= 64
+                    and self_e.stride == 6
+                    and t_cand == bs * 6
+                    and dummy_for_bs is not None
+                    and out.next_token_logits is dummy_for_bs
+                    and not self_e.simulate_fold
+                    and self_e.simulated_num_correct_drafts is None
+                    and not self_e._draft_folds_static_commit
+                    and self_e.folds_static_commit
+                    and ctx is not None
+                    and kv_inj is not None
+                    and sd is not None
+                    and getattr(kv_inj, "draft_kv_ring", None) is None
+                    and getattr(kv_inj, "swa_ring_size", None) is None
+                    and not (self_e._post_fold and self_e.future_relay is None)
+                ):
+                    draft_pool = ctx.resolve_pool()
+                    full_to_swa = getattr(draft_pool, "full_to_swa_index_mapping", None)
+                    engram_hist = self_e.engram_history()
+                    cands = forward_batch.input_ids
+                    seq_lens = forward_batch.seq_lens
+                    req_slots = forward_batch.req_pool_indices
+                    out_loc = forward_batch.out_cache_loc
+                    v_lens = self_e.verify_lens_buf
+                    i_gate = self_e.inject_gate_buf
+                    hist_ok = (
+                        engram_hist is None
+                        or (
+                            engram_hist.ndim == 2
+                            and engram_hist.stride(1) == 1
+                            and 1 <= int(engram_hist.shape[1]) <= 8
+                            and engram_hist.dtype in (torch.int32, torch.int64)
+                        )
+                    )
+                    if (
+                        getattr(draft_pool, "swa_req_ring_size", None) is None
+                        and hasattr(draft_pool, "set_swa_key_buffer_radix_fused_norm_rope")
+                        and full_to_swa is not None
+                        and full_to_swa.is_contiguous()
+                        and full_to_swa.dtype in (torch.int32, torch.int64)
+                        and hist_ok
+                        and cands.is_contiguous() and cands.dtype in (torch.int32, torch.int64)
+                        and seq_lens.is_contiguous() and seq_lens.dtype in (torch.int32, torch.int64)
+                        and req_slots.is_contiguous() and req_slots.dtype in (torch.int32, torch.int64)
+                        and out_loc.is_contiguous() and out_loc.dtype in (torch.int32, torch.int64)
+                        and v_lens.is_contiguous() and v_lens.dtype in (torch.int32, torch.int64)
+                        and i_gate.is_contiguous() and i_gate.dtype in (torch.int32, torch.int64)
+                    ):
+                        fr = self_e.future_relay if self_e._post_fold else None
+                        fr_sl = fr.new_seq_lens if fr is not None else None
+                        fr_tok = fr.output_tokens if fr is not None else None
+                        bal_buf = self_e.block_accept_lens_buf
+                        swa_out = sd["loc_i32"]
+                        dflags = 0
+                        if seq_lens.dtype == torch.int64:
+                            dflags |= 1 << 0
+                        if req_slots.dtype == torch.int64:
+                            dflags |= 1 << 1
+                        if out_loc.dtype == torch.int64:
+                            dflags |= 1 << 2
+                        if v_lens.dtype == torch.int64:
+                            dflags |= 1 << 3
+                        if i_gate.dtype == torch.int64:
+                            dflags |= 1 << 4
+                        if self_e.new_seq_lens_buf.dtype == torch.int64:
+                            dflags |= 1 << 5
+                        if fr_sl is not None and fr_sl.dtype == torch.int64:
+                            dflags |= 1 << 6
+                        if self_e.num_correct_drafts_buf.dtype == torch.int64:
+                            dflags |= 1 << 7
+                        if engram_hist is not None and engram_hist.dtype == torch.int32:
+                            dflags |= 1 << 8
+                        if full_to_swa.dtype == torch.int64:
+                            dflags |= 1 << 9
+                        if cands.dtype == torch.int32:
+                            dflags |= 1 << 10
+                        if rt.lm_top1_ids.dtype == torch.int32:
+                            dflags |= 1 << 11
+
+                        p20 = (_PTR * 20)(
+                            cands.data_ptr(),
+                            rt.lm_top1_ids.data_ptr(),
+                            seq_lens.data_ptr(),
+                            req_slots.data_ptr(),
+                            out_loc.data_ptr(),
+                            full_to_swa.data_ptr(),
+                            v_lens.data_ptr(),
+                            i_gate.data_ptr(),
+                            self_e.num_correct_drafts_buf.data_ptr(),
+                            self_e.bonus_buf.data_ptr(),
+                            self_e.cap_trim_lens_buf.data_ptr(),
+                            self_e.accept_lens_buf.data_ptr(),
+                            self_e.new_seq_lens_buf.data_ptr(),
+                            self_e.out_tokens_buf.data_ptr(),
+                            bal_buf.data_ptr() if bal_buf is not None else 0,
+                            engram_hist.data_ptr() if engram_hist is not None else 0,
+                            fr_sl.data_ptr() if fr_sl is not None else 0,
+                            fr_tok.data_ptr() if fr_tok is not None else 0,
+                            swa_out.data_ptr(),
+                            0,
+                        )
+                        h_stride = int(engram_hist.stride(0)) if engram_hist is not None else 0
+                        h_width = int(engram_hist.shape[1]) if engram_hist is not None else 0
+                        map_len = int(full_to_swa.numel())
+                        if rt.opcmd.enabled:
+                            rt._opcmd_keep.extend((cands, seq_lens, req_slots, out_loc, full_to_swa))
+                            rc = rt.opcmd.lib.opcmd_pa_dspark_static_epilogue(
+                                rt.pa_static_epi_ptr, p20, bs, h_stride, h_width, map_len, dflags
+                            )
+                        else:
+                            stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                            rc = rt.pa_static_epi_fn(
+                                p20, bs, h_stride, h_width, map_len, dflags, _PTR(stream)
+                            )
+                        if rc != 0:
+                            raise RuntimeError(f"libpa_kv_bridge.so run_pa_dspark_static_epilogue failed (rc={rc})")
+                        if engram_hist is not None and torch.npu.is_current_stream_capturing():
+                            self_e.folds_engram_commit = True
+                        if not logged_sepi[0] and rt.rank == 0:
+                            logged_sepi[0] = True
+                            print(
+                                f"[sgl_npu_mega][tpot41] ACTIVE: Fused DsparkStaticEpilogue "
+                                f"(1-AIV libpa_kv_bridge.so, bs={bs}, engram={engram_hist is not None}, "
+                                f"fr={fr is not None})",
+                                flush=True,
+                            )
+                        with draft_model_scope(), torch.inference_mode():
+                            draft_model.write_target_hidden_kv(
+                                main_hidden=out.hidden_states[:t_cand],
+                                swa_loc=swa_out[:t_cand],
+                                positions=forward_batch.positions[:t_cand],
+                                pool=draft_pool,
+                            )
+                        return
+                return orig_static_epi(out, forward_batch)
+
+            epilogue._static_epilogue = types.MethodType(_tpot41_static_epilogue, epilogue)
+            epilogue._tpot41_static_epi_hooked = True
+            if self.rank == 0:
+                print(
+                    "[sgl_npu_mega][tpot41] Hooked DsparkVerifyEpilogue._static_epilogue (1-AIV fused accept+engram+relay+swa)",
+                    flush=True,
+                )
         if self.rank == 0:
             print(
                 "[sgl_npu_mega][tpot41] Hooked DsparkVerifyEpilogue._accept (Zero-HCCL UbMem target_predict)",
@@ -5244,6 +7205,374 @@ class Tpot41TargetRuntime:
             fallback_rope=getattr(self, "rope_uncomp", None),
         )
 
+    def _init_assign_extend_hook(self) -> bool:
+        """W8b-1: Hook assign_extend_cache_locs_uniform_func -> 1-AIV kernel (-350 us Host-Gap)."""
+        if os.environ.get("MK_TPOT41_FAST_ASSIGN_EXTEND", "1") != "1":
+            return False
+        if self.pa_assign_extend_fn is None or (
+            self.opcmd.enabled and not self.opcmd.has_pa_assign_extend_uniform
+        ):
+            return False
+        try:
+            from sglang.kernels.ops.speculative import cache_locs as cl_mod
+        except Exception:
+            return False
+        if getattr(cl_mod, "_tpot41_assign_ext_hooked", False):
+            return True
+        orig_fn = cl_mod.assign_extend_cache_locs_uniform_func
+        rt = self
+        logged_ae = [False]
+        par_ae = [False]
+        p9_buf = (_PTR * 9)()
+        draft_loc_buf = _alloc_aligned((64 * 64,), torch.int32, self.device, 64)
+        draft_pos_buf = _alloc_aligned((64 * 64,), torch.int64, self.device, 64)
+        enable_draft_slice = os.environ.get("MK_TPOT41_FAST_DRAFT_SLICE", "1") == "1"
+
+        def _fast_assign_extend_uniform(
+            req_pool_indices: torch.Tensor,
+            req_to_token: torch.Tensor,
+            start_offset: torch.Tensor,
+            batch_size: int,
+            draft_token_num: int,
+            device,
+            *,
+            full_v2p=None,
+            swa_v2p=None,
+            full_out=None,
+            swa_out=None,
+            page_size: int = 1,
+            positions_out=None,
+            anchor_src=None,
+            anchor_out=None,
+        ):
+            bs = int(batch_size)
+            width = int(draft_token_num)
+            if (
+                full_v2p is None
+                and 1 <= bs <= 64
+                and 1 <= width <= 64
+                and req_pool_indices.is_contiguous()
+                and req_to_token.ndim == 2
+                and req_to_token.is_contiguous()
+                and start_offset.is_contiguous()
+                and int(req_pool_indices.numel()) >= bs
+                and int(start_offset.numel()) >= bs
+                and (
+                    positions_out is None
+                    or (positions_out.is_contiguous() and int(positions_out.numel()) >= bs * width)
+                )
+                and (anchor_out is None) == (anchor_src is None)
+                and (
+                    anchor_src is None
+                    or (
+                        anchor_src.is_contiguous()
+                        and int(anchor_src.numel()) >= bs
+                        and anchor_out.ndim >= 2
+                        and int(anchor_out.shape[0]) >= bs
+                        and int(anchor_out.stride(1)) == 1
+                    )
+                )
+            ):
+                out_cache_loc = torch.empty((bs * width,), dtype=torch.int32, device=device)
+                tensors7 = (
+                    req_pool_indices,
+                    req_to_token,
+                    start_offset,
+                    out_cache_loc,
+                    positions_out,
+                    anchor_src,
+                    anchor_out,
+                )
+                dflags = 0
+                ok = True
+                for i7, t7 in enumerate(tensors7):
+                    if t7 is None:
+                        p9_buf[i7] = 0
+                        continue
+                    if t7.dtype == torch.int64:
+                        dflags |= 1 << i7
+                    elif t7.dtype != torch.int32:
+                        ok = False
+                        break
+                    p9_buf[i7] = t7.data_ptr()
+                if ok:
+                    do_draft_slice = (
+                        enable_draft_slice
+                        and bs > 1
+                        and width > 1
+                        and positions_out is not None
+                        and positions_out.dtype == torch.int64
+                    )
+                    if do_draft_slice:
+                        d_len = bs * (width - 1)
+                        d_loc_v = draft_loc_buf[:d_len]
+                        d_pos_v = draft_pos_buf[:d_len]
+                        p9_buf[7] = d_loc_v.data_ptr()
+                        p9_buf[8] = d_pos_v.data_ptr()
+                        dflags |= 1 << 7
+                    else:
+                        d_loc_v = d_pos_v = None
+                        p9_buf[7] = 0
+                        p9_buf[8] = 0
+                    pool_len = int(req_to_token.shape[1])
+                    a_stride = int(anchor_out.stride(0)) if anchor_out is not None else 0
+                    if rt.opcmd.enabled:
+                        rt._opcmd_keep.extend(
+                            (req_pool_indices, start_offset, out_cache_loc, positions_out, anchor_src, anchor_out)
+                        )
+                        rc = rt.opcmd.lib.opcmd_pa_assign_extend_uniform(
+                            rt.pa_assign_extend_ptr, p9_buf, bs, width, pool_len, a_stride, dflags
+                        )
+                    else:
+                        stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                        rc = rt.pa_assign_extend_fn(
+                            p9_buf, bs, width, pool_len, a_stride, dflags, _PTR(stream)
+                        )
+                    if rc == 0:
+                        if do_draft_slice:
+                            rt._last_assign_draft_slice = (
+                                positions_out.data_ptr(),
+                                out_cache_loc.data_ptr(),
+                                bs,
+                                width - 1,
+                                d_pos_v.view(bs, width - 1),
+                                d_loc_v.view(bs, width - 1),
+                            )
+                        else:
+                            rt._last_assign_draft_slice = None
+                        if not logged_ae[0] and rt.rank == 0:
+                            logged_ae[0] = True
+                            print(
+                                f"[sgl_npu_mega][tpot41] ACTIVE: 1-AIV Fused assign_extend_cache_locs_uniform "
+                                f"(bs={bs}, width={width}, pos={positions_out is not None}, anchor={anchor_out is not None})",
+                                flush=True,
+                            )
+                        if (
+                            os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
+                            and not par_ae[0]
+                            and not torch.npu.is_current_stream_capturing()
+                        ):
+                            par_ae[0] = True
+                            pos_snap = positions_out.clone() if positions_out is not None else None
+                            anc_snap = anchor_out.clone() if anchor_out is not None else None
+                            ref_loc = orig_fn(
+                                req_pool_indices=req_pool_indices,
+                                req_to_token=req_to_token,
+                                start_offset=start_offset,
+                                batch_size=batch_size,
+                                draft_token_num=draft_token_num,
+                                device=device,
+                                full_v2p=full_v2p,
+                                swa_v2p=swa_v2p,
+                                full_out=full_out,
+                                swa_out=swa_out,
+                                page_size=page_size,
+                                positions_out=positions_out,
+                                anchor_src=anchor_src,
+                                anchor_out=anchor_out,
+                            )
+                            d_loc = int((out_cache_loc.to(ref_loc.dtype) != ref_loc).sum().item())
+                            d_pos = int((pos_snap != positions_out).sum().item()) if pos_snap is not None else 0
+                            d_anc = int((anc_snap != anchor_out).sum().item()) if anc_snap is not None else 0
+                            if rt.rank == 0:
+                                print(
+                                    f"[sgl_npu_mega][s6_parity] PA_ASSIGN_EXTEND_UNIFORM (bs={bs}, w={width}): "
+                                    f"loc_diff={d_loc} pos_diff={d_pos} anc_diff={d_anc}",
+                                    flush=True,
+                                )
+                        return out_cache_loc
+            rt._last_assign_draft_slice = None
+            return orig_fn(
+                req_pool_indices=req_pool_indices,
+                req_to_token=req_to_token,
+                start_offset=start_offset,
+                batch_size=batch_size,
+                draft_token_num=draft_token_num,
+                device=device,
+                full_v2p=full_v2p,
+                swa_v2p=swa_v2p,
+                full_out=full_out,
+                swa_out=swa_out,
+                page_size=page_size,
+                positions_out=positions_out,
+                anchor_src=anchor_src,
+                anchor_out=anchor_out,
+            )
+
+        cl_mod.assign_extend_cache_locs_uniform_func = _fast_assign_extend_uniform
+        cl_mod._tpot41_assign_ext_hooked = True
+        try:
+            import sglang.kernels.ops.speculative as spec_pkg
+            if hasattr(spec_pkg, "assign_extend_cache_locs_uniform_func"):
+                spec_pkg.assign_extend_cache_locs_uniform_func = _fast_assign_extend_uniform
+        except Exception:
+            pass
+        # W8c-3b: Hook DraftBlockProposer._run_forward (and legacy DsparkDraftExecutor) to swap non-contiguous
+        # positions_2d slice with pre-materialized contiguous view AND skip draft_ring_locs slice on bs>1 MK Graph
+        # (-240 us/cyc Host-Gap, zero SGLang core edits!).
+        if enable_draft_slice:
+            try:
+                from sglang.srt.mem_cache.kv.alloc.iteration_ids import IdSpaceKind
+                from sglang.srt.speculative.dspark_components import dspark_draft as dd_mod
+
+                exec_cls = getattr(dd_mod, "DraftBlockProposer", None) or getattr(dd_mod, "DsparkDraftExecutor", None)
+                if exec_cls is not None and not getattr(exec_cls, "_tpot41_contig_slice_hooked", False):
+                    orig_run_fwd = exec_cls._run_forward
+                    logged_ds = [False]
+
+                    class _ContigIterIdsProxy:
+                        __slots__ = ("_orig", "_d_loc_1d", "_c_q", "_loc_ptr")
+
+                        def __init__(self, orig, d_loc_1d, c_q: int, loc_ptr: int):
+                            self._orig = orig
+                            self._d_loc_1d = d_loc_1d
+                            self._c_q = c_q
+                            self._loc_ptr = loc_ptr
+
+                        def bind(self, batch, reader, *, cols=None):
+                            wv = getattr(self._orig, "write_virtual", None)
+                            full_sp = reader.space(IdSpaceKind.FULL)
+                            if (
+                                cols == slice(0, self._c_q)
+                                and not self._orig.is_translated_for(reader)
+                                and full_sp is not None
+                                and full_sp.write is None
+                                and wv is not None
+                                and wv.data_ptr() == self._loc_ptr
+                            ):
+                                batch.iteration_ids = self._orig
+                                batch.iteration_cols = cols
+                                batch.out_cache_loc = self._d_loc_1d
+                                batch.out_cache_loc_virtual = None
+                                batch.out_cache_loc_is_physical = True
+                                return
+                            return self._orig.bind(batch, reader, cols=cols)
+
+                        def __getattr__(self, name):
+                            return getattr(self._orig, name)
+
+                    class _ContigVerifyWindowProxy:
+                        __slots__ = ("_orig", "positions_2d", "verify_cache_loc_2d", "iteration_ids", "_drop_ring")
+
+                        def __init__(self, orig, pos_2d, loc_2d, iter_ids, drop_ring: bool):
+                            self._orig = orig
+                            self.positions_2d = pos_2d
+                            self.verify_cache_loc_2d = loc_2d
+                            self.iteration_ids = iter_ids
+                            self._drop_ring = drop_ring
+
+                        def __getattr__(self, name):
+                            if self._drop_ring and name == "draft_ring_locs":
+                                return None
+                            return getattr(self._orig, name)
+
+                    def _fast_draft_run_forward(self_e, *args, **kwargs):
+                        vw = kwargs.get("verify_window")
+                        bs_arg = kwargs.get("bs")
+                        batch_arg = kwargs.get("batch")
+                        cached = getattr(rt, "_last_assign_draft_slice", None)
+                        if vw is not None and bs_arg is not None and cached is not None:
+                            pos_ptr, loc_ptr, c_bs, c_q, d_pos_2d, d_loc_2d = cached
+                            vw_pos = getattr(vw, "positions_2d", None)
+                            if (
+                                int(bs_arg) == c_bs
+                                and int(getattr(self_e, "query_token_num", -1)) == c_q
+                                and vw_pos is not None
+                                and vw_pos.data_ptr() == pos_ptr
+                            ):
+                                vw_loc = getattr(vw, "verify_cache_loc_2d", None)
+                                loc_match = vw_loc is not None and vw_loc.data_ptr() == loc_ptr
+                                use_loc_2d = d_loc_2d if loc_match else vw_loc
+                                vw_iter = getattr(vw, "iteration_ids", None)
+                                use_iter = (
+                                    _ContigIterIdsProxy(vw_iter, d_loc_2d.reshape(-1), c_q, loc_ptr)
+                                    if (loc_match and vw_iter is not None)
+                                    else vw_iter
+                                )
+                                drop_ring = (
+                                    2 <= c_bs <= 8
+                                    and bool(getattr(batch_arg, "can_run_decode_cuda_graph", False))
+                                    and os.environ.get("MK_TPOT41_DRAFT", "0") == "1"
+                                )
+                                kwargs["verify_window"] = _ContigVerifyWindowProxy(
+                                    vw, d_pos_2d, use_loc_2d, use_iter, drop_ring
+                                )
+                                if not logged_ds[0] and rt.rank == 0:
+                                    logged_ds[0] = True
+                                    print(
+                                        f"[sgl_npu_mega][tpot41] ACTIVE: Zero-Slice Contiguous Draft Window "
+                                        f"({exec_cls.__name__}, bs={c_bs}, q={c_q}, iter_proxy={loc_match and vw_iter is not None}, "
+                                        f"drop_ring={drop_ring}, kills SliceAiCore_Slice!)",
+                                        flush=True,
+                                    )
+                        return orig_run_fwd(self_e, *args, **kwargs)
+
+                    exec_cls._run_forward = _fast_draft_run_forward
+                    exec_cls._tpot41_contig_slice_hooked = True
+                    if self.rank == 0:
+                        print(
+                            f"[sgl_npu_mega][tpot41] Hooked {exec_cls.__name__}._run_forward (Zero-Slice Contiguous Draft Window)",
+                            flush=True,
+                        )
+            except Exception as exc:
+                if self.rank == 0:
+                    print(f"[sgl_npu_mega][tpot41] WARN: Draft Zero-Slice hook skipped: {exc}", flush=True)
+        if self.rank == 0:
+            print(
+                "[sgl_npu_mega][tpot41] Hooked 1-AIV Fused assign_extend_cache_locs_uniform (replaces 6 eager ops)",
+                flush=True,
+            )
+        return True
+
+    def _init_skip_prime_rope(self) -> bool:
+        """No-op dead `prime_rope_cos_sin` during TPOT41 verify (all 40 layers use precomputed PA tables)."""
+        if os.environ.get("MK_TPOT41_SKIP_PRIME_ROPE", "1") != "1":
+            return False
+        try:
+            from sglang.srt.hardware_backend.npu.dsv4 import dsv4_rope as dsv4_rope_mod
+            from sglang.srt.models import deepseek_v4 as dsv4_mod
+        except Exception:
+            return False
+        orig_fn = getattr(dsv4_rope_mod, "_tpot41_orig_prime_rope_cos_sin", None)
+        if orig_fn is None:
+            orig_fn = getattr(dsv4_rope_mod, "prime_rope_cos_sin", None)
+            if orig_fn is None:
+                return False
+            dsv4_rope_mod._tpot41_orig_prime_rope_cos_sin = orig_fn
+        memo_attr = getattr(dsv4_rope_mod, "_ROPE_MEMO_ATTR", "_dsv4_npu_rope_memo")
+        rt = self
+        logged_skip = [False]
+
+        def _tpot41_prime_rope_cos_sin(attn_modules, forward_batch, positions) -> None:
+            if (
+                forward_batch is not None
+                and forward_batch.forward_mode.is_target_verify()
+                and getattr(forward_batch, "ragged_verify_layout", None) is None
+                and not (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
+            ):
+                bs = int(getattr(forward_batch, "batch_size", 0))
+                t = int(positions.shape[0]) if (positions is not None and positions.ndim >= 1) else 0
+                if (bs == 1 and t == 6) or (2 <= bs <= 8 and rt.enable_attn_normal_mb and 1 <= t <= 64):
+                    setattr(forward_batch, memo_attr, {})
+                    if not logged_skip[0] and rt.rank == 0:
+                        logged_skip[0] = True
+                        print(
+                            f"[sgl_npu_mega][tpot41] ACTIVE: Skipping dead prime_rope_cos_sin on TPOT41 verify (bs={bs}, T={t})",
+                            flush=True,
+                        )
+                    return
+            return orig_fn(attn_modules, forward_batch, positions)
+
+        dsv4_rope_mod.prime_rope_cos_sin = _tpot41_prime_rope_cos_sin
+        if hasattr(dsv4_mod, "prime_rope_cos_sin"):
+            dsv4_mod.prime_rope_cos_sin = _tpot41_prime_rope_cos_sin
+        if self.rank == 0:
+            print(
+                "[sgl_npu_mega][tpot41] Hooked dsv4_rope.prime_rope_cos_sin (no-op during TPOT41 target verify)",
+                flush=True,
+            )
+        return True
+
     @classmethod
     def attach(cls, model: Any, model_path: str | Path) -> Tpot41TargetRuntime:
         existing = getattr(model, _ATTACHED_RUNTIME_ATTR, None)
@@ -5253,6 +7582,8 @@ class Tpot41TargetRuntime:
         rt.install_layer_hooks(model)
         rt._init_target_lm_head(model)
         rt._init_fused_head(model)
+        rt._init_assign_extend_hook()
+        rt._init_skip_prime_rope()
         setattr(model, _ATTACHED_RUNTIME_ATTR, rt)
         return rt
 
@@ -5423,6 +7754,15 @@ class Tpot41DraftRuntime:
             self.pa_opt41_meta_ptr = ct.cast(self.pa_opt41_meta_fn, _PTR).value
         else:
             self.pa_opt41_meta_ptr = 0
+        self.pa_opt41_meta_batch_fn = getattr(self.bridge_lib, "run_pa_opt41_replay_meta_batch", None)
+        if self.pa_opt41_meta_batch_fn is not None:
+            self.pa_opt41_meta_batch_fn.argtypes = [
+                ct.POINTER(_PTR), u32, u32, u32, u32, u32, u32, u32, u32, u32, _PTR,
+            ]
+            self.pa_opt41_meta_batch_fn.restype = ct.c_int
+            self.pa_opt41_meta_batch_ptr = ct.cast(self.pa_opt41_meta_batch_fn, _PTR).value
+        else:
+            self.pa_opt41_meta_batch_ptr = 0
         self.enable_opt41_meta = (
             os.environ.get("MK_TPOT41_OPT41_META", "0") == "1"
             and self.pa_opt41_meta_fn is not None
@@ -5433,6 +7773,96 @@ class Tpot41DraftRuntime:
             and self.pa_opt41_meta_fn is not None
             and (not self.opcmd.enabled or self.opcmd.has_opt41_meta)
         )
+
+        # Multi-batch (2 <= bs <= 8, T <= 40) Draft stack: libhc + libattn_normal_mb (608B/WoATN64) + libmoe_mb (E=128, K=3)
+        self.enable_draft_mb = False
+        hc_so = self.build_dir / "libhc.so"
+        amb_so = self.build_dir / "libattn_normal_mb.so"
+        mmb_so = self.build_dir / "libmoe_mb.so"
+        if (
+            os.environ.get("MK_TPOT41_DRAFT_MB", "1") == "1"
+            and hc_so.is_file()
+            and amb_so.is_file()
+            and mmb_so.is_file()
+            and (not self.opcmd.enabled or (self.opcmd.has_attn_normal_mb and self.opcmd.has_moe_mb))
+        ):
+            _hc_l = ct.CDLL(str(hc_so.resolve(strict=True)))
+            _amb_l = ct.CDLL(str(amb_so.resolve(strict=True)))
+            _mmb_l = ct.CDLL(str(mmb_so.resolve(strict=True)))
+            _hc_fn = getattr(_hc_l, "run_ag_hc_boundary_cube", None)
+            _amb_fn = getattr(_amb_l, "run_attn_normal_mb", None)
+            _amb_ws = getattr(_amb_l, "attn_normal_mb_ws_bytes", None)
+            _mmb_fn = getattr(_mmb_l, "project_draft_ffn_tp8_mb", None)
+            _mmb_ws = getattr(_mmb_l, "moe_mb_ws_misc_bytes", None)
+            if all(x is not None for x in (_hc_fn, _amb_fn, _amb_ws, _mmb_fn, _mmb_ws)):
+                u64 = ct.c_uint64
+                _hc_fn.argtypes = [_PTR] * 16 + [u32] * 5 + [f32, f32, u32, _PTR]
+                _hc_fn.restype = ct.c_int
+                _amb_ws.argtypes = []
+                _amb_ws.restype = u64
+                _amb_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, u32, u64,
+                    u32, u32, u32, u32, f32, u32, u32, ct.POINTER(_PTR), _PTR,
+                ]
+                _amb_fn.restype = ct.c_int
+                _mmb_ws.argtypes = []
+                _mmb_ws.restype = u64
+                _mmb_fn.argtypes = [
+                    ct.POINTER(_PTR), u32, u32, u32, f32, f32, f32, f32, ct.POINTER(_PTR), _PTR,
+                ]
+                _mmb_fn.restype = ct.c_int
+                self.mb_hc_lib = _hc_l
+                self.mb_hc_fn = _hc_fn
+                self.mb_hc_ptr = ct.cast(_hc_fn, _PTR).value
+                self.mb_attn_lib = _amb_l
+                self.mb_attn_fn = _amb_fn
+                self.mb_attn_ptr = ct.cast(_amb_fn, _PTR).value
+                self.mb_attn_hc_fn = None
+                self.mb_attn_hc_ptr = 0
+                _amb_hc_fn = getattr(_amb_l, "run_attn_normal_mb_hc", None)
+                if (
+                    os.environ.get("MK_TPOT41_ATTN_MB_HC", "1") == "1"
+                    and _amb_hc_fn is not None
+                    and (not self.opcmd.enabled or self.opcmd.has_attn_normal_mb_hc)
+                ):
+                    _amb_hc_fn.argtypes = [
+                        ct.POINTER(_PTR), u32, u32, u32, u32, u64,
+                        u32, u32, u32, u32, f32, f32, f32, u32, u32, u32, ct.POINTER(_PTR), _PTR,
+                    ]
+                    _amb_hc_fn.restype = ct.c_int
+                    self.mb_attn_hc_fn = _amb_hc_fn
+                    self.mb_attn_hc_ptr = ct.cast(_amb_hc_fn, _PTR).value
+                self.mb_moe_lib = _mmb_l
+                self.mb_moe_fn = _mmb_fn
+                self.mb_moe_ptr = ct.cast(_mmb_fn, _PTR).value
+                self.mb_hc_tmp = _alloc_aligned((106496,), torch.float32, self.device, 64)
+                self.mb_hc_y = _alloc_aligned((64, D), torch.bfloat16, self.device, 64)
+                self.mb_hc_nxt = _alloc_aligned((64, 4), torch.float32, self.device, 64)
+                self.mb_hc_post = _alloc_aligned((64, 4), torch.float32, self.device, 64)
+                self.mb_hc_comb = _alloc_aligned((64, 4, 4), torch.float32, self.device, 64)
+                self.mb_onehot_64 = _alloc_aligned((64, 4), torch.float32, self.device, 64)
+                self.mb_onehot_64.zero_()
+                self.mb_onehot_64[:, 0] = 1.0
+                self.mb_attn_ws = _alloc_aligned((int(_amb_ws()),), torch.uint8, self.device, 64)
+                self.mb_attn_ws.zero_()
+                self.mb_attn_out = _alloc_aligned((64, D), torch.bfloat16, self.device, 64)
+                self.mb_attn_pos = _alloc_aligned((64,), torch.int64, self.device, 64)
+                self.mb_moe_ws_misc = _alloc_aligned((int(_mmb_ws()),), torch.uint8, self.device, 64)
+                self.mb_moe_ws_a = _alloc_aligned((192, 20, 4096), torch.uint8, self.device, 64)
+                self.mb_moe_ws_sa = _alloc_aligned((192, 20, 128), torch.uint8, self.device, 64)
+                self.mb_moe_out_bf16 = _alloc_aligned((64, D), torch.bfloat16, self.device, 64)
+                self.mb_moe_next_post = _alloc_aligned((64, 4), torch.float32, self.device, 64)
+                self.mb_moe_next_comb = _alloc_aligned((64, 4, 4), torch.float32, self.device, 64)
+                self.mb_res_buf = [
+                    _alloc_aligned((64, 4, D), torch.bfloat16, self.device, 64),
+                    _alloc_aligned((64, 4, D), torch.bfloat16, self.device, 64),
+                ]
+                self.mb_pre_buf = [
+                    _alloc_aligned((64, 4), torch.float32, self.device, 64),
+                    _alloc_aligned((64, 4), torch.float32, self.device, 64),
+                ]
+                self._draft_mb_logged = False
+                self.enable_draft_mb = True
 
         stages = model.stages
         hf_cfg = getattr(model, "config", None)
@@ -5460,7 +7890,9 @@ class Tpot41DraftRuntime:
         # Keep SGLang's 3 Draft stages' MoE weights (~0.85 GiB total) so bs > 1
         # graph capture / idle fallback to orig_forward_impl remains intact.
 
+        self.enable_w13_hybrid_fp4 = os.environ.get("MK_TPOT41_W13_HYBRID_FP4", "0") == "1"
         lut_buf = _mx4_lut(self.device)
+        self._mb_lut_buf = _mx4_hybrid_lut(self.device) if self.enable_w13_hybrid_fp4 else lut_buf
         dspec = _draft_scratch_spec(5)
         shared_keys = (
             "x", "a", "sa", "da", "dsa", "ids", "coeff", "up", "down",
@@ -5503,6 +7935,14 @@ class Tpot41DraftRuntime:
                 moe_w, attn_w = reader.load_draft_stage_tp8(
                     s_idx, self.rank, self.device, self.reducer.device_group
                 )
+                mb_moe_w = (
+                    reader.load_draft_stage_sym288_mb(
+                        s_idx, self.rank, self.device, native_mx4_w13=self.enable_w13_hybrid_fp4
+                    )
+                    if self.enable_draft_mb
+                    else None
+                )
+                ffn_fn_dual = _pack_fn_dual(stage.hc_ffn_fn.data) if self.enable_draft_mb else None
                 gate = stage.mlp.gate
                 gate_w = gate.weight.data.to(torch.bfloat16).contiguous()
                 bias = _alloc_aligned((E_DRAFT,), torch.float32, dev, 64)
@@ -5563,15 +8003,28 @@ class Tpot41DraftRuntime:
                 attn_norm = _alloc_aligned((D,), torch.float32, dev, 64)
                 attn_norm.copy_(stage.input_layernorm.weight.data.float())
 
+                mb_w_ptrs = None
+                if mb_moe_w is not None and ffn_fn_dual is not None:
+                    mb_w_ptrs = (
+                        gate_w.data_ptr(), bias.data_ptr(), moe_w["shup"].data_ptr(), moe_w["shdown"].data_ptr(),
+                        mb_moe_w["b"].data_ptr(), mb_moe_w["sb"].data_ptr(), mb_moe_w["db"].data_ptr(), mb_moe_w["dsb"].data_ptr(),
+                        self._mb_lut_buf.data_ptr(),
+                        ffn_fn_dual.data_ptr(), ffn_base.data_ptr(), ffn_scale.data_ptr(), ffn_norm.data_ptr(),
+                    )
                 self.stage_entries.append(
                     dict(
                         layer_id=int(sa.layer_id),
                         ffn_v=v,
                         ffn_ptrs=ptrs,
                         ffn_scalars=(1.0, routed_scale, float(hc_cfg.eps), float(hc_cfg.rms_eps)),
+                        mb_moe_w=mb_moe_w,
+                        ffn_fn_dual=ffn_fn_dual,
+                        mb_w_ptrs=mb_w_ptrs,
                         attn_w=attn_w,
                         q_norm=sa.q_norm.weight.data.float().contiguous(),
                         kv_norm=sa.kv_norm.weight.data.float().contiguous(),
+                        q_norm_bf16=sa.q_norm.weight.data.to(torch.bfloat16).contiguous(),
+                        kv_norm_bf16=sa.kv_norm.weight.data.to(torch.bfloat16).contiguous(),
                         sink=sink_local,
                         fn_dual=_pack_fn_dual(stage.hc_attn_fn.data),
                         hc_base=attn_base,
@@ -5675,13 +8128,70 @@ class Tpot41DraftRuntime:
         self.tail_norm_f32 = _alloc_aligned((D,), torch.float32, dev, 64)
         self.tail_norm_f32.copy_(model.stages[-1].norm.weight.data.float())
         ws_bytes = int(self.epi_lib.ag_epilogue_ws_bytes())
-        self.tail_ws = _alloc_aligned((max(ws_bytes, 2 * 1024 * 1024),), torch.uint8, dev, 512)
+        self.tail_ws = _alloc_aligned((max(ws_bytes, 4608 * 1024),), torch.uint8, dev, 512)
         self.tail_ws.zero_()
         self.tail_anchor_i64 = _alloc_aligned((8,), torch.int64, dev, 64)
-        self.tail_dummy_x = _alloc_aligned((5, D), torch.bfloat16, dev, 64)
+        self.tail_dummy_x = _alloc_aligned((40, D), torch.bfloat16, dev, 64)
         self.tail_n_local = n_local
         self.tail_offset = v_start
         self.tail_eps = float(getattr(model, "norm_eps", 1e-6))
+
+        # Wave-14E #5: MXFP4 multi-batch Draft Tail with exact per-step Top-8/16 BF16 rescore (0 extra HBM if shared)
+        self.tail_mx4_fn = None
+        self.tail_mx4_fn_ptr = 0
+        self.tail_lm_b_mx4 = None
+        self.tail_lm_w_bf16 = None
+        mx4_fn = getattr(self.epi_lib, "run_ag_draft_tail_mx4_mb", None)
+        if (
+            os.environ.get("MK_TPOT41_DRAFT_TAIL_MX4", "1") == "1"
+            and mx4_fn is not None
+            and lm_head.weight.data.dtype == torch.bfloat16
+            and lm_head.weight.data.is_contiguous()
+            and (not self.opcmd.enabled or self.opcmd.has_draft_tail_mx4_mb)
+        ):
+            mx4_fn.argtypes = [ct.POINTER(_PTR), u32, u32, u32, f32, u32, ct.POINTER(_PTR), _PTR]
+            mx4_fn.restype = ct.c_int
+            shared_mx4 = getattr(lm_head, "_tpot41_lm_b_mx4", None)
+            if shared_mx4 is not None and shared_mx4.device == dev:
+                self.tail_lm_b_mx4 = shared_mx4
+            else:
+                n_pad4 = ((n_local + 63) // 64) * 64
+                w_pad4 = lm_head.weight.data[:n_local].to(torch.float32)
+                if n_pad4 != n_local:
+                    w_pad4 = torch.nn.functional.pad(w_pad4, (0, 0, 0, n_pad4 - n_local))
+                raw4, sc4 = _quantize_e2m1_e8m0(w_pad4)
+                nt4, kt4 = n_pad4 // 64, D // 512
+                wb4 = (
+                    raw4.reshape(nt4, 4, 16, kt4, 8, 32)
+                    .permute(0, 3, 4, 1, 2, 5)
+                    .contiguous()
+                    .view(nt4, kt4 * 16384)
+                )
+                ws4 = (
+                    sc4.reshape(nt4, 4, 16, kt4, 8, 2)
+                    .permute(0, 3, 1, 4, 2, 5)
+                    .contiguous()
+                    .view(nt4, kt4 * 1024)
+                )
+                self.tail_lm_b_mx4 = torch.cat([ws4, wb4], dim=1).contiguous()
+                del w_pad4, raw4, sc4, wb4, ws4
+            self.tail_lm_w_bf16 = lm_head.weight.data[:n_local]
+            self.tail_mx4_fn = mx4_fn
+            self.tail_mx4_fn_ptr = ct.cast(mx4_fn, _PTR).value
+            mx4_ws_fn = getattr(self.epi_lib, "ag_draft_tail_mx4_mb_ws_bytes", None)
+            if mx4_ws_fn is not None:
+                mx4_ws_fn.argtypes = []
+                mx4_ws_fn.restype = ct.c_uint64
+                need_ws = int(mx4_ws_fn())
+                if need_ws > int(self.tail_ws.numel()):
+                    self.tail_ws = _alloc_aligned((need_ws,), torch.uint8, dev, 512)
+                    self.tail_ws.zero_()
+            if self.rank == 0:
+                sh_lbl = "shared lm_b_mx4 (0 extra HBM)" if shared_mx4 is not None else "+44 MB"
+                print(
+                    f"[sgl_npu_mega][tpot41] Ready: DraftTail MX4 MB ({sh_lbl}, N={n_local}, exact BF16 rescore)",
+                    flush=True,
+                )
 
     def attach_draft_sampler(self, sampler: Any) -> bool:
         """Hook ``DsparkDraftSampler._markov_block`` for bs=1 greedy draft via ``run_ag_draft_tail_mte``."""
@@ -5708,10 +8218,188 @@ class Tpot41DraftRuntime:
         rt = self
         orig_markov_block = sampler._markov_block
 
+        def _is_mb_state(state, bs: int) -> bool:
+            return (
+                2 <= bs <= 8
+                and isinstance(state, tuple)
+                and len(state) == 5
+                and state[0] == "mb"
+                and state[3] == bs
+                and state[4] == bs * 5
+            )
+
+        def _is_bs1_state(state, bs: int) -> bool:
+            return (
+                bs == 1
+                and state is not None
+                and not (isinstance(state, tuple) and len(state) == 5 and state[0] == "mb")
+            )
+
+        def _run_fused_tail_mb(self_s, anchor, bs: int, state, opt_block_ptr: int = 0, keep_vids=None):
+            _, dh, dpre, _, t = state
+            rt.tail_anchor_i64[:bs].copy_(anchor.reshape(-1)[:bs])
+            out_tokens = self_s.out[:t]
+            rank, win_arr = rt.reducer.windows()
+            if rt.tail_mx4_fn is not None and rt.tail_lm_b_mx4 is not None:
+                b_flags = (t & 0xFF) | (5 << 8) | ((1 << 16) if rt.tail_embed_is_fp32 else 0)
+                p14 = (_PTR * 14)(
+                    dh.data_ptr(),
+                    dpre.data_ptr(),
+                    rt.tail_norm_f32.data_ptr(),
+                    rt.tail_lm_b_mx4.data_ptr(),
+                    rt.tail_lm_w_bf16.data_ptr() if rt.tail_lm_w_bf16 is not None else 0,
+                    rt.tail_anchor_i64.data_ptr(),
+                    rt.tail_markov_embed.data_ptr(),
+                    rt.tail_markov_head_bf16.data_ptr(),
+                    out_tokens.data_ptr(),
+                    opt_block_ptr,
+                    0,
+                    0,
+                    0,
+                    rt.tail_ws.data_ptr(),
+                )
+                if rt.opcmd.enabled and rt.opcmd.has_draft_tail_mx4_mb:
+                    rt._opcmd_keep.extend((dh, dpre, out_tokens))
+                    if keep_vids is not None:
+                        rt._opcmd_keep.append(keep_vids)
+                    rc = rt.opcmd.lib.opcmd_draft_tail_mx4_mb(
+                        rt.tail_mx4_fn_ptr,
+                        p14,
+                        b_flags, rt.tail_n_local, rt.tail_offset, rt.tail_eps,
+                        rank, win_arr,
+                    )
+                else:
+                    stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                    rc = rt.tail_mx4_fn(
+                        p14, b_flags, rt.tail_n_local, rt.tail_offset, rt.tail_eps,
+                        rank, win_arr, _PTR(stream),
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"run_ag_draft_tail_mx4_mb (bs={bs}) failed (rc={rc})")
+                return out_tokens.view(bs, 5), None
+            if rt.opcmd.enabled and rt.opcmd.has_draft_tail:
+                rt._opcmd_keep.extend((dh, dpre, out_tokens))
+                if keep_vids is not None:
+                    rt._opcmd_keep.append(keep_vids)
+                p16 = (_PTR * 16)(
+                    dh.data_ptr(),
+                    dh.data_ptr(),
+                    dpre.data_ptr(),
+                    dpre.data_ptr(),
+                    dpre.data_ptr(),
+                    rt.tail_norm_f32.data_ptr(),
+                    rt.tail_lm_b.data_ptr(),
+                    rt.tail_lm_sb.data_ptr(),
+                    rt.tail_anchor_i64.data_ptr(),
+                    rt.tail_markov_embed.data_ptr(),
+                    rt.tail_markov_head_bf16.data_ptr(),
+                    out_tokens.data_ptr(),
+                    opt_block_ptr,
+                    0,
+                    0,
+                    rt.tail_ws.data_ptr(),
+                )
+                rc = rt.opcmd.lib.opcmd_draft_tail_mte(
+                    rt.tail_fn_ptr,
+                    p16,
+                    t, 5, 1, 0, rt.tail_eps,
+                    rt.tail_n_local, rt.tail_offset, rt.tail_embed_is_fp32,
+                    rank, win_arr,
+                )
+            else:
+                stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                rc = rt.tail_fn(
+                    dh.data_ptr(),
+                    dh.data_ptr(),
+                    dpre.data_ptr(),
+                    dpre.data_ptr(),
+                    dpre.data_ptr(),
+                    rt.tail_norm_f32.data_ptr(),
+                    rt.tail_lm_b.data_ptr(),
+                    rt.tail_lm_sb.data_ptr(),
+                    rt.tail_anchor_i64.data_ptr(),
+                    rt.tail_markov_embed.data_ptr(),
+                    rt.tail_markov_head_bf16.data_ptr(),
+                    out_tokens.data_ptr(),
+                    opt_block_ptr,
+                    0,
+                    0,
+                    rt.tail_ws.data_ptr(),
+                    t, 5, 1, 0, rt.tail_eps,
+                    rt.tail_n_local, rt.tail_offset, rt.tail_embed_is_fp32,
+                    rank, win_arr, _PTR(stream),
+                )
+            if rc != 0:
+                raise RuntimeError(f"run_ag_draft_tail_mte (mb bs={bs}) failed (rc={rc})")
+            return out_tokens.view(bs, 5), None
+
+        def _run_fused_tail_bs1(self_s, anchor, state, opt_block_ptr: int = 0, keep_vids=None):
+            dh, pending, dpre = state
+            rt.tail_anchor_i64[:1].copy_(anchor.reshape(-1)[:1])
+            out_tokens = self_s.out[:5]
+            rank, win_arr = rt.reducer.windows()
+            if rt.opcmd.enabled and rt.opcmd.has_draft_tail:
+                rt._opcmd_keep.append(out_tokens)
+                if keep_vids is not None:
+                    rt._opcmd_keep.append(keep_vids)
+                p16 = (_PTR * 16)(
+                    dh.data_ptr(),
+                    pending[0].data_ptr(),
+                    pending[1].data_ptr(),
+                    pending[2].data_ptr(),
+                    dpre.data_ptr(),
+                    rt.tail_norm_f32.data_ptr(),
+                    rt.tail_lm_b.data_ptr(),
+                    rt.tail_lm_sb.data_ptr(),
+                    rt.tail_anchor_i64.data_ptr(),
+                    rt.tail_markov_embed.data_ptr(),
+                    rt.tail_markov_head_bf16.data_ptr(),
+                    out_tokens.data_ptr(),
+                    opt_block_ptr,
+                    0,
+                    0,
+                    rt.tail_ws.data_ptr(),
+                )
+                rc = rt.opcmd.lib.opcmd_draft_tail_mte(
+                    rt.tail_fn_ptr,
+                    p16,
+                    5, 5, 1, 1, rt.tail_eps,
+                    rt.tail_n_local, rt.tail_offset, rt.tail_embed_is_fp32,
+                    rank, win_arr,
+                )
+            else:
+                stream = int(torch.npu.current_stream(rt.device).npu_stream)
+                rc = rt.tail_fn(
+                    dh.data_ptr(),
+                    pending[0].data_ptr(),
+                    pending[1].data_ptr(),
+                    pending[2].data_ptr(),
+                    dpre.data_ptr(),
+                    rt.tail_norm_f32.data_ptr(),
+                    rt.tail_lm_b.data_ptr(),
+                    rt.tail_lm_sb.data_ptr(),
+                    rt.tail_anchor_i64.data_ptr(),
+                    rt.tail_markov_embed.data_ptr(),
+                    rt.tail_markov_head_bf16.data_ptr(),
+                    out_tokens.data_ptr(),
+                    opt_block_ptr,
+                    0,
+                    0,
+                    rt.tail_ws.data_ptr(),
+                    5, 5, 1, 1, rt.tail_eps,
+                    rt.tail_n_local, rt.tail_offset, rt.tail_embed_is_fp32,
+                    rank, win_arr, _PTR(stream),
+                )
+            if rc != 0:
+                raise RuntimeError(f"run_ag_draft_tail_mte failed (rc={rc})")
+            return out_tokens.view(1, 5), None
+
         def _tpot41_markov_block(self_s, model_hidden, sample_hidden, anchor, bs: int):
             state = rt._last_tail_state
             rt._last_tail_state = None
-            if bs == 1 and state is not None:
+            if _is_mb_state(state, bs):
+                return _run_fused_tail_mb(self_s, anchor, bs, state)
+            if _is_bs1_state(state, bs):
                 dbg_orig_x = rt._debug_orig_x
                 dbg_tp_x = rt._debug_tp_x
                 t_orig_orig = t_orig_tp = None
@@ -5727,81 +8415,119 @@ class Tpot41DraftRuntime:
                     t_orig_orig = self_s.out[:5].clone()
                     orig_markov_block(dbg_tp_x, dbg_tp_x.view(1, 5, -1), anchor, 1)
                     t_orig_tp = self_s.out[:5].clone()
-                dh, pending, dpre = state
-                rt.tail_anchor_i64[:1].copy_(anchor.reshape(-1)[:1])
-                out_tokens = self_s.out[:5]
-                rank, win_arr = rt.reducer.windows()
-                if rt.opcmd.enabled and rt.opcmd.has_draft_tail:
-                    rt._opcmd_keep.append(out_tokens)
-                    p16 = (_PTR * 16)(
-                        dh.data_ptr(),
-                        pending[0].data_ptr(),
-                        pending[1].data_ptr(),
-                        pending[2].data_ptr(),
-                        dpre.data_ptr(),
-                        rt.tail_norm_f32.data_ptr(),
-                        rt.tail_lm_b.data_ptr(),
-                        rt.tail_lm_sb.data_ptr(),
-                        rt.tail_anchor_i64.data_ptr(),
-                        rt.tail_markov_embed.data_ptr(),
-                        rt.tail_markov_head_bf16.data_ptr(),
-                        out_tokens.data_ptr(),
-                        0,
-                        0,
-                        0,
-                        rt.tail_ws.data_ptr(),
-                    )
-                    rc = rt.opcmd.lib.opcmd_draft_tail_mte(
-                        rt.tail_fn_ptr,
-                        p16,
-                        5, 5, 1, 1, rt.tail_eps,
-                        rt.tail_n_local, rt.tail_offset, rt.tail_embed_is_fp32,
-                        rank, win_arr,
-                    )
-                else:
-                    stream = int(torch.npu.current_stream(rt.device).npu_stream)
-                    rc = rt.tail_fn(
-                        dh.data_ptr(),
-                        pending[0].data_ptr(),
-                        pending[1].data_ptr(),
-                        pending[2].data_ptr(),
-                        dpre.data_ptr(),
-                        rt.tail_norm_f32.data_ptr(),
-                        rt.tail_lm_b.data_ptr(),
-                        rt.tail_lm_sb.data_ptr(),
-                        rt.tail_anchor_i64.data_ptr(),
-                        rt.tail_markov_embed.data_ptr(),
-                        rt.tail_markov_head_bf16.data_ptr(),
-                        out_tokens.data_ptr(),
-                        0,
-                        0,
-                        0,
-                        rt.tail_ws.data_ptr(),
-                        5, 5, 1, 1, rt.tail_eps,
-                        rt.tail_n_local, rt.tail_offset, rt.tail_embed_is_fp32,
-                        rank, win_arr, _PTR(stream),
-                    )
-                if rc != 0:
-                    raise RuntimeError(f"run_ag_draft_tail_mte failed (rc={rc})")
+                out_view, conf = _run_fused_tail_bs1(self_s, anchor, state)
                 if t_orig_orig is not None and rt.rank == 0:
                     torch.npu.synchronize()
                     print(
                         f"[DEBUG_DRAFT][TAIL] anchor={anchor.reshape(-1).tolist()} | "
                         f"orig_tail(orig_x)={t_orig_orig.tolist()} | "
                         f"orig_tail(tp_x)={t_orig_tp.tolist()} | "
-                        f"tp_tail(tp_x)={out_tokens.tolist()}",
+                        f"tp_tail(tp_x)={self_s.out[:5].tolist()}",
                         flush=True,
                     )
-                return out_tokens.view(1, 5), None
+                return out_view, conf
             return orig_markov_block(model_hidden, sample_hidden, anchor, bs)
 
         sampler._markov_block = types.MethodType(_tpot41_markov_block, sampler)
+        fast_draft_sampler = os.environ.get("MK_TPOT41_FAST_DRAFT_SAMPLER", "1") == "1"
+        if fast_draft_sampler:
+            if not torch.npu.is_current_stream_capturing():
+                sampler.params.temperatures.fill_(1.0)
+                sampler.params.greedy_mask.fill_(True)
+                sampler.params.step_temperatures.fill_(0.0)
+            params_dirty = [False]
+            zero_f32 = torch.zeros((), dtype=torch.float32, device=rt.device)
+            logged_fast_call = [False]
+            orig_prepare_step = sampler.prepare_step
+
+            def _tpot41_prepare_step(self_s, *, bs: int, sampling_info) -> None:
+                orig_prepare_step(bs=bs, sampling_info=sampling_info)
+                if sampling_info.facts.all_greedy:
+                    if params_dirty[0]:
+                        self_s.params.temperatures.fill_(1.0)
+                        self_s.params.greedy_mask.fill_(True)
+                        self_s.params.step_temperatures.fill_(0.0)
+                        params_dirty[0] = False
+                else:
+                    temps = self_s.params.temperatures[:bs]
+                    gmask = self_s.params.greedy_mask[:bs]
+                    stemps = self_s.params.step_temperatures[:bs]
+                    torch.clamp(
+                        sampling_info.temperatures.view(-1)[:bs].to(torch.float32),
+                        min=1e-5,
+                        out=temps,
+                    )
+                    torch.le(sampling_info.top_ks.view(-1)[:bs], 1, out=gmask)
+                    torch.where(gmask, zero_f32, temps, out=stemps)
+                    params_dirty[0] = True
+
+            sampler.prepare_step = types.MethodType(_tpot41_prepare_step, sampler)
+
+            sampler_cls = type(sampler)
+            if not getattr(sampler_cls, "_tpot41_call_wrapped", False):
+                orig_cls_call = sampler_cls.__call__
+
+                def _dispatch_cls_call(self_s, hidden_states, input_ids, req_pool_indices):
+                    fast_fn = getattr(self_s, "_tpot41_fast_call", None)
+                    if fast_fn is not None:
+                        return fast_fn(hidden_states, input_ids, req_pool_indices)
+                    return orig_cls_call(self_s, hidden_states, input_ids, req_pool_indices)
+
+                sampler_cls.__call__ = _dispatch_cls_call
+                sampler_cls._tpot41_orig_call = orig_cls_call
+                sampler_cls._tpot41_call_wrapped = True
+
+            def _tpot41_fast_call(hidden_states, input_ids, req_pool_indices):
+                bs = int(hidden_states.shape[0]) // int(sampler.query_token_num)
+                state = rt._last_tail_state
+                mb_ok = _is_mb_state(state, bs)
+                bs1_ok = _is_bs1_state(state, bs) and not rt._debug_draft
+                if (
+                    (mb_ok or bs1_ok)
+                    and sampler.greedy_draft
+                    and sampler.confidence_out is None
+                    and sampler.acceptance_estimator is None
+                ):
+                    rt._last_tail_state = None
+                    anchor = input_ids.view(bs, sampler.query_token_num)[:, 0]
+                    vids = sampler.verify_ids
+                    can_inline_vids = (
+                        vids is not None
+                        and vids.dtype == torch.int64
+                        and vids.is_contiguous()
+                        and int(vids.shape[0]) >= bs
+                        and int(vids.shape[1]) == 6
+                    )
+                    opt_block_ptr = vids.data_ptr() if can_inline_vids else 0
+                    keep_vids = vids if can_inline_vids else None
+                    if mb_ok:
+                        _run_fused_tail_mb(sampler, anchor, bs, state, opt_block_ptr=opt_block_ptr, keep_vids=keep_vids)
+                    else:
+                        _run_fused_tail_bs1(sampler, anchor, state, opt_block_ptr=opt_block_ptr, keep_vids=keep_vids)
+                    if vids is not None and not can_inline_vids:
+                        torch.cat(
+                            [anchor.view(bs, 1), sampler.out[: bs * 5].view(bs, 5)],
+                            dim=1,
+                            out=vids[:bs],
+                        )
+                    if not logged_fast_call[0] and rt.rank == 0:
+                        logged_fast_call[0] = True
+                        print(
+                            f"[sgl_npu_mega][tpot41] ACTIVE: Fast Greedy DraftSampler.__call__ bypass "
+                            f"(bs={bs}, inline_verify_ids={can_inline_vids}, skips resolve_draft_params_by_slot!)",
+                            flush=True,
+                        )
+                    return None
+                params_dirty[0] = True
+                return sampler_cls._tpot41_orig_call(sampler, hidden_states, input_ids, req_pool_indices)
+
+            sampler._tpot41_fast_call = _tpot41_fast_call
         sampler._tpot41_tail_hooked = True
         self._tail_ready = True
         if self.rank == 0:
             print(
                 f"[sgl_npu_mega][tpot41] Hooked FusedDraftTail (run_ag_draft_tail_mte, "
-                f"N={self.tail_n_local}, offset={self.tail_offset}, 0 HCCL)",
+                f"N={self.tail_n_local}, offset={self.tail_offset}, fast_call={fast_draft_sampler}, 0 HCCL)",
                 flush=True,
             )
         return True
@@ -6049,7 +8775,7 @@ class Tpot41DraftRuntime:
                     (ent["attn_out_f32"].view(5, D).clone(), st_res.clone(), dpre[:5].view(5, 4).clone(), self.pa_ring.clone(), self.pa_win_mask.clone())
                 )
 
-        if self._tail_ready:
+        if self._tail_ready and (torch.npu.is_current_stream_capturing() or self._debug_draft):
             self._last_tail_state = (dh, pending, dpre)
             if self._debug_draft and not torch.npu.is_current_stream_capturing():
                 x_coll = dsv4_mhc.post_torch(
@@ -6059,7 +8785,7 @@ class Tpot41DraftRuntime:
                     pending[2].view(5, 4, 4),
                 )
                 self._debug_tp_x = mhc.combine_premix(x_coll, dpre[:5].view(5, 4)).clone()
-            return self.tail_dummy_x
+            return self.tail_dummy_x[:5]
 
         self._last_tail_state = None
         x_out = dsv4_mhc.post_torch(
@@ -6069,6 +8795,245 @@ class Tpot41DraftRuntime:
             pending[2].view(5, 4, 4),
         )
         return mhc.combine_premix(x_out, dpre[:5].view(5, 4))
+
+    def run_all_stages_mb(
+        self, h0: torch.Tensor, positions: torch.Tensor, forward_batch: Any
+    ) -> torch.Tensor:
+        """Run all 3 DSpark Draft stages in multi-batch (2 <= bs <= 8, T = bs * 5 <= 40, 0 HCCL)."""
+        from sglang.srt.model_executor.forward_context import get_attn_backend, get_token_to_kv_pool
+        from sglang.srt.models import deepseek_v4_mhc as mhc
+
+        bs = int(forward_batch.batch_size)
+        t = int(h0.shape[0])
+        n_tok = t // bs
+        attn_backend = get_attn_backend()
+        fm = attn_backend.forward_metadata
+        pool = get_token_to_kv_pool()
+        swa_pt = fm.swa_page_table
+        # W8b-2: For bs > 1 during Draft capture, run 1-AIV replay_meta_batch INSIDE Draft Graph!
+        if (
+            bs > 1
+            and torch.npu.is_current_stream_capturing()
+            and os.environ.get("MK_TPOT41_INGRAPH_REPLAY_META", "1") == "1"
+            and getattr(self, "pa_opt41_meta_batch_fn", None) is not None
+            and swa_pt is not None
+            and swa_pt.dtype == torch.int32
+            and swa_pt.is_contiguous()
+            and int(swa_pt.shape[0]) >= bs
+            and getattr(forward_batch, "req_pool_indices", None) is not None
+            and getattr(forward_batch, "seq_lens", None) is not None
+        ):
+            full_to_swa_ig = getattr(attn_backend, "full_to_swa_index_mapping", None)
+            if full_to_swa_ig is not None:
+                ps_ig = int(attn_backend.page_size)
+                cap_pg_ig = int(swa_pt.shape[1])
+                max_pg_ig = min(
+                    (int(attn_backend.req_to_token.shape[1]) + ps_ig - 1) // ps_ig,
+                    cap_pg_ig,
+                )
+                used_dig = _call_opt41_replay_meta_batch(
+                    self.opcmd, self.pa_opt41_meta_batch_fn, self.pa_opt41_meta_batch_ptr, self.device,
+                    bs=bs,
+                    req_to_token=attn_backend.req_to_token,
+                    req_pool_indices=forward_batch.req_pool_indices[:bs],
+                    full_to_swa_mapping=full_to_swa_ig,
+                    out_cache_loc=None,
+                    block_tables=None,
+                    block_tables_swa=None,
+                    swa_page_table=swa_pt,
+                    cycle_tbl=None,
+                    actual_seq_lengths_kv=None,
+                    start_pos=None,
+                    seqused=None,
+                    live_mask_buf=None,
+                    swa_loc_out=None,
+                    seq_lens_dev=forward_batch.seq_lens[:bs],
+                    page_size=ps_ig,
+                    max_seq_pages=max_pg_ig,
+                    clear_to_pages=cap_pg_ig,
+                    n_tok=int(attn_backend.speculative_num_draft_tokens),
+                )
+                if used_dig:
+                    fm._tpot41_draft_in_graph_replay_meta = True
+                    if self.rank == 0:
+                        print(
+                            f"[sgl_npu_mega][tpot41] CAPTURED: In-Graph Draft Replay FastMeta Batch (bs={bs}, cap_pages={cap_pg_ig})",
+                            flush=True,
+                        )
+        if swa_pt.dtype != torch.int32 or not swa_pt.is_contiguous():
+            swa_pt = swa_pt.to(torch.int32).contiguous()
+
+        pos_1d = positions.reshape(-1)
+        if pos_1d.dtype == torch.int64 and pos_1d.is_contiguous() and (pos_1d.data_ptr() & 31) == 0:
+            pos_t = pos_1d
+        else:
+            self.mb_attn_pos[:t].copy_(pos_1d[:t])
+            pos_t = self.mb_attn_pos
+
+        dh = h0 if (h0.dtype == torch.bfloat16 and h0.is_contiguous() and (h0.data_ptr() & 31) == 0) else h0.to(torch.bfloat16).contiguous()
+        dpre: torch.Tensor | None = None
+        rank, win_arr = self.reducer.windows()
+        use_mte64 = getattr(self.reducer, "has_mb64", False) and os.environ.get("MK_TPOT41_MTE64", "1") == "1"
+        use_fuse_exp = (
+            use_mte64
+            and self.mb_attn_hc_fn is not None
+            and os.environ.get("MK_TPOT41_FUSE_ATTN_MOE_EXP", "1") == "1"
+        )
+        use_fuse_col = (
+            use_mte64
+            and self.mb_attn_hc_fn is not None
+            and os.environ.get("MK_TPOT41_FUSE_MOE_ATTN_COLLAPSE", "0") == "1"
+        )
+        attn_flags = (
+            1 | (1 << 1) | (1 << 5)
+            | ((1 << 4) if use_mte64 else 0)
+            | ((1 << 7) if use_fuse_exp else 0)
+        )  # WithComm | IsV4_608 | WoATN64 | MTE64 | FuseExpand
+        moe_flags = (
+            1 | 2 | 4
+            | (8 if use_mte64 else 0)
+            | ((1 << 7) if use_fuse_exp else 0)
+            | ((1 << 13) if self.enable_w13_hybrid_fp4 else 0)
+        )  # AttnIsBf16 | FusePost | WithComm | MTE64 | PreExpanded | W13HybridFp4
+        stream = int(torch.npu.current_stream(self.device).npu_stream)
+
+        for s_idx, ent in enumerate(self.stage_entries):
+            pre_ptr = self.mb_onehot_64.data_ptr() if dpre is None else dpre.data_ptr()
+            ori_kv = pool.get_swa_buffer(ent["layer_id"]).view(torch.uint8)
+            max_ori_slots = int(ori_kv.shape[0] * ori_kv.shape[1])
+            aw = ent["attn_w"]
+            out_res = self.mb_res_buf[s_idx & 1][:t]
+            out_pre = self.mb_pre_buf[s_idx & 1][:t]
+            s_attn_flags = attn_flags | ((1 << 12) if (use_fuse_col and s_idx > 0) else 0)
+            s_emit_next = use_fuse_col and (s_idx + 1 < len(self.stage_entries))
+            s_moe_flags = moe_flags | ((1 << 4) if s_emit_next else 0)
+
+            if self.mb_attn_hc_fn is not None:
+                # 1+2 FUSED: Stage-0 mHC + Multi-batch Draft SWA Attention (+ Stage 8b fused MTE64 + mHC Expand!)
+                base34_d = (
+                    dh.data_ptr(),
+                    aw["b_in"].data_ptr(), aw["sb_in"].data_ptr(),
+                    ent["q_norm_bf16"].data_ptr(), ent["kv_norm_bf16"].data_ptr(),
+                    aw["b_q"].data_ptr(), aw["sb_q"].data_ptr(),
+                    aw["b_a"].data_ptr(), aw["sb_a"].data_ptr(),
+                    aw["b_b"].data_ptr(), aw["sb_b"].data_ptr(),
+                    self.rope_table.data_ptr(), ent["sink"].data_ptr(),
+                    self.mb_attn_out.data_ptr(), self.mb_attn_ws.data_ptr(),
+                    pos_t.data_ptr(),
+                    ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_lut_fp8.data_ptr(), 0,
+                    0, 0, 0, 0, 0,
+                    pre_ptr, ent["fn_dual"].data_ptr(),
+                    ent["hc_base"].data_ptr(), ent["hc_scale"].data_ptr(), ent["hc_norm"].data_ptr(),
+                    self.mb_hc_nxt.data_ptr(), self.mb_hc_post.data_ptr(), self.mb_hc_comb.data_ptr(),
+                    0,
+                )
+                if use_fuse_exp:
+                    p_d = (_PTR * 36)(*base34_d, out_res.data_ptr(), self.mb_moe_ws_misc.data_ptr())
+                else:
+                    p_d = (_PTR * 34)(*base34_d)
+                if self.opcmd.enabled:
+                    self._opcmd_keep.extend((dh, dpre, pos_t, swa_pt, out_res))
+                    rc = self.opcmd.lib.opcmd_attn_normal_mb_hc(
+                        self.mb_attn_hc_ptr, p_d,
+                        bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                        0, 0, 0, 0, ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                        rank, s_attn_flags, win_arr,
+                    )
+                else:
+                    rc = self.mb_attn_hc_fn(
+                        p_d, bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                        0, 0, 0, 0, ent["eps"], ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"],
+                        rank, s_attn_flags, win_arr, _PTR(stream),
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"Draft MB attn_normal_mb_hc failed at stage {s_idx} T={t} (rc={rc})")
+            else:
+                # 1. Stage-0 mHC (merge=0, T <= 40 -> 10 us!)
+                hc_p16 = (_PTR * 16)(
+                    dh.data_ptr(), pre_ptr, ent["fn_dual"].data_ptr(),
+                    0, 0, 0, 0, self.mb_hc_tmp.data_ptr(),
+                    ent["hc_base"].data_ptr(), ent["hc_scale"].data_ptr(), ent["hc_norm"].data_ptr(),
+                    self.mb_hc_y.data_ptr(), self.mb_hc_nxt.data_ptr(),
+                    self.mb_hc_post.data_ptr(), self.mb_hc_comb.data_ptr(), 0,
+                )
+                if self.opcmd.enabled:
+                    self._opcmd_keep.extend((dh, dpre))
+                    rc = self.opcmd.lib.opcmd_hc_cube(
+                        self.mb_hc_ptr, hc_p16, t, 0, 1, 0, 0, ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"]
+                    )
+                else:
+                    rc = self.mb_hc_fn(
+                        *[hc_p16[i] for i in range(16)],
+                        t, 0, 1, 0, 0, ent["hc_eps"], ent["hc_rms_eps"], ent["hc_rounds"], _PTR(stream),
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"Draft MB hc_cube failed at stage {s_idx} T={t} (rc={rc})")
+
+                # 2. Multi-batch Draft SWA Attention (608B V4_FP8, WoATN64, 1-wave MTE64)
+                p25 = (_PTR * 25)(
+                    self.mb_hc_y.data_ptr(),
+                    aw["b_in"].data_ptr(), aw["sb_in"].data_ptr(),
+                    ent["q_norm_bf16"].data_ptr(), ent["kv_norm_bf16"].data_ptr(),
+                    aw["b_q"].data_ptr(), aw["sb_q"].data_ptr(),
+                    aw["b_a"].data_ptr(), aw["sb_a"].data_ptr(),
+                    aw["b_b"].data_ptr(), aw["sb_b"].data_ptr(),
+                    self.rope_table.data_ptr(), ent["sink"].data_ptr(),
+                    self.mb_attn_out.data_ptr(), self.mb_attn_ws.data_ptr(),
+                    pos_t.data_ptr(),
+                    ori_kv.data_ptr(), swa_pt.data_ptr(), self.pa_lut_fp8.data_ptr(), 0,
+                    0, 0, 0, 0, 0,
+                )
+                if self.opcmd.enabled:
+                    self._opcmd_keep.extend((pos_t, swa_pt))
+                    rc = self.opcmd.lib.opcmd_attn_normal_mb(
+                        self.mb_attn_ptr, p25,
+                        bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                        0, 0, 0, 0, ent["eps"], rank, attn_flags, win_arr,
+                    )
+                else:
+                    rc = self.mb_attn_fn(
+                        p25, bs, n_tok, int(swa_pt.stride(0)), int(swa_pt.shape[1]), max_ori_slots,
+                        0, 0, 0, 0, ent["eps"], rank, attn_flags, win_arr, _PTR(stream),
+                    )
+                if rc != 0:
+                    raise RuntimeError(f"Draft MB attn_normal_mb failed at stage {s_idx} T={t} (rc={rc})")
+
+            # 3. Multi-batch Draft MoE (E=128, K=3, sym-288, fused mHC post + 1-wave MTE64 + optional next PreCollapse!)
+            base26_d = (
+                *ent["mb_w_ptrs"],
+                dh.data_ptr(), self.mb_attn_out.data_ptr(),
+                self.mb_hc_post.data_ptr(), self.mb_hc_comb.data_ptr(), self.mb_hc_nxt.data_ptr(),
+                out_res.data_ptr(), self.mb_moe_out_bf16.data_ptr(),
+                out_pre.data_ptr(), self.mb_moe_next_post.data_ptr(), self.mb_moe_next_comb.data_ptr(),
+                self.mb_moe_ws_misc.data_ptr(), self.mb_moe_ws_a.data_ptr(), self.mb_moe_ws_sa.data_ptr(),
+            )
+            p26 = (_PTR * 27)(*base26_d, self.mb_attn_ws.data_ptr()) if s_emit_next else (_PTR * 26)(*base26_d)
+            if self.opcmd.enabled:
+                self._opcmd_keep.extend((dh, out_res, out_pre))
+                rc = self.opcmd.lib.opcmd_moe_ffn_mb(
+                    self.mb_moe_ptr, p26, t, rank, s_moe_flags, *ent["ffn_scalars"], win_arr
+                )
+            else:
+                rc = self.mb_moe_fn(p26, t, rank, s_moe_flags, *ent["ffn_scalars"], win_arr, _PTR(stream))
+            if rc != 0:
+                raise RuntimeError(f"Draft MB project_draft_ffn_tp8_mb failed at stage {s_idx} T={t} (rc={rc})")
+
+            dh = out_res
+            dpre = out_pre
+
+        if not self._draft_mb_logged and self.rank == 0:
+            self._draft_mb_logged = True
+            print(
+                f"[sgl_npu_mega][tpot41] ACTIVE: Multi-Batch Draft (3x {'fused_attn_hc_mb' if self.mb_attn_hc_fn is not None else 'hc_mb + attn_normal_mb'} + draft_moe_mb"
+                f"{' + FusedDraftTailMB' if (self._tail_ready and n_tok == 5 and bs <= 8) else ''}, "
+                f"bs={bs}, T={t}, mte64={use_mte64})",
+                flush=True,
+            )
+        if self._tail_ready and n_tok == 5 and bs <= 8 and torch.npu.is_current_stream_capturing():
+            self._last_tail_state = ("mb", dh, dpre, bs, t)
+            return self.tail_dummy_x[:t]
+        self._last_tail_state = None
+        return mhc.combine_premix(dh, dpre)
 
     def install_hooks(self, model: Any) -> None:
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -6171,6 +9136,23 @@ class Tpot41DraftRuntime:
                                 )
                             print(f"[DEBUG_DRAFT][FINAL_X] {_cmp(x_orig, tp_x)}", flush=True)
                 return LogitsProcessorOutput(next_token_logits=None, hidden_states=x)
+            bs = int(getattr(forward_batch, "batch_size", 0))
+            if (
+                rt.enable_draft_mb
+                and 2 <= bs <= 8
+                and t == 5 * bs
+                and forward_batch.forward_mode.is_target_verify()
+                and getattr(forward_batch, "ragged_verify_layout", None) is None
+                and not (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
+            ):
+                if input_embeds is None:
+                    h0 = self_m.forward_embed(input_ids)
+                elif input_embeds.dim() == 2:
+                    h0 = self_m._expand_hc(input_embeds)
+                else:
+                    h0 = input_embeds
+                x = rt.run_all_stages_mb(h0, positions, forward_batch)
+                return LogitsProcessorOutput(next_token_logits=None, hidden_states=x)
             return orig_forward_impl(input_ids, positions, forward_batch, input_embeds)
 
         model._forward_impl = types.MethodType(_tpot41_draft_forward_impl, model)
@@ -6189,24 +9171,36 @@ class Tpot41DraftRuntime:
         logged_draft_opt41 = [False]
 
         def _fast_draft_apply_meta(self_b, *, metadata_key, forward_batch, in_capture):
+            bs = int(getattr(forward_batch, "batch_size", 0))
+            draft_mb_ok = getattr(rt, "enable_draft_mb", False) and 2 <= bs <= 8
             if (
                 not in_capture
                 and getattr(self_b, "is_draft_worker", False)
                 and getattr(self_b, "is_hybrid_swa", False)
-                and getattr(forward_batch, "batch_size", 0) == 1
+                and (bs == 1 or draft_mb_ok)
                 and forward_batch.forward_mode.is_target_verify()
                 and getattr(forward_batch, "ragged_verify_layout", None) is None
                 and not (getattr(forward_batch, "actual_forward_mode", None) or forward_batch.forward_mode).is_idle()
                 and metadata_key in self_b.graph_metadata
             ):
                 metadata = self_b.graph_metadata[metadata_key]
+                if bs > 1 and getattr(metadata, "_tpot41_draft_in_graph_replay_meta", False):
+                    self_b.forward_metadata = metadata
+                    self_b.graph_mode = True
+                    if not logged_draft_opt41[0] and rt.rank == 0:
+                        logged_draft_opt41[0] = True
+                        print(
+                            f"[sgl_npu_mega][tpot41] ACTIVE: Zero-Launch Draft Replay FastMeta (runs inside Draft Graph, bs={bs})",
+                            flush=True,
+                        )
+                    return
                 swa_pt = getattr(metadata, "swa_page_table", None)
-                if swa_pt is not None:
+                if swa_pt is not None and int(swa_pt.shape[0]) >= bs:
                     page_size = int(self_b.page_size)
                     table_cap_pages = int(swa_pt.shape[1])
                     seq_lens_cpu = forward_batch.seq_lens_cpu
                     if seq_lens_cpu is not None:
-                        max_len = int(seq_lens_cpu[0].item()) + int(self_b.speculative_num_draft_tokens)
+                        max_len = int(seq_lens_cpu[:bs].max().item()) + int(self_b.speculative_num_draft_tokens)
                     else:
                         hint = getattr(forward_batch, "max_seq_len_host", None)
                         max_len = (
@@ -6219,7 +9213,7 @@ class Tpot41DraftRuntime:
                     if table_cap_pages > 0:
                         used_opt41 = False
                         full_to_swa = getattr(self_b, "full_to_swa_index_mapping", None)
-                        if rt.enable_opt41_meta and full_to_swa is not None:
+                        if bs == 1 and rt.enable_opt41_meta and full_to_swa is not None:
                             use_draft_dev = (
                                 seq_lens_cpu is None
                                 and rt.enable_opt41_mirrorless_meta
@@ -6252,16 +9246,50 @@ class Tpot41DraftRuntime:
                                     "[sgl_npu_mega][tpot41] ACTIVE: Draft Replay FastMeta (1-AIV OPT-41B)",
                                     flush=True,
                                 )
+                        elif (
+                            bs > 1
+                            and getattr(rt, "pa_opt41_meta_batch_fn", None) is not None
+                            and full_to_swa is not None
+                            and forward_batch.seq_lens is not None
+                        ):
+                            used_opt41 = _call_opt41_replay_meta_batch(
+                                rt.opcmd, rt.pa_opt41_meta_batch_fn, rt.pa_opt41_meta_batch_ptr, rt.device,
+                                bs=bs,
+                                req_to_token=self_b.req_to_token,
+                                req_pool_indices=forward_batch.req_pool_indices[:bs],
+                                full_to_swa_mapping=full_to_swa,
+                                out_cache_loc=None,
+                                block_tables=None,
+                                block_tables_swa=None,
+                                swa_page_table=swa_pt,
+                                cycle_tbl=None,
+                                actual_seq_lengths_kv=None,
+                                start_pos=None,
+                                seqused=None,
+                                live_mask_buf=None,
+                                swa_loc_out=None,
+                                seq_lens_dev=forward_batch.seq_lens,
+                                page_size=page_size,
+                                max_seq_pages=max_seq_pages,
+                                clear_to_pages=table_cap_pages,
+                                n_tok=int(self_b.speculative_num_draft_tokens),
+                            )
+                            if used_opt41 and not logged_draft_opt41[0] and rt.rank == 0:
+                                logged_draft_opt41[0] = True
+                                print(
+                                    f"[sgl_npu_mega][tpot41] ACTIVE: Draft Replay FastMeta (1-AIV OPT-41B, bs={bs})",
+                                    flush=True,
+                                )
                         if not used_opt41:
                             if max_seq_pages > 0:
                                 full_page_locs = self_b.req_to_token[
-                                    forward_batch.req_pool_indices[:1],
+                                    forward_batch.req_pool_indices[:bs],
                                     0 : max_len : page_size,
                                 ]
                                 swa_src = self_b.full_to_swa_index_mapping[full_page_locs] // page_size
-                                swa_pt[:1, :max_seq_pages].copy_(swa_src)
+                                swa_pt[:bs, :max_seq_pages].copy_(swa_src)
                             if max_seq_pages < table_cap_pages:
-                                swa_pt[:1, max_seq_pages:].fill_(0)
+                                swa_pt[:bs, max_seq_pages:].fill_(0)
                     self_b.forward_metadata = metadata
                     self_b.graph_mode = True
                     return
@@ -6275,6 +9303,19 @@ class Tpot41DraftRuntime:
             _fast_draft_apply_meta, attn_backend
         )
         attn_backend._tpot41_draft_meta_hooked = True
+        if (
+            os.environ.get("SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS", "1") == "0"
+            and os.environ.get("MK_TPOT41_OPT41_MIRRORLESS_META", "0") == "1"
+            and getattr(attn_backend, "needs_cpu_seq_lens", False)
+        ):
+            attn_backend.needs_cpu_seq_lens = False
+            if self.rank == 0:
+                print(
+                    "[sgl_npu_mega][tpot41] FORCED Draft attn_backend.needs_cpu_seq_lens=False "
+                    "(SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0 + MK_TPOT41_OPT41_MIRRORLESS_META=1)",
+                    flush=True,
+                )
+        Tpot41TargetRuntime._install_eager_mirrorless_fix(attn_backend, self.rank, "Draft")
         if self.rank == 0:
             print(
                 "[sgl_npu_mega][tpot41] Hooked Draft FastMeta (bs=1 replay refreshes swa_page_table only)",
@@ -6288,10 +9329,31 @@ class Tpot41DraftRuntime:
             return False
         if self.opcmd.enabled and not self.opcmd.has_comm_embed:
             return False
+        if (
+            os.environ.get("MK_TPOT41_MTE64_EMBED", "1") == "1"
+            and hasattr(model, "_expand_hc")
+            and not getattr(model, "_tpot41_expand_hc_hooked", False)
+        ):
+            orig_expand_hc = model._expand_hc
+
+            def _tpot41_expand_hc(self_m, embeds: torch.Tensor) -> torch.Tensor:
+                if int(getattr(self_m, "hc_mult", 0)) == 4 and isinstance(embeds, torch.Tensor) and embeds.ndim == 2:
+                    o4 = _MTE64_EMBED_MARKERS.get(embeds.data_ptr())
+                    if o4 is not None:
+                        return o4[: int(embeds.shape[0])]
+                return orig_expand_hc(embeds)
+
+            model._expand_hc = types.MethodType(_tpot41_expand_hc, model)
+            model._tpot41_expand_hc_hooked = True
+            global _MTE64_EXPAND_HC_HOOKED
+            _MTE64_EXPAND_HC_HOOKED = True
+
         comm_so = self.build_dir / "libcomm.so"
         embed = getattr(model, "embed_tokens", None) or getattr(getattr(model, "model", None), "embed_tokens", None)
         if not comm_so.is_file() or embed is None:
             return False
+        if getattr(embed, "_tpot41_mte_embed_hooked", False):
+            return True
         w = getattr(embed, "weight", None)
         if (
             w is None
@@ -6319,10 +9381,34 @@ class Tpot41DraftRuntime:
         fn.restype = ct.c_int
         fn_ptr = ct.cast(fn, _PTR).value
 
+        fn_mte64 = None
+        fn_mte64_ptr = 0
+        if (
+            os.environ.get("MK_TPOT41_MTE64_EMBED", "1") == "1"
+            and getattr(self.reducer, "has_mb64", False)
+            and (not self.opcmd.enabled or self.opcmd.has_comm_embed_mte64)
+        ):
+            fn_mte64 = getattr(comm_lib, "ag_comm_sharded_embed_mte64", None)
+            if fn_mte64 is not None:
+                fn_mte64.argtypes = [_PTR, _PTR, _PTR, u32, u32, u32, u32, u32, ct.POINTER(_PTR), _PTR]
+                fn_mte64.restype = ct.c_int
+                fn_mte64_ptr = ct.cast(fn_mte64, _PTR).value
+
         dev = self.device
         out_buf = _alloc_aligned((64, D), torch.bfloat16, dev, 64)
         ids_i64 = _alloc_aligned((64,), torch.int64, dev, 64)
-        self._draft_mte_embed = dict(lib=comm_lib, fn=fn, fn_ptr=fn_ptr, out=out_buf, ids=ids_i64, logged=False)
+        out4_buf = None
+        marker_buf = None
+        if fn_mte64 is not None:
+            out4_buf = _alloc_aligned((64, 4, D), torch.bfloat16, dev, 64)
+            marker_buf = _alloc_aligned((64, D), torch.bfloat16, dev, 64)
+            _MTE64_EMBED_MARKERS[marker_buf.data_ptr()] = out4_buf
+        self._draft_mte_embed = dict(
+            lib=comm_lib, fn=fn, fn_ptr=fn_ptr,
+            fn_mte64=fn_mte64, fn_mte64_ptr=fn_mte64_ptr,
+            out=out_buf, out4=out4_buf, marker=marker_buf, ids=ids_i64,
+            logged=False, logged_mte64=False,
+        )
         orig_fwd = embed.forward
         rt = self
         from sglang.srt.layers.layer_boundary import get_attn_tp_context
@@ -6334,12 +9420,52 @@ class Tpot41DraftRuntime:
                 and not get_attn_tp_context().input_scattered
             ):
                 n = int(input_.shape[0])
+                rank, win_arr = rt.reducer.windows()
+                if n > 9 and fn_mte64 is not None:
+                    if input_.dtype in (torch.int32, torch.int64) and input_.is_contiguous():
+                        id_t = input_
+                        id_is_i32 = 1 if input_.dtype == torch.int32 else 0
+                    else:
+                        ids_i64[:n].copy_(input_)
+                        id_t = ids_i64
+                        id_is_i32 = 0
+                    fuse_rep4 = (
+                        out4_buf is not None
+                        and marker_buf is not None
+                        and _MTE64_EXPAND_HC_HOOKED
+                        and torch.npu.is_current_stream_capturing()
+                    )
+                    dst_t = out4_buf if fuse_rep4 else out_buf
+                    rep_rows = 4 if fuse_rep4 else 1
+                    if rt.opcmd.enabled:
+                        rt._opcmd_keep.append(id_t)
+                        rc = rt.opcmd.lib.opcmd_comm_sharded_embed_mte64(
+                            fn_mte64_ptr, dst_t.data_ptr(), id_t.data_ptr(), self_e.weight.data.data_ptr(),
+                            n, rows_per_rank, rep_rows, id_is_i32, rank, win_arr,
+                        )
+                    else:
+                        stream = int(torch.npu.current_stream(dev).npu_stream)
+                        rc = fn_mte64(
+                            dst_t.data_ptr(), id_t.data_ptr(), self_e.weight.data.data_ptr(),
+                            n, rows_per_rank, rep_rows, id_is_i32, rank, win_arr, _PTR(stream),
+                        )
+                    if rc != 0:
+                        raise RuntimeError(f"libcomm.so Draft ag_comm_sharded_embed_mte64 failed (rc={rc})")
+                    if not rt._draft_mte_embed["logged_mte64"] and rt.rank == 0:
+                        rt._draft_mte_embed["logged_mte64"] = True
+                        print(
+                            f"[sgl_npu_mega][tpot41] ACTIVE: Draft MTE64 embed_tokens "
+                            f"(libcomm.so ag_comm_sharded_embed_mte64, T={n}, rep={rep_rows}, 1 wave)",
+                            flush=True,
+                        )
+                    if fuse_rep4:
+                        return marker_buf[:n]
+                    return out_buf[:n]
                 if input_.dtype == torch.int64 and input_.is_contiguous():
                     id_t = input_
                 else:
                     ids_i64[:n].copy_(input_)
                     id_t = ids_i64
-                rank, win_arr = rt.reducer.windows()
                 if rt.opcmd.enabled:
                     rt._opcmd_keep.append(id_t)
                     rc = rt.opcmd.lib.opcmd_comm_sharded_embed(
@@ -6371,6 +9497,7 @@ class Tpot41DraftRuntime:
             return orig_fwd(input_)
 
         embed.forward = types.MethodType(_draft_mte_embed_fwd, embed)
+        embed._tpot41_mte_embed_hooked = True
         if self.rank == 0:
             print(f"[sgl_npu_mega][tpot41] Hooked Draft MTE embed_tokens (libcomm.so, rows/rank={rows_per_rank})", flush=True)
         return True
@@ -6433,6 +9560,14 @@ def _attach_fused_draft_seed_to_model(
     seed_fn.restype = ct.c_int
     seed_fn_ptr = ct.cast(seed_fn, _PTR).value
 
+    seed_mb_fn = getattr(spec_lib, "run_ag_seed_sgl_mx8_mb", None)
+    if seed_mb_fn is not None:
+        seed_mb_fn.argtypes = [ct.POINTER(_PTR), u32, f32, f32, u64, _PTR]
+        seed_mb_fn.restype = ct.c_int
+        seed_mb_fn_ptr = ct.cast(seed_mb_fn, _PTR).value
+    else:
+        seed_mb_fn_ptr = 0
+
     dev = device
     reader = _SafetensorSliceReader(model_path)
     try:
@@ -6459,18 +9594,20 @@ def _attach_fused_draft_seed_to_model(
     eps_main = float(getattr(stages[0].main_norm, "variance_epsilon", getattr(stages[0].main_norm, "eps", 1e-6)))
     eps_kv = float(getattr(stages[0].self_attn, "eps", 1e-6))
 
-    a_x = _alloc_aligned((60 * 4096,), torch.uint8, dev, 64)
-    sa_x = _alloc_aligned((60 * 128,), torch.uint8, dev, 64)
-    main_f32 = _alloc_aligned((16, D), torch.float32, dev, 64)
-    a_main = _alloc_aligned((40 * 2048,), torch.uint8, dev, 64)
-    sa_main = _alloc_aligned((40 * 64,), torch.uint8, dev, 64)
-    sa_tmp = _alloc_aligned((16 * 32,), torch.uint8, dev, 64)
-    kv_f32 = _alloc_aligned((16, 1536), torch.float32, dev, 64)
-    pos_i64 = _alloc_aligned((8,), torch.int64, dev, 64)
-    loc_i32 = _alloc_aligned((8,), torch.int32, dev, 64)
+    # Sized for 4 m_tiles (T <= 64) to support both bs=1 (T<=6) and multi-batch (T<=64)
+    a_x = _alloc_aligned((4 * 60 * 4096,), torch.uint8, dev, 64)
+    sa_x = _alloc_aligned((4 * 60 * 128,), torch.uint8, dev, 64)
+    main_f32 = _alloc_aligned((64, D), torch.float32, dev, 64)
+    a_main = _alloc_aligned((4 * 40 * 2048,), torch.uint8, dev, 64)
+    sa_main = _alloc_aligned((4 * 40 * 64,), torch.uint8, dev, 64)
+    sa_tmp = _alloc_aligned((64 * 32,), torch.uint8, dev, 64)
+    kv_f32 = _alloc_aligned((64, 1536), torch.float32, dev, 64)
+    pos_i64 = _alloc_aligned((64,), torch.int64, dev, 64)
+    loc_i32 = _alloc_aligned((64,), torch.int32, dev, 64)
 
     sd = dict(
         lib=spec_lib, fn=seed_fn, fn_ptr=seed_fn_ptr,
+        mb_fn=seed_mb_fn, mb_fn_ptr=seed_mb_fn_ptr,
         b_wm=b_wm, sb_wm=sb_wm, mn_f32=mn_f32,
         b_wk=b_wk, sb_wk=sb_wk, kn_f32=kn_f32, table_f32=table_f32,
         a_x=a_x, sa_x=sa_x, main_f32=main_f32,
@@ -6489,8 +9626,9 @@ def _attach_fused_draft_seed_to_model(
         t = int(main_hidden.shape[0])
         pos_1d = positions.reshape(-1)
         loc_1d = swa_loc.reshape(-1)
+        max_t = 64 if sd["mb_fn"] is not None else 6
         if (
-            1 <= t <= 6
+            1 <= t <= max_t
             and main_hidden.ndim == 2
             and int(main_hidden.shape[1]) == 3 * D
             and main_hidden.dtype == torch.bfloat16
@@ -6504,8 +9642,24 @@ def _attach_fused_draft_seed_to_model(
                 ori1 = pool.get_swa_buffer(self_m.stages[1].self_attn.layer_id).view(torch.uint8)
                 ori2 = pool.get_swa_buffer(self_m.stages[2].self_attn.layer_id).view(torch.uint8)
                 hid_c = main_hidden if main_hidden.is_contiguous() else main_hidden.contiguous()
-                sd["pos_i64"][:t].copy_(pos_1d[:t])
-                sd["loc_i32"][:t].copy_(loc_1d[:t])
+                if (
+                    pos_1d.dtype == torch.int64
+                    and pos_1d.is_contiguous()
+                    and (pos_1d.data_ptr() & 31) == 0
+                ):
+                    pos_t = pos_1d
+                else:
+                    sd["pos_i64"][:t].copy_(pos_1d[:t])
+                    pos_t = sd["pos_i64"]
+                if (
+                    loc_1d.dtype == torch.int32
+                    and loc_1d.is_contiguous()
+                    and loc_1d.data_ptr() == sd["loc_i32"].data_ptr()
+                ):
+                    loc_t = sd["loc_i32"]
+                else:
+                    sd["loc_i32"][:t].copy_(loc_1d[:t])
+                    loc_t = sd["loc_i32"]
                 max_slots = int(ori0.numel() // 608)
                 do_par = (
                     os.environ.get("MK_TPOT41_VERIFY_S5F_PARITY", "0") == "1"
@@ -6527,16 +9681,19 @@ def _attach_fused_draft_seed_to_model(
                     ori0.data_ptr(), ori1.data_ptr(), ori2.data_ptr(),
                     sd["a_x"].data_ptr(), sd["sa_x"].data_ptr(), sd["main_f32"].data_ptr(),
                     sd["a_main"].data_ptr(), sd["sa_main"].data_ptr(), sd["sa_tmp"].data_ptr(), sd["kv_f32"].data_ptr(),
-                    sd["pos_i64"].data_ptr(), sd["loc_i32"].data_ptr(),
+                    pos_t.data_ptr(), loc_t.data_ptr(),
                 )
+                use_mb = t > 6
+                fn_call = sd["mb_fn"] if use_mb else sd["fn"]
+                fn_ptr_call = sd["mb_fn_ptr"] if use_mb else sd["fn_ptr"]
                 if opcmd.enabled:
-                    opcmd_keep.append(hid_c)
+                    opcmd_keep.extend((hid_c, pos_t, loc_t))
                     rc = opcmd.lib.opcmd_seed_sgl_mx8(
-                        sd["fn_ptr"], p20, t, sd["eps_main"], sd["eps_kv"], max_slots
+                        fn_ptr_call, p20, t, sd["eps_main"], sd["eps_kv"], max_slots
                     )
                 else:
                     stream = int(torch.npu.current_stream(dev).npu_stream)
-                    rc = sd["fn"](p20, t, sd["eps_main"], sd["eps_kv"], max_slots, _PTR(stream))
+                    rc = fn_call(p20, t, sd["eps_main"], sd["eps_kv"], max_slots, _PTR(stream))
                 if rc != 0:
                     raise RuntimeError(f"libspec.so run_ag_seed_sgl_mx8 failed (rc={rc})")
                 if not sd["logged"] and rank == 0:

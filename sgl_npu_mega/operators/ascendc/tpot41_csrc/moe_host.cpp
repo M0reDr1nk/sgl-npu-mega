@@ -63,6 +63,13 @@ constexpr uint32_t kFlagsWordsRsB = kFlagsWords64;              // 8,192 words (
 constexpr uint32_t kPayloadWordsRsB = 2u * 8u * 512u;           // 8,192 words (32 KiB)
 constexpr uint64_t kEndBytesAll64 =
     uint64_t(kInboxBaseRsB + kFlagsWordsRsB + kPayloadWordsRsB) * sizeof(uint32_t); // 2,654,208 B (2.53125 MiB)
+
+// `tpot_mte64` Multi-Batch 64-AIV Direct RS+AG BF16 AllReduce (`[3.0 MiB .. 4.443 MiB)`):
+constexpr uint32_t kMb64BaseWords  = 786432u;                   // 3.0 MiB
+constexpr uint32_t kMb64FlagsWords = kSelfWordsRs64 + kFlagsWordsRsA + kFlagsWords64; // 9,728 words (38 KiB)
+constexpr uint32_t kMb64SliceWords = 2560u;                     // 10 KiB per lane per bank (64*80 BF16)
+constexpr uint64_t kMb64EndBytes =
+    uint64_t(kMb64BaseWords + kMb64FlagsWords + 2u * (kLanes64 + 8u) * kMb64SliceWords) * sizeof(uint32_t); // 4,659,200 B
 } // namespace
 
 extern "C" int v41_launch(void* data, uint32_t count, uint32_t rank, void** windows, void* stream);
@@ -77,6 +84,9 @@ extern "C" int mega_tp8_launch_comm_exact(void** ptr, unsigned rows, unsigned ra
 extern "C" int mega_tp8_launch_comm_bf16(void** ptr, unsigned rows, unsigned rank,
                                          float temp, float scale, float eps, float rms,
                                          void** windows, aclrtStream stream);
+extern "C" int mega_tp8_launch_comm_bf16_mx4(void** ptr, unsigned rows, unsigned rank,
+                                             float temp, float scale, float eps, float rms,
+                                             void** windows, aclrtStream stream);
 
 namespace {
 std::mutex lock;
@@ -87,6 +97,7 @@ struct Context {
     void* stream = nullptr;
     uint64_t min_window_bytes = 0;
     bool has_all64 = false;
+    bool has_mb64 = false;
     int mode = 0; // 0 = fast64 FP32, 1 = exact64 RS7_AG1 7-slot BF16, 2 = fast64 BF16-wire
 };
 Context ctx;
@@ -197,6 +208,11 @@ extern "C" int v41_init(void* comm, int rank, int world, void* stream) {
         CHECK(aclrtMemsetAsync(rs_b_flags, bytes - kInboxBaseRsB * sizeof(uint32_t),
                                0, kFlagsWordsRsB * sizeof(uint32_t), stream));
     }
+    if (bytes >= kMb64EndBytes) {
+        void* mb64_flags = static_cast<uint32_t*>(next.windows[rank]) + kMb64BaseWords;
+        CHECK(aclrtMemsetAsync(mb64_flags, bytes - kMb64BaseWords * sizeof(uint32_t),
+                               0, kMb64FlagsWords * sizeof(uint32_t), stream));
+    }
     CHECK(aclrtSynchronizeStream(stream));
 
     HcclChannelDesc desc[kWorld - 1]{};
@@ -240,8 +256,14 @@ extern "C" int v41_init(void* comm, int rank, int world, void* stream) {
         if (n < next.min_window_bytes) next.min_window_bytes = n;
     }
     next.has_all64 = (next.min_window_bytes >= kEndBytesAll64);
+    next.has_mb64  = (next.min_window_bytes >= kMb64EndBytes);
     ctx = next;
     return 0;
+}
+
+extern "C" int v41_has_mb64() {
+    std::lock_guard<std::mutex> guard(lock);
+    return (ctx.comm && ctx.has_mb64) ? 1 : 0;
 }
 
 extern "C" int v41_run(void* fp32, size_t count, void* stream) {
@@ -274,6 +296,8 @@ static int dispatch_project_ffn(void** ptr, unsigned rows, unsigned rank,
         CHECK(mega_tp8_launch_comm_exact(ptr, rows, rank, temp, scale, eps, rms, ctx.windows, stream));
     } else if (mode == 2) {
         CHECK(mega_tp8_launch_comm_bf16(ptr, rows, rank, temp, scale, eps, rms, ctx.windows, stream));
+    } else if (mode == 3) {
+        CHECK(mega_tp8_launch_comm_bf16_mx4(ptr, rows, rank, temp, scale, eps, rms, ctx.windows, stream));
     } else {
         CHECK(mega_tp8_launch_comm(ptr, rows, rank, temp, scale, eps, rms, ctx.windows, stream));
     }
@@ -299,6 +323,13 @@ extern "C" int project_ffn_tp8_bf16(void** ptr, unsigned rows, unsigned rank,
                                     aclrtStream stream) {
     std::lock_guard<std::mutex> guard(lock);
     return dispatch_project_ffn(ptr, rows, rank, temp, scale, eps, rms, stream, 2);
+}
+
+extern "C" int project_ffn_tp8_bf16_mx4(void** ptr, unsigned rows, unsigned rank,
+                                        float temp, float scale, float eps, float rms,
+                                        aclrtStream stream) {
+    std::lock_guard<std::mutex> guard(lock);
+    return dispatch_project_ffn(ptr, rows, rank, temp, scale, eps, rms, stream, 3);
 }
 
 extern "C" int v41_check() {

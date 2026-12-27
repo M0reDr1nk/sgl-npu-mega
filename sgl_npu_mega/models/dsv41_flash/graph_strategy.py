@@ -669,12 +669,13 @@ class Dsv41FixedUnit:
 
 
 def _tpot41_greedy_verify_allowed(
-    forward_batch: Any, verify_epilogue: Any = None
+    forward_batch: Any, verify_epilogue: Any = None, max_greedy_bs: int = 1
 ) -> bool:
-    """Fail-closed guard for bs=1 greedy-only TPOT41 Target graph replay."""
+    """Fail-closed guard for greedy-only TPOT41 Target graph replay (bs <= max_greedy_bs)."""
+    bs = int(getattr(forward_batch, "batch_size", 1))
     if not (
         forward_batch.forward_mode.is_target_verify()
-        and getattr(forward_batch, "batch_size", 1) == 1
+        and 1 <= bs <= max_greedy_bs
     ):
         return True
     if getattr(forward_batch, "return_logprob", False):
@@ -755,9 +756,12 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                         and not getattr(runner, "_tpot41_greedy_guard_hooked", False)
                     ):
                         orig_can_run = runner.can_run_graph
+                        max_gbs = 8 if getattr(target_rt, "vocab_top1_mb_fn", None) is not None else 1
 
                         def _tpot41_greedy_can_run(forward_batch):
-                            if not _tpot41_greedy_verify_allowed(forward_batch, verify_epilogue):
+                            if not _tpot41_greedy_verify_allowed(
+                                forward_batch, verify_epilogue, max_greedy_bs=max_gbs
+                            ):
                                 return False
                             return orig_can_run(forward_batch)
 
@@ -930,12 +934,17 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                         return backend._outputs[shape_key]
             self._npu_binding.hit(self._hit_key, shape=shape_key)
             tprof_stop = False
-            if self._torch_profile and not self._draft:
-                rank = dist.get_rank() if dist.is_initialized() else 0
-                if rank == 0:
-                    pcnt = getattr(self, "_tpot41_tprof_cnt", 0) + 1
-                    self._tpot41_tprof_cnt = pcnt
-                    if pcnt == 22:
+            rank = dist.get_rank() if dist.is_initialized() else 0
+            cur_bs = int(getattr(static_forward_batch, "batch_size", 0))
+            tprof_bs = int(os.environ.get("MK_TPOT41_TORCH_PROFILE_BS", "8"))
+            if self._torch_profile and not self._draft and (tprof_bs <= 0 or cur_bs == tprof_bs):
+                pcnt = getattr(self, "_tpot41_tprof_cnt", 0) + 1
+                self._tpot41_tprof_cnt = pcnt
+                if pcnt == 30:
+                    torch.npu.synchronize()
+                    if dist.is_initialized():
+                        dist.barrier()
+                    if rank == 0:
                         try:
                             import torch_npu
 
@@ -956,58 +965,77 @@ class Dsv41FlashGraphStrategy(FlashGraphStrategy):
                             self._tpot41_tprof = prof
                         except Exception as exc:  # noqa: BLE001
                             print(f"[sgl_npu_mega][tpot41] profiler start failed: {exc}", flush=True)
-                    elif pcnt == 26 and getattr(self, "_tpot41_tprof", None) is not None:
-                        tprof_stop = True
+                    if dist.is_initialized():
+                        dist.barrier()
+                elif pcnt == 34:
+                    tprof_stop = True
 
             if self._profile_replay:
-                rank = dist.get_rank() if dist.is_initialized() else 0
                 cnts = getattr(self, "_tpot41_prof_cnts", None)
                 if cnts is None:
                     cnts = {}
                     self._tpot41_prof_cnts = cnts
                 cnt = cnts.get(shape_key, 0) + 1
                 cnts[shape_key] = cnt
-                if rank == 0 and 15 <= cnt <= 35:
-                    evs_map = getattr(self, "_tpot41_prof_evs_map", None)
-                    if evs_map is None:
-                        evs_map = {}
-                        self._tpot41_prof_evs_map = evs_map
-                    evs = evs_map.setdefault(shape_key, [])
-                    e0 = torch.npu.Event(enable_timing=True)
-                    e1 = torch.npu.Event(enable_timing=True)
-                    e0.record()
-                    out = backend.replay_native(shape_key, static_forward_batch, **kwargs)
-                    e1.record()
-                    evs.append((e0, e1))
+                if 15 <= cnt <= 35:
+                    if rank == 0:
+                        evs_map = getattr(self, "_tpot41_prof_evs_map", None)
+                        if evs_map is None:
+                            evs_map = {}
+                            self._tpot41_prof_evs_map = evs_map
+                        evs = evs_map.setdefault(shape_key, [])
+                        e0 = torch.npu.Event(enable_timing=True)
+                        e1 = torch.npu.Event(enable_timing=True)
+                        e0.record()
+                        out = backend.replay_native(shape_key, static_forward_batch, **kwargs)
+                        e1.record()
+                        evs.append((e0, e1))
+                    else:
+                        out = backend.replay_native(shape_key, static_forward_batch, **kwargs)
                     if cnt == 35:
                         torch.npu.synchronize()
-                        ms = [a.elapsed_time(b) for a, b in evs]
-                        role = "draft" if self._draft else "target"
-                        bs_sz = getattr(shape_key, "size", shape_key)
-                        print(
-                            f"[sgl_npu_mega][tpot41][prof] role={role} bs={bs_sz} n={len(ms)} "
-                            f"avg={sum(ms)/len(ms):.3f}ms min={min(ms):.3f}ms max={max(ms):.3f}ms",
-                            flush=True,
-                        )
-                        evs.clear()
+                        if dist.is_initialized():
+                            dist.barrier()
+                        if rank == 0:
+                            ms = [a.elapsed_time(b) for a, b in evs]
+                            role = "draft" if self._draft else "target"
+                            bs_sz = getattr(shape_key, "size", shape_key)
+                            print(
+                                f"[sgl_npu_mega][tpot41][prof] role={role} bs={bs_sz} n={len(ms)} "
+                                f"avg={sum(ms)/len(ms):.3f}ms min={min(ms):.3f}ms max={max(ms):.3f}ms",
+                                flush=True,
+                            )
+                            evs.clear()
+                        if dist.is_initialized():
+                            dist.barrier()
                     if tprof_stop:
-                        try:
-                            torch.npu.synchronize()
-                            self._tpot41_tprof.stop()
-                            self._tpot41_tprof = None
-                            print("[sgl_npu_mega][tpot41] Saved torch_npu profiler trace!", flush=True)
-                        except Exception as exc:  # noqa: BLE001
-                            print(f"[sgl_npu_mega][tpot41] profiler stop failed: {exc}", flush=True)
+                        torch.npu.synchronize()
+                        if dist.is_initialized():
+                            dist.barrier()
+                        if rank == 0 and getattr(self, "_tpot41_tprof", None) is not None:
+                            try:
+                                self._tpot41_tprof.stop()
+                                self._tpot41_tprof = None
+                                print("[sgl_npu_mega][tpot41] Saved torch_npu profiler trace!", flush=True)
+                            except Exception as exc:  # noqa: BLE001
+                                print(f"[sgl_npu_mega][tpot41] profiler stop failed: {exc}", flush=True)
+                        if dist.is_initialized():
+                            dist.barrier()
                     return out
             out = backend.replay_native(shape_key, static_forward_batch, **kwargs)
             if tprof_stop:
-                try:
-                    torch.npu.synchronize()
-                    self._tpot41_tprof.stop()
-                    self._tpot41_tprof = None
-                    print("[sgl_npu_mega][tpot41] Saved torch_npu profiler trace!", flush=True)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"[sgl_npu_mega][tpot41] profiler stop failed: {exc}", flush=True)
+                torch.npu.synchronize()
+                if dist.is_initialized():
+                    dist.barrier()
+                if rank == 0 and getattr(self, "_tpot41_tprof", None) is not None:
+                    try:
+                        self._tpot41_tprof.stop()
+                        self._tpot41_tprof = None
+                        print("[sgl_npu_mega][tpot41] Saved torch_npu profiler trace!", flush=True)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[sgl_npu_mega][tpot41] profiler stop failed: {exc}", flush=True)
+                if dist.is_initialized():
+                    dist.barrier()
             return out
         unit = backend._sessions.get(shape_key)
         if unit is None:
