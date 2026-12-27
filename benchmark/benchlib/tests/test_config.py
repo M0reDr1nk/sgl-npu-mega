@@ -65,6 +65,17 @@ def test_model_slug_and_per_model_results_dir(tmp_path):
     )
 
 
+def test_dsv41_flash_model_config_exposes_dspark_switches():
+    cfg = load_config("configs/runs/dsv41_flash_perf.yml")
+    assert cfg.get("model.profile") == "dsv41_flash"
+    assert cfg.get("server.speculative_algorithm") == "DSPARK"
+    assert cfg.get("server.steps") == 1
+    assert cfg.get("server.context_length") == 8192
+    quality = load_config("configs/runs/dsv41_flash_quality_gsm8k.yml")
+    assert quality.get("quality.limit") == 200
+    assert quality.get("run.modes") == ["mega_spec_no_fuse_draft"]
+
+
 def test_model_slug_falls_back_when_unnamed(tmp_path):
     from benchlib.config import Config, model_slug, results_dir
 

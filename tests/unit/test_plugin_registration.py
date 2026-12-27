@@ -39,6 +39,10 @@ class PluginRegistrationTests(unittest.TestCase):
                 "sgl_npu_mega.integration.profile_follow.install_profile_follow",
                 return_value=True,
             ),
+            patch(
+                "sgl_npu_mega.integration.mxfp4_pad.install_mxfp4_odd_k_pad",
+                return_value=True,
+            ),
         ):
             loaded = plugins.load_plugins_by_group(group)
             callback, _ = loaded["npu_megakernel"]

@@ -1,0 +1,22 @@
+include:
+  - configs/defaults.yml
+  - configs/models/dsv41-flash.yml
+  - configs/stacks/sglang-megakernel.yml
+
+# DSPARK performance for DeepSeek-V4.1-Flash. Including the model config is
+# enough to select DSPARK; this run only describes the workload.
+run:
+  id: dsv41_flash_perf
+  suites: [perf]
+  perf_scope: npu_external
+  modes: [sglang_spec, mega_spec_no_fuse_draft]
+  baseline: sglang_spec
+  extra_inputs: {temperature: 0, top_k: 1, seed: 42}
+  matrix:
+    - {concurrency: 1, graph_bs: [1], isl: [100], osl: [1000], requests: 8, warmup_requests: 2}
+    - {concurrency: 2, graph_bs: [1, 2], isl: [100], osl: [1000], requests: 8, warmup_requests: 2}
+    - {concurrency: 4, graph_bs: [1, 4], isl: [100], osl: [1000], requests: 8, warmup_requests: 4}
+    - {concurrency: 8, graph_bs: [1, 4, 8], isl: [100], osl: [1000], requests: 8, warmup_requests: 8}
+
+server:
+  load_timeout: 5400
