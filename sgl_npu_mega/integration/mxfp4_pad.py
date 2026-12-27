@@ -47,6 +47,18 @@ _FP8_MOD = "sglang.srt.layers.quantization.fp8"
 _SYMM_WORKSPACE_MOD = "sglang.srt.distributed.device_communicators.symm_workspace"
 
 _DSV4_MOD = "sglang.srt.hardware_backend.npu.attention.ascend_dsv4_backend"
+_QSLI_PKG = "sgl_kernel_npu.operators.indexer"
+_QSLI_MOD = "sgl_kernel_npu.operators.indexer.quant_sparse_lightning_indexer_dsl"
+_QSLI_IMPL = (
+    "sgl_kernel_npu.implementation.cannbot-dsl.indexer.quant_sparse_lightning_indexer"
+)
+_QSLI_ATTR = "quant_sparse_lightning_indexer_dsl"
+_QSLI_WRAP_FLAG = "_sgl_npu_mega_qsli_packed_k"
+_MHC_PKG = "sgl_kernel_npu.operators.hyper_conn"
+_MHC_MOD = "sgl_kernel_npu.operators.hyper_conn.mhc_pre_dpskv4"
+_MHC_ATTR = "mhc_pre_dpskv4"
+_MHC_WRAP_FLAG = "_sgl_npu_mega_mhc_pre_v2"
+_MHC_V2_IMPL = "cann_recipes_infer_cann920"
 _HOST_MODULES = (
     _DSV4_MOD,
     _MOE_UTILS_MOD,
@@ -54,11 +66,18 @@ _HOST_MODULES = (
     _LINEAR_UTILS_MOD,
     _FP8_MOD,
     _SYMM_WORKSPACE_MOD,
+    _QSLI_PKG,
+    _QSLI_MOD,
+    _MHC_PKG,
+    _MHC_MOD,
 )
 _mxfp4_installed = False  # pylint: disable=invalid-name
 _mxfp8_layout_installed = False  # pylint: disable=invalid-name
 _mxfp8_apply_installed = False  # pylint: disable=invalid-name
 _symm_workspace_installed = False  # pylint: disable=invalid-name
+_qsli_installed = False  # pylint: disable=invalid-name
+_qsli_legacy: Optional[bool] = None  # pylint: disable=invalid-name
+_mhc_installed = False  # pylint: disable=invalid-name
 _finder: "_HostModuleFinder | None" = None  # pylint: disable=invalid-name
 
 
@@ -381,12 +400,177 @@ def _install_q_head_pad(module):
     logger.info("[sgl_npu_mega] Installed legacy A5 V4.1 MQSMLA head padding")
 
 
+def pack_qsli_pa_bbnd_k(k, descale_k):
+    """Pack separate PA index K/scale rows into the legacy 544-byte QSLI block.
+
+    The older A5 QSLI kernel stores each 8-token candidate block as K[512]
+    followed by scale[32], and rejects a separate ``descale_k``. Newer kernels
+    keep the two PA_ND buffers apart; this helper is only used for the old ABI.
+    """
+    import torch
+
+    k_u8 = k if getattr(k, "dtype", None) == torch.uint8 else k.view(torch.uint8)
+    if descale_k is None:
+        return k_u8, None
+    if k_u8.ndim == 3 and int(k_u8.shape[-1]) == 544:
+        return k_u8.contiguous(), None
+    scale_u8 = (
+        descale_k
+        if getattr(descale_k, "dtype", None) == torch.uint8
+        else descale_k.view(torch.uint8)
+    )
+    pages = int(k_u8.shape[0])
+    k_tok = k_u8.reshape(pages, -1, 64)
+    s_tok = scale_u8.reshape(pages, -1, 4)
+    if tuple(k_tok.shape[:2]) != tuple(s_tok.shape[:2]):
+        raise ValueError(
+            "QSLI index K/scale page rows differ: "
+            f"k={tuple(k_u8.shape)} scale={tuple(scale_u8.shape)}"
+        )
+    rows = int(k_tok.shape[1])
+    if rows <= 0 or rows % 8:
+        raise ValueError(f"QSLI PA rows must be a positive multiple of 8, got {rows}")
+    packed = torch.cat(
+        (
+            k_tok.reshape(pages, rows // 8, 512),
+            s_tok.reshape(pages, rows // 8, 32),
+        ),
+        dim=-1,
+    )
+    return packed, None
+
+
+def _qsli_legacy_packed_abi() -> bool:
+    """True when the installed A5 QSLI kernel wants packed PA K and no descale_k."""
+    global _qsli_legacy
+    if _qsli_legacy is not None:
+        return _qsli_legacy
+    try:
+        import importlib
+
+        impl = importlib.import_module(_QSLI_IMPL)
+        code = getattr(getattr(impl, "quant_sparse_lightning_indexer", None), "__code__", None)
+        _qsli_legacy = bool(
+            code
+            and any(
+                isinstance(item, str) and "PA_BBND stores scales in packed k" in item
+                for item in code.co_consts
+            )
+        )
+    except Exception:
+        _qsli_legacy = False
+    return _qsli_legacy
+
+
+def _wrap_qsli_dsl(original):
+    if getattr(original, _QSLI_WRAP_FLAG, False):
+        return original
+
+    def wrapped(q, k, *args, **kwargs):
+        layout_k = kwargs.get("layout_k", "TND")
+        descale_k = kwargs.get("descale_k")
+        if (
+            layout_k == "PA_BBND"
+            and descale_k is not None
+            and _qsli_legacy_packed_abi()
+        ):
+            kwargs = dict(kwargs)
+            packed, _ = pack_qsli_pa_bbnd_k(k, descale_k)
+            kwargs["descale_k"] = None
+            return original(q, packed, *args, **kwargs)
+        return original(q, k, *args, **kwargs)
+
+    setattr(wrapped, _QSLI_WRAP_FLAG, True)
+    wrapped.__wrapped__ = original
+    return wrapped
+
+
+def _bind_qsli(module) -> bool:
+    if module is None or not hasattr(module, _QSLI_ATTR):
+        return False
+    current = getattr(module, _QSLI_ATTR)
+    wrapped = _wrap_qsli_dsl(current)
+    if current is not wrapped:
+        setattr(module, _QSLI_ATTR, wrapped)
+    return True
+
+
+def _try_wrap_qsli() -> bool:
+    global _qsli_installed
+    bound = _bind_qsli(sys.modules.get(_QSLI_PKG)) or _bind_qsli(sys.modules.get(_QSLI_MOD))
+    # _ds41_ops imports the dsl name from the package on every call, so both
+    # the package export and the defining module must see the wrapper.
+    if bound:
+        _bind_qsli(sys.modules.get(_QSLI_PKG))
+        _bind_qsli(sys.modules.get(_QSLI_MOD))
+    if not bound:
+        return False
+    if not _qsli_installed:
+        logger.info("[sgl_npu_mega] Legacy A5 QSLI packed-K adapter installed")
+    _qsli_installed = True
+    return True
+
+
+def _mhc_auto_rejects_premix(fn) -> bool:
+    code = getattr(fn, "__code__", None)
+    return bool(
+        code
+        and any(
+            isinstance(item, str) and "pre_mix and return_pre require impl" in item
+            for item in code.co_consts
+        )
+    )
+
+
+def _wrap_mhc_pre(original):
+    if getattr(original, _MHC_WRAP_FLAG, False):
+        return original
+    if not _mhc_auto_rejects_premix(original):
+        return original
+
+    def wrapped(*args, **kwargs):
+        needs_pre = kwargs.get("pre_mix") is not None or kwargs.get("return_pre")
+        if needs_pre and kwargs.get("impl", "auto") == "auto":
+            kwargs = dict(kwargs)
+            kwargs["impl"] = _MHC_V2_IMPL
+        return original(*args, **kwargs)
+
+    setattr(wrapped, _MHC_WRAP_FLAG, True)
+    wrapped.__wrapped__ = original
+    return wrapped
+
+
+def _bind_mhc(module) -> bool:
+    if module is None or not hasattr(module, _MHC_ATTR):
+        return False
+    current = getattr(module, _MHC_ATTR)
+    wrapped = _wrap_mhc_pre(current)
+    if current is not wrapped:
+        setattr(module, _MHC_ATTR, wrapped)
+    return getattr(getattr(module, _MHC_ATTR), _MHC_WRAP_FLAG, False) or wrapped is current
+
+
+def _try_wrap_mhc() -> bool:
+    global _mhc_installed
+    bound = _bind_mhc(sys.modules.get(_MHC_PKG)) or _bind_mhc(sys.modules.get(_MHC_MOD))
+    if not bound:
+        return False
+    _bind_mhc(sys.modules.get(_MHC_PKG))
+    _bind_mhc(sys.modules.get(_MHC_MOD))
+    if not _mhc_installed:
+        logger.info("[sgl_npu_mega] DSV4.1 mHC pre_mix routed to %s", _MHC_V2_IMPL)
+    _mhc_installed = True
+    return True
+
+
 def _all_installed() -> bool:
     return (
         _mxfp4_installed
         and _mxfp8_layout_installed
         and _mxfp8_apply_installed
         and _symm_workspace_installed
+        and _qsli_installed
+        and _mhc_installed
         and hasattr(sys.modules.get(_DSV4_MOD), "DeepseekV4AscendAttnBackend")
     )
 
@@ -398,7 +582,9 @@ def _try_wrap() -> bool:
     mxfp8_layout = _try_wrap_mxfp8_layout()
     mxfp8_apply = _try_wrap_mxfp8_apply()
     symm = _try_wrap_symm_workspace()
-    return mxfp4 or mxfp8_layout or mxfp8_apply or symm
+    qsli = _try_wrap_qsli()
+    mhc = _try_wrap_mhc()
+    return mxfp4 or mxfp8_layout or mxfp8_apply or symm or qsli or mhc
 
 
 class _WrapLoader(importlib.abc.Loader):
@@ -464,11 +650,14 @@ def install_mxfp4_odd_k_pad() -> bool:
 
 def reset_for_tests() -> None:
     """Reset module-level pad-hook state (test isolation only)."""
-    global _mxfp4_installed, _mxfp8_layout_installed, _mxfp8_apply_installed, _symm_workspace_installed, _finder
+    global _mxfp4_installed, _mxfp8_layout_installed, _mxfp8_apply_installed, _symm_workspace_installed, _qsli_installed, _qsli_legacy, _mhc_installed, _finder
     _mxfp4_installed = False
     _mxfp8_layout_installed = False
     _mxfp8_apply_installed = False
     _symm_workspace_installed = False
+    _qsli_installed = False
+    _qsli_legacy = None
+    _mhc_installed = False
     if _finder is not None:
         try:
             sys.meta_path.remove(_finder)
