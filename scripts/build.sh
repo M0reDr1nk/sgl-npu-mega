@@ -3,12 +3,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 clean=0
+no_install=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -c|--clean) clean=1; shift ;;
+        --no-install) no_install=1; shift ;;
         -h|--help)
-            echo "Usage: scripts/build.sh [-c|--clean]"
-            echo "  -c, --clean  Remove CMake, output, and wheel trees, then rebuild."
+            echo "Usage: scripts/build.sh [-c|--clean] [--no-install]"
+            echo "  -c, --clean   Remove CMake, output, and wheel trees, then rebuild."
+            echo "  --no-install  Build the wheel into dist/ without installing it into the active environment."
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -54,10 +57,11 @@ if [[ "$clean" -eq 1 ]]; then
 fi
 env -u MEGA_KERNEL_HOME \
     "$python" -m pip wheel "${wheel_args[@]}" -w "$wheels" "$root"
-(cd "$wheels" && env -u PYTHONPATH \
-    "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl)
-# Import from the wheel only (no dev-tree PYTHONPATH or operator-home environment override).
-(cd "$wheels" && env -u PYTHONPATH -u MEGA_KERNEL_HOME "$python" -c '
+if [[ "$no_install" -eq 0 ]]; then
+    (cd "$wheels" && env -u PYTHONPATH \
+        "$python" -m pip install --force-reinstall --no-deps "$wheels"/*.whl)
+    # Import from the wheel only (no dev-tree PYTHONPATH or operator-home environment override).
+    (cd "$wheels" && env -u PYTHONPATH -u MEGA_KERNEL_HOME "$python" -c '
 import importlib.util
 import json
 from bladert.graph.constants import operator_home
@@ -86,10 +90,13 @@ for name in ("moe_init_routing", "pack_scatter_dsa_c8_kv"):
         f"wheel payload is missing the {name} kernel"
     )
 from sgl_npu_mega import operators
+from sgl_npu_mega.operators.ascendc import _payload
+assert _payload.ASCENDC_OPS is not None, "ascendc_ops.so failed to load from the installed wheel"
 if importlib.util.find_spec("sglang") is not None:
     from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
 from sgl_npu_mega.models.glm52.adapter import Target, NextN
 ')
+fi
 mkdir -p "$root/dist"
 rm -f "$root"/dist/sgl_npu_mega-*.whl "$root"/dist/sgl-npu-mega-*.whl
 cp -f "$wheels"/*.whl "$root/dist/"

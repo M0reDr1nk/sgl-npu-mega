@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import warnings
 from pathlib import Path
 
 from setuptools import setup
@@ -23,22 +24,18 @@ def _artifact_home() -> Path:
     return ascendc if ascendc.is_dir() else ROOT / "output"
 
 
-#: Payload library name written into the wheel. ``blockrt_ops.so`` is the
-#: pre-2026-12 name and is still accepted when locating a build tree.
+#: Payload library name written into the wheel.
 PAYLOAD_SO_NAME = "ascendc_ops.so"
-LEGACY_PAYLOAD_SO_NAME = "blockrt_ops.so"
-_PAYLOAD_SO_NAMES = (PAYLOAD_SO_NAME, LEGACY_PAYLOAD_SO_NAME)
 
 
 def _locate_ascendc_sources(home: Path) -> tuple[Path, Path, Path | None]:
-    for name in _PAYLOAD_SO_NAMES:
-        if (home / name).is_file():
-            return home, home / name, home / "kernels"
-        if (home / "lib" / name).is_file():
-            return home, home / "lib" / name, home / "examples" / "operators"
-        if (home / "ascendc" / name).is_file():
-            sub = home / "ascendc"
-            return sub, sub / name, sub / "kernels"
+    if (home / PAYLOAD_SO_NAME).is_file():
+        return home, home / PAYLOAD_SO_NAME, home / "kernels"
+    if (home / "lib" / PAYLOAD_SO_NAME).is_file():
+        return home, home / "lib" / PAYLOAD_SO_NAME, home / "examples" / "operators"
+    if (home / "ascendc" / PAYLOAD_SO_NAME).is_file():
+        sub = home / "ascendc"
+        return sub, sub / PAYLOAD_SO_NAME, sub / "kernels"
     raise FileNotFoundError(
         f"No AscendC payload under {home}. Expected output/ascendc after cmake install."
     )
@@ -52,7 +49,7 @@ def _ascendc_payload() -> tuple[Path, Path, Path | None] | None:
         incomplete = (
             os.environ.get("MEGA_KERNEL_HOME")
             or (ROOT / "output" / "ascendc").is_dir()
-            or any((home / name).is_file() for name in _PAYLOAD_SO_NAMES)
+            or (home / PAYLOAD_SO_NAME).is_file()
             or (home / "kernels").is_dir()
             or (home / "lib").is_dir()
         )
@@ -75,6 +72,12 @@ class BuildPyWithAscendc(build_py):
         super().run()
         payload = _ascendc_payload()
         if payload is None:
+            warnings.warn(
+                "Building sgl-npu-mega without an AscendC payload (output/ascendc "
+                "absent); run scripts/build.sh to bundle ascendc_ops.so.",
+                UserWarning,
+                stacklevel=2,
+            )
             return
         _, so_src, kernels_src = payload
         dest = Path(self.build_lib) / "sgl_npu_mega" / "operators" / "runtime"

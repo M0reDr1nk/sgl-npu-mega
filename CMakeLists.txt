@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Operators compile against the blockrt wheel, which ships the Blade headers,
+# Operators compile against the bladert wheel, which ships the Blade headers,
 # libraries and CANN payload. No megakernel source checkout is needed.
 #
 # Locate the installed payload through the package itself rather than an
@@ -41,30 +41,30 @@ if not chosen:
 print(chosen)
 print(os.path.join(chosen, "cmake"))
 ]=]
-    OUTPUT_VARIABLE _blockrt_paths
+    OUTPUT_VARIABLE _bladert_paths
     OUTPUT_STRIP_TRAILING_WHITESPACE
-    RESULT_VARIABLE _blockrt_query
+    RESULT_VARIABLE _bladert_query
 )
-if(NOT _blockrt_query EQUAL 0)
+if(NOT _bladert_query EQUAL 0)
     message(FATAL_ERROR
         "bladert is not importable. Install the runtime wheel first, e.g.\n"
         "  pip install bladert-<version>-<platform>.whl")
 endif()
-string(REPLACE "\n" ";" _blockrt_lines "${_blockrt_paths}")
-list(GET _blockrt_lines 0 _blockrt_pkg)
-list(GET _blockrt_lines 1 _blockrt_cmake)
+string(REPLACE "\n" ";" _bladert_lines "${_bladert_paths}")
+list(GET _bladert_lines 0 _bladert_pkg)
+list(GET _bladert_lines 1 _bladert_cmake)
 # megakernelConfig.cmake sits directly in this directory. On Linux, CMake does
 # not search <prefix>/<Package>Config.cmake when the path is only on
 # CMAKE_PREFIX_PATH, so point megakernel_DIR at the file's directory.
-set(_blockrt_cmake_config "${_blockrt_cmake}/megakernelConfig.cmake")
-if(NOT EXISTS "${_blockrt_cmake_config}")
+set(_bladert_cmake_config "${_bladert_cmake}/megakernelConfig.cmake")
+if(NOT EXISTS "${_bladert_cmake_config}")
     message(FATAL_ERROR
-        "bladert imported from ${_blockrt_pkg}, but the CMake package is missing:\n"
-        "  ${_blockrt_cmake_config}\n"
+        "bladert imported from ${_bladert_pkg}, but the CMake package is missing:\n"
+        "  ${_bladert_cmake_config}\n"
         "Install the bladert wheel into ${Python3_EXECUTABLE}. A source checkout "
         "has the headers but not bladert/lib/libbladert.so.")
 endif()
-set(megakernel_DIR "${_blockrt_cmake}" CACHE PATH
+set(megakernel_DIR "${_bladert_cmake}" CACHE PATH
     "Directory containing megakernelConfig.cmake" FORCE)
 # CANN headers and libraries live under <toolkit>/<arch>-linux. The installed
 # package reads ARCH_PREFIX from the environment when it fills
@@ -81,7 +81,7 @@ endif()
 set(ENV{ARCH_PREFIX} "${ARCH_PREFIX}")
 message(STATUS "ARCH_PREFIX = ${ARCH_PREFIX}")
 find_package(megakernel REQUIRED CONFIG)
-message(STATUS "blockrt package  = ${_blockrt_pkg}")
+message(STATUS "bladert package  = ${_bladert_pkg}")
 
 # megakernel_FOUND covers a missing payload (the package sets it itself). This
 # extra check catches an older installed wheel whose config reported FOUND but
@@ -89,7 +89,7 @@ message(STATUS "blockrt package  = ${_blockrt_pkg}")
 if(NOT MK_HOST_INCLUDES OR NOT MK_DEVICE_INCLUDES)
     message(FATAL_ERROR
         "find_package(megakernel) reported FOUND=${megakernel_FOUND} but exported no "
-        "include directories. The installed blockrt wheel is incomplete or too old; "
+        "include directories. The installed bladert wheel is incomplete or too old; "
         "rebuild and reinstall it.")
 endif()
 message(STATUS "MK_HOST_INCLUDES = ${MK_HOST_INCLUDES}")

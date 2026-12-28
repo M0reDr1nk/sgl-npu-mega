@@ -9,20 +9,15 @@ from pathlib import Path
 _PKG_ROOT = Path(__file__).resolve().parent
 _PKG_RUNTIME = _PKG_ROOT / "operators" / "runtime"
 
-#: AscendC payload library. ``blockrt_ops.so`` is the pre-2026-12 name and is
-#: still accepted for older payload directories; new builds emit
-#: ``ascendc_ops.so``.
+#: AscendC payload library bundled inside platform wheels.
 PAYLOAD_SO_NAME = "ascendc_ops.so"
-LEGACY_PAYLOAD_SO_NAME = "blockrt_ops.so"
-_PAYLOAD_SO_NAMES = (PAYLOAD_SO_NAME, LEGACY_PAYLOAD_SO_NAME)
 
 
 def _payload_so(home: Path) -> Path | None:
-    """Return the payload library under ``home``, new name first."""
-    for name in _PAYLOAD_SO_NAMES:
-        for candidate in (home / name, home / "lib" / name):
-            if candidate.is_file():
-                return candidate
+    """Return the payload library under ``home``, if present."""
+    for candidate in (home / PAYLOAD_SO_NAME, home / "lib" / PAYLOAD_SO_NAME):
+        if candidate.is_file():
+            return candidate
     return None
 
 
@@ -72,29 +67,12 @@ def ascendc_payload_so() -> Path:
     found = _payload_so(home)
     if found is not None:
         return found.resolve()
-    candidates = tuple(
-        home / name for name in _PAYLOAD_SO_NAMES
-    ) + tuple(home / "lib" / name for name in _PAYLOAD_SO_NAMES)
-    try:
-        from bladert.graph.artifacts import (  # pylint: disable=import-outside-toplevel
-            operator_blockrt_so,
-        )
-
-        ensure_operator_home()
-        path = Path(operator_blockrt_so())
-        if path.is_file():
-            return path.resolve()
-    except Exception:  # pylint: disable=broad-exception-caught
-        pass
+    candidates = (home / PAYLOAD_SO_NAME, home / "lib" / PAYLOAD_SO_NAME)
     searched = ", ".join(str(path) for path in candidates)
     raise FileNotFoundError(
         f"{PAYLOAD_SO_NAME} not found. Install a platform wheel or run "
         f"scripts/build.sh. Looked in: {searched}"
     )
-
-
-#: Pre-2026-12 name of :func:`ascendc_payload_so`.
-blockrt_ops_so = ascendc_payload_so
 
 
 def declare_operator_objects(home: Path) -> None:
