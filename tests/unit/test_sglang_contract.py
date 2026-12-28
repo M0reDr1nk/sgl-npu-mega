@@ -392,6 +392,18 @@ class HostContractTests(unittest.TestCase):
         model._derived_weight_cache_error = "guard"
         self.assertEqual(model._derived_weight_cache_error, "guard")
 
+    def test_prepare_declines_on_unexpected_exception(self):
+        from sglang.kernels.plugin_kernels.npu.spec import Decline
+        from sgl_npu_mega.models.glm52 import spec
+
+        with (
+            patch.object(spec, "open_role", side_effect=RuntimeError("rank boom")),
+            self.assertLogs("sgl_npu_mega.models.glm52.spec", level="ERROR"),
+        ):
+            result = spec.prepare_target(Mock(), Mock())
+        self.assertIsInstance(result, Decline)
+        self.assertIn("rank boom", result.reason)
+
 
 if __name__ == "__main__":
     unittest.main()

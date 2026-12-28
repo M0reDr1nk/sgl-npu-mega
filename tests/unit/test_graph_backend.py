@@ -417,10 +417,11 @@ class CaptureBackendTests(unittest.TestCase):
         self.addCleanup(draft_mode.cache_clear)
         for role, fn in (("target", spec.prepare_target), ("nextn", spec.prepare_nextn)):
             err = RuntimeError("binding failed")
-            with patch.object(spec, "open_role", side_effect=err), self.assertLogs(spec.__name__, level="ERROR") as logged, self.assertRaises(RuntimeError) as raised:
-                fn(object(), object())
-            self.assertIs(raised.exception, err)
-            self.assertEqual(logged.records[0].getMessage(), f"[sgl_npu_mega] prepare_{role} failed")
+            with patch.object(spec, "open_role", side_effect=err), self.assertLogs(spec.__name__, level="ERROR") as logged:
+                declined = fn(object(), object())
+            self.assertIsInstance(declined, Decline)
+            self.assertIn("binding failed", declined.reason)
+            self.assertEqual(logged.records[0].getMessage(), f"[sgl_npu_mega] prepare_{role} failed; declining")
 
         for backend_cfg, expect_backend_msg in ((NS(decode=NS(backend="disabled")), True), (None, False)):
             cfg = _accepted_cfg(cuda_graph_config=backend_cfg)
