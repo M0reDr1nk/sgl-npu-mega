@@ -52,8 +52,8 @@ class SGLangStack:
         env.update(
             {
                 "MODEL": str(model),
-                "PYTHON": str(self.cfg.get("runtime.python", "python3")),
-                "CANN_ENV": str(self.cfg.get("runtime.cann_env", "")),
+                "PYTHON": env.get("PYTHON") or "python3",
+                "CANN_ENV": env.get("CANN_ENV") or "",
                 "SGL_NPU_MEGA": str(self.repo),
                 "HOST": str(self.cfg.get("server.host", "127.0.0.1")),
                 "PORT": str(self.cfg.get("server.port", 18333)),

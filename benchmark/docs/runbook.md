@@ -87,7 +87,7 @@ export MODEL=/path/to/GLM-5.3-W4A8
 
 General override: `BENCH__server__port=18334` (the double underscore indicates nesting).
 
-`ais_bench` is invoked by the harness directly by name via `subprocess` (`loadgen.ais_bench.binary`, defaulting to `ais_bench`), **without going through a shell**, so when it is installed in `/usr/local/python3.12.15/bin` you must put it on `PATH`, otherwise you get `[Errno 2] No such file or directory: 'ais_bench'`; you can also write an absolute path for `binary` in the configuration.
+`ais_bench` is invoked by the harness directly by name via `subprocess` (`loadgen.ais_bench.binary`, defaulting to `ais_bench`), **without going through a shell**, so its Python `bin` directory must be on `PATH`, otherwise you get `[Errno 2] No such file or directory: 'ais_bench'`; you can also write an absolute path for `binary` in the configuration.
 
 ## 7. Quality data
 

@@ -34,8 +34,6 @@ _REF = re.compile(r"\$\{([^}]+)\}")
 _ENV_OVERRIDES = {
     "MODEL": "model.path",
     "SERVED_MODEL_NAME": "model.served_name",
-    "PYTHON": "runtime.python",
-    "CANN_ENV": "runtime.cann_env",
     "STEPS": "server.steps",
     "MEM": "server.mem",
     "CONTEXT_LENGTH": "server.context_length",

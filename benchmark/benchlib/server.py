@@ -81,8 +81,8 @@ class ServerProcess:
         env.update(
             {
                 "MODEL": str(self.cfg.require("model.path")),
-                "PYTHON": str(self.cfg.get("runtime.python", "python3")),
-                "CANN_ENV": str(self.cfg.get("runtime.cann_env", "")),
+                "PYTHON": env.get("PYTHON") or "python3",
+                "CANN_ENV": env.get("CANN_ENV") or "",
                 "SGL_NPU_MEGA": str(self.repo),
                 "HOST": self.host,
                 "PORT": str(self.port),

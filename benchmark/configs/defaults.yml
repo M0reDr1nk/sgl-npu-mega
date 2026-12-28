@@ -11,10 +11,6 @@ model:
   tokenizer: ${model.path}
   reasoning: true
 
-runtime:
-  python: /usr/local/python3.12.15/bin/python3
-  cann_env: /usr/local/Ascend/cann-9.2.0/set_env.sh
-
 server:
   host: 127.0.0.1
   port: 18333
