@@ -482,10 +482,10 @@ class CollectiveCaptureTests(unittest.TestCase):
     def test_hccl_comm_handle_rejects_non_int_wrapper(self):
         fake_group = Mock()
         fake_group._get_backend.return_value.get_hccl_comm.return_value = object()
-        with self.assertRaises(TypeError):
+        with self.assertRaises(NotImplementedError):
             collectives_provider._hccl_comm_handle(fake_group, 0)
         fake_group._get_backend.return_value.get_hccl_comm.return_value = True
-        with self.assertRaises(TypeError):
+        with self.assertRaises(NotImplementedError):
             collectives_provider._hccl_comm_handle(fake_group, 0)
         fake_group._get_backend.return_value.get_hccl_comm.return_value = 0x1234
         self.assertEqual(collectives_provider._hccl_comm_handle(fake_group, 0), 0x1234)

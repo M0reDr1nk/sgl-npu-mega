@@ -130,7 +130,7 @@ def _hccl_comm_handle(group, device) -> int:
             dev_idx = torch.npu.current_device()
     comm = group._get_backend(npu_dev).get_hccl_comm(dev_idx)
     if not isinstance(comm, int) or isinstance(comm, bool):
-        raise TypeError(
+        raise NotImplementedError(
             f'ProcessGroupHCCL.get_hccl_comm({dev_idx}) returned {type(comm).__name__}, expected int'
         )
     return comm

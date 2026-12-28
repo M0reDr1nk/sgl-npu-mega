@@ -18,8 +18,6 @@ Runtime and build environment variables read or enforced by `sgl-npu-mega`.
 | `MK_PROFILE_DIR` | `<operator_home>/tools/profile` | `integration/graph_registry.py` | Directory for legacy `dag_nodes_*.txt` dumps. |
 | `MK_FUSED_DRAFT`, `SGLANG_ASCEND_DRAFT_MODE` | Unset (retired) | `integration/policy.py` | Retired switches; setting either raises `ValueError` directing callers to `SGLANG_NPU_FUSE_DRAFT_DECODE`. |
 
-Retired switches: `MK_FUSED_DRAFT` and `SGLANG_ASCEND_DRAFT_MODE` are no longer supported and raise `ValueError` at admission (`integration/policy.py`); use `SGLANG_NPU_FUSE_DRAFT_DECODE` instead.
-
 ## 2. Host and BladeRT contract
 
 | Variable | Default | Reader | Description |

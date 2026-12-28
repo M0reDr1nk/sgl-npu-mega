@@ -120,7 +120,3 @@ def ensure_operator_home() -> Path:
         set_operator_home(home)
         declare_operator_objects(home)
     return home
-
-
-ensure_runtime_env = ensure_operator_home
-resolve_mega_kernel_home = resolve_operator_home

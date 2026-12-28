@@ -11,17 +11,17 @@
 | Check | Command | Result |
 | --- | --- | --- |
 | Wheel build, install and clean-environment validation | `bash scripts/build.sh` | pass (`sgl_npu_mega-0.3.2-cp312-cp312-linux_aarch64.whl`, `ASCENDC_OPS` verified) |
-| CPU unit gate | `python3 scripts/ci/unit_tests.py` | 149 passed in 23.6 s (device-stack environment; 43 passed, 24 skipped in CPU-only runner without `sglang`/`bladert`/`torch_npu`) |
-| Lint (errors only) | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error sgl_npu_mega scripts/ci/unit_tests.py tests/e2e tests/operators` | 0 errors (`10.00/10`) |
+| CPU unit gate | `python3 scripts/ci/unit_tests.py` | 161 passed, 180 subtests passed in 24.7 s (device-stack environment; GitHub CPU-only CI still skips modules that need `sglang`/`bladert`/`torch_npu`) |
+| Lint (errors only) | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error sgl_npu_mega scripts/ci/unit_tests.py tests/e2e tests/operators` and `--disable=import-error,no-member tests/unit` | 0 errors (`10.00/10`) |
 
 ## 2. Device cases
 
 | Case | Command | Result |
 | --- | --- | --- |
-| Native operators (`test_native_*.py`): MK replay against SDK eager outputs with changed inputs | `DEVICE_ID=0 python3 -m unittest discover -s tests/operators -p 'test_native_*.py' -v` | 8 tests passed in 431.6 s (cold compile cache) |
-| Server smoke (fused draft): one completion, `replay_target_*` + `replay_draft_decode`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_fused_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 363.0 s |
-| Server smoke (stepwise draft): one completion, `replay_target_*` + `replay_draft_decode_step`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_no_fuse_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 384.3 s |
-| Host contract (strict): plugin surface, 13 host NPU hook modules, and 5 class attributes | `SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v` | 6 passed in 10.3 s |
+| Native operators (`test_native_*.py`): MK replay against SDK eager outputs with changed inputs | `DEVICE_ID=0 python3 -m unittest discover -s tests/operators -p 'test_native_*.py' -v` | 8 tests passed in 19.1 s (warm compile cache; last recorded on `63f646d`) |
+| Server smoke (fused draft): one completion, `replay_target_*` + `replay_draft_decode`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_fused_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | last recorded fused smoke on `63f646d`: 1 passed in 315.4 s; this branch tightens the log assertion and has not re-run the server |
+| Server smoke (stepwise draft): one completion, `replay_target_*` + `replay_draft_decode_step`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_no_fuse_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | assertion added; not re-run on this review branch |
+| Host contract (strict): plugin surface, host NPU hook modules, and private host/BladeRT attributes | `SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v` | 8 passed in 12.0 s |
 
 ## 3. GSM8K accuracy
 
