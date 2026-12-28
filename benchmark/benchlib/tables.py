@@ -18,6 +18,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+PointKey = tuple[int, int, int, int]
+LoadedKey = tuple[str, int, int, int, int]
+
 _TIMING_ROWS = {
     "ttft_ms": "TTFT",
     "decode_tpot_ms": "TPOT",
@@ -91,9 +96,9 @@ def _stat_block(
     return {key: _num(value) for key, value in block.items()}
 
 
-def load_points(run_dir: Path) -> dict[tuple[int, int, int], dict[str, Any]]:
-    """Collect per-point numbers keyed by ``(bs, isl, osl)``."""
-    rows: dict[tuple[int, int, int], dict[str, Any]] = {}
+def load_points(run_dir: Path) -> dict[LoadedKey, dict[str, Any]]:
+    """Collect per-point numbers keyed by ``(mode, steps, bs, isl, osl)``."""
+    rows: dict[LoadedKey, dict[str, Any]] = {}
     for point_dir in sorted((Path(run_dir) / "points").glob("*")):
         point = _load(point_dir / "point.json")
         metrics = _load(point_dir / "metrics.json")
@@ -101,14 +106,17 @@ def load_points(run_dir: Path) -> dict[tuple[int, int, int], dict[str, Any]]:
             continue
         server = point.get("server") or {}
         workload = point.get("workload") or {}
+        mode = str(server.get("mode", ""))
         key = (
+            mode,
+            int(server.get("steps", 0)),
             int(workload.get("batch_size") or server.get("concurrency", 0)),
             int(workload.get("isl", 0)),
             int(workload.get("osl", 0)),
         )
         values = metrics.get("metrics") or {}
         rows[key] = {
-            "mode": server.get("mode", ""),
+            "mode": mode,
             "status": metrics.get("status", "missing"),
             "ttft_ms": _num((values.get("ttft_ms") or {}).get("avg")),
             "tpot_ms": _num((values.get("decode_tpot_ms") or {}).get("avg")),
@@ -122,12 +130,23 @@ def load_points(run_dir: Path) -> dict[tuple[int, int, int], dict[str, Any]]:
     return rows
 
 
+def _shape_rows(
+    rows: dict[LoadedKey, dict[str, Any]], mode: str | None = None
+) -> dict[PointKey, dict[str, Any]]:
+    shaped: dict[PointKey, dict[str, Any]] = {}
+    for (row_mode, steps, bs, isl, osl), row in rows.items():
+        if mode is not None and row_mode != mode:
+            continue
+        shaped[(steps, bs, isl, osl)] = row
+    return shaped
+
+
 def _f(value: float | None, digits: int = 1) -> str:
     return "-" if value is None else f"{value:.{digits}f}"
 
 
-def _label(key: tuple[int, int, int]) -> str:
-    _, isl, osl = key
+def _label(key: PointKey) -> str:
+    _, _, isl, osl = key
     if isl % 1024 == 0 and osl % 1024 == 0:
         return f"{isl // 1024}K/{osl // 1024}K"
     return f"{isl}/{osl}"
@@ -139,9 +158,19 @@ def _delta(base: float | None, cand: float | None) -> str:
     return f"{100.0 * (cand - base) / base:+.1f}%"
 
 
-def _mode_name(rows: dict[tuple[int, int, int], dict[str, Any]]) -> str:
+def _mode_name(rows: dict[PointKey, dict[str, Any]]) -> str:
     modes = {row["mode"] for row in rows.values() if row["mode"]}
     return "+".join(sorted(modes)) or "run"
+
+
+def _run_baseline_mode(run_dir: Path) -> str:
+    path = Path(run_dir) / "run.yml"
+    if not path.exists():
+        return "sglang_spec"
+    with path.open("r", encoding="utf-8") as fh:
+        payload = yaml.safe_load(fh) or {}
+    run = payload.get("run") or {}
+    return str(run.get("baseline") or payload.get("stack", {}).get("baseline_mode") or "sglang_spec")
 
 
 def _short_mode(mode: str) -> str:
@@ -152,10 +181,10 @@ def _short_mode(mode: str) -> str:
     return mode or "run"
 
 
-def load_plan_points(run_dir: Path) -> set[tuple[int, int, int]]:
-    """Planned ``(bs, isl, osl)`` keys from ``plan.json`` (all matrix entries)."""
+def load_plan_points(run_dir: Path) -> set[PointKey]:
+    """Planned ``(steps, bs, isl, osl)`` keys from ``plan.json``."""
     plan = _load(Path(run_dir) / "plan.json")
-    keys: set[tuple[int, int, int]] = set()
+    keys: set[PointKey] = set()
     for group in plan.get("groups") or []:
         for point in group.get("points") or []:
             server = point.get("server") or {}
@@ -164,6 +193,7 @@ def load_plan_points(run_dir: Path) -> set[tuple[int, int, int]]:
                 continue
             keys.add(
                 (
+                    int(server.get("steps", 0)),
                     int(workload.get("batch_size") or server.get("concurrency", 0)),
                     int(workload.get("isl", 0)),
                     int(workload.get("osl", 0)),
@@ -173,8 +203,8 @@ def load_plan_points(run_dir: Path) -> set[tuple[int, int, int]]:
 
 
 def _cell(
-    rows: dict[tuple[int, int, int], dict[str, Any]],
-    key: tuple[int, int, int],
+    rows: dict[PointKey, dict[str, Any]],
+    key: PointKey,
     picker: Any,
     digits: int = 1,
 ) -> str:
@@ -194,8 +224,34 @@ def render_tables(
     include_perf: bool = True,
     include_itl: bool = True,
 ) -> str:
-    base_rows = load_points(baseline)
-    cand_rows = load_points(candidate) if candidate else {}
+    loaded_base = load_points(baseline)
+    loaded_cand = load_points(candidate) if candidate else {}
+    if candidate is None:
+        modes = sorted({row["mode"] for row in loaded_base.values() if row.get("mode")})
+        if len(modes) > 2:
+            raise ValueError(
+                f"{baseline} contains modes {modes}; bench table compares at most two stacks"
+            )
+        if len(modes) == 2:
+            baseline_mode = _run_baseline_mode(baseline)
+            if baseline_mode not in modes:
+                baseline_mode = modes[0]
+            candidate_mode = next(mode for mode in modes if mode != baseline_mode)
+            base_rows = _shape_rows(loaded_base, baseline_mode)
+            cand_rows = _shape_rows(loaded_base, candidate_mode)
+            candidate = baseline
+        else:
+            base_rows = _shape_rows(loaded_base)
+            cand_rows = {}
+    else:
+        base_modes = sorted({row["mode"] for row in loaded_base.values() if row.get("mode")})
+        cand_modes = sorted({row["mode"] for row in loaded_cand.values() if row.get("mode")})
+        if len(base_modes) > 1 or len(cand_modes) > 1:
+            raise ValueError(
+                "bench table --baseline expects one mode per run directory"
+            )
+        base_rows = _shape_rows(loaded_base)
+        cand_rows = _shape_rows(loaded_cand)
     planned = load_plan_points(baseline)
     if candidate:
         planned |= load_plan_points(candidate)
@@ -208,7 +264,7 @@ def render_tables(
     if not keys:
         raise ValueError("no matching points between the two runs")
 
-    pairs: list[tuple[str, dict[tuple[int, int, int], dict[str, Any]]]] = [
+    pairs: list[tuple[str, dict[PointKey, dict[str, Any]]]] = [
         (_short_mode(_mode_name(base_rows)), base_rows)
     ]
     if candidate:
@@ -230,8 +286,8 @@ def render_tables(
     lines.append("")
 
     if include_perf:
-        header = ["BS", "ISL/OSL"]
-        rule = ["---", "---"]
+        header = ["MTP", "BS", "ISL/OSL"]
+        rule = ["---", "---", "---"]
         for label, _ in pairs:
             header += [
                 f"TTFT {label}",
@@ -247,7 +303,7 @@ def render_tables(
         lines.append("| " + " | ".join(header) + " |")
         lines.append("|" + "|".join(rule) + "|")
         for key in keys:
-            cells = [str(key[0]), _label(key)]
+            cells = [str(key[0]), str(key[1]), _label(key)]
             for _, rows in pairs:
                 cells += [
                     _cell(rows, key, lambda row: row["ttft_ms"], 0),
@@ -261,8 +317,8 @@ def render_tables(
         lines.append("")
 
     if include_itl:
-        header = ["BS", "ISL/OSL"]
-        rule = ["---", "---"]
+        header = ["MTP", "BS", "ISL/OSL"]
+        rule = ["---", "---", "---"]
         for label, _ in pairs:
             header += [
                 f"p50 {label}",
@@ -279,7 +335,7 @@ def render_tables(
         lines.append("| " + " | ".join(header) + " |")
         lines.append("|" + "|".join(rule) + "|")
         for key in keys:
-            cells = [str(key[0]), _label(key)]
+            cells = [str(key[0]), str(key[1]), _label(key)]
             for _, rows in pairs:
                 cells += [
                     _cell(rows, key, lambda row: row["itl"].get("p50")),

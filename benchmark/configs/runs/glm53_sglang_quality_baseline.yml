@@ -39,5 +39,7 @@ quality:
     temperature: 0
     top_k: 1
 
+# Report protocol: Radix Cache on, matching the GSM8K baseline rows.
 server:
   load_timeout: 5400
+  enable_radix_cache: true

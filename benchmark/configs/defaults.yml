@@ -21,6 +21,9 @@ server:
   steps: 5
   mem: 0.75
   context_length: 262144
+  # launch.sh disables radix cache unless ENABLE_RADIX_CACHE=1. Report runs
+  # override this to true so regenerated numbers match the PR #4 tables.
+  enable_radix_cache: false
   visible_devices: "0,1,2,3,4,5,6,7"
   extra_args: ["--enable-metrics"]
   load_timeout: 2400
@@ -43,6 +46,7 @@ loadgen:
     request_count: 4
     warmup_requests: 2
     retry: 2
+    shared_prefix: false
     generation_kwargs:
       temperature: 0
       ignore_eos: true

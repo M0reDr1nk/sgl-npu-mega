@@ -17,6 +17,11 @@ from ..schemas import ServerKey
 from ..server import ServerProcess
 
 _DISPATCH_RE = re.compile(r"Ascend MK dispatch=([a-z_]+)")
+_TARGET_REPLAY_RE = re.compile(r"^replay_target_(?:verify|decode)(?:_short)?$")
+_DRAFT_REPLAY_BY_MODE = {
+    "mega_spec_fused_draft": "replay_draft_decode",
+    "mega_spec_no_fuse_draft": "replay_draft_decode_step",
+}
 
 
 class SGLangStack:
@@ -96,10 +101,30 @@ class SGLangStack:
             text = server_log.read_text(errors="replace")
         except OSError:
             return counts
-        for match in _DISPATCH_RE.finditer(text):
+        marker = str(self.cfg.get("stack.mk.dispatch_marker", "Ascend MK dispatch"))
+        pattern = _DISPATCH_RE
+        if marker != "Ascend MK dispatch":
+            pattern = re.compile(re.escape(marker) + r"=([a-z_]+)")
+        for match in pattern.finditer(text):
             route = match.group(1)
             counts[route] = counts.get(route, 0) + 1
         return counts
+
+    def mk_served(self, mode: str, counts: dict[str, int]) -> bool:
+        """True when a mega mode logged the replay routes that prove MK ran."""
+        if not str(mode).startswith("mega"):
+            return True
+        mk_routes = {
+            route: count
+            for route, count in counts.items()
+            if count and not route.startswith("host_")
+        }
+        if not any(_TARGET_REPLAY_RE.match(route) for route in mk_routes):
+            return False
+        draft_route = _DRAFT_REPLAY_BY_MODE.get(mode)
+        if draft_route and mk_routes.get(draft_route, 0) <= 0:
+            return False
+        return True
 
     def write_dispatch(self, server_log: Path, out: Path) -> dict[str, int]:
         counts = self.dispatch_summary(server_log)

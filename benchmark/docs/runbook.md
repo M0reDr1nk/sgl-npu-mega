@@ -28,6 +28,7 @@ All commands are run under `benchmark/`.
 
 ```bash
 # report performance run (both stacks in one run)
+# The report configs enable Radix Cache and, for perf, shared-prefix warmup.
 ./bench run -c configs/runs/glm53_report_perf.yml
 
 # full quality runs (client concurrency = matrix BS, collecting accuracy together with TTFT/TPOT/ITL/accept, see docs/artifacts.md)
@@ -42,7 +43,7 @@ All commands are run under `benchmark/`.
 
 The run directory is printed at the end of the command, in the form `results/GLM-5.3/20261207_101500_glm53_report_perf/`.
 
-Performance measurement definition: `configs/runs/*_perf_*.yml` fixes `temperature: 0` and `top_k: 1` (greedy), and additionally passes `seed: 42` through `workload.extra_inputs` as a fallback; the prompt is fixed by `BENCH_SYNTHETIC_SEED`/`random_seed`. The stability of `accept_length` also depends on the number of requests per point: `requests` in the matrix defaults to 4, giving a standard error of the point mean of about 0.3; when more stable accept data is needed, raise `requests` for the corresponding entry (for example to 32).
+Performance measurement definition: `configs/runs/glm53_report_perf.yml` fixes `temperature: 0` and `top_k: 1` (greedy), and additionally passes `seed: 42` through `workload.extra_inputs` as a fallback; the prompt is fixed by `BENCH_SYNTHETIC_SEED`/`random_seed`. The report configs set `server.enable_radix_cache: true` so `launch.sh` keeps Radix Cache on, and the perf config sets `loadgen.ais_bench.shared_prefix: true` for the shared-prefix warmup used by the PR #4 tables. The stability of `accept_length` also depends on the number of requests per point: `requests` in the matrix defaults to 4, giving a standard error of the point mean of about 0.3; when more stable accept data is needed, raise `requests` for the corresponding entry (for example to 32).
 
 ## 4. Reporting
 
@@ -65,15 +66,17 @@ Generates:
 
 ```bash
 ./bench compare quality \
-  --baseline results/<model>/<run>/quality/quality__sglang_spec__mtp5__ctx262144__bs1/quality.json \
-  --candidate results/<model>/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx262144__bs1/quality.json
+  --baseline results/<model>/<run>/quality/quality__sglang_spec__mtp5__ctx16384__bs1/quality.json \
+  --candidate results/<model>/<run>/quality/quality__mega_spec_fused_draft__mtp5__ctx16384__bs1/quality.json
 ```
 
 Outputs the per-question pairing, wins/losses/ties, and the exact McNemar p value.
 
 ## 6. Environment variables
 
-The commonly used legacy variables are kept as the highest-priority overrides: `MODEL`, `SERVED_MODEL_NAME`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `RESULTS_ROOT` (the model segment is always appended: `<RESULTS_ROOT>/<model>`), `ASCEND_RT_VISIBLE_DEVICES`, `EXTRA_LAUNCH_ARGS`.
+The commonly used legacy variables are kept as the highest-priority overrides: `MODEL`, `SERVED_MODEL_NAME`, `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `RESULTS_ROOT` (the model segment is always appended: `<RESULTS_ROOT>/<model>`), `ASCEND_RT_VISIBLE_DEVICES`, `EXTRA_LAUNCH_ARGS`, `PYTHON`, `CANN_ENV`.
+
+The report configs enable the PR #4 measurement protocol: `ENABLE_RADIX_CACHE=1` via `server.enable_radix_cache`, and for perf also `BENCH_SHARED_PREFIX=1` via `loadgen.ais_bench.shared_prefix`.
 
 `MODEL` is required. `configs/defaults.yml` and `configs/models/glm-5.3.yml` set `model.path: ${MODEL}`, and `served_name` / `tokenizer` follow `model.path`. The repository ships no checkpoint path, so an unset `MODEL` fails the config load with `model.path is unresolved` instead of pointing at a directory that exists on only one machine:
 

@@ -1,6 +1,10 @@
 import json
 import os
 
+import pytest
+
+pytest.importorskip("ais_bench")
+
 from benchlib.evaluators.ais_bench import _infer_elapsed_s, _performance, _stats
 from benchlib.loadgen.ais_bench_model import SIDECAR_ENV, SGLangAPIChat
 

@@ -53,3 +53,15 @@ def test_pick_resume_dir_skips_empty_runs(tmp_path):
     (stray / "points").mkdir(parents=True)
     (stray / "run.json").write_text("{}")
     assert _pick_resume_dir(tmp_path, "r") == real
+
+
+def test_pick_resume_dir_keeps_quality_only_runs(tmp_path):
+    from benchlib.executor import _pick_resume_dir
+
+    real = tmp_path / "20260101_000000_q"
+    (real / "quality" / "quality__a").mkdir(parents=True)
+    (real / "quality" / "quality__a" / "quality.json").write_text("{}")
+    stray = tmp_path / "20260102_000000_q"
+    (stray / "quality").mkdir(parents=True)
+    (stray / "run.json").write_text("{}")
+    assert _pick_resume_dir(tmp_path, "q") == real

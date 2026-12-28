@@ -178,6 +178,11 @@ def cmd_compare(args: argparse.Namespace) -> int:
         base = json.load(fh)
     with Path(args.candidate).open("r", encoding="utf-8") as fh:
         cand = json.load(fh)
+    if base.get("status") != "ok" or cand.get("status") != "ok":
+        raise ConfigError(
+            "quality compare requires status=ok on both sides; "
+            f"baseline={base.get('status')!r} candidate={cand.get('status')!r}"
+        )
     print(json.dumps(pair_quality(base, cand), indent=2))
     return 0
 

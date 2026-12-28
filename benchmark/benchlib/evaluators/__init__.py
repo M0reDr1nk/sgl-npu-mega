@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-from .ais_bench import AISBenchEvaluator
 from .base import Evaluator, EvaluatorError
 
-EVALUATORS: dict[str, type] = {
-    "ais_bench": AISBenchEvaluator,
-}
+EVALUATORS = ("ais_bench",)
 
 
 def get_evaluator(name: str):
-    try:
-        cls = EVALUATORS[name]
-    except KeyError as exc:
+    if name not in EVALUATORS:
         raise EvaluatorError(
-            f"unknown evaluator {name!r}; available: {', '.join(sorted(EVALUATORS))}"
-        ) from exc
-    return cls()
+            f"unknown evaluator {name!r}; available: {', '.join(EVALUATORS)}"
+        )
+    from .ais_bench import AISBenchEvaluator
+
+    return AISBenchEvaluator()
 
 
 __all__ = ["EVALUATORS", "Evaluator", "EvaluatorError", "get_evaluator"]

@@ -60,8 +60,11 @@ run:
     temperature: 0
     top_k: 1
 
-# At BS 8 the MTP 7 capture takes about 64 min with a cold static-tune cache
-# (MTP 5 about 28 min, measured 2026-12-16), longer than the default 2400 s
-# health wait; 5400 s leaves room for the cold capture plus the model load.
+# Report protocol: Radix Cache on, shared-prefix warmup, so Steady TPOT/TPS
+# match report/glm53-megakernel-test-report.md rather than launch.sh cold-start.
 server:
   load_timeout: 5400
+  enable_radix_cache: true
+loadgen:
+  ais_bench:
+    shared_prefix: true

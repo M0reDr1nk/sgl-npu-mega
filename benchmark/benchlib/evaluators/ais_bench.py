@@ -14,7 +14,7 @@ from typing import Any
 
 from ..config import Config, resolve_model_path
 from ..exec import run_logged
-from ..loadgen.ais_bench_model import SIDECAR_ENV
+SIDECAR_ENV = "BENCH_QUALITY_METRICS"
 from ..metrics import dump_json, package_version, steady_decode_metrics
 from .base import EvaluatorError
 
@@ -211,7 +211,10 @@ class AISBenchEvaluator:
         ]
         concurrency = int(spec.get("concurrency") or 0)
         if concurrency > 0:
-            warmups = 1 if os.environ.get("ENABLE_RADIX_CACHE", "0") == "1" else concurrency
+            radix = bool(cfg.get("server.enable_radix_cache")) or (
+                os.environ.get("ENABLE_RADIX_CACHE", "0") == "1"
+            )
+            warmups = 1 if radix else concurrency
             cmd += ["--batch-size", str(concurrency), "--num-warmups", str(warmups)]
         return cmd
 

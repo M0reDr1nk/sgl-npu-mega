@@ -86,6 +86,28 @@ def _done(path: Path, resume: bool) -> bool:
     return is_ok(payload) or payload.get("status") == "ok"
 
 
+def _mark_mk_not_served(point_dir: Path, dispatch: dict[str, int]) -> None:
+    """Fail a mega point in every artifact that reports and resume read."""
+    payload = {
+        "status": "mk_not_served",
+        "error": "mega mode produced no MK replay routes",
+        "dispatch": dispatch,
+    }
+    dump_json(point_dir / "status.json", payload)
+    for name in ("metrics.json", "quality.json"):
+        path = point_dir / name
+        if not path.exists():
+            continue
+        try:
+            data = load_json(path)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        data["status"] = "mk_not_served"
+        data["error"] = payload["error"]
+        data["dispatch"] = dispatch
+        dump_json(path, data)
+
+
 def _resume_base(previous: dict[str, Any], now: str) -> dict[str, Any]:
     """Carry over finished groups from an interrupted run.
 
@@ -105,8 +127,16 @@ def _resume_base(previous: dict[str, Any], now: str) -> dict[str, Any]:
     }
 
 
+def _has_run_artifacts(path: Path) -> bool:
+    for name in ("points", "quality"):
+        root = path / name
+        if root.is_dir() and any(root.iterdir()):
+            return True
+    return False
+
+
 def _pick_resume_dir(root: Path, run_id: str) -> Path | None:
-    """Latest run dir that actually produced points.
+    """Latest run dir that actually produced perf or quality artifacts.
 
     Empty/stray directories (for example an aborted launch or a dry-run that
     reused the run id) must not shadow the real run on ``--resume``.
@@ -117,12 +147,58 @@ def _pick_resume_dir(root: Path, run_id: str) -> Path | None:
     )
     if not candidates:
         return None
-    with_points = [
-        path
-        for path in candidates
-        if (path / "points").is_dir() and any((path / "points").iterdir())
-    ]
-    return (with_points or candidates)[-1]
+    with_artifacts = [path for path in candidates if _has_run_artifacts(path)]
+    return (with_artifacts or candidates)[-1]
+
+
+def _point_dir(run_dir: Path, point_id: str) -> Path:
+    if point_id.startswith("quality__"):
+        return run_dir / "quality" / point_id
+    return run_dir / "points" / point_id
+
+
+def _point_status(point_dir: Path) -> str:
+    for name in ("metrics.json", "quality.json", "status.json"):
+        path = point_dir / name
+        if not path.exists():
+            continue
+        try:
+            return str(load_json(path).get("status") or "")
+        except (OSError, json.JSONDecodeError):
+            continue
+    return ""
+
+
+def _apply_mk_check(
+    stack: Any,
+    mode: str,
+    server_dir: Path,
+    run_dir: Path,
+    point_ids: Iterable[str],
+    group_state: dict[str, Any] | None = None,
+) -> dict[str, int]:
+    dispatch = stack.dispatch_summary(server_dir / "server.log")
+    if not dispatch and (server_dir / "dispatch.json").exists():
+        try:
+            loaded = load_json(server_dir / "dispatch.json")
+            dispatch = {str(key): int(value) for key, value in loaded.items()}
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            dispatch = {}
+    server_dir.mkdir(parents=True, exist_ok=True)
+    (server_dir / "dispatch.json").write_text(
+        json.dumps(dispatch, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    if stack.mk_served(mode, dispatch):
+        return dispatch
+    log(f"MK replay missing for {server_dir.name}: {dispatch or '{}'}")
+    for point_id in point_ids:
+        point_dir = _point_dir(run_dir, point_id)
+        if _point_status(point_dir) != "ok":
+            continue
+        _mark_mk_not_served(point_dir, dispatch)
+        if group_state is not None:
+            group_state["points"][point_id] = "mk_not_served"
+    return dispatch
 
 
 def execute(
@@ -187,9 +263,17 @@ def execute(
         )
     dump_json(run_dir / "run.json", state)
 
+    os.environ["ENABLE_RADIX_CACHE"] = (
+        "1" if cfg.get("server.enable_radix_cache") else "0"
+    )
+    os.environ["BENCH_SHARED_PREFIX"] = (
+        "1" if cfg.get("loadgen.ais_bench.shared_prefix") else "0"
+    )
+
     stack = SGLangStack(cfg)
     if dry_run:
         for group in plan.groups:
+            stack.resolve_mode(group.server.mode)
             perf_points, quality_points = _selected_points(
                 group, selected_suites, only, loadgen_override
             )
@@ -232,6 +316,16 @@ def execute(
                 if not _done(run_dir / "quality" / point.id / "quality.json", resume)
             ]
             if not pending_perf and not pending_quality:
+                if resume:
+                    server_dir = run_dir / "servers" / group.server.key
+                    _apply_mk_check(
+                        stack,
+                        group.server.mode,
+                        server_dir,
+                        run_dir,
+                        [point.id for point in perf_points]
+                        + [point.id for point in quality_points],
+                    )
                 log(f"skip group {group.server.key}: all points already done")
                 continue
 
@@ -385,10 +479,16 @@ def execute(
                     group_state["points"][point.id] = status
                     dump_json(run_dir / "run.json", state)
 
-                dispatch = stack.dispatch_summary(server_dir / "server.log")
-                (server_dir / "dispatch.json").write_text(
-                    json.dumps(dispatch, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+                _apply_mk_check(
+                    stack,
+                    group.server.mode,
+                    server_dir,
+                    run_dir,
+                    [point.id for point in perf_points]
+                    + [point.id for point in quality_points],
+                    group_state,
                 )
+                dump_json(run_dir / "run.json", state)
             finally:
                 if process is not None and not no_stop:
                     process.stop()

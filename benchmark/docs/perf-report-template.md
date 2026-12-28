@@ -24,6 +24,7 @@ State the measurement definition clearly; if any item is missing, the conclusion
 - Tool: AISBench `<version>` (`npu_external`)
 - Model / shape: GLM-5.3, MTP=<n>, ctx=<n>, mem=<n>
 - Sampling: greedy (temperature=0, top_k=1), prompt seed=42
+- Cache / warmup: Radix Cache on (`ENABLE_RADIX_CACHE=1`), shared-prefix prefill warmup for perf
 - Requests per point: 4 (if a more stable accept/tail latency is needed, state what it was raised to)
 - Quality measurement definition (if applicable): GSM8K 4-shot, limit=<n>, client concurrency=BS (when bs>1, TTFT/TPOT/TPS are concurrency-scenario values); the quality table reports TTFT, TPOT and Decode TPS (median per-user decode tokens/s, prefill excluded) by default
 ```

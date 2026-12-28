@@ -201,10 +201,10 @@ def generate_report(run_dir: Path) -> Path:
         by_key.setdefault(key, {})[str(row["mode"])] = row
     for key, modes in sorted(by_key.items()):
         base = modes.get(baseline)
-        if base is None:
+        if base is None or base.get("status") != "ok":
             continue
         for mode, candidate in modes.items():
-            if mode == baseline:
+            if mode == baseline or candidate.get("status") != "ok":
                 continue
             delta = perf_delta(base, candidate)
             perf_compare.append(
@@ -227,11 +227,14 @@ def generate_report(run_dir: Path) -> Path:
                     **delta,
                 }
             )
+    perf_compare_path = compare_dir / "perf_compare.csv"
     if perf_compare:
-        with (compare_dir / "perf_compare.csv").open("w", encoding="utf-8", newline="") as fh:
+        with perf_compare_path.open("w", encoding="utf-8", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(perf_compare[0]))
             writer.writeheader()
             writer.writerows(perf_compare)
+    elif perf_compare_path.exists():
+        perf_compare_path.unlink()
 
     quality_compare: list[dict[str, Any]] = []
     quality_by_key: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
@@ -240,10 +243,10 @@ def generate_report(run_dir: Path) -> Path:
         quality_by_key.setdefault((mtp, ctx, bs), {})[mode] = row
     for key, modes in sorted(quality_by_key.items()):
         base = modes.get(baseline)
-        if base is None:
+        if base is None or base.get("status") != "ok":
             continue
         for mode, candidate in modes.items():
-            if mode == baseline:
+            if mode == baseline or candidate.get("status") != "ok":
                 continue
             pair = pair_quality(base, candidate)
             quality_compare.append(
@@ -258,11 +261,14 @@ def generate_report(run_dir: Path) -> Path:
                     **pair,
                 }
             )
+    quality_compare_path = compare_dir / "quality_compare.csv"
     if quality_compare:
-        with (compare_dir / "quality_compare.csv").open("w", encoding="utf-8", newline="") as fh:
+        with quality_compare_path.open("w", encoding="utf-8", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(quality_compare[0]))
             writer.writeheader()
             writer.writerows(quality_compare)
+    elif quality_compare_path.exists():
+        quality_compare_path.unlink()
 
     lines = [
         f"# Benchmark report: {run_json.get('run_id', run_dir.name)}",

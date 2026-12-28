@@ -181,3 +181,37 @@ def test_shared_prefix_and_radix_warmup_flags(monkeypatch, tmp_path):
     monkeypatch.setenv("ENABLE_RADIX_CACHE", "1")
     q_cmd = AISBenchEvaluator().command(cfg, {"limit": 200, "concurrency": 8})
     assert q_cmd[q_cmd.index("--num-warmups") + 1] == "1"
+
+    cfg_radix = Config(
+        {
+            "paths": {"bench_root": str(tmp_path)},
+            "model": {"path": "/models/glm", "served_name": "GLM-5.3"},
+            "server": {"host": "127.0.0.1", "port": 18333, "enable_radix_cache": True},
+        },
+        {},
+    )
+    monkeypatch.delenv("ENABLE_RADIX_CACHE", raising=False)
+    q_cmd = AISBenchEvaluator().command(cfg_radix, {"limit": 200, "concurrency": 8})
+    assert q_cmd[q_cmd.index("--num-warmups") + 1] == "1"
+
+
+def test_launch_env_forces_radix_cache_from_config(monkeypatch, tmp_path):
+    from benchlib.config import Config
+    from benchlib.schemas import ServerKey
+    from benchlib.server import ServerProcess
+
+    monkeypatch.setenv("ENABLE_RADIX_CACHE", "1")
+    cfg = Config(
+        {
+            "paths": {"repo": str(tmp_path)},
+            "model": {"path": "/models/glm"},
+            "server": {"enable_radix_cache": False},
+        },
+        {},
+    )
+    env = ServerProcess(
+        cfg,
+        ServerKey("sglang_spec", 5, 16384, 0.75, 1, "1"),
+        tmp_path,
+    )._launch_env()
+    assert env["ENABLE_RADIX_CACHE"] == "0"

@@ -2,7 +2,7 @@
 
 Performance, speculative accept length, and dataset quality testing. The entry point is `bench`:
 
-The checkpoint directory comes from the `MODEL` environment variable; the configs read it as `${MODEL}` and the load fails if it is unset.
+The checkpoint directory comes from the `MODEL` environment variable; the configs read it as `${MODEL}` and the load fails if it is unset. The report configs enable Radix Cache (`server.enable_radix_cache: true`); the perf report config also enables shared-prefix warmup.
 
 ```bash
 cd benchmark

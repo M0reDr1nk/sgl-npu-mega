@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-from .ais_bench import AISBenchLoadGen
 from .base import LoadGenError, LoadGenerator
 
-LOADGENS: dict[str, type] = {
-    "ais_bench": AISBenchLoadGen,
-}
+LOADGENS = ("ais_bench",)
 
 
 def get_loadgen(name: str):
-    try:
-        cls = LOADGENS[name]
-    except KeyError as exc:
+    if name not in LOADGENS:
         raise LoadGenError(
-            f"unknown loadgen {name!r}; available: {', '.join(sorted(LOADGENS))}"
-        ) from exc
-    return cls()
+            f"unknown loadgen {name!r}; available: {', '.join(LOADGENS)}"
+        )
+    from .ais_bench import AISBenchLoadGen
+
+    return AISBenchLoadGen()
 
 
 __all__ = ["LOADGENS", "LoadGenError", "LoadGenerator", "get_loadgen"]

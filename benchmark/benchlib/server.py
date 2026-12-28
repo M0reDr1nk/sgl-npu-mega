@@ -18,10 +18,17 @@ from .config import Config
 from .schemas import ServerKey
 
 _BOOT_SCRIPT = r"""
+set -euo pipefail
 if [[ -n "${CANN_ENV:-}" && -f "$CANN_ENV" ]]; then
     source "$CANN_ENV" >/dev/null 2>&1 || true
 fi
 cd "$SGL_NPU_MEGA" || exit 1
+if [[ ! -f scripts/set_env.sh ]]; then
+    echo "scripts/set_env.sh is missing" >&2
+    exit 1
+fi
+# shellcheck disable=SC1091
+source scripts/set_env.sh
 eval "$("$PYTHON" -m bladert.env 2>/dev/null)" || true
 exec bash scripts/launch.sh "$@"
 """
@@ -88,6 +95,9 @@ class ServerProcess:
                 "MAX_RUNNING_REQUESTS": str(self.key.concurrency),
                 "CUDA_GRAPH_BS": self.key.graph_bs,
             }
+        )
+        env["ENABLE_RADIX_CACHE"] = (
+            "1" if self.cfg.get("server.enable_radix_cache") else "0"
         )
         return env
 
