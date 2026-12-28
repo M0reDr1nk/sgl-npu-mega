@@ -14,7 +14,7 @@ from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
 )
 
-from .env import env_int
+from .env import env_choice, env_int
 from .pd_decode import install_handoff_hook
 from .policy import (
     ModelConstraints,
@@ -100,7 +100,12 @@ def _assert_host_weights_intact(model, before):
 
 
 class ModelBridge(Protocol):
-    """Required model operations. Layout checks must not write to the KV pool."""
+    """Required model operations.
+
+    Layout checks (``supports_batch_layout`` / ``can_use_short_context``) must
+    not write to the KV pool. ``stage_capture_batch`` may zero borrowed scratch
+    KV pages while they are allocated for capture/warmup.
+    """
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False) -> bool: ...
 
@@ -155,7 +160,11 @@ class Binding:
         # scheduler batches and captured graph availability are replicated across
         # TP ranks. auto: skip only replicated HOST declines. always: vote every
         # step (forced when PD decode is enabled).
-        requested_vote = os.getenv("SGLANG_NPU_MK_TP_VOTE")
+        requested_vote = env_choice(
+            "SGLANG_NPU_MK_TP_VOTE",
+            default=None,
+            choices=("auto", "always", "replicated"),
+        )
         if pd_decode:
             if requested_vote is not None:
                 logger.warning(
@@ -165,10 +174,6 @@ class Binding:
             self.vote_mode = "always"
         else:
             self.vote_mode = requested_vote if requested_vote is not None else "replicated"
-        if self.vote_mode not in ("auto", "always", "replicated"):
-            raise ValueError(
-                "SGLANG_NPU_MK_TP_VOTE must be auto, always or replicated"
-            )
         self._build_runtime = build_runtime
         self.hits = set()
         # Debug-only binding audit; never enable during timing runs.
@@ -217,8 +222,34 @@ class Binding:
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
         before = _weight_storages(model)
-        self.runtime = self._build_runtime(model, draft=self.role == "nextn")
-        _assert_host_weights_intact(model, before)
+        local_error = None
+        local_exc = None
+        try:
+            self.runtime = self._build_runtime(model, draft=self.role == "nextn")
+            _assert_host_weights_intact(model, before)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            local_exc = exc
+            local_error = f"{type(exc).__name__}: {exc}"
+        # Coordinate build outcomes across TP ranks so a single-rank failure
+        # (e.g. OOM) fails every rank cleanly instead of hanging peers.
+        import torch.distributed as dist
+
+        try:
+            group = get_parallel().tp_group.cpu_group
+            world = dist.get_world_size(group)
+        except Exception:  # pylint: disable=broad-exception-caught
+            group, world = None, 1
+        if group is not None and world > 1:
+            outcomes = [None] * world
+            dist.all_gather_object(outcomes, local_error, group=group)
+            if any(err is not None for err in outcomes):
+                if local_exc is not None:
+                    raise local_exc
+                raise RuntimeError(
+                    f"NPU megakernel build failed on a peer TP rank: {outcomes}"
+                )
+        elif local_exc is not None:
+            raise local_exc
         # In-place host updates cannot refresh the runtime's derived weights.
         if getattr(model, "_derived_weight_cache_error", None) is None:
             model._derived_weight_cache_error = (

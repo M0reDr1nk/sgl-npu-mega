@@ -55,6 +55,11 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         Stepwise selection precedes begin_draft_round and only sees ForwardBatch.
         """
         stock_draft = self.worker.draft
+        owner = getattr(stock_draft, "_npu_mk_pd_guard", None)
+        if owner is self:
+            return
+        if isinstance(owner, NpuEagleDraftRuntime):
+            stock_draft = stock_draft.__wrapped__
 
         @wraps(stock_draft)
         def draft(batch, *args, **kwargs):
@@ -64,6 +69,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             finally:
                 self._pd_requests.reset(token)
 
+        draft._npu_mk_pd_guard = self
         self.worker.draft = draft
 
     def bind_draft_graphs(self, runner):

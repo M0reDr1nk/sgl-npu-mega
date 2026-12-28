@@ -119,6 +119,12 @@ class DraftSwitchTests(unittest.TestCase):
                 False,
                 "stepwise",
             ),
+            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "false"}, True, "stepwise"),
+            (
+                {"SGLANG_NPU_MK_DRAFT_DECODE": "n", "SGLANG_NPU_FUSE_DRAFT_DECODE": "off"},
+                False,
+                "stepwise",
+            ),
         ):
             with self.subTest(env=env):
                 with patch.dict(os.environ, env, clear=True):
@@ -279,6 +285,9 @@ class StepwiseDispatchTests(unittest.TestCase):
         return worker, model_runner, graph_runner
 
     def _round_batch(self, binding, size=1):
+        # Round admission (can_run_graph inside prepare_for_draft) sees the
+        # full-round (size * steps,) slot buffer; draft_forward later slices
+        # out_cache_loc[i] to (size,) before each per-step replay.
         batch = self._batch(
             size, input_ids=None, out_cache_loc=torch.arange(size * binding.steps)
         )

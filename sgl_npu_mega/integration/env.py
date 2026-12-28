@@ -8,12 +8,16 @@ _TRUE = frozenset(("true", "1", "yes", "y", "on"))
 _FALSE = frozenset(("false", "0", "no", "n", "off"))
 
 
-def _value(name: str) -> str | None:
+def env_value(name: str) -> str | None:
+    """Return the trimmed value of ``name``, or ``None`` when unset or blank."""
     raw = os.environ.get(name)
     if raw is None:
         return None
     value = raw.strip()
     return value or None
+
+
+_value = env_value
 
 
 def env_flag(name: str, *, default: bool = False, strict: bool = False) -> bool:
@@ -77,6 +81,33 @@ def env_int(
     return parsed
 
 
+def env_choice(
+    name: str,
+    *,
+    default: str | None,
+    choices: tuple[str, ...],
+    strict: bool = True,
+) -> str | None:
+    """Parse an enum-like environment switch.
+
+    Matching is case-insensitive after stripping. Empty values count as unset.
+    ``strict=True`` raises ``ValueError`` for an unrecognized value.
+    """
+    value = _value(name)
+    if value is None:
+        return default
+    normalized = value.lower()
+    allowed = tuple(choice.lower() for choice in choices)
+    if normalized in allowed:
+        return choices[allowed.index(normalized)]
+    if strict:
+        expected = ", ".join(choices)
+        raise ValueError(
+            f"Invalid value for {name}: {value!r}; expected one of {expected}"
+        )
+    return default
+
+
 def warmup_enabled(name: str) -> bool:
-    """Warmup is opt-out. Preserve its historical four explicit off values."""
-    return (_value(name) or "").lower() not in ("0", "off", "false", "no")
+    """Return whether an opt-out warmup switch is enabled (default: True)."""
+    return env_flag(name, default=True)

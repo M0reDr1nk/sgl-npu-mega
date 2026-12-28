@@ -68,10 +68,10 @@ class GraphRegistryTests(unittest.TestCase):
 
             blocked = Path(tmp) / "file"
             blocked.write_text("x")
-            with mock.patch("sys.stderr.write") as stderr:
+            with self.assertLogs(graph_registry.logger, level="WARNING") as logs:
                 self.assertEqual(flush_graph_registry(blocked), [])
                 record_graph([NS()], model_label="TARGET", graph_id=9, tp_rank=0, device_id=0)
-            self.assertIn("WARNING", "".join(c.args[0] for c in stderr.call_args_list))
+            self.assertGreaterEqual(len(logs.output), 2)
 
 
 class ProfileFollowTests(unittest.TestCase):

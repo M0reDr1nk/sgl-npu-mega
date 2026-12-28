@@ -52,10 +52,14 @@ def make_binding(*, pd_decode=False, env=None):
 class VoteModeAndEnvTests(unittest.TestCase):
     def test_vote_mode_parsing_and_pd_override(self):
         self.assertEqual(make_binding().vote_mode, "replicated")
-        for mode in ("auto", "always", "replicated"):
-            self.assertEqual(make_binding(env={"SGLANG_NPU_MK_TP_VOTE": mode}).vote_mode, mode)
-        for bad in ("never", "bogus", ""):
-            with self.assertRaisesRegex(ValueError, "auto, always or replicated"):
+        for mode in ("auto", "always", "replicated", " Always "):
+            self.assertEqual(
+                make_binding(env={"SGLANG_NPU_MK_TP_VOTE": mode}).vote_mode,
+                mode.strip().lower(),
+            )
+        self.assertEqual(make_binding(env={"SGLANG_NPU_MK_TP_VOTE": ""}).vote_mode, "replicated")
+        for bad in ("never", "bogus"):
+            with self.assertRaisesRegex(ValueError, "SGLANG_NPU_MK_TP_VOTE"):
                 make_binding(env={"SGLANG_NPU_MK_TP_VOTE": bad})
         with patch.object(binding.logger, "warning") as warn:
             self.assertEqual(make_binding(pd_decode=True).vote_mode, "always")

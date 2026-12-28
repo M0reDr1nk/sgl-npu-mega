@@ -2,7 +2,7 @@
 
 import logging
 
-from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
+from sglang.kernels.plugin_kernels.npu.spec import Decline, MegakernelSpec
 
 from sgl_npu_mega.integration.binding import open_role
 from sgl_npu_mega.integration.supported_models import GLM52
@@ -22,9 +22,9 @@ def _prepare(label, runner, cfg):
             build_runtime=build_runtime,
             constraints=GLM52,
         )
-    except Exception:
-        logger.exception("[sgl_npu_mega] prepare_%s failed", label)
-        raise
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.exception("[sgl_npu_mega] prepare_%s failed; declining", label)
+        return Decline(f"{label}: {type(exc).__name__}: {exc}")
 
 
 def prepare_target(runner, cfg):

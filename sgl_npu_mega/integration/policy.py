@@ -5,6 +5,8 @@ import os
 import warnings
 from functools import lru_cache
 
+from .env import env_flag
+
 
 @dataclass(frozen=True)
 class ModelConstraints:
@@ -33,10 +35,6 @@ def open_native_capture():
     return MegaCapture(native_ops=TORCH_CAPTURE)
 
 
-# Deprecated alias kept for one release cycle.
-open_glm_capture = open_native_capture
-
-
 @lru_cache(None)
 def draft_mode():
     """Return the configured MK draft mode, either ``fused`` or ``stepwise``."""
@@ -45,10 +43,11 @@ def draft_mode():
             raise ValueError(
                 f"{name} is retired; use SGLANG_NPU_FUSE_DRAFT_DECODE=0 or 1"
             )
-    value = os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "1")
-    if value not in ("0", "1"):
-        raise ValueError("SGLANG_NPU_FUSE_DRAFT_DECODE must be 0 or 1")
-    return "fused" if value == "1" else "stepwise"
+    return (
+        "fused"
+        if env_flag("SGLANG_NPU_FUSE_DRAFT_DECODE", default=True, strict=True)
+        else "stepwise"
+    )
 
 
 @lru_cache(None)
@@ -59,15 +58,13 @@ def mk_draft_enabled():
     steps are fused into one graph. Both switches default to on. Set this to
     ``0`` only together with ``SGLANG_NPU_FUSE_DRAFT_DECODE=0``.
     """
-    value = os.getenv("SGLANG_NPU_MK_DRAFT_DECODE", "1")
-    if value not in ("0", "1"):
-        raise ValueError("SGLANG_NPU_MK_DRAFT_DECODE must be 0 or 1")
-    if value == "0" and os.getenv("SGLANG_NPU_FUSE_DRAFT_DECODE", "1") == "1":
+    enabled = env_flag("SGLANG_NPU_MK_DRAFT_DECODE", default=True, strict=True)
+    if not enabled and env_flag("SGLANG_NPU_FUSE_DRAFT_DECODE", default=True, strict=True):
         raise ValueError(
             "SGLANG_NPU_FUSE_DRAFT_DECODE=1 needs SGLANG_NPU_MK_DRAFT_DECODE=1: "
             "MK cannot fuse draft steps of a model it does not run"
         )
-    return value == "1"
+    return enabled
 
 
 def serving_config_failures(
@@ -81,17 +78,20 @@ def serving_config_failures(
     into return_hidden_states_mode before either caller runs.
     """
     failures = []
-    if args.page_size != constraints.page_size:
+    page_size = getattr(args, "page_size", None)
+    if page_size != constraints.page_size:
         failures.append(
-            f"page_size={args.page_size}, expected {constraints.page_size}"
+            f"page_size={page_size}, expected {constraints.page_size}"
         )
-    if args.kv_cache_dtype != constraints.kv_cache_dtype:
+    kv_cache_dtype = getattr(args, "kv_cache_dtype", None)
+    if kv_cache_dtype != constraints.kv_cache_dtype:
         failures.append(
-            f"kv_cache_dtype={args.kv_cache_dtype!r}, expected {constraints.kv_cache_dtype!r}"
+            f"kv_cache_dtype={kv_cache_dtype!r}, expected {constraints.kv_cache_dtype!r}"
         )
-    if args.disaggregation_mode not in ("null", "decode"):
+    disaggregation_mode = getattr(args, "disaggregation_mode", "null")
+    if disaggregation_mode not in ("null", "decode"):
         failures.append(
-            f"disaggregation_mode={args.disaggregation_mode!r}, expected 'null' or 'decode'"
+            f"disaggregation_mode={disaggregation_mode!r}, expected 'null' or 'decode'"
         )
     for name in (
         "attn_dp_size",
@@ -102,11 +102,12 @@ def serving_config_failures(
         "moe_dp_size",
         "dcp_size",
     ):
-        value = getattr(args, name)
+        value = getattr(args, name, 1)
         if value != 1:
             failures.append(f"{name}={value}, expected 1")
-    if args.tp_size != constraints.tp_size:
-        failures.append(f"tp_size={args.tp_size}, expected {constraints.tp_size}")
+    tp_size = getattr(args, "tp_size", None)
+    if tp_size != constraints.tp_size:
+        failures.append(f"tp_size={tp_size}, expected {constraints.tp_size}")
     for name in (
         "enable_return_routed_experts",
         "enable_return_indexer_topk",
@@ -118,24 +119,28 @@ def serving_config_failures(
         "enable_multi_layer_eagle",
         "speculative_use_rejection_sampling",
     ):
-        if getattr(args, name):
+        if getattr(args, name, False):
             failures.append(f"{name} is enabled")
-    if args.return_hidden_states_mode is not None:
+    return_hidden = getattr(args, "return_hidden_states_mode", None)
+    if return_hidden is not None:
         failures.append(
-            f"return_hidden_states_mode={args.return_hidden_states_mode!r}"
+            f"return_hidden_states_mode={return_hidden!r}"
         )
-    algorithm = args.speculative_algorithm
+    algorithm = getattr(args, "speculative_algorithm", None)
+    topk = getattr(args, "speculative_eagle_topk", None)
+    num_steps = getattr(args, "speculative_num_steps", None)
+    num_draft_tokens = getattr(args, "speculative_num_draft_tokens", None)
     if algorithm is not None and not (
         algorithm in ("NEXTN", "EAGLE")
-        and args.speculative_eagle_topk == 1
-        and (args.speculative_num_steps or 0) > 1
-        and args.speculative_num_draft_tokens == args.speculative_num_steps + 1
+        and topk == 1
+        and (num_steps or 0) > 1
+        and num_draft_tokens == num_steps + 1
     ):
         failures.append(
             "speculative "
-            f"algorithm={algorithm!r} topk={args.speculative_eagle_topk} "
-            f"steps={args.speculative_num_steps} "
-            f"draft_tokens={args.speculative_num_draft_tokens}"
+            f"algorithm={algorithm!r} topk={topk} "
+            f"steps={num_steps} "
+            f"draft_tokens={num_draft_tokens}"
         )
     return failures
 
@@ -315,10 +320,3 @@ def window_fits(
     low = int(positive)
     high = max_window - ahead
     return all(low <= length <= high for length in values)
-
-
-def _page_size():
-    geometry = _server_geometry()
-    if geometry is None:
-        return DEFAULT_PAGE_SIZE
-    return geometry[1]

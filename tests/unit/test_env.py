@@ -4,14 +4,17 @@ import os
 import unittest
 from unittest.mock import patch
 
-from sgl_npu_mega.integration.env import env_flag, env_int, warmup_enabled
+from sgl_npu_mega.integration.env import env_choice, env_flag, env_int, warmup_enabled
 
 
 class EnvFlagTests(unittest.TestCase):
-    def test_warmup_preserves_legacy_opt_out_values(self):
-        for value in ("0", " Off ", "FALSE", "no", "n", "", "invalid"):
+    def test_warmup_uses_env_flag_semantics(self):
+        for value in ("0", " Off ", "FALSE", "no", "n"):
             with self.subTest(value=value), patch.dict(os.environ, TEST_FLAG=value):
-                self.assertEqual(warmup_enabled("TEST_FLAG"), value in ("n", "", "invalid"))
+                self.assertFalse(warmup_enabled("TEST_FLAG"))
+        for value in ("", "invalid", "1", "yes"):
+            with self.subTest(value=value), patch.dict(os.environ, TEST_FLAG=value):
+                self.assertTrue(warmup_enabled("TEST_FLAG"))
 
     def test_defaults_when_unset_or_empty(self):
         for env in ({}, {"TEST_FLAG": ""}, {"TEST_FLAG": "   "}):
@@ -69,6 +72,33 @@ class EnvIntTests(unittest.TestCase):
         with patch.dict(os.environ, {"TEST_INT": "1x"}, clear=True):
             with self.assertRaisesRegex(ValueError, "TEST_INT"):
                 env_int("TEST_INT", strict=True)
+
+
+class EnvChoiceTests(unittest.TestCase):
+    _CHOICES = ("auto", "always", "replicated")
+
+    def test_defaults_when_unset_or_empty(self):
+        for env in ({}, {"TEST_CHOICE": ""}, {"TEST_CHOICE": "   "}):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                self.assertEqual(
+                    env_choice("TEST_CHOICE", default="replicated", choices=self._CHOICES),
+                    "replicated",
+                )
+
+    def test_accepts_choices_case_insensitively(self):
+        for value, expected in (("always", "always"), (" Always ", "always"), ("AUTO", "auto")):
+            with self.subTest(value=value), patch.dict(
+                os.environ, {"TEST_CHOICE": value}, clear=True
+            ):
+                self.assertEqual(
+                    env_choice("TEST_CHOICE", default="replicated", choices=self._CHOICES),
+                    expected,
+                )
+
+    def test_invalid_value_can_raise(self):
+        with patch.dict(os.environ, {"TEST_CHOICE": "never"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "TEST_CHOICE"):
+                env_choice("TEST_CHOICE", default="replicated", choices=self._CHOICES)
 
 
 if __name__ == "__main__":

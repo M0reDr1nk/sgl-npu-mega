@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import os
-import sys
 import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
 GRAPH_HISTORY_LIMIT = 256
 
 _lock = threading.Lock()
@@ -72,12 +73,13 @@ def record_graph(
             _records.move_to_end((role, graph))
             while len(_records) > GRAPH_HISTORY_LIMIT:
                 _records.popitem(last=False)
-    except Exception as exc:
-        print(
-            f"[graph registry] WARNING: failed to register {model_label} "
-            f"graph_id={graph_id}: {type(exc).__name__}: {exc}",
-            file=sys.stderr,
-            flush=True,
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "[graph registry] failed to register %s graph_id=%s: %s: %s",
+            model_label,
+            graph_id,
+            type(exc).__name__,
+            exc,
         )
 
 
@@ -112,12 +114,12 @@ def flush_graph_registry(destination) -> list[Path]:
                 )
             written.append(ops_path)
         return written
-    except Exception as exc:
-        print(
-            f"[graph registry] WARNING: failed to flush graph metadata to "
-            f"{destination}: {type(exc).__name__}: {exc}",
-            file=sys.stderr,
-            flush=True,
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            "[graph registry] failed to flush graph metadata to %s: %s: %s",
+            destination,
+            type(exc).__name__,
+            exc,
         )
         return written
 
@@ -167,17 +169,19 @@ def dump_dag_nodes_to_file(
                     f"inputs={inputs_desc}\t"
                     f"outputs={outputs_desc}\n"
                 )
-        print(
-            f"[DAG dump] {model_label} DAG nodes ({len(nodes)} ops, "
-            f"graph_id={int(graph_id)}) written to {dag_file}",
-            flush=True,
+        logger.info(
+            "[DAG dump] %s DAG nodes (%d ops, graph_id=%d) written to %s",
+            model_label,
+            len(nodes),
+            int(graph_id),
+            dag_file,
         )
     except OSError as exc:
-        print(
-            f"[DAG dump] WARNING: failed to write {model_label} DAG nodes "
-            f"file: {type(exc).__name__}: {exc}",
-            file=sys.stderr,
-            flush=True,
+        logger.warning(
+            "[DAG dump] failed to write %s DAG nodes file: %s: %s",
+            model_label,
+            type(exc).__name__,
+            exc,
         )
 
 

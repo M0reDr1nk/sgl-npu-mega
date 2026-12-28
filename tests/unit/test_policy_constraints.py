@@ -48,6 +48,14 @@ class PolicyConstraintTests(unittest.TestCase):
         for piece in ("page_size=64, expected 128", "kv_cache_dtype='bf16', expected 'fp8_e4m3'", "tp_size=4, expected 8"):
             self.assertIn(piece, default_failures)
 
+    def test_missing_host_attributes_decline_instead_of_raising(self):
+        sparse = NS(page_size=128, kv_cache_dtype="fp8_e4m3", tp_size=8)
+        self.assertEqual(serving_config_failures(sparse, constraints=GLM52), [])
+        bad = NS(page_size=64)
+        failures = serving_config_failures(bad, constraints=GLM52)
+        self.assertTrue(any("page_size=64" in item for item in failures))
+        self.assertTrue(any("tp_size=None" in item for item in failures))
+
     def test_window_fits_respects_custom_max_window_and_2d_seq_lens(self):
         batch = NS(seq_lens_cpu=[4090])
         self.assertTrue(window_fits(batch, 6, max_window=4096))
@@ -78,7 +86,6 @@ class PageSlotsFallbackTests(unittest.TestCase):
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 self.assertEqual(policy.page_slots(), policy.MIN_PAGE_SLOTS)
-                self.assertEqual(policy._page_size(), policy.DEFAULT_PAGE_SIZE)
         self.assertTrue(any(issubclass(w.category, RuntimeWarning) for w in caught))
 
         live = NS(page_size=128, context_length=131072)
@@ -87,11 +94,11 @@ class PageSlotsFallbackTests(unittest.TestCase):
             with patch("sgl_npu_mega.integration.policy._read_server_args", return_value=None):
                 self.assertEqual(policy.page_slots(), policy.MIN_PAGE_SLOTS)
             with patch("sgl_npu_mega.integration.policy._read_server_args", return_value=live) as reader:
-                self.assertEqual((policy.page_slots(), policy._page_size()), (1024, 128))
+                self.assertEqual(policy.page_slots(), 1024)
                 self.assertEqual(policy.page_slots(), 1024)
                 self.assertEqual(reader.call_count, 1)
             with patch("sgl_npu_mega.integration.policy._read_server_args", side_effect=unavailable) as reader:
-                self.assertEqual((policy.page_slots(), policy._page_size()), (1024, 128))
+                self.assertEqual(policy.page_slots(), 1024)
                 self.assertEqual(reader.call_count, 0)
 
 

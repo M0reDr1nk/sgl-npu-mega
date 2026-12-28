@@ -232,7 +232,7 @@ class GraphOwnershipTests(unittest.TestCase):
         from sgl_npu_mega.models.glm52.glm5_2_mtp_graph import _MTPGraphStaging
 
         model = NS(_prepare_runtime_weights=Mock(), _record_target=Mock())
-        cap = NS(nodes=[], node_groups=Mock(side_effect=([[]], [[object()]])))
+        cap = NS(nodes=[], has_nodes=Mock(side_effect=(False, True)))
         with patch("bladert.graph.compile.graph_unit.capture_units", side_effect=lambda rec, *a, **k: (rec(cap), rec(cap))):
             Glm52MegaKernel.capture_target_graph(model, Mock(), Mock(), Mock(), None)
         model._record_target.assert_called_once()
