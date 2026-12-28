@@ -1,0 +1,46 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+# GSM8K accuracy for the initial-commit test report: the first 200 questions of
+# the test split, both stacks in one run, every MTP step count at every batch
+# size. The points are
+# the rows of the report's accuracy tables; a dedicated config is used because
+# `--only` matches a substring of the point id and cannot tell bs1 from bs16.
+run:
+  id: glm53_report_quality
+  suites: [quality]
+  perf_scope: npu_external
+  modes: [sglang_spec, mega_spec_fused_draft]
+  matrix:
+    - {steps: 3, concurrency: 1, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 1, context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 1, context_length: 16384, mem: 0.75}
+    - {steps: 3, concurrency: 2, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 2, context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 2, context_length: 16384, mem: 0.75}
+    - {steps: 3, concurrency: 4, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 4, context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 4, context_length: 16384, mem: 0.75}
+    - {steps: 3, concurrency: 8, context_length: 16384, mem: 0.75}
+    - {steps: 5, concurrency: 8, context_length: 16384, mem: 0.75}
+    - {steps: 7, concurrency: 8, context_length: 16384, mem: 0.75}
+quality:
+  enabled: true
+  evaluator: ais_bench
+  benchmark: gsm8k
+  model_config: configs/aisbench/quality_gsm8k_4shot.py
+  # The first 200 questions of the GSM8K test split.
+  limit: 200
+  max_out_len: 1024
+  few_shot_num: 4
+  generation_kwargs:
+    temperature: 0
+    top_k: 1
+
+# At BS 8 the MTP 7 capture takes about 64 min with a cold static-tune cache
+# (MTP 5 about 28 min, measured 2026-12-16), longer than the default 2400 s
+# health wait; 5400 s leaves room for the cold capture plus the model load.
+server:
+  load_timeout: 5400

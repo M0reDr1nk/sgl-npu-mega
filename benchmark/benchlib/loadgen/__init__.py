@@ -1,0 +1,23 @@
+"""Load-generator registry."""
+
+from __future__ import annotations
+
+from .ais_bench import AISBenchLoadGen
+from .base import LoadGenError, LoadGenerator
+
+LOADGENS: dict[str, type] = {
+    "ais_bench": AISBenchLoadGen,
+}
+
+
+def get_loadgen(name: str):
+    try:
+        cls = LOADGENS[name]
+    except KeyError as exc:
+        raise LoadGenError(
+            f"unknown loadgen {name!r}; available: {', '.join(sorted(LOADGENS))}"
+        ) from exc
+    return cls()
+
+
+__all__ = ["LOADGENS", "LoadGenError", "LoadGenerator", "get_loadgen"]

@@ -1,0 +1,67 @@
+include:
+  - configs/defaults.yml
+  - configs/models/glm-5.3.yml
+  - configs/stacks/sglang-megakernel.yml
+
+# Performance for the initial-commit test report: MTP 3, 5 and 7 at every batch
+# size at three fixed input/output lengths, both stacks in one run. The
+# points are the rows of the report's performance tables. The accuracy run uses
+# prompts of a few hundred tokens, so these points cover a fixed ISL and long
+# context, which it cannot.
+#
+# isl and osl are expanded as a cartesian product inside one matrix entry, so
+# every input/output pair gets its own entry. ctx is 262144 for BS 1, 2 and 4;
+# BS 8 ran out of memory there and runs at 65536.
+run:
+  id: glm53_report_perf
+  suites: [perf]
+  perf_scope: npu_external
+  modes: [sglang_spec, mega_spec_fused_draft]
+  baseline: sglang_spec
+  matrix:
+    - {steps: 3, concurrency: 1, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 3, concurrency: 1, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 3, concurrency: 1, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 5, concurrency: 1, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 7, concurrency: 1, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 7, concurrency: 1, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 7, concurrency: 1, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 3, concurrency: 2, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 3, concurrency: 2, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 3, concurrency: 2, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 5, concurrency: 2, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 7, concurrency: 2, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 7, concurrency: 2, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 7, concurrency: 2, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 3, concurrency: 4, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 3, concurrency: 4, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 3, concurrency: 4, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 5, concurrency: 4, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 7, concurrency: 4, context_length: 262144, mem: 0.75, isl: [1024], osl: [1024], requests: 4}
+    - {steps: 7, concurrency: 4, context_length: 262144, mem: 0.75, isl: [4096], osl: [2048], requests: 4}
+    - {steps: 7, concurrency: 4, context_length: 262144, mem: 0.75, isl: [16384], osl: [1024], requests: 4}
+    - {steps: 3, concurrency: 8, context_length: 65536, mem: 0.75, isl: [1024], osl: [1024], requests: 8, warmup_requests: 8}
+    - {steps: 3, concurrency: 8, context_length: 65536, mem: 0.75, isl: [4096], osl: [2048], requests: 8, warmup_requests: 8}
+    - {steps: 3, concurrency: 8, context_length: 65536, mem: 0.75, isl: [16384], osl: [1024], requests: 8, warmup_requests: 8}
+    - {steps: 5, concurrency: 8, context_length: 65536, mem: 0.75, isl: [1024], osl: [1024], requests: 8, warmup_requests: 8}
+    - {steps: 5, concurrency: 8, context_length: 65536, mem: 0.75, isl: [4096], osl: [2048], requests: 8, warmup_requests: 8}
+    - {steps: 5, concurrency: 8, context_length: 65536, mem: 0.75, isl: [16384], osl: [1024], requests: 8, warmup_requests: 8}
+    - {steps: 7, concurrency: 8, context_length: 65536, mem: 0.75, isl: [1024], osl: [1024], requests: 8, warmup_requests: 8}
+    - {steps: 7, concurrency: 8, context_length: 65536, mem: 0.75, isl: [4096], osl: [2048], requests: 8, warmup_requests: 8}
+    - {steps: 7, concurrency: 8, context_length: 65536, mem: 0.75, isl: [16384], osl: [1024], requests: 8, warmup_requests: 8}
+  warmup_requests: 2
+  extra_inputs:
+    temperature: 0
+    top_k: 1
+
+# At BS 8 the MTP 7 capture takes about 64 min with a cold static-tune cache
+# (MTP 5 about 28 min, measured 2026-12-16), longer than the default 2400 s
+# health wait; 5400 s leaves room for the cold capture plus the model load.
+server:
+  load_timeout: 5400
