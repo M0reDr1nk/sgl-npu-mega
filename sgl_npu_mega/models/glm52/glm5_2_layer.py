@@ -1,11 +1,8 @@
-"""GLM5.2 decoder layer — attention (MLA), dense MLP, MoE.
+"""GLM-5.3/5.2 decoder layer — attention (MLA), dense MLP, MoE.
 
 Each module accepts a ``prefix`` parameter (matching the HF checkpoint key path
 without ``model.``) and implements ``load_weights(hf_dict)`` for self-contained
 weight loading.
-
-Reference: vLLM ``DeepseekV2Attention`` / ``DeepseekV2MoE``
-https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/deepseek_v2.py
 """
 
 import torch

@@ -171,9 +171,7 @@ def prepare_mxfp8_linear_weight(weight, meta_t, key):
         weight.ndim == 2
         and tuple(weight.transpose(0, 1).shape) == tuple(meta_t.shape)
     ):
-        # Compatibility with older MegaKernel revisions whose state_dict
-        # still declares Linear-style [N, K] parameters. New MLA-Prolog
-        # modules should take the first branch and retain [K, N].
+        # Accept [N, K] linear-style orientation when splitting fused Q/KV-A weights.
         target_weight = weight.transpose(0, 1).contiguous()
     else:
         raise RuntimeError(

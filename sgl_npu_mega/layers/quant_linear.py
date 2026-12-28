@@ -127,12 +127,6 @@ class NZMXFP8Linear(nn.Module):
             logical = w.t()
             if not logical.is_contiguous():
                 logical = torch_npu._npu_format_cast(w, 2).t().contiguous()
-        elif w.shape == (self.out_dim // 32, self.in_dim // 16, 16, 32):
-            if w.device.type == "npu" and torch_npu.get_npu_format(w) == _NZ_FORMAT:
-                logical = w.view(self.in_dim, self.out_dim)
-            else:
-                # Older callers supply physically packed NZ bytes in an ND tensor.
-                logical = w.permute(1, 2, 0, 3).reshape(self.in_dim, self.out_dim)
         else:
             raise ValueError(f"Unexpected MXFP8 projection weight shape {tuple(w.shape)}")
 

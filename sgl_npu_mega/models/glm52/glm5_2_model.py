@@ -1,6 +1,6 @@
-"""GLM5.2 model — top-level transformer composed of decoder layers.
+"""GLM-5.3/5.2 model — top-level transformer composed of decoder layers.
 
-Parameter naming follows the HuggingFace / vLLM convention exactly::
+Parameter naming follows the HuggingFace checkpoint convention::
 
     model.embed_tokens.weight
     model.layers.{i}.self_attn.q_a_proj.weight
@@ -10,8 +10,7 @@ Parameter naming follows the HuggingFace / vLLM convention exactly::
     lm_head.weight                            # NOT under ``model.``
 
 This is achieved by wrapping the transformer body (embed / layers / norm)
-in an inner ``_Glm52ModelCore`` submodule assigned to ``self.model`` —
-mirroring vLLM's ``DeepseekV2ForCausalLM.model = DeepseekV2Model(...)``.
+in an inner ``_Glm52ModelCore`` submodule assigned to ``self.model``.
 
 Each leaf module accepts a ``prefix`` parameter matching its full HF
 checkpoint key path (including the ``model.`` prefix) and implements
@@ -21,8 +20,6 @@ Usage::
 
     model = Glm52MegaModel(model_args)
     logits = model.forward(forward_batch_info, input_ids, positions)
-
-Reference: vLLM ``DeepseekV2ForCausalLM`` / ``DeepseekV2Model``.
 """
 
 from typing import Dict, Optional
@@ -60,14 +57,14 @@ class Embedding(nn.Module):
 
 
 # ============================================================================
-#  Inner transformer body — corresponds to vLLM's DeepseekV2Model.
+#  Inner transformer body.
 #  Wrapped so that ``named_parameters()`` produces the ``model.`` prefix.
 # ============================================================================
 
 class _Glm52ModelCore(nn.Module):
     """Inner transformer: embed_tokens → [decoder layers] → norm.
 
-    Holds the parameters that in HF / vLLM checkpoints live under the
+    Holds the parameters that in HF checkpoints live under the
     ``model.`` prefix (everything except ``lm_head``).
     """
 
@@ -132,20 +129,20 @@ class _Glm52ModelCore(nn.Module):
 
 
 # ============================================================================
-#  Top-level model — corresponds to vLLM's DeepseekV2ForCausalLM.
+#  Top-level model.
 # ============================================================================
 
 class Glm52MegaModel(nn.Module):
-    """GLM5.2 MegaKernel model.
+    """GLM-5.3/5.2 MegaKernel model.
 
-    Structure mirrors vLLM's ``DeepseekV2ForCausalLM``::
+    Submodule layout::
 
         self.model   →  _Glm52ModelCore  (embed_tokens / layers / norm)
         self.lm_head →  ParallelLinear
 
     So ``named_parameters()`` yields keys like ``model.layers.0.self_attn
-    .q_a_proj.weight`` and ``lm_head.weight`` — matching HF / vLLM
-    checkpoint keys directly, no name remapping needed at load time.
+    .q_a_proj.weight`` and ``lm_head.weight`` — matching HF checkpoint keys
+    directly, no name remapping needed at load time.
 
     Args:
         model_args: Model configuration.

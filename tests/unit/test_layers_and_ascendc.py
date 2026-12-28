@@ -171,8 +171,8 @@ class RegressionTests(unittest.TestCase):
 
     def test_mtp_shared_head_w8a8_quant_and_seed_topk_reuse(self):
         try:
+            from sgl_npu_mega.models.glm52.glm5_2_kernel import Glm52MegaKernel
             from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPProposer, Glm52MTPSharedHead
-            from sgl_npu_mega.models.glm52.glm5_2_mtp_runtime import Glm52MTPMegaKernel
             from sgl_npu_mega.models.glm52.model_args import ForwardBatchInfo, ModelArgsGLM5, classify_tensor_field
         except Exception as exc:  # pragma: no cover - depends on torch_npu
             raise unittest.SkipTest(f"requires torch_npu: {exc}") from exc
@@ -182,7 +182,7 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(tuple(head.head.weight.shape), (32, 16))
 
         args = ModelArgsGLM5(hidden_size=64, moe_intermediate_size=32, n_routed_experts=2, num_nextn_predict_layers=1, routed_expert_quantization="auto")
-        Glm52MTPMegaKernel._configure_routed_expert_quantization(args, {"model.layers.0.mlp.experts.w13_weight": torch.empty((2, 64, 64), dtype=torch.float8_e4m3fn)}, tp_size=1)
+        Glm52MegaKernel._configure_routed_expert_quantization(args, {"model.layers.0.mlp.experts.w13_weight": torch.empty((2, 64, 64), dtype=torch.float8_e4m3fn)}, tp_size=1)
         self.assertEqual(args.routed_expert_quantization, "w8a8_mxfp8")
 
         self.assertEqual(classify_tensor_field("seed_topk_indices", 2, 2, 2), "request")

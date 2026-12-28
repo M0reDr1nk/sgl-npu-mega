@@ -166,7 +166,8 @@ class TestWeights(unittest.TestCase):
         self.assertIs(glm5_2.Glm52MegaKernel, Glm52MegaKernel)
         self.assertIs(glm5_2.Glm52MTPMegaKernel, Glm52MTPMegaKernel)
         self.assertIs(Target, Glm52MegaKernel)
-        self.assertTrue(issubclass(NextN, Glm52MTPMegaKernel) and issubclass(Glm52MTPMegaKernel, Glm52MegaKernel))
+        self.assertTrue(issubclass(NextN, Glm52MTPMegaKernel) and not issubclass(Glm52MTPMegaKernel, Glm52MegaKernel))
+        self.assertTrue(hasattr(NextN, "mark_host_owned_storages") and hasattr(NextN, "_prepare_runtime_weights"))
 
     def test_native_dag_report_without_operator_payload(self):
         import os

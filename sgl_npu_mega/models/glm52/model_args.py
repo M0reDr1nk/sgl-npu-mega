@@ -26,6 +26,7 @@ class ModelArgsGLM5:
     hidden_size: int = 6144
     index_head_dim: int = 128
     index_n_heads: int = 32
+    index_share_for_mtp_iteration: bool = False
     index_topk: int = 2048
     index_topk_freq: int = 4
     index_skip_topk_offset: int = 3

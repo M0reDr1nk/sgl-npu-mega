@@ -115,6 +115,23 @@ class TestGlm52Bridge(unittest.TestCase):
                     self.assertEqual(idx[:expected_prefix].tolist(), list(range(expected_prefix)))
                     self.assertTrue(torch.all(idx[expected_prefix:] == -1))
 
+        # Pool buffer pointer drift must raise even when the pool object is reused.
+        target_bridge._get_shared_cache(pool)
+        alt_key = torch.empty_like(pool.get_key_buffer(0))
+        pool.get_key_buffer = lambda i: alt_key
+        with self.assertRaisesRegex(RuntimeError, "KV pool changed"):
+            target_bridge._get_shared_cache(pool)
+
+        # Empty or None seq_lens must decline short context cleanly without raising.
+        dummy = NS(batch_size=1, input_ids=torch.zeros(4))
+        for bad_lens in (None, [], torch.empty(0, dtype=torch.int32)):
+            self.assertFalse(
+                target_bridge.can_use_short_context(dummy, "target_verify", steps=3, seq_lens=bad_lens)
+            )
+            self.assertFalse(
+                nextn.can_use_short_context(dummy, "draft_decode", steps=3, seq_lens=bad_lens)
+            )
+
     def test_nextn_cache_ids_and_sampling_admission(self):
         from sgl_npu_mega.models.glm52.glm5_2_mtp import Glm52MTPDecoderLayer
         from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
@@ -231,6 +248,43 @@ class TestGlm52Bridge(unittest.TestCase):
         backend._session_seed_topk["k"] = False
         self.assertFalse(backend.draft_graph_matches_seed_topk("k", generic_u, seeded_b))
         self.assertTrue(backend.draft_graph_matches_seed_topk("k", generic_u, unseeded_b))
+
+    def test_pool_swap_and_tensor_seq_lens_short_context(self):
+        _, pool, model = self.fixture(pages=6, req_rows=2)
+        _, other_pool, _ = self.fixture(pages=6, req_rows=2)
+        bridge = packed.Glm52PackedDecodeBridge(model)
+        bridge._get_shared_cache(pool)
+        self.assertIs(bridge._shared_pool, pool)
+        with self.assertRaisesRegex(RuntimeError, "KV pool changed"):
+            bridge._get_shared_cache(other_pool)
+        # In-place key buffer replacement on the same pool object must also fail.
+        new_key = torch.empty(6, 128, 1, 656, dtype=torch.float8_e4m3fn)
+        pool.get_key_buffer = lambda _i: new_key
+        with self.assertRaisesRegex(RuntimeError, "KV pool changed"):
+            bridge._get_shared_cache(pool)
+
+        batch = NS(batch_size=2, input_ids=torch.zeros(8, dtype=torch.int64))
+        self.assertTrue(
+            bridge.can_use_short_context(
+                batch, "target_verify", steps=3, seq_lens=torch.tensor([10, 2000])
+            )
+        )
+        self.assertFalse(
+            bridge.can_use_short_context(
+                batch, "target_verify", steps=3, seq_lens=torch.tensor([10, 2046])
+            )
+        )
+        self.assertFalse(
+            bridge.can_use_short_context(
+                batch, "target_verify", steps=3, seq_lens=torch.empty(0, dtype=torch.int32)
+            )
+        )
+
+        from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5
+        self.assertFalse(ModelArgsGLM5.from_config(NS()).index_share_for_mtp_iteration)
+        self.assertTrue(
+            ModelArgsGLM5.from_config(NS(index_share_for_mtp_iteration=True)).index_share_for_mtp_iteration
+        )
 
 
 if __name__ == "__main__":

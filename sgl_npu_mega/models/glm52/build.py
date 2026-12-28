@@ -127,13 +127,7 @@ def build_runtime(model, *, draft):
     del weights
     offered = _offer_host_w_vc(model, runtime.model, host_owned)
     runtime.mark_host_owned_storages(host_owned)
-    if draft:
-        runtime.model.mtp_model.layers[0].mtp_block.self_attn.preprocess_weights(
-            host_owned
-        )
-        runtime.param_dict = dict(runtime.model.named_parameters())
-    else:
-        runtime._prepare_runtime_weights()
+    runtime._prepare_runtime_weights()
     if share_q_a:
         shared = [
             projection for name, projection in runtime.model.named_modules()

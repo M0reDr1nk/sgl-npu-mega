@@ -88,20 +88,29 @@ def map_sglang_mtp_weight_name(name, mtp_start_layer_idx, num_mtp_layers):
     return local_prefix + relative_name
 
 
-class Glm52MTPMegaKernel(Glm52MegaKernel):
-    """Standalone MegaKernel runtime for an SGLang GLM-5.2 NextN worker.
+class Glm52MTPMegaKernel:
+    """Standalone MegaKernel runtime for an SGLang GLM-5.3/5.2 NextN worker.
 
     Unlike ``Glm52MegaKernel``, this class never constructs the target model's
-    body/final norm/LM head. It owns the MTP layers plus a lightweight BlockRT
+    body/final norm/LM head. It owns the MTP layers plus a lightweight BladeRT
     embedding module whose Parameter aliases the target MegaKernel embedding
     storage. The lookup therefore executes inside the MTP DAG without a second
     embedding allocation.
     """
 
-    # Deliberately skip Glm52MegaKernel.__init__: it builds the target
-    # body/final norm/LM head and its weight plan, which this runtime must
-    # never construct. The MTP state below is initialized independently.
-    def __init__(  # pylint: disable=super-init-not-called
+    _host_owned_storages: frozenset = frozenset()
+
+    def mark_host_owned_storages(self, pointers) -> None:
+        """Record the handed-over storage pointers so preprocessing keeps them."""
+        self._host_owned_storages = frozenset(pointers)
+
+    def _prepare_runtime_weights(self) -> None:
+        """Finalize MTP attention weight layouts while preserving host storages."""
+        for layer in self.model.mtp_model.layers:
+            layer.mtp_block.self_attn.preprocess_weights(self._host_owned_storages)
+        self.param_dict = dict(self.model.named_parameters())
+
+    def __init__(
         self,
         model_args: ModelArgsGLM5,
         weight_dict,
@@ -114,7 +123,9 @@ class Glm52MTPMegaKernel(Glm52MegaKernel):
             raise ValueError(
                 "Glm52MTPMegaKernel requires num_nextn_predict_layers > 0"
             )
-        self._configure_routed_expert_quantization(model_args, weight_dict, tp_size)
+        Glm52MegaKernel._configure_routed_expert_quantization(
+            model_args, weight_dict, tp_size
+        )
         self._share_host_q_a = share_host_q_a
         self.device_id = torch.npu.current_device()
         self.model_args = model_args

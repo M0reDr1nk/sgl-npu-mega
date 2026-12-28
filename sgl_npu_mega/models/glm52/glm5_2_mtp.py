@@ -229,8 +229,8 @@ class Glm52MTPModel(nn.Module):
         super().__init__()
         self.num_mtp_layers = model_args.num_nextn_predict_layers
         self.mtp_start_layer_idx = model_args.num_hidden_layers
-        self.index_share_for_mtp_iteration = getattr(
-            model_args, "index_share_for_mtp_iteration", True
+        self.index_share_for_mtp_iteration = bool(
+            model_args.index_share_for_mtp_iteration
         )
         if self.num_mtp_layers <= 0:
             raise ValueError("num_nextn_predict_layers must be greater than zero")

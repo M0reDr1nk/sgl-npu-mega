@@ -189,12 +189,7 @@ class Glm52MegaKernel:
 
         def record(cap):
             # The run_once walk may already have filled this capture.
-            # Earlier Blade 0.3.1 wheels lack has_nodes(). An empty capture is [[]].
-            has_nodes = getattr(cap, "has_nodes", None)
-            already_recorded = (
-                has_nodes() if has_nodes is not None else any(cap.node_groups())
-            )
-            if already_recorded:
+            if cap.has_nodes():
                 return
             self._record_target(
                 cap, forward_batch_info, input_ids, positions,

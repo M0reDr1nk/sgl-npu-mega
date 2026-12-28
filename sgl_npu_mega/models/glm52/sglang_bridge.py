@@ -161,9 +161,22 @@ def accept(model, pool, *, draft: bool):
         bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
         bridge._indexer_rope_cache(bridge._get_first_attention())
         bridge._get_shared_cache(pool)
-    except (AttributeError, RuntimeError) as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught
         return [f"pool check failed: {exc}"], None
     return [], bridge
+
+
+def _max_seq_len(seq_lens) -> int | None:
+    """Return the maximum sequence length without per-element sync, or None if empty."""
+    if seq_lens is None:
+        return None
+    if isinstance(seq_lens, torch.Tensor):
+        if seq_lens.numel() == 0:
+            return None
+        return int(seq_lens.max().item())
+    if len(seq_lens) == 0:
+        return None
+    return max(int(length) for length in seq_lens)
 
 
 @dataclass
@@ -202,7 +215,8 @@ class Glm52PackedDecodeBridge:
         self.model = model
         self._packed_rope_split_half = packed_rope_split_half
         self._shared_cache = None
-        self._shared_pool_id = None
+        self._shared_pool = None
+        self._shared_pool_ptrs = None
         self._buffers_by_signature = {}
         self.index_topk = int(getattr(model.config, "index_topk", 2048))
         self.short_verify = (
@@ -226,7 +240,7 @@ class Glm52PackedDecodeBridge:
             field: [layout(tensor) for tensor in getattr(cache, field)]
             for field in ("k_cache", "index_k_buffer", "index_k_scale_buffer")
         }
-        for key, obj in (("host", self.model), ("blockrt", runtime.model)):
+        for key, obj in (("host", self.model), ("bladert", runtime.model)):
             report[key] = {
                 name: layout(tensor)
                 for name, tensor in obj.named_parameters()
@@ -392,7 +406,9 @@ class Glm52PackedDecodeBridge:
         """Build no-copy per-layer views over SGLang-owned FP8 storage."""
 
         if self._shared_cache is not None:
-            if self._shared_pool_id != id(pool):
+            layer_ids = range(pool.start_layer, pool.start_layer + pool.layer_num)
+            current_ptrs = tuple(pool.get_key_buffer(i).data_ptr() for i in layer_ids)
+            if self._shared_pool is not pool or current_ptrs != self._shared_pool_ptrs:
                 raise RuntimeError(
                     "The SGLang KV pool changed after MegaKernel graph capture."
                 )
@@ -449,7 +465,8 @@ class Glm52PackedDecodeBridge:
             index_k_buffer=index_k_buffer,
             index_k_scale_buffer=index_k_scale_buffer,
         )
-        self._shared_pool_id = id(pool)
+        self._shared_pool = pool
+        self._shared_pool_ptrs = tuple(layer.data_ptr() for layer in k_cache)
         return self._shared_cache
 
     def _get_phase_buffers(
@@ -605,8 +622,25 @@ class Glm52PackedDecodeBridge:
             kv_pool=pool,
         )
 
+    def clear_warmup_prefix(self, slots):
+        """Initialize the one-token seed in the allocator's borrowed scratch pages."""
+        cache = self._shared_cache
+        if cache is None:
+            return
+        for keys, index, scale in zip(
+            cache.k_cache, cache.index_k_buffer, cache.index_k_scale_buffer
+        ):
+            keys.view(torch.uint8).flatten(0, 1).index_fill_(0, slots, 0)
+            index.view(torch.uint8).index_fill_(0, slots, 0)
+            scale.index_fill_(0, slots, 1)
+
     def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
-        """Lay out the Target query tokens starting at position zero."""
+        """Lay out Target query tokens starting at position zero.
+
+        Target capture writes slots ``0..width-1`` in ``mla_prolog`` before
+        causal attention reads them, so it needs no pre-initialized prefix slot
+        (unlike ``NextNBridge``, which starts at position 1 and zeroes slot 0).
+        """
         width = batch.input_ids.numel() // batch.batch_size
         return _stage_capture_batch(batch, width=width, borrow_kv=borrow_kv)
 
@@ -616,16 +650,16 @@ class Glm52PackedDecodeBridge:
 
     def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
         """Check whether target verify can use the short-context graph."""
-        return (
+        if not (
             mode == "target_verify"
             and self.short_verify
             and batch.input_ids.numel() == batch.batch_size * (steps + 1)
-            and (
-                capture
-                or max(int(length) for length in seq_lens) + steps + 1
-                <= self.index_topk
-            )
-        )
+        ):
+            return False
+        if capture:
+            return True
+        max_len = _max_seq_len(seq_lens)
+        return max_len is not None and max_len + steps + 1 <= self.index_topk
 
     def prewarm_serving_staging(self, batch, *, mode, variant, steps):
         """Stage with the live request table width and serving slot dtype."""
@@ -706,15 +740,12 @@ class NextNBridge(Glm52PackedDecodeBridge):
 
     def can_use_short_context(self, batch, mode, *, steps, capture=False, seq_lens=None):
         """Check whether fused draft can use the short-context graph."""
-        return (
-            mode == "draft_decode"
-            and self.short_verify
-            and (
-                capture
-                or max(int(length) for length in seq_lens) + steps - 1
-                <= self.index_topk
-            )
-        )
+        if not (mode == "draft_decode" and self.short_verify):
+            return False
+        if capture:
+            return True
+        max_len = _max_seq_len(seq_lens)
+        return max_len is not None and max_len + steps - 1 <= self.index_topk
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False):
         """Check the draft seed and KV slot layout for capture or replay."""
@@ -729,6 +760,10 @@ class NextNBridge(Glm52PackedDecodeBridge):
         ids = getattr(seed, "topk_index", None)
         slots = batch.out_cache_loc
         if mode == "draft_decode_step":
+            # Called once per round inside ``can_run_graph`` (from
+            # ``prepare_for_draft``) where ``out_cache_loc`` still holds the
+            # whole round's ``(size * steps,)`` buffer. ``draft_forward`` later
+            # slices ``out_cache_loc[i]`` to ``(size,)`` before each ``replay``.
             layout_ok = positions.shape == (size,) and getattr(slots, "shape", None) == (
                 size * steps,
             )
@@ -863,16 +898,6 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 yield prepared
 
         return _staged()
-
-    def clear_warmup_prefix(self, slots):
-        """Initialize the one-token seed in the allocator's scratch pages."""
-        cache = self._shared_cache
-        for keys, index, scale in zip(
-            cache.k_cache, cache.index_k_buffer, cache.index_k_scale_buffer
-        ):
-            keys.view(torch.uint8).flatten(0, 1).index_fill_(0, slots, 0)
-            index.view(torch.uint8).index_fill_(0, slots, 0)
-            scale.index_fill_(0, slots, 1)
 
     def suffix(self, batch, ids, positions, hidden, slots, *, short=False, phase="suffix"):
         """Stage the suffix seed and return per-step decode inputs."""
