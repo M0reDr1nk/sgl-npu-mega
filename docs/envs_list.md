@@ -6,15 +6,19 @@ Runtime and build environment variables read or enforced by `sgl-npu-mega`.
 
 | Variable | Default | Reader | Description |
 | --- | --- | --- | --- |
-| `SGLANG_NPU_MK_DRAFT_DECODE` | `1` | `integration/policy.py` | Enable MegaKernel execution for NextN draft (`0` or `1`; must be `1` when fused draft is `1`). |
-| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `1` | `integration/policy.py` | `1` uses fused whole-round draft; `0` uses stepwise single-step draft (`0` or `1`). |
-| `SGLANG_NPU_MK_TP_VOTE` | `replicated` | `integration/binding.py` | Per-step TP vote policy: `replicated`, `auto`, or `always` (PD decode forces `always`). |
-| `SGLANG_NPU_MK_STAGE_PREWARM` | `1` | `integration/graph_backend.py` | Prewarm serving metadata staging after capture (`0/off/false/no` disables). |
-| `SGLANG_NPU_MK_SESSION_WARMUP` | `1` | `integration/graph_backend.py` | Replay each Session once on temporary KV before publication (`0/off/false/no` disables). |
+| `SGLANG_NPU_MK_DRAFT_DECODE` | `1` | `integration/policy.py` | Enable MegaKernel execution for NextN draft (boolean via `env_flag(..., strict=True)`; must be enabled when fused draft is enabled). |
+| `SGLANG_NPU_FUSE_DRAFT_DECODE` | `1` | `integration/policy.py` | Fused whole-round draft when true, stepwise single-step draft when false (boolean via `env_flag(..., strict=True)`). |
+| `SGLANG_NPU_MK_TP_VOTE` | `replicated` | `integration/binding.py` | Per-step TP vote policy (`replicated`, `auto`, or `always`; parsed via `env_choice`, PD decode forces `always`). |
+| `SGLANG_NPU_MK_STAGE_PREWARM` | `1` | `integration/graph_backend.py` | Prewarm serving metadata staging after capture (boolean via `env_flag(..., default=True)`). |
+| `SGLANG_NPU_MK_SESSION_WARMUP` | `1` | `integration/graph_backend.py` | Replay each Session once on temporary KV before publication (boolean via `env_flag(..., default=True)`). |
 | `SGLANG_NPU_MK_SESSION_WARMUP_COUNT` | `1` | `integration/graph_backend.py` | Number of capture-time warmup replays (non-negative integer). |
-| `MK_PROFILE_FOLLOW_SGLANG` | `1` | `integration/profile_follow.py` | Follow SGLang `/start_profile` / `/stop_profile` windows to capture BladeRT traces (`0` disables). |
+| `MK_PROFILE_FOLLOW_SGLANG` | `1` | `integration/profile_follow.py` | Follow SGLang `/start_profile` / `/stop_profile` windows to capture BladeRT traces (boolean via `env_flag(..., strict=True)`). |
+| `SGLANG_PROFILE_V2` | `0` | `integration/profile_follow.py` | Host SGLang v2 profiler switch; when enabled, `profile_follow` disables itself cleanly because only SGLang v1 profiling is supported. |
 | `MK_PROFILE_MAX_STEPS` | `2` | `integration/profile_follow.py` | Max MK steps captured per profile-follow window (unsigned integer; `0` disables step limit). |
 | `MK_PROFILE_DIR` | `<operator_home>/tools/profile` | `integration/graph_registry.py` | Directory for legacy `dag_nodes_*.txt` dumps. |
+| `MK_FUSED_DRAFT`, `SGLANG_ASCEND_DRAFT_MODE` | Unset (retired) | `integration/policy.py` | Retired switches; setting either raises `ValueError` directing callers to `SGLANG_NPU_FUSE_DRAFT_DECODE`. |
+
+Retired switches: `MK_FUSED_DRAFT` and `SGLANG_ASCEND_DRAFT_MODE` are no longer supported and raise `ValueError` at admission (`integration/policy.py`); use `SGLANG_NPU_FUSE_DRAFT_DECODE` instead.
 
 ## 2. Host and BladeRT contract
 
@@ -48,4 +52,4 @@ Do not enable these switches during latency benchmarks or production serving:
 | `scripts/launch.sh` | `MODEL` (required), `STEPS`, `MEM`, `CONTEXT_LENGTH`, `HOST`, `PORT`, `PYTHON`, `MAX_RUNNING_REQUESTS`, `CUDA_GRAPH_BS` |
 | `tests/operators` / `tests/e2e` | `DEVICE_ID`, `MODEL`, `SGLANG_NPU_MEGA_HOST_CONTRACT` |
 
-Boolean and integer switches in `sgl-npu-mega` are parsed uniformly via `sgl_npu_mega.integration.env` (`env_flag` accepts `1/true/yes/y/on` and `0/false/no/n/off`; empty values count as unset).
+Boolean switches in `sgl-npu-mega` are parsed uniformly via `sgl_npu_mega.integration.env.env_flag` (`1/true/yes/y/on` and `0/false/no/n/off`; empty values count as unset). Integer switches use `env_int`, and enum switches (`SGLANG_NPU_MK_TP_VOTE`) use `env_choice`.

@@ -41,8 +41,10 @@ python3 -m pip install 'setuptools>=64,<80' wheel pybind11
 
 ### Installation order
 
-**SGLang → BladeRT → sgl-npu-mega**. SGLang must be available for the
-post-build check that imports the plugin's graph backend.
+**SGLang → BladeRT → sgl-npu-mega**. When SGLang is installed, the post-build
+check also verifies importing the plugin's graph backend (otherwise that import
+is skipped). Pass `--no-install` to `scripts/build.sh` to build the wheel into
+`dist/` without modifying the active Python environment.
 
 **1. Install BladeRT**
 
@@ -103,7 +105,9 @@ python3 -m sglang.launch_server \
   --enable-npu-megakernel
 ```
 
-Or use the launch helper (`mega_spec_fused_draft` is the default mode):
+Or use the launch helper (`mega_spec_fused_draft` is the default mode; pass
+`ENABLE_RADIX_CACHE=1` to enable Radix Cache as in the test report, otherwise
+`launch.sh` passes `--disable-radix-cache` for isolated cold-start runs):
 
 ```bash
 MODEL=/path/to/GLM-5.3-W4A8 bash scripts/launch.sh mega_spec_fused_draft

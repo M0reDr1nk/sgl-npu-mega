@@ -37,7 +37,16 @@ except Exception as exc:  # pragma: no cover - depends on the runner
     raise unittest.SkipTest(f"requires sglang, bladert, torch_npu: {exc}") from exc
 
 ROOT = Path(__file__).resolve().parents[2]
-DISPATCH_RE = re.compile(r"Ascend MK dispatch=([a-z_]+)")
+NON_HOST_DISPATCH_RE = re.compile(r"Ascend MK dispatch=(?!host_)[a-z_]+")
+TARGET_REPLAY_RE = re.compile(
+    r"Ascend MK dispatch=replay_target_(?:verify|decode)(?:_short)?"
+)
+DRAFT_REPLAY_BY_MODE = {
+    "mega_spec_fused_draft": re.compile(r"Ascend MK dispatch=replay_draft_decode\b"),
+    "mega_spec_no_fuse_draft": re.compile(
+        r"Ascend MK dispatch=replay_draft_decode_step\b"
+    ),
+}
 HOST = "127.0.0.1"
 
 
@@ -126,10 +135,18 @@ class ServerSmokeTests(unittest.TestCase):
 
         log = self.log_path.read_text(encoding="utf-8", errors="ignore")
         self.assertTrue(
-            DISPATCH_RE.search(log),
-            "no 'Ascend MK dispatch=' line in the server log; the plugin did not serve "
-            f"the request\n{self.log_tail()}",
+            NON_HOST_DISPATCH_RE.search(log) and TARGET_REPLAY_RE.search(log),
+            "no non-host MK target replay line in the server log; the plugin did not "
+            f"serve the request\n{self.log_tail()}",
         )
+        mode = os.environ.get("E2E_MODE", "mega_spec_fused_draft")
+        draft_re = DRAFT_REPLAY_BY_MODE.get(mode)
+        if draft_re is not None:
+            self.assertTrue(
+                draft_re.search(log),
+                f"no '{draft_re.pattern}' line in the server log for mode={mode}\n"
+                f"{self.log_tail()}",
+            )
         self.assertNotIn("Traceback (most recent call last)", log, self.log_tail())
 
 

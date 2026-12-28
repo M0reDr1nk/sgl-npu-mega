@@ -16,7 +16,9 @@ Dependencies are strictly one-way (`sglang` → `sgl_npu_mega` → `bladert`). I
 
 `pyproject.toml` pins `bladert==0.3.2.*` and exposes entry point `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`.
 
-`register()` stays torch/NPU-free and performs three actions:
+`register()` keeps model modules and NPU device initialization deferred (importing
+only `sglang.kernels.plugin_kernels.npu.spec` and lightweight hooks) and performs
+three actions:
 
 1. Registers lazy spec paths via `sglang.kernels.plugin_kernels.npu.spec.register`:
    - `GlmMoeDsaForCausalLM` → `sgl_npu_mega.models.glm52.spec:TARGET`
@@ -32,7 +34,7 @@ At model initialization (`init_attention_backends`), the host calls `spec.prepar
 
 ### Capture (`capture_one`)
 
-1. Calls `super().capture_one(...)` first so every shape keeps its native NPU graph in `_graphs[shape_key]`.
+1. Captures the native NPU graph via `super().capture_one(...)` so every shape keeps its native fallback in `_graphs[shape_key]` (running before the vote when `capture_inputs` is `None` so capture hooks can observe the batch, or after the vote when `capture_inputs` is provided).
 2. Checks local admissibility (`target_route` for Target, `supports_batch_layout` for Draft) and runs a cross-rank `MIN` vote (`agree_target_route`).
 3. For admitted shapes, records one or more BladeRT `GraphUnit` sessions using `open_native_capture()` and publishes them only if all TP ranks succeed (`all_admit`):
    - `_sessions`: general Target decode/verify or fused Draft sessions.
@@ -47,14 +49,14 @@ Each forward replays either one MK Session or the native `_graphs[shape_key]`:
 | Path | Driver | MK action | Fallback |
 | --- | --- | --- | --- |
 | Target decode / verify | `DecodeCudaGraphRunner` | `sglang_bridge` stages `ForwardBatchInfo`, `unit.update()` → `unit.replay()` → double-buffered output copy | `NPUCudaGraphBackend.replay` on `TargetRoute.HOST` |
-| Fused Draft (default) | `EAGLEDraftCudaGraphRunner` | `NpuEagleDraftRuntime.begin_draft_round` picks general or short Session; `MegaGraphBackend.replay` produces all draft tokens in one replay | Host draft graph / eager |
-| Stepwise Draft (`SGLANG_NPU_FUSE_DRAFT_DECODE=0`) | SGLang draft loop | `NpuEagleDraftRuntime._prepare_stepwise` picks a single-step Session from `_step_sessions`; host runs the loop and sampler | Host draft graph / eager |
+| Fused Draft (default) | `EAGLEDraftCudaGraphRunner` | `NpuEagleDraftRuntime.begin_draft_round` picks general or short Session (via an idempotent `runner.can_run_graph` wrapper); `MegaGraphBackend.replay` produces all draft tokens in one replay | Host draft graph / eager |
+| Stepwise Draft (`SGLANG_NPU_FUSE_DRAFT_DECODE=0`) | SGLang draft loop | `NpuEagleDraftRuntime._prepare_stepwise` picks a single-step Session from `_step_sessions`; host runs the loop and sampler. Installs instance wrappers on `runner.can_run_graph`, `worker.draft_forward`, `draft_runner.forward`, `draft_attn_backend.init_forward_metadata` (and `worker.draft` under PD decode only) | Host draft graph / eager |
 
 In the default `replicated` vote mode (`SGLANG_NPU_MK_TP_VOTE=replicated`), Target decode/verify uses replicated scheduler inputs without per-step CPU votes. Disaggregated PD decode forces `always` voting and checks per-request KV handoff readiness.
 
 ## 4. Operators and collectives
 
-- **`operators/native/`** (31 modules): explicit `TiledOperator` contracts keyed by Torch/TorchNPU overloads in `TORCH_CAPTURE`. Unregistered ops stay outside the graph unless an export cache entry exists or `MK_AUTO_COARSE_COLD=1`.
+- **`operators/native/`** (31 modules): explicit `TiledOperator` contracts keyed by Torch/TorchNPU overloads in `TORCH_CAPTURE`. `aten::cat` is dispatched by tensor-list length and dtype (2-way bf16 only). FP8 `dst_type` maps accept `torch.float8_e4m3fn`, `torch_npu.float8_e4m3fn`, and the legacy ScalarType 24. Unregistered ops stay outside the graph unless an export cache entry exists or `MK_AUTO_COARSE_COLD=1`.
 - **`operators/collectives/`**: captures `_c10d_functional` `all_reduce` (P2P IPC fast path for small/medium BF16 payloads with HCCL AIV fallback), `all_gather_into_tensor` (auto-tiered CCU domains, used by TP `ParallelLinear` LM head), and `wait_tensor`.
 - **`operators/ascendc/`**: capture-only handwritten AscendC kernels (`moe_init_routing` for small direct-route windows, `pack_scatter_dsa_c8_kv` for C8 KV packing), built into `ascendc_ops.so` + `.o` files and bundled in the platform wheel under `sgl_npu_mega/operators/runtime/`.
 
