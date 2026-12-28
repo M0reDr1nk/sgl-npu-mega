@@ -20,7 +20,7 @@ _ROUTER_BF16 = derive_op(_COLMAJOR_BASE, {
 _COLMAJOR = derive_op(_COLMAJOR_BASE, variants=(
     ({'row': range(1, 129), 'inner': 6144, 'column': (32, 128)}, _INDEXER),
     ({'row': range(1, 129), 'inner': 6144, 'column': 256}, _ROUTER_BF16),
-    ({'row': range(1, 129), 'inner': 6144, 'column': (19360, 38720, 77440, 154880)}, _WIDE_PROJECTION),
+    ({'row': range(1, 129), 'inner': 6144, 'column': 19360}, _WIDE_PROJECTION),
     ({'row': range(1, 129), 'inner': 12288, 'column': 6144}, _WIDE_PROJECTION),
 ))
 

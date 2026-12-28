@@ -119,11 +119,40 @@ class _ServiceOwner:
                 logger.exception('Releasing SDK communication service')
 
 
+def _hccl_comm_handle(group, device) -> int:
+    """Return the integer HCCL communicator handle for ``device``."""
+    if isinstance(device, int):
+        npu_dev, dev_idx = torch.device('npu', device), device
+    else:
+        npu_dev = device
+        dev_idx = getattr(device, 'index', None)
+        if dev_idx is None:
+            dev_idx = torch.npu.current_device()
+    comm = group._get_backend(npu_dev).get_hccl_comm(dev_idx)
+    if not isinstance(comm, int) or isinstance(comm, bool):
+        raise TypeError(
+            f'ProcessGroupHCCL.get_hccl_comm({dev_idx}) returned {type(comm).__name__}, expected int'
+        )
+    return comm
+
+
+def _agree_across_ranks(group, local_error: str | None) -> list[str | None]:
+    """Exchange per-rank setup errors so one failing rank never hangs peers."""
+    if not dist.is_initialized() or not isinstance(group, dist.ProcessGroup):
+        return [local_error]
+    ctrl = _control_group(group)
+    world = dist.get_world_size(ctrl)
+    if world <= 1:
+        return [local_error]
+    outcomes = [None] * world
+    dist.all_gather_object(outcomes, local_error, group=ctrl)
+    return outcomes
+
+
 class _Domain:
     def __init__(self, library, artifact, group, dtype, device, buffer_mib=32):
         self.group, self.dtype, self.device, self.buffer_mib = group, dtype, device, buffer_mib
-        backend = group._get_backend(torch.device('npu', device))
-        comm = backend.get_hccl_comm(device)
+        comm = _hccl_comm_handle(group, device)
         tiling = ctypes.create_string_buffer(library.mk_sdk_hccl_tiling_bytes())
         context, stage = ctypes.c_void_p(), ctypes.c_int()
         stream = torch_npu._C._npu_getCurrentRawStream(device)
@@ -237,15 +266,23 @@ class NativeCollectives:
                 return existing
             selected_mib = buffer_mib if buffer_mib is not None else _select_ccu_buffer_mib(transfer_bytes)
             group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, selected_mib)
+            domain = None
+            local_err = None
             try:
                 name = str(dtype).removeprefix('torch.')
                 domain = _Domain(
                     self._library, self._root / f'{name}.bin', group, dtype, self.device,
                     buffer_mib=selected_mib,
                 )
-            except Exception:
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                local_err = f'{type(exc).__name__}: {exc}'
+            outcomes = _agree_across_ranks(reference_group, local_err)
+            if any(err is not None for err in outcomes):
+                domain = None
                 dist.destroy_process_group(group)
-                raise
+                raise NotImplementedError(
+                    f'SDK CCU AllGather domain initialization failed across ranks: {outcomes}'
+                )
             self.domains[(dtype, selected_mib)] = domain
             return domain
 
@@ -406,7 +443,11 @@ class NativeCollectives:
                             peer_ptrs.append(local_ptr.value)
                         else:
                             _, peer_dev, peer_key = all_info[r]
-                            lib.mk_p2p_enable_peer(peer_dev)
+                            peer_rc = lib.mk_p2p_enable_peer(peer_dev)
+                            if peer_rc != 0:
+                                raise RuntimeError(
+                                    f'mk_p2p_enable_peer failed for peer {r} (dev={peer_dev}, rc={peer_rc})'
+                                )
                             ptr = ctypes.c_void_p()
                             if lib.mk_p2p_import(peer_key, ctypes.byref(ptr)) != 0:
                                 raise RuntimeError(f'mk_p2p_import failed for peer {r}')
@@ -495,47 +536,59 @@ class NativeCollectives:
                 # Lite and ordinary HCCL replay have separate flag sequences.
                 # Lite 和普通 HCCL 调用分别使用各自的通信状态。
                 aiv_group = self._new_group(group, _AIV_EXPANSION, 32)
+                mode = ctypes.c_int(-1)
+                result = -1
+                local_err = None
                 try:
-                    aiv_comm = aiv_group._get_backend(source.device).get_hccl_comm(self.device)
-                    mode = ctypes.c_int(-1)
+                    aiv_comm = _hccl_comm_handle(aiv_group, source.device)
                     result = self._library.mk_sdk_hccl_query_mode(aiv_comm, ctypes.byref(mode))
-                except Exception:
-                    dist.destroy_process_group(aiv_group)
-                    raise
-                if result != 0 or mode.value != _AIV_QUERY_MODE:
+                    if result != 0 or mode.value != _AIV_QUERY_MODE:
+                        local_err = f'aiv_mode={mode.value}, query_result={result}'
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    local_err = f'{type(exc).__name__}: {exc}'
+                outcomes = _agree_across_ranks(group, local_err)
+                if any(err is not None for err in outcomes):
                     dist.destroy_process_group(aiv_group)
                     self.aiv_allreduce = False
-                    logger.info('MK SDK AIV AllReduce disabled: ranks=%d, aiv_mode=%d, query_result=%d',
-                                self.world, mode.value, result)
+                    logger.info('MK SDK AIV AllReduce disabled: ranks=%d, outcomes=%s',
+                                self.world, outcomes)
                     raise NotImplementedError('A5 static AllReduce requires HCCL AIV expansion on _aiv_group')
                 self._aiv_group = aiv_group
                 self.aiv_allreduce = True
                 logger.info('MK SDK AIV AllReduce enabled: ranks=%d, aiv_mode=%d',
                             self.world, mode.value)
-            comm = self._aiv_group._get_backend(source.device).get_hccl_comm(self.device)
+            comm = _hccl_comm_handle(self._aiv_group, source.device)
             context, size = ctypes.c_void_p(), ctypes.c_uint64()
             algorithm = ctypes.create_string_buffer(256)
             library = self._library
+            descriptor = entry = artifact = metadata = None
+            local_err = None
             try:
-                result = library.mk_sdk_prepare_allreduce(comm, key[1], key[0] == torch.bfloat16,
-                    compute_blocks, algorithm, ctypes.byref(context), ctypes.byref(size))
-                if result or not context.value or not size.value:
-                    raise RuntimeError(f'SDK AllReduce preparation failed: error={result}, algorithm={algorithm.value!r}')
-                scheme = _AIV_REDUCTIONS.get(algorithm.value)
-                suffix = f'{scheme}_{str(source.dtype).removeprefix("torch.")}'
-                artifact = self._root / f'allreduce_{suffix}.bin'
-                if scheme is None or not artifact.is_file():
-                    raise NotImplementedError(f'Missing SDK AllReduce device object for {algorithm.value!r}, {source.dtype}')
-                descriptor = torch.empty(size.value, dtype=torch.uint8, device=source.device)
-                # aclrtMemcpyKind::ACL_MEMCPY_DEVICE_TO_DEVICE
-                result = library.aclrtMemcpy(descriptor.data_ptr(), size.value, context, size.value, 3)
-                if result:
-                    raise RuntimeError(f'Copying the SDK AllReduce parameters failed: {result}')
+                try:
+                    result = library.mk_sdk_prepare_allreduce(comm, key[1], key[0] == torch.bfloat16,
+                        compute_blocks, algorithm, ctypes.byref(context), ctypes.byref(size))
+                    if result or not context.value or not size.value:
+                        raise RuntimeError(f'SDK AllReduce preparation failed: error={result}, algorithm={algorithm.value!r}')
+                    scheme = _AIV_REDUCTIONS.get(algorithm.value)
+                    suffix = f'{scheme}_{str(source.dtype).removeprefix("torch.")}'
+                    artifact = self._root / f'allreduce_{suffix}.bin'
+                    if scheme is None or not artifact.is_file():
+                        raise NotImplementedError(f'Missing SDK AllReduce device object for {algorithm.value!r}, {source.dtype}')
+                    descriptor = torch.empty(size.value, dtype=torch.uint8, device=source.device)
+                    # aclrtMemcpyKind::ACL_MEMCPY_DEVICE_TO_DEVICE
+                    result = library.aclrtMemcpy(descriptor.data_ptr(), size.value, context, size.value, 3)
+                    if result:
+                        raise RuntimeError(f'Copying the SDK AllReduce parameters failed: {result}')
+                    entry = f'mk_sdk_allreduce_{suffix}'
+                    metadata = child_vector_resources(artifact, entry, 0)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    local_err = f'{type(exc).__name__}: {exc}'
             finally:
                 if context.value and (result := library.aclrtFree(context)):
                     logger.error('Releasing SDK AllReduce parameters failed (%s)', result)
-            entry = f'mk_sdk_allreduce_{suffix}'
-            metadata = child_vector_resources(artifact, entry, 0)
+            outcomes = _agree_across_ranks(group, local_err)
+            if any(err is not None for err in outcomes):
+                raise NotImplementedError(f'SDK AIV AllReduce preparation failed across ranks: {outcomes}')
             self._aiv_parameters[key] = descriptor, entry, blocks, artifact, metadata, self._aiv_group
             return CollectiveKernel(
                 entry=entry, artifact=artifact, blocks=blocks, resources=metadata, domain=self._aiv_group,

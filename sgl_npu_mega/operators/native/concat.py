@@ -1,5 +1,7 @@
 """A5 ConcatD for dense inputs along the last axis."""
 
+import torch
+
 from ._helpers import a5_op, derive_op, register
 
 _CONCAT_TENSORS = {
@@ -37,15 +39,24 @@ ConcatD = a5_op('ConcatD', {  # pylint: disable=invalid-name
     ({'row': range(14, 33), 'left_width': 6144, 'right_width': 6144}, _CONCAT_PURE_COPY),
 ))
 
-ConcatDKVBytes = a5_op('ConcatD', {  # pylint: disable=invalid-name
-    'workspace_count': 1,
-    'attribute_values': {'concat_dim': (-1, 1)},
-    'input_tensor_list': 'x',
-    'input_tensor_list_count': 'N',
-    'torch_parameter_aliases': {'tensors': 'x', 'dim': 'concat_dim'},
-    'inputs': [['latent', 'uint8', ['row', 512]], ['rope', 'uint8', ['row', 128]],
-               ['scale', 'uint8', ['row', 16]]],
-    'outputs': [['y', 'uint8', ['row', 656]]],
-}, coarse={'vector': '*'}, core_num=8, torch_attributes=('concat_dim', 'N'))
+class _CatDispatch:
+    """Select the 2-way bf16 ConcatD contract; reject every other cat shape."""
 
-register('aten::cat', {2: ConcatD, 3: ConcatDKVBytes}, dispatch=0)
+    def capture_torch(self, capture, function, args, kwargs):
+        from bladert.graph.capture.registry import UnsupportedNativeCapture
+
+        tensors = args[0] if args else kwargs.get('tensors')
+        if not isinstance(tensors, (list, tuple)) or not tensors:
+            raise UnsupportedNativeCapture(f'{function} needs a non-empty tensor list')
+        dtypes = {getattr(tensor, 'dtype', None) for tensor in tensors}
+        if len(tensors) == 2 and dtypes == {torch.bfloat16}:
+            return ConcatD.capture_torch(capture, function, args, kwargs)
+        rendered = ', '.join(sorted(str(dtype) for dtype in dtypes))
+        raise UnsupportedNativeCapture(
+            f'{function} has no ConcatD contract for {len(tensors)} tensors of dtype {rendered}'
+        )
+
+
+# BladeRT keys list arguments only by length, so aten::cat uses this dispatcher
+# to keep a 2-way fp32 cat off the bf16 ConcatD contract.
+register('aten::cat', _CatDispatch())

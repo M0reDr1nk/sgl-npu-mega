@@ -1,6 +1,6 @@
 """A5 CANN fused AddRmsNorm and MXFP8 quantization row tiles."""
 
-from ._helpers import a5_op, register
+from ._helpers import FLOAT8_E4M3FN_DST_TYPE, a5_op, register
 
 AddRmsNormDynamicMxQuant = register(  # pylint: disable=invalid-name
     'npu::npu_add_rms_norm_dynamic_mx_quant',
@@ -8,7 +8,7 @@ AddRmsNormDynamicMxQuant = register(  # pylint: disable=invalid-name
         'tail_by_key': {'0': None},
         'omitted_optional_inputs': ('beta',),
         'fixed_attributes': {'output_rstd': False},
-        'torch_attribute_enums': {'dst_type': {24: 36, 292: 36}},
+        'torch_attribute_enums': {'dst_type': FLOAT8_E4M3FN_DST_TYPE},
         'attribute_values': {'dst_type': (36,), 'scale_alg': (0,), 'round_mode': ('rint',)},
         'output_storage_dtypes': {'mxscale': 'uint8'},
         'empty_torch_outputs': (3,),

@@ -12,7 +12,7 @@ class NativeGatherTests(unittest.TestCase):
         import torch_npu
         from bladert.graph.capture import MegaCapture
         from bladert.graph.native import load_native
-        from sgl_npu_mega.operators.native import _TORCH_CAPTURE
+        from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
         if not torch.npu.is_available():
             self.skipTest('NPU unavailable')
@@ -36,7 +36,7 @@ class NativeGatherTests(unittest.TestCase):
                         normalized, rstd = torch_npu.npu_rms_norm(embedded, gamma, epsilon=1e-5)
                         return embedded, normalized, rstd
 
-                    with MegaCapture(native_ops=_TORCH_CAPTURE) as capture:
+                    with MegaCapture(native_ops=TORCH_CAPTURE) as capture:
                         actual = forward(capture)
                         for tensor in actual:
                             capture.retain_output(tensor)

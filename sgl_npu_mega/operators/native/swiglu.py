@@ -1,6 +1,6 @@
 """CANN SwiGlu with an independently schedulable row-major Vector grid."""
 
-from ._helpers import a5_op, derive_op, register
+from ._helpers import FLOAT8_E4M3FN_DST_TYPE, a5_op, derive_op, register
 
 SwiGlu = register(  # pylint: disable=invalid-name
     'npu::npu_swiglu',
@@ -19,7 +19,7 @@ SwiGlu = register(  # pylint: disable=invalid-name
 _MX_BASE = a5_op('SwigluMxQuant', {
     'tail_by_key': {'40': None},
     'omitted_optional_inputs': ('group_index',),
-    'torch_attribute_enums': {'activate_dim': {-1: 1, 1: 1}, 'dst_type': {24: 36, 292: 36}},
+    'torch_attribute_enums': {'activate_dim': {-1: 1, 1: 1}, 'dst_type': FLOAT8_E4M3FN_DST_TYPE},
     'attribute_values': {'activate_left': (True,), 'swiglu_mode': (0,), 'group_mode': (0,),
                          'axis': (-1,), 'dst_type': (36,), 'round_mode': ('rint',),
                          'scale_alg': (0,), 'max_dtype_value': (0.,)},

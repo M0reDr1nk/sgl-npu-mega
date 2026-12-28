@@ -14,7 +14,7 @@ class NativeRmsNormDynamicMxQuantTests(unittest.TestCase):
         from bladert.graph.native import load_native
         from sgl_npu_mega.layers.layernorm import RMSNormDynamicMxFp8
         from sgl_npu_mega.layers.quant_linear import mxfp8_projection
-        from sgl_npu_mega.operators.native import _TORCH_CAPTURE
+        from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
         if not torch.npu.is_available():
             self.skipTest('NPU unavailable')
@@ -40,7 +40,7 @@ class NativeRmsNormDynamicMxQuantTests(unittest.TestCase):
                     def project(q, scale):
                         return mxfp8_projection(q, weight, scale, weight_scale, torch.bfloat16)
 
-                    with MegaCapture(native_ops=_TORCH_CAPTURE) as capture:
+                    with MegaCapture(native_ops=TORCH_CAPTURE) as capture:
                         actual = norm(x, 1e-6)
                         # Retain before first consumer, since capture recycles consumed storage.
                         for value in actual:

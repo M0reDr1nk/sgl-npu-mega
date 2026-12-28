@@ -16,7 +16,7 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
         import torch_npu
         from bladert.graph.capture import MegaCapture
         from bladert.graph.native import load_native
-        from sgl_npu_mega.operators.native import _TORCH_CAPTURE
+        from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
         if not torch.npu.is_available():
             raise unittest.SkipTest('NPU unavailable')
@@ -24,7 +24,7 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
         torch.npu.set_device(cls.device)
         load_native()
         cls.torch, cls.npu = torch, torch_npu
-        cls.capture, cls.native_ops = MegaCapture, _TORCH_CAPTURE
+        cls.capture, cls.native_ops = MegaCapture, TORCH_CAPTURE
 
     def test_balanced_rows_and_tail_feed_native_projection(self):
         torch, npu = self.torch, self.npu

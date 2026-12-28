@@ -29,12 +29,7 @@ _ROUTE_COUNTS = a5_op('MoeInitRoutingV3', {
     'expert_tokens_num_flag', 'quant_mode', 'active_expert_range', 'row_idx_type',
 ))
 
-_ROUTE = derive_op(_ROUTE_COUNTS, {
-    'dimension_minimums': {'tokens': 6},
-    'attribute_values': dict(_ROUTE_COUNTS.contract['attribute_values'], expert_tokens_num_type=(0,)),
-})
-
 MoeInitRoutingV3 = register(  # pylint: disable=invalid-name
     'npu::npu_moe_init_routing_v2',
-    [_ROUTE_COUNTS, _ROUTE],
+    [_ROUTE_COUNTS],
 )

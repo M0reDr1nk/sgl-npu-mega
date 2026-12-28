@@ -8,6 +8,7 @@ AIV lanes.
 
 from __future__ import annotations
 
+import logging
 import torch
 from torch import Tensor
 import torch_npu
@@ -16,8 +17,10 @@ from bladert.graph.ops import AscendCOp, CaptureResult, KernelType, OpType, regi
 
 from sgl_npu_mega.operators.ascendc._payload import ASCENDC_OPS
 
+logger = logging.getLogger(__name__)
 _PACK_SCATTER_KV = OpType.register("PACK_SCATTER_DSA_C8_KV")
 _MAX_ROWS = 256
+_WARNED_PAYLOAD_UNAVAILABLE = False
 
 
 @register("mk_ascendc", op_type=_PACK_SCATTER_KV, kernel_type=KernelType.AscendC_VEC)
@@ -82,7 +85,16 @@ def try_pack_scatter_dsa_c8_kv(
     capture,
 ) -> bool:
     """Fuse C8 KV-cache pack+scatter under capture; return False to fall back."""
-    if capture is None or ASCENDC_OPS is None:
+    global _WARNED_PAYLOAD_UNAVAILABLE
+    if capture is None:
+        return False
+    if ASCENDC_OPS is None:
+        if not _WARNED_PAYLOAD_UNAVAILABLE:
+            _WARNED_PAYLOAD_UNAVAILABLE = True
+            logger.warning(
+                "pack_scatter_dsa_c8_kv payload unavailable; falling back to "
+                "kv_pool.set_kv_buffer (torch.cat + scatter)"
+            )
         return False
     if not getattr(kv_pool, "dsa_kv_cache_store_c8", False):
         return False

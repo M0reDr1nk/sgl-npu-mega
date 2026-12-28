@@ -1,6 +1,6 @@
 """CANN DynamicMxQuant with matched data and scale tiles on A5."""
 
-from ._helpers import a5_op, register
+from ._helpers import FLOAT8_E4M3FN_DST_TYPE, a5_op, register
 
 DYNAMIC_MX_QUANT_ATTRIBUTES = {
     'axis': -1, 'round_mode': 'rint', 'dst_type': 36, 'blocksize': 32,
@@ -17,8 +17,7 @@ DynamicMxQuant = register(  # pylint: disable=invalid-name
             'scale_alg': (0, 1),
         },
         'torch_parameter_aliases': {'block_size': 'blocksize'},
-        # Torch ScalarType::Float8_e4m3fn = 24, CANN GE DT_FLOAT8_E4M3FN = 36.
-        'torch_attribute_enums': {'dst_type': {24: 36, 292: 36}},
+        'torch_attribute_enums': {'dst_type': FLOAT8_E4M3FN_DST_TYPE},
         'output_storage_dtypes': {'mxscale': 'uint8'},
         'extents': {'row': 'rowNum', 'column': 'colNum'},
         'steps': {'row': 'rowNormalBlockNum', 'column': ('colNormalBlockNum', 256)},

@@ -479,6 +479,120 @@ class CollectiveCaptureTests(unittest.TestCase):
                 with self.assertRaises(NotImplementedError):
                     provider.prepare_all_reduce(tiny, group)
 
+    def test_hccl_comm_handle_rejects_non_int_wrapper(self):
+        fake_group = Mock()
+        fake_group._get_backend.return_value.get_hccl_comm.return_value = object()
+        with self.assertRaises(TypeError):
+            collectives_provider._hccl_comm_handle(fake_group, 0)
+        fake_group._get_backend.return_value.get_hccl_comm.return_value = True
+        with self.assertRaises(TypeError):
+            collectives_provider._hccl_comm_handle(fake_group, 0)
+        fake_group._get_backend.return_value.get_hccl_comm.return_value = 0x1234
+        self.assertEqual(collectives_provider._hccl_comm_handle(fake_group, 0), 0x1234)
+
+    def test_p2p_enable_peer_failure_falls_back_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p2p_allreduce_bfloat16.bin").write_bytes(b"bin")
+            group = object()
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider.world = 2
+            provider._reference_group = lambda: group
+            provider._p2p_state = None
+            provider._p2p_domain = object()
+            provider._p2p_metas = {}
+
+            def fake_malloc(_size, out_ptr):
+                out_ptr._obj.value = 0x5000
+                return 0
+
+            def fake_export(_ptr, _size, key_buf, _cap):
+                key_buf.value = b"key0"
+                return 0
+
+            def fake_tgid(out_bare):
+                out_bare._obj.value = 1234
+                return 0
+
+            provider._library.mk_p2p_malloc = Mock(side_effect=fake_malloc)
+            provider._library.mk_p2p_memset = Mock(return_value=0)
+            provider._library.mk_p2p_export = Mock(side_effect=fake_export)
+            provider._library.mk_p2p_get_bare_tgid = Mock(side_effect=fake_tgid)
+            provider._library.mk_p2p_set_import_pids = Mock(return_value=0)
+            provider._library.mk_p2p_enable_peer = Mock(return_value=507001)
+            provider._library.mk_p2p_import = Mock(return_value=0)
+            provider._library.mk_p2p_free = Mock(return_value=0)
+            provider._library.mk_p2p_close = Mock(return_value=0)
+
+            call_idx = {"n": 0}
+
+            def fake_gather(out_list, local_item, group=None):
+                call_idx["n"] += 1
+                if call_idx["n"] == 1:
+                    out_list[:] = [local_item, (5678, 1, b"key1")]
+                elif call_idx["n"] == 2:
+                    out_list[:] = [local_item, True]
+                else:
+                    out_list[:] = [local_item, True]
+
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (
+                patch.object(collectives_provider, "child_vector_resources", return_value={"regs": 2}),
+                patch.object(collectives_provider.dist, "get_rank", return_value=0),
+                patch.object(collectives_provider.dist, "all_gather_object", side_effect=fake_gather),
+                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+            ):
+                self.assertIsNone(provider._ensure_p2p(group))
+            self.assertFalse(provider._p2p_state)
+            provider._library.mk_p2p_import.assert_not_called()
+            provider._library.mk_p2p_free.assert_called_once()
+
+    def test_aiv_probe_peer_failure_destroys_group_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            group = object()
+            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, root)
+            provider.world = 2
+            provider._reference_group = lambda: group
+            provider._p2p_state = False
+            aiv_group = NS(
+                _get_backend=lambda _dev: NS(get_hccl_comm=lambda _d: 0x1234)
+            )
+            provider._new_group = Mock(return_value=aiv_group)
+
+            def fake_query(_comm, mode_ptr):
+                mode_ptr._obj.value = collectives_provider._AIV_QUERY_MODE
+                return 0
+
+            provider._library.mk_sdk_hccl_query_mode = Mock(side_effect=fake_query)
+            source = NS(
+                dtype=torch.bfloat16,
+                shape=(8, 6144),
+                device=NS(type="npu", index=0),
+                numel=lambda: 8 * 6144,
+                element_size=lambda: 2,
+            )
+
+            def peer_failed(out_list, local_item, group=None):
+                out_list[:] = [local_item, "peer probe failed"]
+
+            fake_npu = NS(device=lambda _dev: nullcontext())
+            with (
+                patch.object(provider, "_eligible", return_value=True),
+                patch.object(collectives_provider, "_vector_core_count", return_value=64),
+                patch.object(collectives_provider.dist, "is_initialized", return_value=True),
+                patch.object(collectives_provider.dist, "ProcessGroup", object),
+                patch.object(collectives_provider.dist, "get_world_size", return_value=2),
+                patch.object(collectives_provider.dist, "all_gather_object", side_effect=peer_failed),
+                patch.object(collectives_provider.dist, "destroy_process_group") as destroy,
+                patch.object(collectives_provider.torch, "npu", fake_npu, create=True),
+            ):
+                with self.assertRaises(NotImplementedError):
+                    provider.prepare_all_reduce(source, group)
+            destroy.assert_called_once_with(aiv_group)
+            self.assertIsNone(provider._aiv_group)
+            self.assertFalse(provider.aiv_allreduce)
+
 
 if __name__ == "__main__":
     unittest.main()

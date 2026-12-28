@@ -12,7 +12,7 @@ class NativeAttentionTests(unittest.TestCase):
         import torch_npu as npu
         from bladert.graph.capture import MegaCapture
         from bladert.graph.native import load_native
-        from sgl_npu_mega.operators.native import _TORCH_CAPTURE
+        from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
         if not torch.npu.is_available():
             self.skipTest('NPU unavailable')
@@ -84,7 +84,7 @@ class NativeAttentionTests(unittest.TestCase):
                         return (slice(None), slice(count)) if layout == 'BSND' else slice(None)
 
                     change(0, 2112)
-                    with MegaCapture(native_ops=_TORCH_CAPTURE) as capture:
+                    with MegaCapture(native_ops=TORCH_CAPTURE) as capture:
                         actual = forward(capture)
                         capture.retain_output(actual[1])
                     graph = capture.build(device_id=device_id)

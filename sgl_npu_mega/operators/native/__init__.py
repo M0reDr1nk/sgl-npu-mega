@@ -40,6 +40,4 @@ from . import (  # noqa: F401
 )
 from .. import collectives as _collectives  # noqa: F401
 
-# Backward-compatible alias
-_TORCH_CAPTURE = TORCH_CAPTURE
 __all__ = ["TORCH_CAPTURE", "register"]

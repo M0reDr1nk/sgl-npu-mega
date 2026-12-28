@@ -70,8 +70,10 @@ Dispatch Key Conventions / ``register(..., dispatch=...)`` 分发键说明
 - ``dispatch=None`` (default): Direct 1-to-1 operator or list of candidate ops.
   默认：单个 ``TiledOperator`` 或候选列表。
 - ``dispatch=<int>``: Dispatch dict keyed by input arg ``i``'s dtype, rank, or
-  list length (e.g. ``dispatch=0`` for ``aten::add.Tensor`` / ``aten::cat``).
-  按第 ``i`` 个输入张量的 dtype、rank 或 list 长度查表分发。
+  list length (e.g. ``dispatch=0`` for ``aten::add.Tensor``). List arguments
+  are keyed only by length, so ``aten::cat`` uses a dtype-aware dispatcher.
+  按第 ``i`` 个输入张量的 dtype、rank 或 list 长度查表分发。list 参数只按长度
+  分发，因此 ``aten::cat`` 另做 dtype 守卫。
 - ``dispatch='<attr>'``: Dispatch dict keyed by keyword/scalar attribute value
   (e.g. ``dispatch='layout_query'`` for BSND vs TND attention).
   按指定标量属性名的值查表分发（如 ``'BSND'`` / ``'TND'``）。
@@ -92,18 +94,71 @@ Notes / 注意事项
   通过 ``collective_op(...)``（或实现 ``capture_torch(...)``）调用 ``register(...)`` 接入。
 """
 
+import torch
 from bladert.graph.ops import TiledOperator
 
 # Populated by each operator module via register(...).
 TORCH_CAPTURE: dict = {}
 
+# CANN GE DataType for Float8_e4m3fn.
+GE_FLOAT8_E4M3FN = 36
+# Torch ScalarType for Float8_e4m3fn on torch <= 2.4, kept for older dispatchers.
+LEGACY_TORCH_FLOAT8_E4M3FN = 24
+
+
+def _torch_scalar_type_id(dtype) -> int | None:
+    """Best-effort ScalarType integer for a torch.dtype."""
+    scalar_type = getattr(getattr(torch, "_C", None), "ScalarType", None)
+    if scalar_type is None:
+        return None
+    name = str(dtype).removeprefix("torch.")
+    enum_name = {
+        "float32": "Float",
+        "bfloat16": "BFloat16",
+        "int32": "Int",
+        "int64": "Long",
+        "float8_e4m3fn": "Float8_e4m3fn",
+    }.get(name)
+    if enum_name is None or not hasattr(scalar_type, enum_name):
+        return None
+    return int(getattr(scalar_type, enum_name))
+
+
+def _scalar_type_key(dtype, fallback: int) -> int:
+    resolved = _torch_scalar_type_id(dtype)
+    return fallback if resolved is None else resolved
+
+
 # Torch ScalarType -> CANN GE DataType.
 TORCH_TO_GE_DTYPE = {
-    3: 3,    # int32 -> DT_INT32
-    4: 9,    # int64 -> DT_INT64
-    6: 0,    # float32 -> DT_FLOAT
-    15: 27,  # bfloat16 -> DT_BF16
+    _scalar_type_key(torch.int32, 3): 3,       # int32 -> DT_INT32
+    _scalar_type_key(torch.int64, 4): 9,       # int64 -> DT_INT64
+    _scalar_type_key(torch.float32, 6): 0,     # float32 -> DT_FLOAT
+    _scalar_type_key(torch.bfloat16, 15): 27,  # bfloat16 -> DT_BF16
 }
+
+
+def float8_e4m3fn_dst_type_map() -> dict:
+    """Accept every dst_type encoding this stack uses for Float8_e4m3fn.
+
+    Capture may see ``torch_npu.float8_e4m3fn`` (292 on torch_npu 2.13), the
+    ``torch.float8_e4m3fn`` dtype object, or the legacy Torch ScalarType 24.
+    All of them map to CANN GE 36.
+    """
+    mapping = {LEGACY_TORCH_FLOAT8_E4M3FN: GE_FLOAT8_E4M3FN}
+    mapping[torch.float8_e4m3fn] = GE_FLOAT8_E4M3FN
+    scalar = _torch_scalar_type_id(torch.float8_e4m3fn)
+    if scalar is not None:
+        mapping[scalar] = GE_FLOAT8_E4M3FN
+    try:
+        import torch_npu  # pylint: disable=import-outside-toplevel
+    except Exception:  # pylint: disable=broad-exception-caught
+        return mapping
+    mapping[torch_npu.float8_e4m3fn] = GE_FLOAT8_E4M3FN
+    return mapping
+
+
+FLOAT8_E4M3FN_DST_TYPE = float8_e4m3fn_dst_type_map()
 
 # CANN packs Torch MXFP8 group sizes [1, 1, 32] into one integer.
 MXFP8_GROUP_SIZE = (1 << 32) | (1 << 16) | 32

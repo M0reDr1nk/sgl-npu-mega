@@ -89,7 +89,7 @@ class DirectRouteWindowTests(unittest.TestCase):
             from sgl_npu_mega.operators.native.moe_init_routing_v3 import MoeInitRoutingV3
         except Exception as exc:  # pragma: no cover - requires bladert
             self.skipTest(f"requires bladert: {exc}")
-        self.assertEqual(len(MoeInitRoutingV3), 2)
+        self.assertEqual(len(MoeInitRoutingV3), 1)
         for route in MoeInitRoutingV3:
             self.assertTrue(route.reuse_workspace)
             self.assertEqual(route.retained_outputs, {"expanded_row_idx"})

@@ -18,7 +18,7 @@ class NativeGroupedMatmulSwigluTests(unittest.TestCase):
         import torch_npu as npu
         from bladert.graph.capture import MegaCapture
         from bladert.graph.native import load_native
-        from sgl_npu_mega.operators.native import _TORCH_CAPTURE
+        from sgl_npu_mega.operators.native import TORCH_CAPTURE
 
         if not torch.npu.is_available():
             self.skipTest('NPU unavailable')
@@ -84,7 +84,7 @@ class NativeGroupedMatmulSwigluTests(unittest.TestCase):
                 with self.subTest(rows=rows):
                     source = torch.randn(rows, inner, dtype=torch.bfloat16, device=device) * .1
                     groups = torch.tensor([0, rows, 0, 0], dtype=torch.int64, device=device)
-                    with MegaCapture(native_ops=_TORCH_CAPTURE) as capture:
+                    with MegaCapture(native_ops=TORCH_CAPTURE) as capture:
                         x, xs = npu.npu_dynamic_mx_quant(source, dst_type=torch.float8_e4m3fn)
                         q, qs = gateup(x, xs, groups, 1)
                         for value in (q, qs):
