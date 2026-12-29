@@ -15,7 +15,7 @@ from sglang.srt.model_executor.forward_context import (
 )
 from sglang.srt.speculative.eagle_utils import per_step_draft_out_cache_loc
 
-from sgl_npu_mega.integration.policy import page_slots
+from sgl_npu_mega.integration.policy import expert_pool_config, page_slots
 from sgl_npu_mega.integration.routing import TargetRoute
 
 
@@ -98,7 +98,7 @@ def target_shape_ok(batch, steps: int) -> bool:
     return False
 
 
-def _packed_layout_reasons(model, pool):
+def _packed_layout_reasons(model, pool, *, expert_pool=None):
     from sglang.srt.hardware_backend.npu.memory_pool_npu import NPUMLATokenToKVPool
 
     reasons = []
@@ -124,6 +124,11 @@ def _packed_layout_reasons(model, pool):
         "index_head_dim": 128,
         "vocab_size": 154880,
     }
+    if expert_pool is not None:
+        dims.update(
+            n_routed_experts=256, num_experts_per_tok=8, scoring_func="sigmoid",
+            topk_method="noaux_tc", n_group=1, topk_group=1, norm_topk_prob=True,
+        )
     reasons.extend(
         f"{name}={getattr(model.config, name, None)!r}, expected {size}"
         for name, size in dims.items()
@@ -140,7 +145,8 @@ def accept(model, pool, *, draft: bool):
         is_mla_preprocess_enabled,
     )
 
-    reasons = _packed_layout_reasons(model, pool)
+    expert_pool = None if draft else expert_pool_config()
+    reasons = _packed_layout_reasons(model, pool, expert_pool=expert_pool)
     if reasons:
         return reasons, None
     if model.model.embed_tokens.weight.shape != (
@@ -157,6 +163,7 @@ def accept(model, pool, *, draft: bool):
         ], None
     bridge_cls = NextNBridge if draft else Glm52PackedDecodeBridge
     bridge = bridge_cls(model, packed_rope_split_half=is_mla_preprocess_enabled())
+    bridge.expert_pool = expert_pool
     try:
         bridge._validate_pool(pool, 1 if draft else model.config.num_hidden_layers)
         bridge._indexer_rope_cache(bridge._get_first_attention())
@@ -206,6 +213,8 @@ class _DecodeBuffers:
     previous_hidden_states: torch.Tensor | None = None
     short_context_indices: torch.Tensor | None = None
     seed_topk_indices: torch.Tensor | None = None
+    expert_pool_votes: torch.Tensor | None = None
+    expert_pool_live_rows: int = 0
 
 
 class Glm52PackedDecodeBridge:
@@ -213,6 +222,7 @@ class Glm52PackedDecodeBridge:
 
     def __init__(self, model, *, packed_rope_split_half=True):
         self.model = model
+        self.expert_pool: tuple[int, int] | None = None
         self._packed_rope_split_half = packed_rope_split_half
         self._shared_cache = None
         self._shared_pool = None
@@ -315,6 +325,11 @@ class Glm52PackedDecodeBridge:
             )
         # 512 FP8 values, four FP32 scales and 64 BF16 rotary values.
         expected_cache_dim = 512 + 4 * 4 + 64 * 2
+        if getattr(pool, "quant_block_size", None) != 128:
+            raise RuntimeError(
+                "MegaKernel packed MLAPO requires quant_block_size=128, got "
+                f"{getattr(pool, 'quant_block_size', None)!r}."
+            )
         if (
             pool.page_size != 128
             or pool.index_page_size != pool.page_size
@@ -520,44 +535,99 @@ class Glm52PackedDecodeBridge:
         return buffers
 
     @staticmethod
-    def _fill_block_tables(buffers, forward_batch, block_size, *, kv_seq_len):
+    def _fill_block_tables(
+        buffers,
+        forward_batch,
+        block_size,
+        *,
+        kv_seq_len,
+        raw_batch_size=None,
+        req_pool_indices=None,
+        steps=1,
+    ):
         # Slice the page starts before gathering the row. This also bounds reads
         # when the request table is narrower than the graph's page columns.
         width = buffers.block_tables.shape[1]
         table = _request_table()[:, : width * block_size : block_size]
-        slots = table.index_select(0, forward_batch.req_pool_indices.long())
-        pages = slots.div(block_size, rounding_mode="floor")
-        pages = pages.repeat(kv_seq_len.numel() // pages.shape[0], 1)
-        columns = pages.shape[1]
-        buffers.block_tables[:, :columns].copy_(
-            pages.masked_fill(buffers.page_starts[:columns] >= kv_seq_len.view(-1, 1), -1)
+        indices = (
+            forward_batch.req_pool_indices
+            if req_pool_indices is None
+            else req_pool_indices
         )
-        if columns < buffers.block_tables.shape[1]:
-            buffers.block_tables[:, columns:].fill_(-1)
+        raw_bs = indices.numel() if raw_batch_size is None else int(raw_batch_size)
+        indices = indices[:raw_bs].long()
+        total_rows = kv_seq_len.numel()
+        if raw_batch_size is None:
+            slots = table.index_select(0, indices)
+            pages = slots.div(block_size, rounding_mode="floor")
+            pages = pages.repeat(total_rows // pages.shape[0], 1)
+            columns = pages.shape[1]
+            buffers.block_tables[:, :columns].copy_(
+                pages.masked_fill(buffers.page_starts[:columns] >= kv_seq_len.view(-1, 1), -1)
+            )
+            if columns < width:
+                buffers.block_tables[:, columns:].fill_(-1)
+            return
 
-    def _prepare(self, batch, ids, positions, phase):
+        # Padded batch: fill [steps, raw_bs] from the request table and point
+        # padded rows [raw_bs:batch_size] at dummy page 0 only.
+        batch_size = total_rows // steps
+        slots = table.index_select(0, indices)
+        pages = slots.div(block_size, rounding_mode="floor")
+        columns = pages.shape[1]
+        bt_view = buffers.block_tables.view(steps, batch_size, width)
+        kv_view = kv_seq_len.view(steps, batch_size, 1)
+        bt_view[:, :raw_bs, :columns].copy_(
+            pages.unsqueeze(0).expand(steps, raw_bs, columns).masked_fill(
+                buffers.page_starts[:columns] >= kv_view[:, :raw_bs, :], -1
+            )
+        )
+        if columns < width:
+            bt_view[:, :raw_bs, columns:].fill_(-1)
+        if raw_bs < batch_size:
+            bt_view[:, raw_bs:, :].fill_(-1)
+            bt_view[:, raw_bs:, 0].zero_()
+
+    def _prepare(self, batch, ids, positions, phase, *, padded_batch_size=None):
         pool = get_token_to_kv_pool()
         cache = self._get_shared_cache(pool)
-        rows, size = ids.numel(), batch.batch_size
+        rows, raw_size = ids.numel(), batch.batch_size
+        size = raw_size if padded_batch_size is None else int(padded_batch_size)
         if (
-            size < 1 or rows % size
+            raw_size < 1 or raw_size > size or rows % raw_size
             or positions.shape != (rows,)
             or batch.out_cache_loc.numel() != rows
-            or batch.req_pool_indices.numel() != size
+            or batch.req_pool_indices.numel() != raw_size
         ):
             raise ValueError("Expected equal query widths and one physical write slot per token")
+        width = rows // raw_size
+        padded_rows = size * width
         b = self._get_phase_buffers(
             phase=phase,
             batch_size=size,
-            num_tokens=rows,
+            num_tokens=padded_rows,
             block_table_width=page_slots(),
             page_size=pool.page_size,
             device=ids.device,
         )
         if phase == "verify_short" and b.short_context_indices is None:
             b.short_context_indices = torch.empty(
-                (size, rows // size, 1, self.index_topk), dtype=torch.int32, device=ids.device
+                (size, width, 1, self.index_topk), dtype=torch.int32, device=ids.device
             )
+        if (self.expert_pool is not None and phase in ("verify", "verify_short")
+                and b.expert_pool_live_rows != rows):
+            protected, suffix_experts = self.expert_pool
+            top_k = self.model.config.num_experts_per_tok
+            if protected < width and suffix_experts < top_k:
+                # Reuse the captured address. -1 marks padding, 0 restricts without voting.
+                if b.expert_pool_votes is None:
+                    b.expert_pool_votes = torch.empty(padded_rows, dtype=torch.int32, device=ids.device)
+                live = b.expert_pool_votes[:rows].view(raw_size, width)
+                live.fill_(suffix_experts)
+                live[:, :protected] = top_k
+                if rows < padded_rows:
+                    b.expert_pool_votes[rows:].fill_(-1)
+            b.expert_pool_live_rows = rows
         if ids.device.type == "npu":
             from .target_metadata import stage_target
 
@@ -567,17 +637,32 @@ class Glm52PackedDecodeBridge:
                 self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                 split_half=self._packed_rope_split_half,
                 index_rope=self._indexer_rope_cache(self._get_first_attention()),
+                padded_batch=size,
             )
         else:
-            b.input_ids.copy_(ids)
-            b.positions.copy_(positions)
-            b.kv_seq_len.copy_(positions.reshape(size, -1)[:, -1] + 1)
-            b.slot_mapping.copy_(batch.out_cache_loc.reshape(-1, 1))
-            self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
+            b.input_ids[:rows].copy_(ids)
+            b.positions[:rows].copy_(positions)
+            b.kv_seq_len[:raw_size].copy_(positions.reshape(raw_size, -1)[:, -1] + 1)
+            b.slot_mapping[:rows].copy_(batch.out_cache_loc.reshape(-1, 1))
+            if raw_size < size:
+                b.input_ids[rows:].zero_()
+                b.positions[rows:].zero_()
+                b.kv_seq_len[raw_size:].fill_(1)
+                b.slot_mapping[rows:].zero_()
+            self._fill_block_tables(
+                b,
+                batch,
+                pool.page_size,
+                kv_seq_len=b.kv_seq_len,
+                raw_batch_size=raw_size if raw_size < size else None,
+            )
             self._stage_rope(b)
             if b.short_context_indices is not None:
                 index = torch.arange(self.index_topk, device=positions.device)
                 visible = b.positions.reshape(size, -1, 1, 1) + 1
+                if raw_size < size:
+                    visible = visible.clone()
+                    visible[raw_size:].fill_(1)
                 b.short_context_indices.copy_(torch.where(index < visible, index, -1))
         return self._step_info(batch, pool, cache, b), b
 
@@ -620,6 +705,7 @@ class Glm52PackedDecodeBridge:
             indexer_sin_cache=b.indexer_sin_cache,
             packed_rope_split_half=self._packed_rope_split_half,
             kv_pool=pool,
+            expert_pool_votes=b.expert_pool_votes,
         )
 
     def clear_warmup_prefix(self, slots):
@@ -634,6 +720,7 @@ class Glm52PackedDecodeBridge:
             index.view(torch.uint8).index_fill_(0, slots, 0)
             scale.index_fill_(0, slots, 1)
 
+    @contextmanager
     def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Lay out Target query tokens starting at position zero.
 
@@ -641,8 +728,12 @@ class Glm52PackedDecodeBridge:
         causal attention reads them, so it needs no pre-initialized prefix slot
         (unlike ``NextNBridge``, which starts at position 1 and zeroes slot 0).
         """
+        from sgl_npu_mega.models.glm52.glm5_2_collectives import collective_p2p_policy
+
         width = batch.input_ids.numel() // batch.batch_size
-        return _stage_capture_batch(batch, width=width, borrow_kv=borrow_kv)
+        with collective_p2p_policy():
+            with _stage_capture_batch(batch, width=width, borrow_kv=borrow_kv) as prepared:
+                yield prepared
 
     def supports_batch_layout(self, batch, mode, *, steps, capture=False):
         """Check the target decode or verify input layout."""
@@ -667,12 +758,19 @@ class Glm52PackedDecodeBridge:
             batch = _spec_prewarm_batch(batch)
         self._target_inputs(batch, torch.zeros_like(batch.input_ids), mode, variant)
 
-    def _target_inputs(self, batch, input_ids, mode, variant):
+    def _target_inputs(self, batch, input_ids, mode, variant, *, padded_batch_size=None):
+        extra = {}
+        if padded_batch_size is not None:
+            extra["padded_batch_size"] = padded_batch_size
         if mode == "target_verify":
             return self.build_target_verify(
-                batch, input_ids, batch.positions, short=variant == TargetRoute.SHORT
+                batch,
+                input_ids,
+                batch.positions,
+                short=variant == TargetRoute.SHORT,
+                **extra,
             )
-        return self.build(batch, input_ids, batch.positions)
+        return self.build(batch, input_ids, batch.positions, **extra)
 
     def make_capture_recorder(self, runtime, batch, *, mode, variant, steps):
         """Stage Target inputs before returning its BlockRT recorder."""
@@ -684,11 +782,26 @@ class Glm52PackedDecodeBridge:
         return build
 
     def replay(
-        self, unit, batch, *, mode, variant, steps, shape_key, copy_output
+        self,
+        unit,
+        batch,
+        *,
+        mode,
+        variant,
+        steps,
+        shape_key,
+        copy_output,
+        padded_batch_size=None,
     ):
         from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 
-        step = self._target_inputs(batch, batch.input_ids, mode, variant)
+        step = self._target_inputs(
+            batch,
+            batch.input_ids,
+            mode,
+            variant,
+            padded_batch_size=padded_batch_size,
+        )
         unit.update(step.info, step.ids, step.positions)
         unit.replay()
         logits, hidden = unit.outputs
@@ -701,17 +814,25 @@ class Glm52PackedDecodeBridge:
             ),
         )
 
-    def build(self, forward_batch, input_ids, positions):
+    def build(self, forward_batch, input_ids, positions, *, padded_batch_size=None):
         """Build step inputs for one decode iteration."""
-        info, buffers = self._prepare(forward_batch, input_ids, positions, "decode")
+        info, buffers = self._prepare(
+            forward_batch, input_ids, positions, "decode",
+            padded_batch_size=padded_batch_size,
+        )
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
-    def build_target_verify(self, forward_batch, input_ids, positions, *, short=False):
+    def build_target_verify(
+        self, forward_batch, input_ids, positions, *, short=False, padded_batch_size=None
+    ):
         """Build step inputs for a target-verify iteration, optionally short-context."""
         if short and not self.short_verify:
             raise ValueError("Short target verify requires a supported index width and head count")
         phase = "verify_short" if short else "verify"
-        info, buffers = self._prepare(forward_batch, input_ids, positions, phase)
+        info, buffers = self._prepare(
+            forward_batch, input_ids, positions, phase,
+            padded_batch_size=padded_batch_size,
+        )
         return StepInputs(info, buffers.input_ids, buffers.positions)
 
 
@@ -780,9 +901,22 @@ class NextNBridge(Glm52PackedDecodeBridge):
             and hidden.shape == (size, self.model.config.hidden_size)
         )
 
-    def _mtp_inputs(self, batch, ids, hidden, slots, *, short=False):
-        first, later = self.suffix(batch, ids, batch.positions, hidden, slots, short=short)
-        size = batch.batch_size
+    def _mtp_inputs(
+        self, batch, ids, hidden, slots, *, short=False, padded_batch_size=None
+    ):
+        extra = {}
+        if padded_batch_size is not None:
+            extra["padded_batch_size"] = padded_batch_size
+        first, later = self.suffix(
+            batch,
+            ids,
+            batch.positions,
+            hidden,
+            slots,
+            short=short,
+            **extra,
+        )
+        size = ids.shape[0] if padded_batch_size is None else int(padded_batch_size)
         device = first.ids.device
         key = (size, device)
         # Row indices are a stable capture input across replays of this shape.
@@ -797,18 +931,46 @@ class NextNBridge(Glm52PackedDecodeBridge):
             "next_batch_infos": later,
         }, first
 
-    def draft_round_inputs(self, batch, ids, hidden, *, steps, short, bind_output=False):
-        size = batch.batch_size
-        slots = per_step_draft_out_cache_loc(batch.out_cache_loc[: steps * size], size, 1, steps)
+    def draft_round_inputs(
+        self,
+        batch,
+        ids,
+        hidden,
+        *,
+        steps,
+        short,
+        bind_output=False,
+        padded_batch_size=None,
+    ):
+        raw_size = ids.shape[0]
+        slots = per_step_draft_out_cache_loc(
+            batch.out_cache_loc[: steps * raw_size], raw_size, 1, steps
+        )
         # The returned chain includes the seed; only N-1 steps write KV.
-        inputs, first = self._mtp_inputs(batch, ids, hidden, slots[:-1], short=short)
+        inputs, first = self._mtp_inputs(
+            batch,
+            ids,
+            hidden,
+            slots[:-1],
+            short=short,
+            padded_batch_size=padded_batch_size,
+        )
         if bind_output:
             inputs["draft_output_buffer"] = first.draft_tokens
         return inputs
 
-    def _draft_step_inputs(self, batch, ids, hidden, slots):
+    def _draft_step_inputs(
+        self, batch, ids, hidden, slots, *, padded_batch_size=None
+    ):
+        raw_size = ids.shape[0]
         first, _ = self.suffix(
-            batch, ids, batch.positions, hidden, slots.unsqueeze(0), phase="draft_step"
+            batch,
+            ids,
+            batch.positions,
+            hidden,
+            slots[:raw_size].unsqueeze(0),
+            phase="draft_step",
+            padded_batch_size=padded_batch_size,
         )
         return {
             "batch_info": first.info,
@@ -846,35 +1008,73 @@ class NextNBridge(Glm52PackedDecodeBridge):
         return partial(runtime.capture_suffix_graph, num_spec_steps=steps - 1, **inputs)
 
     def replay(
-        self, unit, batch, *, mode, variant, steps, shape_key, copy_output
+        self,
+        unit,
+        batch,
+        *,
+        mode,
+        variant,
+        steps,
+        shape_key,
+        copy_output,
+        raw_batch_size=None,
+        padded_batch_size=None,
     ):
         seed = batch.spec_info
         if mode == "draft_decode_step":
+            raw_bs = (
+                batch.input_ids.shape[0]
+                if raw_batch_size is None
+                else int(raw_batch_size)
+            )
+            padded_bs = (
+                raw_bs if padded_batch_size is None else int(padded_batch_size)
+            )
             inputs = self._draft_step_inputs(
-                batch, batch.input_ids, seed.hidden_states, batch.out_cache_loc
+                batch,
+                batch.input_ids[:raw_bs],
+                seed.hidden_states[:raw_bs],
+                batch.out_cache_loc,
+                padded_batch_size=padded_bs if padded_bs != raw_bs else None,
             )
             unit.update(**inputs)
             unit.replay()
-            return unit.outputs
+            return unit.outputs[:raw_bs] if raw_bs < padded_bs else unit.outputs
 
+        raw_bs = (
+            seed.topk_index.shape[0]
+            if raw_batch_size is None
+            else int(raw_batch_size)
+        )
+        padded_bs = (
+            batch.batch_size
+            if padded_batch_size is None
+            else int(padded_batch_size)
+        )
+        extra = {}
+        if padded_bs != raw_bs:
+            extra["padded_batch_size"] = padded_bs
         inputs = self.draft_round_inputs(
             batch,
-            seed.topk_index.reshape(-1),
-            seed.hidden_states,
+            seed.topk_index[:raw_bs].reshape(-1),
+            seed.hidden_states[:raw_bs],
             steps=steps,
             short=variant == TargetRoute.SHORT,
+            **extra,
         )
         unit.update(**inputs)
         unit.replay()
 
         tokens = unit.outputs.token_ids
-        size = batch.batch_size
-        if tokens.shape != (size, steps):
+        if tokens.shape != (padded_bs, steps):
             raise RuntimeError("Invalid NextN suffix width")
         return copy_output((shape_key, "tokens"), tokens, dtype=seed.topk_index.dtype)
 
+    @contextmanager
     def stage_capture_batch(self, batch, *, mode, steps, borrow_kv):
         """Borrow write slots for one draft step or a whole draft round."""
+        from sgl_npu_mega.models.glm52.glm5_2_collectives import collective_p2p_policy
+
         @contextmanager
         def _staged():
             with _stage_capture_batch(
@@ -897,20 +1097,49 @@ class NextNBridge(Glm52PackedDecodeBridge):
                         )
                 yield prepared
 
-        return _staged()
+        with collective_p2p_policy():
+            with _staged() as prepared:
+                yield prepared
 
-    def suffix(self, batch, ids, positions, hidden, slots, *, short=False, phase="suffix"):
+    def clear_warmup_prefix(self, slots):
+        """Initialize the one-token seed in the allocator's borrowed scratch pages."""
+        cache = self._shared_cache
+        if cache is None:
+            return
+        for keys, index, scale in zip(
+            cache.k_cache, cache.index_k_buffer, cache.index_k_scale_buffer
+        ):
+            keys.view(torch.uint8).flatten(0, 1).index_fill_(0, slots, 0)
+            index.view(torch.uint8).index_fill_(0, slots, 0)
+            scale.index_fill_(0, slots, 1)
+
+    def suffix(
+        self,
+        batch,
+        ids,
+        positions,
+        hidden,
+        slots,
+        *,
+        short=False,
+        phase="suffix",
+        padded_batch_size=None,
+    ):
         """Stage the suffix seed and return per-step decode inputs."""
-        size = batch.batch_size
+        raw_size = ids.shape[0] if ids.ndim == 1 else 0
+        size = raw_size if padded_batch_size is None else int(padded_batch_size)
         if (
-            size < 1 or batch.req_pool_indices.numel() != size
-            or ids.shape != (size,) or positions.shape != (size,)
-            or hidden.shape != (size, self.model.config.hidden_size)
+            raw_size < 1 or raw_size > size
+            or batch.req_pool_indices.numel() < raw_size
+            or positions.ndim != 1 or positions.shape[0] < raw_size
+            or hidden.shape != (raw_size, self.model.config.hidden_size)
         ):
             raise ValueError("Invalid suffix seed; expected [B] token/position and [B,H] hidden")
-        if slots.ndim != 2 or slots.shape[1] != size or len(slots) < 1:
+        if slots.ndim != 2 or slots.shape[1] != raw_size or len(slots) < 1:
             raise ValueError("Expected one D-local physical slot per request and step")
 
+        req_indices = batch.req_pool_indices[:raw_size]
+        live_positions = positions[:raw_size]
         # Stage [step, request] pages and RoPE once; each step keeps its own views.
         count = slots.shape[0]
         pool = get_token_to_kv_pool()
@@ -940,11 +1169,15 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 ids.device.type == "npu" and getattr(batch.spec_info, "custom_mask", None) is None
             )
             if b.previous_hidden_states is None:
-                b.previous_hidden_states = torch.empty_like(
-                    hidden, memory_format=torch.contiguous_format
+                b.previous_hidden_states = torch.empty(
+                    (size, hidden.shape[1]),
+                    dtype=hidden.dtype,
+                    device=hidden.device,
                 )
             if not use_device_staging:
-                b.previous_hidden_states.copy_(hidden)
+                b.previous_hidden_states[:raw_size].copy_(hidden)
+                if raw_size < size:
+                    b.previous_hidden_states[raw_size:].zero_()
             # GLM-5.2/5.3 MTP IndexShare seeds all draft decode steps with the
             # draft-extend verified prefix window [0..pos_step0-1], keeping
             # actual_seq_lengths_kv aligned with the visible prefix so CANN
@@ -955,7 +1188,9 @@ class NextNBridge(Glm52PackedDecodeBridge):
             use_seed_topk = (
                 not short
                 and phase == "suffix"
-                and self.has_valid_seed_topk(batch, size=size)
+                # Bound the seed by live rows. A padded graph's batch_size is
+                # larger, and padding rows must not count as a valid top-k.
+                and self.has_valid_seed_topk(batch, size=raw_size)
             )
             if use_seed_topk:
                 raw_seed_topk = batch.spec_info.dsa_topk_indices
@@ -975,35 +1210,64 @@ class NextNBridge(Glm52PackedDecodeBridge):
                 from .target_metadata import stage_target
 
                 stage_target(
-                    b, ids, positions, slots.reshape(-1), batch.req_pool_indices,
+                    b, ids, live_positions, slots.reshape(-1), req_indices,
                     _request_table(),
                     self._get_first_attention().rotary_emb.cos_sin_cache, pool.page_size,
                     steps=count, split_half=self._packed_rope_split_half,
                     index_rope=self._indexer_rope_cache(self._get_first_attention()),
                     fixed_prefix_window=fixed_prefix,
                     hidden=hidden,
+                    padded_batch=size,
                 )
             else:
-                seed.copy_(ids)
-                b.positions.view(count, size).copy_(
-                    positions + torch.arange(count, device=positions.device).view(-1, 1)
+                seed[:raw_size].copy_(ids)
+                if raw_size < size:
+                    seed[raw_size:].zero_()
+                pos_view = b.positions.view(count, size)
+                pos_view[:, :raw_size].copy_(
+                    live_positions + torch.arange(count, device=positions.device).view(-1, 1)
                 )
-                b.slot_mapping.copy_(slots.reshape(-1, 1))
+                if raw_size < size:
+                    pos_view[:, raw_size:].zero_()
+                slot_view = b.slot_mapping.view(count, size, 1)
+                slot_view[:, :raw_size, 0].copy_(slots)
+                if raw_size < size:
+                    slot_view[:, raw_size:, 0].zero_()
+                kv_view = b.kv_seq_len.view(count, size)
                 if fixed_prefix:
-                    prefix_len = positions.clamp_min(1)
-                    b.kv_seq_len.view(count, size).copy_(prefix_len.unsqueeze(0).expand(count, size))
+                    prefix_len = live_positions.clamp_min(1)
+                    kv_view[:, :raw_size].copy_(prefix_len.unsqueeze(0).expand(count, raw_size))
                 else:
-                    b.kv_seq_len.copy_(b.positions + 1)
-                self._fill_block_tables(b, batch, pool.page_size, kv_seq_len=b.kv_seq_len)
+                    kv_view[:, :raw_size].copy_(pos_view[:, :raw_size] + 1)
+                if raw_size < size:
+                    kv_view[:, raw_size:].fill_(1)
+                self._fill_block_tables(
+                    b,
+                    batch,
+                    pool.page_size,
+                    kv_seq_len=b.kv_seq_len,
+                    raw_batch_size=raw_size if raw_size < size else None,
+                    req_pool_indices=req_indices,
+                    steps=count,
+                )
                 self._stage_rope(b)
                 if b.short_context_indices is not None:
                     index = torch.arange(self.index_topk, device=positions.device)
                     if fixed_prefix:
-                        visible = positions.clamp_min(1).reshape(
-                            1, size, 1, 1
-                        ).expand(count, size, 1, 1)
+                        live_visible = live_positions.clamp_min(1).reshape(
+                            1, raw_size, 1, 1
+                        ).expand(count, raw_size, 1, 1)
                     else:
-                        visible = b.positions.reshape(count, size, 1, 1) + 1
+                        live_visible = pos_view[:, :raw_size].reshape(count, raw_size, 1, 1) + 1
+                    if raw_size < size:
+                        visible = torch.ones(
+                            (count, size, 1, 1),
+                            dtype=live_visible.dtype,
+                            device=live_visible.device,
+                        )
+                        visible[:, :raw_size] = live_visible
+                    else:
+                        visible = live_visible
                     b.short_context_indices.copy_(torch.where(index < visible, index, -1))
             all_steps = self._step_info(batch, pool, cache, b, mtp=True)
         finally:

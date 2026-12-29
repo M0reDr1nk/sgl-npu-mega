@@ -20,6 +20,7 @@ include = ["sgl_npu_mega*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+"sgl_npu_mega.operators.ascendc" = ["src/expert_pool/expert_pool.cpp"]
 "sgl_npu_mega.operators.collectives" = ["sources/*.cpp", "sources/*.cpp.in"]
 
 [tool.pytest.ini_options]

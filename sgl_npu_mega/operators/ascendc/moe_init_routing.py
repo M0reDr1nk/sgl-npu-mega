@@ -24,10 +24,13 @@ logger = logging.getLogger(__name__)
 
 _ROUTING = OpType.register("MOE_INIT_ROUTING")
 
-# Direct ranking is quadratic in the route count; keep the fallback window.
+# Default direct-route ceiling stays at 128 so existing GLM-5.3 behavior is unchanged;
+# The O(routes + experts) row-sharing path can opt into a larger window.
 DIRECT_ROUTE_MAX_ROUTES = 128
+SHARE_ROWS_MAX_ROUTES = 512
 _DIRECT_ROUTE_GROUP = 4
 _DIRECT_ROUTE_DMA_ALIGN = 32
+_SHARED_UB_BUDGET = 240 * 1024
 
 #: One warning per process: the check runs on every MoE layer of every step.
 _payload_warning_emitted = False
@@ -39,7 +42,7 @@ class MoeInitRoutingOp(AscendCOp):
 
     schema = (
         "moe_init_routing(Tensor x, Tensor scale, Tensor expert_ids, "
-        "int num_experts, int blocks) -> (Tensor, Tensor, Tensor, Tensor)"
+        "int num_experts, int blocks, int share_rows=0) -> (Tensor, Tensor, Tensor, Tensor)"
     )
     kernel = "moe_init_routing"
 
@@ -50,6 +53,7 @@ class MoeInitRoutingOp(AscendCOp):
         expert_ids: Tensor,
         num_experts: int,
         blocks: int,
+        share_rows: int = 0,
     ) -> CaptureResult:
         """Allocate the expert-sorted activation, scale, inverse and count outputs."""
         routes = x.shape[0] * expert_ids.shape[1]
@@ -69,7 +73,7 @@ class MoeInitRoutingOp(AscendCOp):
             inputs=[x, scale, expert_ids],
             outputs=[expanded_x, expanded_scale, expanded_row_idx, expert_counts],
             options={
-                "attrs": {"num_experts": int(num_experts), "blocks": int(blocks)}
+                "attrs": {"num_experts": int(num_experts), "blocks": int(blocks), "share_rows": int(share_rows)}
             },
         )
 
@@ -80,6 +84,7 @@ class MoeInitRoutingOp(AscendCOp):
         expert_ids: Tensor,
         num_experts: int,
         blocks: int,
+        share_rows: int = 0,
     ):
         """Reject eager calls; the model only records this op under capture."""
         raise NotImplementedError(
@@ -88,8 +93,23 @@ class MoeInitRoutingOp(AscendCOp):
         )
 
 
+def _shared_ub_bytes(routes: int, experts: int, width: int) -> int:
+    """Return the per-core UB footprint of the shared-row tiler."""
+    # Mirror register_moe_init_routing.cpp::MoeInitRoutingTilingFunc (240 KiB budget,
+    # 32-byte histogram alignment and kMoeInitRoutingScaleBlock = 32).
+    align = _DIRECT_ROUTE_DMA_ALIGN
+    hist_bytes = (4 * experts + align - 1) // align * align
+    return 8 * routes + 2 * hist_bytes + 8 * experts + 2 * (width + width // 32)
+
+
 def _within_direct_window(
-    hidden: Tensor, expert_ids: Tensor, experts: int, capture
+    hidden: Tensor,
+    expert_ids: Tensor,
+    experts: int,
+    capture,
+    *,
+    share_rows: bool = False,
+    max_routes: int = DIRECT_ROUTE_MAX_ROUTES,
 ) -> bool:
     """Whether the direct kernel covers this routing shape during capture."""
     if capture is None or not getattr(capture, "_release_intermediate_storage", False):
@@ -109,8 +129,12 @@ def _within_direct_window(
     rows, width = hidden.shape
     topk = expert_ids.shape[1]
     routes = rows * topk
+    shared = share_rows and topk == _DIRECT_ROUTE_DMA_ALIGN // 4
+    limit = min(int(max_routes), SHARE_ROWS_MAX_ROUTES if shared else DIRECT_ROUTE_MAX_ROUTES)
+    if shared and (width <= 0 or _shared_ub_bytes(routes, experts, width) > _SHARED_UB_BUDGET):
+        return False
     return (
-        0 < routes <= DIRECT_ROUTE_MAX_ROUTES
+        0 < routes <= limit
         and routes % (_DIRECT_ROUTE_DMA_ALIGN // 4) == 0
         and width % 1024 == 0
         and experts > 0
@@ -121,7 +145,7 @@ def _within_direct_window(
 def _vector_blocks(device) -> int:
     """Number of AIV lanes used as repeated tiles."""
     try:
-        from sgl_npu_mega.operators.collectives.provider import (  # pylint: disable=import-outside-toplevel
+        from sgl_npu_mega.operators._device import (  # pylint: disable=import-outside-toplevel
             _vector_core_count,
         )
 
@@ -146,10 +170,19 @@ def _warn_missing_payload() -> None:
 
 
 def try_direct_route(
-    hidden: Tensor, expert_ids: Tensor, experts: int, capture
+    hidden: Tensor,
+    expert_ids: Tensor,
+    experts: int,
+    capture,
+    *,
+    share_rows: bool = False,
+    max_routes: int = DIRECT_ROUTE_MAX_ROUTES,
+    pre_quant_out: list | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor] | None:
     """Route through the AscendC kernel, or return ``None`` to use the SDK path."""
-    if not _within_direct_window(hidden, expert_ids, experts, capture):
+    if not _within_direct_window(
+        hidden, expert_ids, experts, capture, share_rows=share_rows, max_routes=max_routes
+    ):
         return None
 
     if ASCENDC_OPS is None:
@@ -164,24 +197,22 @@ def try_direct_route(
         quant, scale = torch_npu.npu_dynamic_mx_quant(
             hidden, dst_type=torch.float8_e4m3fn, scale_alg=1
         )
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.warning(
-            "AscendC direct routing quant failed (%s: %s); falling back to SDK",
-            type(exc).__name__,
-            exc,
-        )
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.warning("AscendC direct routing quant failed (%s); falling back to SDK", error)
         return None
+    if pre_quant_out is not None:
+        pre_quant_out.append((quant, scale))
+    # A successful quantization has already appended a node to the capture.
+    # Propagate subsequent failures so SDK fallback cannot leave orphan nodes.
+    # Route packed MX scale bytes in the [rows, width / 64, 2] layout required by grouped matmul.
     if scale.dtype != torch.uint8:
         scale = scale.view(torch.uint8)
-    # The SDK returns the MX scale as packed bytes; the kernel and the
-    # downstream grouped matmul both consume [rows, width/64, 2].
     scale = scale.reshape(rows, width // 64, 2)
-    # Do not swallow exceptions after npu_dynamic_mx_quant mutates `capture`,
-    # otherwise a failed AscendC dispatch leaves an orphan quant node in the DAG.
+    routes = rows * expert_ids.shape[1]
+    effective_share_rows = share_rows and routes > DIRECT_ROUTE_MAX_ROUTES
     expanded, expanded_scale, inverse, counts = torch.ops.mk_ascendc.moe_init_routing(
-        quant, scale, expert_ids, int(experts), blocks
+        quant, scale, expert_ids, int(experts), blocks, int(effective_share_rows)
     )
-    # FinalizeRouting consumes the SIMT-written inverse map later; keep its
-    # storage from being released as an ordinary intermediate.
+    # FinalizeRouting consumes the inverse map later, after intermediate storage can be recycled.
     capture.retain_output(inverse)
     return expanded, inverse, counts, expanded_scale.view(torch.float8_e8m0fnu)

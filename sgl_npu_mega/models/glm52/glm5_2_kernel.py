@@ -23,6 +23,34 @@ from sgl_npu_mega.models.glm52.glm5_2_model import Glm52MegaModel
 from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.parallel import ParallelTopology
 
+
+_FUSED_INDEX_WRITES = ("pack_scatter_dsa_index_k", "pack_scatter_dsa_index_k_fold")
+
+
+def _order_index_writes(nodes):
+    """Let two indexer groups overlap without leaving all cache writes unordered."""
+    pending = []
+    layer = None
+    writes = []
+    for index, node in enumerate(nodes):
+        if node.layer_id != layer:
+            writes = []
+            layer = node.layer_id
+        if not layer or not layer.startswith("layer"):
+            continue
+        if node.op_name == "ScatterNdUpdate" or node.op_name in _FUSED_INDEX_WRITES:
+            writes.append(index)
+        elif node.op_name in ("AddRmsNorm", "AddRmsNormDynamicMxQuant") and (
+            len(writes) == 2
+            or (len(writes) == 1 and nodes[writes[0]].op_name in _FUSED_INDEX_WRITES)
+        ):
+            if len(pending) == 2:
+                previous = pending.pop(0)
+                node.control_predecessors = tuple(dict.fromkeys((*node.control_predecessors, *previous)))
+            pending.append(writes)
+            writes = []
+
+
 class Glm52MegaKernel:
     """Target-side GLM-5.2 MegaKernel runtime.
 
@@ -170,8 +198,21 @@ class Glm52MegaKernel:
                 self.model.lm_head(hidden_states)
                 if self.compute_lm_head else hidden_states
             )
-        cap.retain_output(self.outs)
         self.last_hidden_states = hidden_states
+        if self.compute_lm_head and getattr(self, "_serving_outputs", False):
+            # SGLang copies the result to its two-generation buffers on the
+            # replay stream. Only the graph-local staging address is shared.
+            scratch = getattr(self, "_logits_scratch", None)
+            bind = getattr(cap, "try_bind_terminal_output", None)
+            if bind and self.outs.is_contiguous():
+                if scratch is None or scratch.numel() < self.outs.numel():
+                    self._logits_scratch = self.outs.detach()
+                elif scratch.dtype == self.outs.dtype and scratch.device == self.outs.device:
+                    view = scratch.view(-1)[:self.outs.numel()].view_as(self.outs)
+                    if bind(self.outs, view):
+                        self.outs = view
+                        return
+        cap.retain_output(self.outs)
 
     def capture_target_graph(
         self,
@@ -197,6 +238,8 @@ class Glm52MegaKernel:
             )
 
         def build(cap):
+            if getattr(forward_batch_info, "short_context_indices", None) is not None:
+                _order_index_writes(cap.nodes)
             has_routed_tiles = any(
                 node.op_name.startswith("tiled_grouped_matmul") for node in cap.nodes
             )

@@ -5,7 +5,7 @@ import logging
 from sglang.kernels.plugin_kernels.npu.spec import MegakernelSpec
 
 from sgl_npu_mega.integration.binding import open_role
-from sgl_npu_mega.integration.supported_models import GLM52
+from .constraints import GLM52
 from sgl_npu_mega.models.glm52.build import build_runtime
 from sgl_npu_mega.models.glm52.sglang_bridge import accept
 

@@ -10,7 +10,7 @@ This document describes the layering between SGLang, `sgl-npu-mega`, and BladeRT
 | **sgl-npu-mega (L2/L3)** | Plugin registration, admission gates, `MegaGraphBackend` Session tables (`_sessions`, `_short_sessions`, `_step_sessions`), zero-copy GLM weight/KV handoff, `TiledOperator` contracts (`operators/native/`), SDK/P2P collectives (`operators/collectives/`), on-demand AscendC kernels (`operators/ascendc/`) | Scheduler, sampling policy, graph compiler, device static/dynamic scheduling |
 | **BladeRT (`bladert`, L4)** | `MegaCapture`, `GraphUnit`, native sub-function compilation/caching, device static/dynamic scheduling, AICPU runtime | SGLang batch semantics, multi-graph container / eviction policy, model admission |
 
-Dependencies are strictly one-way (`sglang` → `sgl_npu_mega` → `bladert`). Inside `sgl_npu_mega`, `models/` may import `integration/`, `layers/`, and `operators/`, while `integration/`, `layers/`, and `operators/` never import `models/` (enforced statically by `tests/unit/test_layer_boundaries.py`).
+Dependencies are strictly one-way (`sglang` → `sgl_npu_mega` → `bladert`). Inside `sgl_npu_mega`, `models/` may import `integration/`, `layers/`, and `operators/`, while `integration/`, `layers/`, and `operators/` never import model implementations (enforced statically by `tests/unit/test_layer_boundaries.py`). The one exception is `integration/supported_models.py`, which indexes each model's pure-data `models/<arch>/constraints.py`.
 
 ## 2. Plugin registration and admission
 
@@ -26,11 +26,11 @@ three actions:
 2. Installs `integration.profile_follow.install_profile_follow()` so SGLang's `/start_profile` / `/stop_profile` automatically opens BladeRT profiling windows and flushes in-memory graph metadata (`integration.graph_registry`).
 3. Installs `integration.arg_gate.install_arg_gate()` to warn on unsupported server configurations during argument resolution without raising.
 
-At model initialization (`init_attention_backends`), the host calls `spec.prepare_*` → `integration.binding.open_role(...)`, which checks common deployment gates (`decode.backend == "full"`, `serving_config_failures`, physical request slots, overlap plan stream disabled, memory saver disabled) and model-specific KV/layout checks (`sglang_bridge.accept`). Expected unsupported configurations return SGLang's `Decline`, leaving the host on its native NPU graph path.
+At model initialization (`init_attention_backends`), the host calls `spec.prepare_*` → `integration.binding.open_role(...)`, which checks common deployment gates (`serving_config_failures`, covering `decode.backend == "full"` and the overlap plan stream switch, plus physical request slots and memory saver disabled) and model-specific KV/layout checks (`sglang_bridge.accept`). Expected unsupported configurations return SGLang's `Decline`, leaving the host on its native NPU graph path. Each model declares its serving constraints, including MTP step bounds and batch/verify-token limits, in `models/<arch>/constraints.py`; batches above those limits fall back to the host graph.
 
 ## 3. Mixed-graph backend (`MegaGraphBackend`)
 
-`MegaGraphBackend` subclasses SGLang's `NPUCudaGraphBackend` and overrides `capture_one`, `replay`, and `cleanup` while inheriting `can_run`.
+`MegaGraphBackend` subclasses SGLang's `NPUCudaGraphBackend` and overrides `capture_one`, `can_run`, `replay`, and `cleanup`. `prepare_replay` lets an admitted Target step skip the stock `load_batch` preparation. Models may supply optional strategies from `integration/protocols.py`; `integration/replay_admission.py` resolves pre-replay failures across TP ranks.
 
 ### Capture (`capture_one`)
 
@@ -57,8 +57,8 @@ In the default `replicated` vote mode (`SGLANG_NPU_MK_TP_VOTE=replicated`), Targ
 ## 4. Operators and collectives
 
 - **`operators/native/`** (31 modules): explicit `TiledOperator` contracts keyed by Torch/TorchNPU overloads in `TORCH_CAPTURE`. `aten::cat` is dispatched by tensor-list length and dtype (2-way bf16 only). FP8 `dst_type` maps accept `torch.float8_e4m3fn`, `torch_npu.float8_e4m3fn`, and the legacy ScalarType 24. Unregistered ops stay outside the graph unless an export cache entry exists or `MK_AUTO_COARSE_COLD=1`.
-- **`operators/collectives/`**: captures `_c10d_functional` `all_reduce` (P2P IPC fast path for small/medium BF16 payloads with HCCL AIV fallback), `all_gather_into_tensor` (auto-tiered CCU domains, used by TP `ParallelLinear` LM head), and `wait_tensor`.
-- **`operators/ascendc/`**: capture-only handwritten AscendC kernels (`moe_init_routing` for small direct-route windows, `pack_scatter_dsa_c8_kv` for C8 KV packing), built into `ascendc_ops.so` + `.o` files and bundled in the platform wheel under `sgl_npu_mega/operators/runtime/`.
+- **`operators/collectives/`**: captures `_c10d_functional` `all_reduce` (P2P IPC OneShot/TwoShot fast path for small/medium BF16 payloads with HCCL AIV fallback; GLM-5.2 ceilings come from `models/glm52/glm5_2_collectives.py`), `all_gather_into_tensor` (auto-tiered CCU domains, used by TP `ParallelLinear` LM head), and `wait_tensor`.
+- **`operators/ascendc/`**: capture-only handwritten AscendC kernels (`moe_init_routing` for direct-route windows, `pack_scatter_dsa_c8_kv` for C8 KV packing, `pack_scatter_dsa_index_k` and `pack_scatter_dsa_index_k_fold` for indexer key writes, `split_last_dim` for MLA projections), built into `ascendc_ops.so` + `.o` files and bundled in the platform wheel under `sgl_npu_mega/operators/runtime/`. The opt-in `expert_pool` children are compiled on demand from the bundled `src/expert_pool/expert_pool.cpp`.
 
 ## 5. Data ownership
 
@@ -71,4 +71,4 @@ In the default `replicated` vote mode (`SGLANG_NPU_MK_TP_VOTE=replicated`), Targ
 
 ## 6. Extending to a second model
 
-Add a new package under `sgl_npu_mega/models/<arch>/` implementing `spec.py`, `sglang_bridge.py`, and `build.py`, then declare its `ModelProvider` and `ModelConstraints` in `sgl_npu_mega/integration/supported_models.py` without modifying `integration/`.
+Add a new package under `sgl_npu_mega/models/<arch>/` implementing `spec.py`, `sglang_bridge.py`, `build.py`, and a pure-data `constraints.py`, then index its `ModelProvider` in `sgl_npu_mega/integration/supported_models.py`.

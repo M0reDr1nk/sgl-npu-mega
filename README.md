@@ -12,10 +12,13 @@ no matching MegaKernel graph, SGLang uses its native execution path.
 
 | Model | NPU | Parallelism | Batch size | Covered steps |
 | --- | --- | --- | --- | --- |
-| GLM-5.3, GLM-5.2 (ModelSlim W4A8) | Ascend 950 | TP8 | 1–16 | Target decode and verify, fused or stepwise NextN draft decode |
+| GLM-5.3, GLM-5.2 (ModelSlim W4A8) | Ascend 950 | TP8 | 1–16 | Target decode and verify, fused or stepwise NextN draft decode (2–7 MTP steps) |
 
 Both models use an `fp8_e4m3` KV cache with a page size of 128. NextN supports
-3, 5 or 7 MTP steps. Fused draft decode requires top-k 1.
+2–7 MTP steps. Fused draft decode requires top-k 1. The megakernel admits batch
+sizes 1–16 and at most 128 target verify tokens (`bs * (num_spec_steps + 1)`).
+Larger configured shapes produce an argument-time warning and fall back to the
+host graph while other batches keep using the megakernel.
 
 ## Installation
 
@@ -137,9 +140,9 @@ sgl-npu-mega/
 │   ├── operators/
 │   │   ├── native/           # CANN TiledOperator contracts for serving capture
 │   │   ├── collectives/      # SDK / P2P AllReduce and CCU AllGather capture bindings
-│   │   └── ascendc/          # hand-written AscendC kernels (moe_init_routing, pack_scatter_dsa_c8_kv)
+│   │   └── ascendc/          # hand-written AscendC kernels (moe_init_routing, pack_scatter_dsa_c8_kv, pack_scatter_dsa_index_k(_fold), split_last_dim, expert_pool)
 │   └── paths.py              # operator payload resolution (wheel payload / output/ascendc)
-├── scripts/                  # build.sh, launch.sh, set_env.sh, ci/unit_tests.py
+├── scripts/                  # build.sh, launch.sh, model_constraints.py, set_env.sh, ci/unit_tests.py
 ├── tests/                    # unit/ (CPU gate), operators/ (device), e2e/ (server smoke)
 ├── docs/                     # architecture and environment variable reference
 └── report/                   # GLM-5.3 verification report

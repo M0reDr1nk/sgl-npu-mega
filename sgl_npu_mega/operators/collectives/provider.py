@@ -13,10 +13,10 @@
 from __future__ import annotations
 
 import ctypes
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from bladert.graph.compile.cache_paths import CACHE_ROOT
 
-from functools import lru_cache
 import logging
 from pathlib import Path
 import sys
@@ -28,7 +28,8 @@ import torch
 import torch.distributed as dist
 import torch_npu
 
-from .build import build_sdk_hccl
+from .._device import _vector_core_count
+from .build import build_p2p_twoshot, build_sdk_hccl
 from bladert.graph.compile.native_resources import child_vector_resources
 from bladert.graph.compile.tiled_arguments import tensor_layout
 from bladert.graph.ops.tiled import _toolkit
@@ -36,15 +37,6 @@ from bladert.graph.ops.tiled import _toolkit
 logger = logging.getLogger(__name__)
 _LOCK = RLock()
 _FAILED_SERVICES = []
-
-
-@lru_cache(maxsize=None)
-def _vector_core_count(device):
-    acl = ctypes.CDLL('libascendcl.so')
-    count = ctypes.c_int64()
-    if acl.aclrtGetDeviceInfo(device, 201, ctypes.byref(count)) or count.value <= 0:
-        raise RuntimeError(f'Cannot query AIV core count for NPU {device}')
-    return count.value
 
 
 # Config values and the SDK query enum are different namespaces.
@@ -58,11 +50,61 @@ _AIV_REDUCTIONS = {
 _MIB = 1024 * 1024
 _MAX_TRANSFER_BYTES = 256 * _MIB
 _CCU_BUFFER_TIERS_MIB = (32, 64, 128, 200, 256)
-# Keep payload <= 1.25 MB so 64-core single-pass UB (24 * chunk) stays <= 240 KB (< 256 KB),
-# while each ping-pong slot is 2 MB inside the 6 MB symmetric buffer.
+# Each ping-pong slot spans 2 MiB and flags stride 64 cores. Check per-core UB separately.
 _P2P_MAX_BYTES = 1280 * 1024
+_P2P_MAX_UB_BYTES = 248 * 1024
 _P2P_BUFFER_BYTES = 6 * _MIB
+_P2P_MAX_BLOCKS = 64
+# Disjoint P2P Direct-Push TwoShot channel: 9 MiB symmetric buffer with static 32 KiB/core slots
+# supporting up to min(2 MiB, blocks * 32 KiB) BF16 payloads across up to 64 active AIV cores and 8 ranks.
+_P2P_TWOSHOT_MAX_CORE_BYTES = 32 * 1024
+_P2P_TWOSHOT_MAX_BYTES = 2 * _MIB
+_P2P_TWOSHOT_BUFFER_BYTES = 9 * _MIB
+_P2P_TWOSHOT_MAX_BLOCKS = 64
 _PROVIDERS = weakref.WeakKeyDictionary()
+_REUSE_ONLY = ContextVar('native_collectives_reuse_only', default=False)
+_P2P_FIXED_LANES = ContextVar('native_p2p_fixed_lanes', default=False)
+_P2P_MAX_BYTES_OVERRIDE = ContextVar('native_p2p_max_bytes', default=None)
+_P2P_TWOSHOT_MAX_BYTES_OVERRIDE = ContextVar('native_p2p_twoshot_max_bytes', default=0)
+
+
+def current_p2p_policy():
+    """Return the active context's P2P OneShot/TwoShot policy snapshot for TP preflight agreement."""
+    return (
+        _P2P_MAX_BYTES_OVERRIDE.get(),
+        _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.get(),
+        _P2P_FIXED_LANES.get(),
+    )
+
+
+@contextmanager
+def override_p2p_max_bytes(max_bytes, *, p2p_twoshot_max_bytes=0):
+    """Temporarily override BF16 P2P OneShot and optional TwoShot payload ceilings."""
+    token = _P2P_MAX_BYTES_OVERRIDE.set(max_bytes)
+    ts_token = _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.set(int(p2p_twoshot_max_bytes))
+    try:
+        yield
+    finally:
+        _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.reset(ts_token)
+        _P2P_MAX_BYTES_OVERRIDE.reset(token)
+
+
+@contextmanager
+def use_prepared_collectives(*, p2p_fixed_lanes=False, p2p_max_bytes=None, p2p_twoshot_max_bytes=None):
+    """Disallow communicator initialization inside a rank-local capture."""
+    fixed = _P2P_FIXED_LANES.set(p2p_fixed_lanes)
+    limit = _P2P_MAX_BYTES_OVERRIDE.set(p2p_max_bytes) if p2p_max_bytes is not None else None
+    ts_limit = _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.set(int(p2p_twoshot_max_bytes)) if p2p_twoshot_max_bytes is not None else None
+    token = _REUSE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _REUSE_ONLY.reset(token)
+        if ts_limit is not None:
+            _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.reset(ts_limit)
+        if limit is not None:
+            _P2P_MAX_BYTES_OVERRIDE.reset(limit)
+        _P2P_FIXED_LANES.reset(fixed)
 
 
 def _select_ccu_buffer_mib(transfer_bytes: int) -> int:
@@ -86,6 +128,7 @@ class CollectiveKernel(NamedTuple):
     workspace: tuple[int, ...] = ()
     sync_all: bool = False
     service: object = None
+    fixed_vector_lanes: bool = False
 
 
 class _ServiceOwner:
@@ -217,12 +260,20 @@ def _control_group(group):
 
 class NativeCollectives:
     """Share SDK domains per ProcessGroup; graphs and compilers retain their owners."""
-    def __init__(self, reference_group):
-        self._reference_group = weakref.ref(reference_group)
-        self.world = dist.get_world_size(reference_group)
-        self.device = torch.npu.current_device()
-        self._root = build_sdk_hccl(CACHE_ROOT, _toolkit())
-        self._library = _library(self._root / 'host.so')
+    def __init__(self, reference_group, *, agree=None):
+        # A peer can fail to load the SDK before entering the first device collective.
+        try:
+            self._reference_group = weakref.ref(reference_group)
+            self.world = dist.get_world_size(reference_group)
+            self.device = torch.npu.current_device()
+            self._root = build_sdk_hccl(CACHE_ROOT, _toolkit())
+            self._library = _library(self._root / 'host.so')
+        except Exception:
+            if agree is not None:
+                agree("failed")
+            raise
+        if agree is not None and not agree("new"):
+            raise NotImplementedError("TP ranks disagree on collective initialization")
         # P2P exchanges only host metadata. Warming WORLD or querying its
         # communicator here would allocate an otherwise unused HCCL domain.
         # The AIV and CCU paths initialize their own expansion-specific groups.
@@ -234,6 +285,9 @@ class NativeCollectives:
         self._p2p_state = None  # False when unavailable, or dict once initialized
         self._p2p_metas = {}
         self._p2p_domain = object()
+        self._p2p_twoshot_state = None  # Physically disjoint TwoShot channel
+        self._p2p_twoshot_metas = {}
+        self._p2p_twoshot_domain = object()
 
     @property
     def reference_group(self):
@@ -264,6 +318,8 @@ class NativeCollectives:
             existing = self._find_domain(dtype, transfer_bytes)
             if existing is not None:
                 return existing
+            if _REUSE_ONLY.get():
+                raise NotImplementedError('A5 AllGather communication domain was not prepared')
             selected_mib = buffer_mib if buffer_mib is not None else _select_ccu_buffer_mib(transfer_bytes)
             group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, selected_mib)
             domain = None
@@ -292,14 +348,17 @@ class NativeCollectives:
             local_tier = _select_ccu_buffer_mib(transfer_bytes)
         ref_fn = getattr(self, "_reference_group", None)
         is_ref = ref_fn is None or group is ref_fn()
-        if (self._find_domain(dtype, transfer_bytes) is None and is_ref
+        if (self._find_domain(dtype, transfer_bytes) is None and not _REUSE_ONLY.get() and is_ref
                 and dist.is_initialized() and isinstance(group, dist.ProcessGroup)):
+            # The two agreement scalars need no device communicator. Keep the
+            # original group for the payload and for hosts without matching Gloo.
+            control = _control_group(group)
             state = torch.tensor(
                 [1 if local_tier > 0 else 0, -local_tier],
                 dtype=torch.int64,
-                device=device,
+                device=device if control is group else "cpu",
             )
-            dist.all_reduce(state, op=dist.ReduceOp.MIN, group=group)
+            dist.all_reduce(state, op=dist.ReduceOp.MIN, group=control)
             if int(state[0].item()) <= 0:
                 raise NotImplementedError('Unsupported tensor for SDK AllGather')
             return -int(state[1].item())
@@ -308,21 +367,36 @@ class NativeCollectives:
         return local_tier
 
     @classmethod
-    def create(cls, group):
+    def supports_group(cls, group):
         if (not torch.npu.get_device_name().startswith('Ascend950')
                 or dist.get_world_size(group) not in (2, 4, 8)):
-            return None
+            return False
         backend = group._get_backend(torch.device('npu', torch.npu.current_device()))
-        if (type(backend) is not torch_npu._C._distributed_c10d.ProcessGroupHCCL
-                or not hasattr(backend, 'get_hccl_comm')):
+        return (type(backend) is torch_npu._C._distributed_c10d.ProcessGroupHCCL
+                and hasattr(backend, 'get_hccl_comm'))
+
+    @classmethod
+    def create(cls, group, *, agree=None):
+        """Optionally coordinate local SDK readiness before the first HCCL warmup."""
+        if _REUSE_ONLY.get():
+            with _LOCK:
+                return _PROVIDERS.get(group, {}).get(torch.npu.current_device())
+        if not cls.supports_group(group):
+            if agree is not None:
+                agree("unsupported")
             return None
         with _LOCK:
             # CCU contexts belong to the process group and survive graph eviction.
-            # 通信域随进程组复用，图缓存淘汰时无需重新分配 CCU 资源。
             providers = _PROVIDERS.setdefault(group, {})
             device = torch.npu.current_device()
             if device not in providers:
-                providers[device] = cls(group)
+                providers[device] = cls(group) if agree is None else cls(group, agree=agree)
+            elif agree is not None:
+                # A cached domain skips TP setup. All ranks must skip the same collectives.
+                cached = providers[device]
+                if not agree(("cached", cached._aiv_group is not None, sorted(map(str, cached.domains)),
+                              type(cached._p2p_state).__name__, type(cached._p2p_twoshot_state).__name__)):
+                    return None
             return providers[device]
 
     def _eligible(self, tensor, group):
@@ -334,36 +408,39 @@ class NativeCollectives:
                 and tensor.numel() * tensor.element_size() <= _MAX_TRANSFER_BYTES
                 and tensor_layout(tensor) == 'ND')
 
-    def _cleanup_p2p(self, local_ptr=None, imported_keys=()) -> None:
+    def _cleanup_p2p(self, local_ptr=None, imported_keys=()) -> bool:
+        has_export = bool(getattr(local_ptr, 'value', None))
+        if not has_export and not imported_keys:
+            return True
         lib = getattr(self, '_library', None)
         if lib is None:
-            return
-        npu_mod = getattr(torch, 'npu', None)
-        is_init = getattr(npu_mod, 'is_initialized', None)
-        ctx = (
-            npu_mod.device(self.device)
-            if npu_mod is not None and callable(is_init) and is_init()
-            else nullcontext()
-        )
-        with ctx:
-            for key in imported_keys:
-                try:
-                    lib.mk_p2p_close(key)
-                except Exception:
-                    pass
-            if local_ptr is not None and getattr(local_ptr, 'value', None):
-                try:
-                    lib.mk_p2p_free(local_ptr)
-                except Exception:
-                    pass
+            return False
+        npu = getattr(torch, 'npu', None)
+        is_initialized = getattr(npu, 'is_initialized', None)
+        ok = True
+        try:
+            ctx = npu.device(self.device) if callable(is_initialized) and is_initialized() else nullcontext()
+            with ctx:
+                for key in imported_keys:
+                    try:
+                        ok = lib.mk_p2p_close(key) == 0 and ok
+                    except Exception:
+                        ok = False
+                if has_export:
+                    ok = lib.mk_p2p_free(local_ptr) == 0 and ok
+        except Exception:
+            ok = False
+        if not ok:
+            logger.warning('MK P2P cleanup failed on NPU %s', self.device)
+        return ok
 
     def close(self) -> None:
-        state = getattr(self, '_p2p_state', None)
-        if isinstance(state, dict):
-            self._p2p_state = False
-            if hasattr(self, '_p2p_metas'):
-                self._p2p_metas.clear()
-            self._cleanup_p2p(state.get('local_ptr'), state.get('imported_keys', ()))
+        for state_attr, metas_attr in (('_p2p_state', '_p2p_metas'), ('_p2p_twoshot_state', '_p2p_twoshot_metas')):
+            state = getattr(self, state_attr, None)
+            if isinstance(state, dict):
+                setattr(self, state_attr, False)
+                getattr(self, metas_attr, {}).clear()
+                self._cleanup_p2p(state.get('local_ptr'), state.get('imported_keys', ()))
 
     def __del__(self) -> None:
         if sys.is_finalizing():
@@ -373,103 +450,117 @@ class NativeCollectives:
         except Exception:
             pass
 
-    def _ensure_p2p(self, group):
-        if not hasattr(self, '_p2p_state') or self._p2p_state is False:
+    def _resolve_twoshot_artifact(self):
+        return build_p2p_twoshot(CACHE_ROOT, _toolkit())
+
+    def _init_p2p_channel(self, group, *, state_attr, artifact_resolver, entry, buffer_bytes, label):
+        current = getattr(self, state_attr, False)
+        if current is False:
             return None
-        if self._p2p_state is not None:
-            return self._p2p_state
-        artifact = self._root / 'p2p_allreduce_bfloat16.bin'
-        if not artifact.is_file() or not hasattr(self._library, 'mk_p2p_malloc'):
-            self._p2p_state = False
+        if current is not None:
+            return current
+        if _REUSE_ONLY.get():
             return None
         lib = self._library
         group = _control_group(group)
         rank = dist.get_rank(group)
-        entry = 'mk_p2p_allreduce_bfloat16'
         local_ptr = ctypes.c_void_p()
         imported_keys = []
-        local_info = None
-        local_err = None
-        metadata = None
-        try:
-            with torch._C._DisableTorchDispatch(), torch.npu.device(self.device):
-                try:
-                    metadata = child_vector_resources(artifact, entry, 0)
-                    if lib.mk_p2p_malloc(_P2P_BUFFER_BYTES, ctypes.byref(local_ptr)) != 0:
-                        raise RuntimeError('mk_p2p_malloc failed')
-                    if lib.mk_p2p_memset(local_ptr, _P2P_BUFFER_BYTES, 0) != 0:
-                        raise RuntimeError('mk_p2p_memset failed')
-                    key_buf = ctypes.create_string_buffer(65)
-                    if lib.mk_p2p_export(local_ptr, _P2P_BUFFER_BYTES, key_buf, 65) != 0:
-                        raise RuntimeError('mk_p2p_export failed')
-                    bare = ctypes.c_int32()
-                    if lib.mk_p2p_get_bare_tgid(ctypes.byref(bare)) != 0:
-                        raise RuntimeError('mk_p2p_get_bare_tgid failed')
-                    local_info = (bare.value, int(self.device), key_buf.value)
-                except Exception as exc:
-                    local_err = f'{type(exc).__name__}: {exc}'
 
-                # Every rank participates in the exchange so a single-rank failure never hangs peers.
-                all_info = [None] * self.world
-                dist.all_gather_object(all_info, local_info, group=group)
-                if any(item is None for item in all_info):
-                    logger.info('MK P2P AllReduce unavailable on at least one rank, falling back to SDK (%s)', local_err or 'peer init failed')
-                    self._cleanup_p2p(local_ptr, imported_keys)
-                    self._p2p_state = False
-                    return None
+        def _exchange(local):
+            peers = [None] * self.world
+            try:
+                dist.all_gather_object(peers, local, group=group)
+            except Exception as exc:
+                logger.info('MK %s setup exchange failed: %s', label, type(exc).__name__)
+                return None
+            return peers
 
-                my_key = local_info[2]
-                all_pids = (ctypes.c_int32 * self.world)(*[p for p, _, _ in all_info])
-                set_ok = True
-                try:
-                    if lib.mk_p2p_set_import_pids(my_key, all_pids, self.world) != 0:
-                        raise RuntimeError('mk_p2p_set_import_pids failed')
-                except Exception as exc:
-                    set_ok = False
-                    local_err = f'{type(exc).__name__}: {exc}'
-                all_set_ok = [False] * self.world
-                dist.all_gather_object(all_set_ok, set_ok, group=group)
-                if not all(all_set_ok):
-                    logger.info('MK P2P AllReduce set_import_pids failed, falling back to SDK (%s)', local_err or 'peer failed')
-                    self._cleanup_p2p(local_ptr, imported_keys)
-                    self._p2p_state = False
-                    return None
-
-                peer_ptrs = []
-                import_ok = True
-                try:
-                    for r in range(self.world):
-                        if r == rank:
-                            peer_ptrs.append(local_ptr.value)
-                        else:
-                            _, peer_dev, peer_key = all_info[r]
-                            peer_rc = lib.mk_p2p_enable_peer(peer_dev)
-                            if peer_rc != 0:
-                                raise RuntimeError(
-                                    f'mk_p2p_enable_peer failed for peer {r} (dev={peer_dev}, rc={peer_rc})'
-                                )
-                            ptr = ctypes.c_void_p()
-                            if lib.mk_p2p_import(peer_key, ctypes.byref(ptr)) != 0:
-                                raise RuntimeError(f'mk_p2p_import failed for peer {r}')
-                            imported_keys.append(peer_key)
-                            peer_ptrs.append(ptr.value)
-                except Exception as exc:
-                    import_ok = False
-                    local_err = f'{type(exc).__name__}: {exc}'
-                all_import_ok = [False] * self.world
-                dist.all_gather_object(all_import_ok, import_ok, group=group)
-                if not all(all_import_ok):
-                    logger.info('MK P2P AllReduce import failed, falling back to SDK (%s)', local_err or 'peer failed')
-                    self._cleanup_p2p(local_ptr, imported_keys)
-                    self._p2p_state = False
-                    return None
-        except Exception as exc:
-            logger.info('MK P2P AllReduce setup failed unexpectedly, falling back to SDK (%s: %s)', type(exc).__name__, exc)
-            self._cleanup_p2p(local_ptr, imported_keys)
-            self._p2p_state = False
+        def _abort(*, free_export=True, failed_stage=None, local_closed=None):
+            setattr(self, state_attr, False)
+            if free_export:
+                self._cleanup_p2p(local_ptr)
+            else:
+                logger.warning(
+                    'MK P2P channel disabled, retaining export after incomplete TP rollback: '
+                    'rank=%d device=%s channel=%s buffer_bytes=%d stage=%s imported_peers=%d '
+                    'local_closed=%s close_confirmed=%s',
+                    rank, self.device, entry, buffer_bytes, failed_stage, len(imported_keys),
+                    local_closed, free_export,
+                )
             return None
 
-        self._p2p_state = {
+        # Even a failed rank must join the same status exchange after leaving its device context.
+        local_info = (False,)
+        try:
+            artifact = artifact_resolver()
+            if artifact is None or not artifact.is_file() or not hasattr(lib, 'mk_p2p_malloc'):
+                raise RuntimeError('P2P binary or IPC symbols unavailable')
+            metadata = child_vector_resources(artifact, entry, 0)
+            with torch._C._DisableTorchDispatch(), torch.npu.device(self.device):
+                if lib.mk_p2p_malloc(buffer_bytes, ctypes.byref(local_ptr)) != 0:
+                    raise RuntimeError('mk_p2p_malloc failed')
+                if lib.mk_p2p_memset(local_ptr, buffer_bytes, 0) != 0:
+                    raise RuntimeError('mk_p2p_memset failed')
+                key_buf = ctypes.create_string_buffer(65)
+                if lib.mk_p2p_export(local_ptr, buffer_bytes, key_buf, 65) != 0:
+                    raise RuntimeError('mk_p2p_export failed')
+                bare = ctypes.c_int32()
+                if lib.mk_p2p_get_bare_tgid(ctypes.byref(bare)) != 0:
+                    raise RuntimeError('mk_p2p_get_bare_tgid failed')
+                my_key = key_buf.value
+            local_info = (True, bare.value, int(self.device), my_key)
+        except Exception as exc:
+            logger.info('MK %s local export failed on rank=%d: %s', label, rank, exc)
+        all_info = _exchange(local_info)
+        if all_info is None or not all(item is not None and item[0] for item in all_info):
+            return _abort()
+
+        # Authorize every rank before any peer imports.
+        pid_ok = False
+        try:
+            with torch._C._DisableTorchDispatch(), torch.npu.device(self.device):
+                all_pids = (ctypes.c_int32 * self.world)(*[p for _, p, _, _ in all_info])
+                if lib.mk_p2p_set_import_pids(my_key, all_pids, self.world) != 0:
+                    raise RuntimeError('mk_p2p_set_import_pids failed')
+            pid_ok = True
+        except Exception as exc:
+            logger.info('MK %s PID setup failed on rank=%d: %s', label, rank, exc)
+        pid_oks = _exchange(pid_ok)
+        if pid_oks is None or not all(pid_oks):
+            return _abort()
+
+        import_ok = False
+        peer_ptrs = []
+        try:
+            with torch._C._DisableTorchDispatch(), torch.npu.device(self.device):
+                for r in range(self.world):
+                    if r == rank:
+                        peer_ptrs.append(local_ptr.value)
+                    else:
+                        _, _, peer_dev, peer_key = all_info[r]
+                        rc_peer = lib.mk_p2p_enable_peer(peer_dev)
+                        if rc_peer != 0:
+                            logger.debug('[sgl_npu_mega] mk_p2p_enable_peer(dev=%d) returned %d (may already be enabled)', peer_dev, rc_peer)
+                        ptr = ctypes.c_void_p()
+                        if lib.mk_p2p_import(peer_key, ctypes.byref(ptr)) != 0:
+                            raise RuntimeError(f'mk_p2p_import failed for peer {r} (enable_peer_rc={rc_peer})')
+                        imported_keys.append(peer_key)
+                        peer_ptrs.append(ptr.value)
+            import_ok = True
+        except Exception as exc:
+            logger.info('MK %s peer import failed on rank=%d: %s', label, rank, exc)
+        import_oks = _exchange(import_ok)
+        if import_oks is None or not all(import_oks):
+            # Peers may hold imports even when local initialization failed.
+            closed = self._cleanup_p2p(imported_keys=imported_keys)
+            close_oks = _exchange(closed) if import_oks is not None else None
+            return _abort(
+                failed_stage='import_exchange' if import_oks is None else 'close_exchange',
+                local_closed=closed, free_export=close_oks is not None and all(close_oks),
+            )
+
+        state = {
             'rank': rank,
             'local_ptr': local_ptr,
             'peer_ptrs': peer_ptrs,
@@ -478,47 +569,120 @@ class NativeCollectives:
             'entry': entry,
             'resources': metadata,
         }
-        logger.info('MK P2P AllReduce enabled: ranks=%d, rank=%d', self.world, rank)
-        return self._p2p_state
+        setattr(self, state_attr, state)
+        logger.info('[sgl_npu_mega] MK %s enabled: ranks=%d, rank=%d', label, self.world, rank)
+        return state
+
+    def _ensure_p2p(self, group):
+        return self._init_p2p_channel(
+            group,
+            state_attr='_p2p_state',
+            artifact_resolver=lambda: self._root / 'p2p_allreduce_bfloat16.bin',
+            entry='mk_p2p_allreduce_bfloat16',
+            buffer_bytes=_P2P_BUFFER_BYTES,
+            label='P2P AllReduce',
+        )
+
+    def _ensure_p2p_twoshot(self, group):
+        return self._init_p2p_channel(
+            group,
+            state_attr='_p2p_twoshot_state',
+            artifact_resolver=self._resolve_twoshot_artifact,
+            entry='mk_p2p_allreduce_push_twoshot_bfloat16',
+            buffer_bytes=_P2P_TWOSHOT_BUFFER_BYTES,
+            label='P2P Direct-Push TwoShot AllReduce',
+        )
+
+    def _p2p_kernel(self, state, metas, domain, source, blocks, *, fixed_vector_lanes):
+        meta_key = (source.numel(), blocks, source.device)
+        meta = metas.get(meta_key)
+        if meta is None:
+            padded_peers = [*state['peer_ptrs'], *([0] * (8 - self.world))]
+            meta = torch.tensor(
+                [*padded_peers, state['rank'], source.numel(), blocks, self.world, 0, 0, 0, 0],
+                dtype=torch.int64, device=source.device,
+            )
+            metas[meta_key] = meta
+        return CollectiveKernel(
+            entry=state['entry'], artifact=state['artifact'], blocks=blocks,
+            resources=state['resources'], domain=domain,
+            inputs=[meta, source], input_names=['meta', 'source'],
+            outputs=[('sum', source.shape, source.dtype)], sync_all=False,
+            fixed_vector_lanes=fixed_vector_lanes,
+        )
+
+    @staticmethod
+    def _p2p_oneshot_ub_fits(numel, blocks, world):
+        # Mirror p2p_allreduce.cpp.in: flags, eight poll slots, BF16 peers and two FP32 chunks.
+        total_vec = numel // 16
+        # All launched cores must advance their ping-pong epochs together.
+        if blocks <= 0 or total_vec < blocks:
+            return False
+        max_chunk = ((total_vec + blocks - 1) // blocks) * 16
+        ub_bytes = 64 + 8 * 64 + (2 * world + 8) * max_chunk
+        return ub_bytes <= _P2P_MAX_UB_BYTES
+
+    @classmethod
+    def p2p_channel(cls, source, blocks, world):
+        """Select a candidate without touching IPC so preflight can check its runtime requirements."""
+        payload_bytes = source.numel() * source.element_size()
+        p2p_limit = _P2P_MAX_BYTES_OVERRIDE.get()
+        p2p_blocks = min(blocks, _P2P_MAX_BLOCKS) if p2p_limit is None else blocks
+        effective_p2p_max = _P2P_MAX_BYTES if p2p_limit is None else min(_P2P_MAX_BYTES, int(p2p_limit))
+        if (source.dtype == torch.bfloat16 and source.numel() % 16 == 0
+                and payload_bytes <= effective_p2p_max
+                and p2p_blocks <= _P2P_MAX_BLOCKS
+                and cls._p2p_oneshot_ub_fits(source.numel(), p2p_blocks, world)):
+            return 'oneshot', p2p_blocks
+        twoshot_limit = _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.get()
+        effective_twoshot_max = (
+            min(int(twoshot_limit), _P2P_TWOSHOT_MAX_BYTES, blocks * _P2P_TWOSHOT_MAX_CORE_BYTES)
+            if twoshot_limit > 0 else 0
+        )
+        rank_stride = _P2P_TWOSHOT_MAX_CORE_BYTES // world if world > 0 else 0
+        if (effective_twoshot_max > 0
+                and source.dtype == torch.bfloat16
+                and 2 <= world <= 8
+                and 0 < blocks <= _P2P_TWOSHOT_MAX_BLOCKS
+                and payload_bytes > effective_p2p_max
+                and payload_bytes <= effective_twoshot_max
+                and source.numel() % (blocks * world * 16) == 0
+                and (payload_bytes // (blocks * world)) <= rank_stride):
+            return 'twoshot', blocks
+        return None, blocks
 
     def prepare_all_reduce(self, source, group):
         if not self._eligible(source, group):
             raise NotImplementedError('A5 static AllReduce requires a supported tensor and HCCL AIV policy')
         blocks = _vector_core_count(self.device)
         payload_bytes = source.numel() * source.element_size()
-        p2p_blocks = min(blocks, 64)
-        total_vec = source.numel() // 16
-        p2p_chunk = ((total_vec + p2p_blocks - 1) // p2p_blocks) * 16 if p2p_blocks else 0
-        p2p_ub_bytes = 576 + (2 * self.world + 8) * p2p_chunk
-        # Require all p2p_blocks cores active (total_vec >= p2p_blocks) so every core
-        # advances its ping-pong epoch in lockstep across consecutive P2P launches.
-        if (source.dtype == torch.bfloat16 and source.numel() % 16 == 0
-                and payload_bytes <= _P2P_MAX_BYTES
-                and p2p_blocks > 0 and total_vec >= p2p_blocks
-                and p2p_ub_bytes <= 248 * 1024):
+        channel, p2p_blocks = self.p2p_channel(source, blocks, self.world)
+        if channel == 'oneshot':
             with _LOCK:
                 p2p = self._ensure_p2p(group)
                 if p2p is not None:
-                    meta_key = (source.numel(), p2p_blocks, source.device)
-                    meta = self._p2p_metas.get(meta_key)
-                    if meta is None:
-                        padded_peers = [*p2p['peer_ptrs'], *([0] * (8 - self.world))]
-                        meta = torch.tensor(
-                            [*padded_peers, p2p['rank'], source.numel(), p2p_blocks, self.world, 0, 0, 0, 0],
-                            dtype=torch.int64, device=source.device,
-                        )
-                        self._p2p_metas[meta_key] = meta
-                    return CollectiveKernel(
-                        entry=p2p['entry'], artifact=p2p['artifact'], blocks=p2p_blocks,
-                        resources=p2p['resources'], domain=self._p2p_domain,
-                        inputs=[meta, source], input_names=['meta', 'source'],
-                        outputs=[('sum', source.shape, source.dtype)], sync_all=False,
+                    return self._p2p_kernel(
+                        p2p, self._p2p_metas, self._p2p_domain, source, p2p_blocks,
+                        fixed_vector_lanes=_P2P_FIXED_LANES.get(),
                     )
+        elif channel == 'twoshot':
+            with _LOCK:
+                ts = self._ensure_p2p_twoshot(group)
+                if ts is not None:
+                    # TwoShot relies on fixed lane placement across replays in its disjoint domain.
+                    return self._p2p_kernel(
+                        ts, self._p2p_twoshot_metas, self._p2p_twoshot_domain, source, blocks,
+                        fixed_vector_lanes=True,
+                    )
+        elif blocks > _P2P_MAX_BLOCKS and (_P2P_MAX_BYTES_OVERRIDE.get() or _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.get()):
+            logger.debug(
+                'MK P2P override declined: blocks=%d exceeds fixed lane limit=%d, falling back to SDK AllReduce',
+                blocks, _P2P_MAX_BLOCKS,
+            )
         if self.aiv_allreduce is False:
             raise NotImplementedError('A5 static AllReduce requires a supported tensor and HCCL AIV policy')
         # Keep all lanes resident for SDK synchronization; only the data work
         # uses fewer lanes for medium TP8 BF16 messages.
-        # SDK 同步仍全核驻留，仅为中等大小的 TP8 BF16 消息减少计算核数。
         compute_blocks = 32 if (blocks == 64 and self.world == 8 and source.dtype == torch.bfloat16
                                 and 48 * 1024 <= payload_bytes <= 384 * 1024) else blocks
         key = (source.dtype, source.numel(), blocks, compute_blocks)
@@ -532,9 +696,10 @@ class NativeCollectives:
                 )
             if self.aiv_allreduce is False:
                 raise NotImplementedError('A5 static AllReduce requires HCCL AIV expansion on _aiv_group')
+            if _REUSE_ONLY.get():
+                raise NotImplementedError('A5 AllReduce tensor parameters were not prepared')
             if self._aiv_group is None:
                 # Lite and ordinary HCCL replay have separate flag sequences.
-                # Lite 和普通 HCCL 调用分别使用各自的通信状态。
                 aiv_group = self._new_group(group, _AIV_EXPANSION, 32)
                 mode = ctypes.c_int(-1)
                 result = -1
@@ -607,6 +772,8 @@ class NativeCollectives:
         domain = self._domain(source.dtype, group, transfer_bytes, buffer_mib=tier_mib)
         with _LOCK:
             if size not in domain.counts:
+                if _REUSE_ONLY.get():
+                    raise NotImplementedError('A5 AllGather tensor count was not prepared')
                 domain.counts[size] = torch.tensor([size], dtype=torch.int64, device=source.device)
                 logger.info("MK CCU AllGather dtype=%s ranks=%d bytes=%d buffer_mib=%d",
                             source.dtype, self.world, transfer_bytes, domain.buffer_mib)

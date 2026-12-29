@@ -34,10 +34,16 @@ _MATMUL_HEADS = a5_op('TransposeBatchMatMul', {
     'reads': {'x1': ['row', 'head', None], 'x2': ['head', None, 'column']},
 }, core_num=8, torch_attributes=_ATTRIBUTES)
 
+_K_TRANSPOSED = a5_op('TransposeBatchMatMul', {
+    **_TENSORS,
+    'attribute_values': {**_TENSORS['attribute_values'], 'perm_x2': ([0, 2, 1],)},
+    'inputs': [_TENSORS['inputs'][0], ['x2', 'bfloat16', ['head', 'column', 'inner']]],
+}, coarse={'cube': '*'}, torch_attributes=_ATTRIBUTES)
+
 TransposeBatchMatMul = register(  # pylint: disable=invalid-name
     'npu::npu_transpose_batchmatmul',
-    a5_op('TransposeBatchMatMul', _TENSORS, coarse={'cube': '*'},
+    [a5_op('TransposeBatchMatMul', _TENSORS, coarse={'cube': '*'},
           torch_attributes=_ATTRIBUTES, variants=(
               ({'row': range(1, 129), 'head': 8, 'inner': 512, 'column': 256}, _MATMUL_HEADS),
-          )),
+          )), _K_TRANSPOSED],
 )

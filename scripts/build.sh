@@ -46,7 +46,7 @@ cmake --build "$root/build" --parallel "${JOBS:-8}"
 rm -rf "$operator_home/kernels"
 cmake --install "$root/build"
 # libmega / libaicpu_manager now come from the bladert wheel, not from this build.
-for path in ascendc_ops.so kernels/moe_init_routing.o kernels/pack_scatter_dsa_c8_kv.o; do
+for path in ascendc_ops.so kernels/{moe_init_routing,pack_scatter_dsa_c8_kv,pack_scatter_dsa_index_k,pack_scatter_dsa_index_k_fold,split_last_dim}.o; do
     test -s "$operator_home/$path" || { echo "Missing $operator_home/$path" >&2; exit 1; }
 done
 wheels=$(mktemp -d)
@@ -85,7 +85,8 @@ manifest = json.loads((payload / "artifacts.json").read_text())
 assert manifest.get("operator_so") == paths.PAYLOAD_SO_NAME.removesuffix(".so"), (
     f"artifacts.json operator_so={manifest.get('operator_so')!r} does not name the payload library"
 )
-for name in ("moe_init_routing", "pack_scatter_dsa_c8_kv"):
+for name in ("moe_init_routing", "pack_scatter_dsa_c8_kv", "pack_scatter_dsa_index_k",
+             "pack_scatter_dsa_index_k_fold", "split_last_dim"):
     assert name in manifest.get("kernels", {}), (
         f"wheel payload is missing the {name} kernel"
     )
@@ -94,6 +95,13 @@ from sgl_npu_mega.operators.ascendc import _payload
 assert _payload.ASCENDC_OPS is not None, "ascendc_ops.so failed to load from the installed wheel"
 if importlib.util.find_spec("sglang") is not None:
     from sgl_npu_mega.integration.graph_backend import MegaGraphBackend
+    from sgl_npu_mega.integration.supported_models import SUPPORTED_MODELS
+
+    for architecture, provider in SUPPORTED_MODELS.items():
+        module, attr = provider.spec_path.split(":", 1)
+        spec = getattr(importlib.import_module(module), attr)
+        role = "nextn" if architecture.endswith("NextN") else "target"
+        assert spec is not None and spec.role == role, f"Invalid {role} spec for {architecture}: {provider.spec_path}"
 from sgl_npu_mega.models.glm52.adapter import Target, NextN
 ')
 fi

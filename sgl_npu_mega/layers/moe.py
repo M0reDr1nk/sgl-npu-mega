@@ -35,7 +35,7 @@ class MoeGating(nn.Module):
         )
         self.num_experts = num_experts
 
-    def forward(self, x):
+    def forward(self, x, *, expert_pool_votes=None):
         """Compute router logits and return top-k ids and normalized weights."""
         if self.e_score_correction_bias is None:
             self.e_score_correction_bias = torch.zeros(
@@ -43,9 +43,21 @@ class MoeGating(nn.Module):
         # Output FP32 logits directly from MatMulV3 so MoeGatingTopK consumes
         # them without a serial single-core BF16->FP32 Cast.
         router_logits = torch.ops.aten.mm.dtype(x, self.weight.t(), out_dtype=torch.float32)
+        weights, expert_ids = self._route(router_logits, self.e_score_correction_bias)
+        if expert_pool_votes is None:
+            return weights, expert_ids
+
+        from sgl_npu_mega.operators.ascendc.expert_pool import pool_bias, select_restricted
+
+        restricted_bias = pool_bias(expert_ids, expert_pool_votes, self.e_score_correction_bias)
+        restricted_weights, restricted_ids = self._route(router_logits, restricted_bias)
+        return select_restricted(
+            weights, expert_ids, restricted_weights, restricted_ids, expert_pool_votes, restricted_bias
+        )
+
+    def _route(self, router_input, bias):
         weights, expert_ids, _ = torch_npu.npu_moe_gating_top_k(
-            router_logits, self.topk,
-            bias=self.e_score_correction_bias, k_group=1, group_count=1, group_select_mode=1,
+            router_input, self.topk, bias=bias, k_group=1, group_count=1, group_select_mode=1,
             renorm=1, norm_type=1, routed_scaling_factor=self.routed_scaling_factor,
         )
         return weights, expert_ids

@@ -121,6 +121,9 @@ endfunction()
 # Capture-only AscendC operators (registered via MK_DEFINE_OP in libmk_operators.a).
 mk_add_operator(moe_init_routing vec)
 mk_add_operator(pack_scatter_dsa_c8_kv vec)
+mk_add_operator(pack_scatter_dsa_index_k vec)
+mk_add_operator(pack_scatter_dsa_index_k_fold vec)
+mk_add_operator(split_last_dim vec)
 
 target_include_directories(mk_operators
     PUBLIC

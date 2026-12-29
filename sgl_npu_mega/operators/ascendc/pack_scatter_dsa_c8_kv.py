@@ -65,7 +65,7 @@ class PackScatterDsaC8KvOp(AscendCOp):
 
 def _max_vector_blocks(device) -> int:
     try:
-        from sgl_npu_mega.operators.collectives.provider import (  # pylint: disable=import-outside-toplevel
+        from sgl_npu_mega.operators._device import (  # pylint: disable=import-outside-toplevel
             _vector_core_count,
         )
 

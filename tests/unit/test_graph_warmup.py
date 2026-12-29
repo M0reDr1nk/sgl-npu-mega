@@ -180,9 +180,11 @@ class ScratchStagingAndPrewarmTests(unittest.TestCase):
                 allocator.alloc.assert_called_once_with(size * 128)
 
         # Peer decline returns scratch immediately; clear_warmup_prefix only touches allocated rows.
+        # Develop votes twice: first that every rank allocated without error,
+        # then that every rank actually received slots.
         slots = torch.arange(128, 256)
         backend, allocator = _warmup_backend(slots)
-        with patch.object(graph, "all_admit", return_value=False):
+        with patch.object(graph, "all_admit", side_effect=[True, False]):
             with backend._borrow_capture_kv(1, 2) as table:
                 self.assertIsNone(table)
         self.assertIs(allocator.free.call_args.args[0], slots)

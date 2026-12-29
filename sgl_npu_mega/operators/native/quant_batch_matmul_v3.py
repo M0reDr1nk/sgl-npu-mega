@@ -57,6 +57,13 @@ _ND_MATMUL = a5_op('QuantBatchMatmulV3', {
     # tiling_key 131092 uses n-outer (col-major) blocks when m > baseM (48);
     # row > 48 falls back to coarse _ND_MATMUL so TileGraph stays sound.
     ({'row': range(1, 49), 'inner': 6144, 'column': 512}, _SHARED_GATE_UP),
+    # GLM-5.2 ND MXFP8 projections. tiling_key 131092 launches m-inner tiles,
+    # matching the tile plan only while m <= baseM (one row tile); q_a is
+    # capped at 96 rows, the other shapes keep baseM >= row through 128.
+    ({'row': range(1, 97), 'inner': 6144, 'column': 2048}, _COLUMN_MATMUL),
+    ({'row': range(1, 129), 'inner': 2048, 'column': 4096}, _COLUMN_MATMUL),
+    ({'row': range(1, 129), 'inner': 6144, 'column': 3072}, _COLUMN_MATMUL),
+    ({'row': range(1, 129), 'inner': 1536, 'column': 6144}, _COLUMN_MATMUL),
 ))
 
 QuantBatchMatmulV3 = register(  # pylint: disable=invalid-name

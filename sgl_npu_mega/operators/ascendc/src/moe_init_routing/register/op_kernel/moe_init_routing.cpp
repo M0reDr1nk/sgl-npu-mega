@@ -34,10 +34,8 @@ extern "C" __attribute__((noinline)) __aicore__ void moe_init_routing_impl_v2(
     const __gm__ MoeInitRoutingTilingData *tiling =
         (const __gm__ MoeInitRoutingTilingData *)args;
 
-    KernelMoeInitRouting op;
-    op.Init(x, scale, expertIds, expandedX, expandedScale, inverse, counts,
-            tiling, tId, tCnt);
-    op.Process();
+    RunMoeInitRouting(x, scale, expertIds, expandedX, expandedScale, inverse, counts,
+                      tiling, tId, tCnt);
 }
 
 extern "C" __global__ __aicore__ void moe_init_routing()

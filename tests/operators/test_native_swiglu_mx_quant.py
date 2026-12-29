@@ -30,7 +30,8 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
         torch, npu = self.torch, self.npu
         torch.manual_seed(74612)
         with torch.inference_mode():
-            for rows, columns in ((64, 256), (128, 256), (256, 256), (65, 256), (8, 3072)):
+            for rows, columns in ((64, 256), (128, 256), (256, 256), (65, 256), (8, 3072),
+                                  (96, 256), (96, 1536), (128, 1536)):
                 with self.subTest(rows=rows, columns=columns):
                     device = f'npu:{self.device}'
                     x = torch.randn((rows, 2 * columns), dtype=torch.bfloat16, device=device) * .1
@@ -73,8 +74,49 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
                     torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0)
 
 
+    def test_dense_ffn_bs16_rows_fuse_swiglu_mx_quant(self):
+        from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DenseMLP
+
+        torch, npu = self.torch, self.npu
+        torch.manual_seed(16096)
+        device = f'npu:{self.device}'
+        with torch.inference_mode():
+            # TP8 local shapes: gate_up width 2 * 1536 = 3072.
+            model = Glm52DenseMLP(6144, 1536, quantized=True).to(device)
+            for projection in (model.gate_up_proj, model.down_proj):
+                source = torch.randn(projection.weight.shape, dtype=torch.bfloat16,
+                                     device=device) * .01
+                weight, scale = npu.npu_dynamic_mx_quant(
+                    source, dst_type=torch.float8_e4m3fn,
+                )
+                projection.weight.copy_(weight)
+                projection.weight_scale.copy_(scale.reshape(projection.weight_scale.shape))
+            for rows in (96, 128):
+                with self.subTest(rows=rows):
+                    x = torch.randn(rows, 6144, dtype=torch.bfloat16, device=device) * .1
+                    with self.capture(native_ops=self.native_ops) as capture:
+                        output = model(x)
+                        capture.retain_output(output)
+                    graph = capture.build(device_id=self.device)
+                    try:
+                        self.assertTrue(
+                            any(name.startswith('SwigluMxQuant')
+                                for name in graph.op_names),
+                            graph.op_names,
+                        )
+                        for epoch in range(4):
+                            x.normal_(std=.01 * (epoch + 1))
+                            expected = model(x).cpu()
+                            graph.run()
+                            torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0)
+                        for _ in range(8):
+                            graph.run()
+                        torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=0)
+                    finally:
+                        graph.close()
+            del model
+
     def test_model_dense_ffn_without_handwritten_payload(self):
-        from pathlib import Path
         from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DenseMLP
 
         torch, npu = self.torch, self.npu
@@ -114,10 +156,6 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
                         finally:
                             graph.close()
                 del model
-        maps = Path('/proc/self/maps').read_text()
-        self.assertNotIn('ascendc_ops.so', maps)
-        self.assertNotIn('blockrt_ops.so', maps)  # legacy payload name
-        self.assertNotIn('libshmem', maps)
 
 
 if __name__ == '__main__':

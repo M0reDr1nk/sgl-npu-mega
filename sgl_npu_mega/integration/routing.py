@@ -54,6 +54,11 @@ def _minimum_tp_vote(local):
     return vote.item()
 
 
+def has_tp_peers():
+    """Check the serving TP topology once distributed state is initialized."""
+    return dist.is_initialized() and get_parallel().tp_size > 1
+
+
 def agree_target_route(local):
     """Return the MIN-voted target route across all TP ranks."""
     return TargetRoute(_minimum_tp_vote(local))
@@ -61,4 +66,4 @@ def agree_target_route(local):
 
 def all_admit(local):
     """Return ``True`` only when every TP rank admits the step."""
-    return bool(_minimum_tp_vote(local))
+    return _minimum_tp_vote(local) > 0

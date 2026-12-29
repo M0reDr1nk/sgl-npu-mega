@@ -12,6 +12,7 @@ window the fallback produces, so expectations that depend on the window (a
 16385-token sequence being declined, for example) do not change.
 """
 
+import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,6 +21,18 @@ import pytest
 from sgl_npu_mega.integration import policy
 
 RESOLVED_SERVER_ARGS = SimpleNamespace(page_size=128, context_length=16384)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def plan_stream_switch_unset():
+    """Keep the caller's plan stream switch out of the suite.
+
+    ``serving_config_failures()`` reads ``SGLANG_ENABLE_OVERLAP_PLAN_STREAM``,
+    so the tests that assert exact reason lists must not depend on the
+    environment the gate happened to be started in. Tests that exercise the
+    switch set it themselves.
+    """
+    os.environ.pop("SGLANG_ENABLE_OVERLAP_PLAN_STREAM", None)
 
 
 @pytest.fixture(autouse=True, scope="session")

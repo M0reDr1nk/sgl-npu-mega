@@ -9,7 +9,13 @@ _COLMAJOR_BASE = a5_op('MatMulV3', {
     'independent_cube': True,
 }, coarse={'cube': '*'}, torch_attributes=None)
 
-_INDEXER = derive_op(_COLMAJOR_BASE, core_num=1)
+# Indexer wk (6144→128) has a tiny output width; split it across CANN's M/N
+# tiles instead of serializing on one cube core. 32 switches MatMulV3 to the
+# MIX kernel, which independent_cube rejects, so cap at the largest cube
+# tiling accepted for this shape (up to 24 tiles).
+_INDEXER_WK = derive_op(_COLMAJOR_BASE, core_num=24)
+# weights_proj (6144→32) stays on its existing single-core contract.
+_INDEXER_WEIGHTS = derive_op(_COLMAJOR_BASE, core_num=1)
 _WIDE_PROJECTION = derive_op(_COLMAJOR_BASE, core_num=32)
 _ROUTER_BF16 = derive_op(_COLMAJOR_BASE, {
     'coarse_keys': {'cube': '*', 'mix': '*'},
@@ -18,7 +24,8 @@ _ROUTER_BF16 = derive_op(_COLMAJOR_BASE, {
 }, core_num=32)
 
 _COLMAJOR = derive_op(_COLMAJOR_BASE, variants=(
-    ({'row': range(1, 129), 'inner': 6144, 'column': (32, 128)}, _INDEXER),
+    ({'row': range(1, 129), 'inner': 6144, 'column': 128}, _INDEXER_WK),
+    ({'row': range(1, 129), 'inner': 6144, 'column': 32}, _INDEXER_WEIGHTS),
     ({'row': range(1, 129), 'inner': 6144, 'column': 256}, _ROUTER_BF16),
     ({'row': range(1, 129), 'inner': 6144, 'column': 19360}, _WIDE_PROJECTION),
     ({'row': range(1, 129), 'inner': 12288, 'column': 6144}, _WIDE_PROJECTION),

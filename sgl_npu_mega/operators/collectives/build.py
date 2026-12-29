@@ -28,7 +28,20 @@ def _arch_prefix() -> str:
     return 'aarch64-linux' if platform.machine().lower() in ('aarch64', 'arm64') else 'x86_64-linux'
 
 
-def _build_plan(source, cann, work, templates):
+def _lockfree_cache() -> bool:
+    return os.environ.get('MK_CACHE_LOCKFREE', '1').strip().lower() not in ('0', 'off', 'false', 'no')
+
+
+def _compiler_env() -> dict[str, str]:
+    environment = dict(os.environ)
+    preloaded = environment.pop('LD_PRELOAD', '').replace(' ', ':').split(':')
+    preloaded = [lib for lib in preloaded if lib and Path(lib).name not in ('libmk_capture.so', 'libmega.so')]
+    if preloaded:
+        environment['LD_PRELOAD'] = ':'.join(preloaded)
+    return environment
+
+
+def _device_toolchain(cann):
     arch = _arch_prefix()
     sdk = cann / 'compiler/tikcpp/tikcfw'
     compiler = cann / 'tools/bisheng_compiler/bin'
@@ -37,6 +50,24 @@ def _build_plan(source, cann, work, templates):
     device_flags = [str(compiler / 'ccec'), '-O2', '-xcce', '-std=c++17',
                     '--cce-aicore-only', '--cce-aicore-arch=dav-c310-vec', '--cce-auto-sync=off',
                     '-D__AIV__', *[f'-I{p}' for p in includes]]
+    return arch, sdk, compiler, device_flags
+
+
+def _run_sdk_command(command, *, log, cache, work, env):
+    try:
+        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env, check=True)
+    except subprocess.CalledProcessError as error:
+        log.flush()
+        diagnostic = cache / f'{work.name}.failed.log'
+        shutil.copyfile(work / 'build.log', diagnostic)
+        error.stderr = diagnostic.read_text()[-8192:]
+        if hasattr(error, 'add_note'):
+            error.add_note(f'SDK build log: {diagnostic}\n{error.stderr}')
+        raise
+
+
+def _build_plan(source, cann, work, templates):
+    arch, sdk, compiler, device_flags = _device_toolchain(cann)
     units, links, sdk_objects = [], [], set()
 
     def add_device(name, text, kernel=None):
@@ -173,17 +204,81 @@ def _record_fast_cache(cache, fast_key, root_name):
         tmp.unlink(missing_ok=True)
 
 
+def _artifact_cache_key(cann, fingerprint, units, links, extra_tools):
+    digest = hashlib.sha256((str(cann) + fingerprint).encode())
+    tools = {Path(flags[0]) for flags, _, _ in units} | {Path(command[0]) for command in links}
+    for path in sorted(tools | extra_tools):
+        stat = path.stat()
+        digest.update(f'{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}'.encode())
+    return digest.hexdigest()[:24]
+
+
+def _publish_artifacts(work, root, names, commands, dependencies, log):
+    """Publish the hash manifest last so partial builds cannot pass validation."""
+    artifacts = {name: hashlib.sha256((work / name).read_bytes()).hexdigest() for name in names}
+    for name in names:
+        (work / name).replace(root / name)
+    (root / 'commands.json').write_text(json.dumps(commands, indent=2))
+    (root / 'dependencies.json').write_text(json.dumps(sorted(map(str, dependencies)), indent=2))
+    log.flush()
+    shutil.copyfile(work / 'build.log', root / 'build.log')
+    metadata = work / 'artifacts.json'
+    metadata.write_text(json.dumps(artifacts, indent=2))
+    metadata.replace(root / metadata.name)
+
+
+def _locked_artifact_build(cache, cann, work, templates, units, links, *, label, lockfree,
+                           extra_inputs=frozenset(), extra_tools=frozenset()):
+    """Scan dependencies before locking and revalidate them before publication."""
+    names = tuple(Path(command[-1]).name for command in links)
+    environment = _compiler_env()
+    commands, dependencies = [], set()
+    with (work / 'build.log').open('w') as log:
+        def run(command):
+            commands.append(command)
+            _run_sdk_command(command, log=log, cache=cache, work=work, env=environment)
+
+        # -M includes implicit system headers as well as SDK transitive headers.
+        # Use the same architecture, macros and include ordering as compilation;
+        # scanning again also detects newly added headers shadowing older ones.
+        for flags, unit, obj in units:
+            depfile = obj.with_suffix('.scan.d')
+            run([*flags, '-M', '-MT', 'mk_sdk', '-MF', str(depfile), str(unit)])
+            dependencies.update(_dependencies(depfile, work))
+        inputs = dependencies | extra_inputs | templates.keys() | {Path(__file__)}
+        inputs.update(path for path in (cann / 'compiler/version.info', cann / 'opp/version.info')
+                      if path.is_file())
+        fingerprint = _fingerprint(inputs, templates)
+        root = cache / _artifact_cache_key(cann, fingerprint, units, links, extra_tools)
+        if lockfree and _valid_artifacts(root, names):
+            return root
+        root.mkdir(exist_ok=True)
+        with (root / 'build.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if _fingerprint(inputs) != fingerprint:
+                raise RuntimeError(f'{label} compilation dependencies changed while waiting; retry the build')
+            if _valid_artifacts(root, names):
+                return root
+            compiled_dependencies = set()
+            for flags, unit, obj in units:
+                depfile = obj.with_suffix('.compile.d')
+                run([*flags, '-MD', '-MT', 'mk_sdk', '-MF', str(depfile),
+                     '-c', str(unit), '-o', str(obj)])
+                compiled_dependencies.update(_dependencies(depfile, work))
+            for command in links:
+                run(command)
+            if compiled_dependencies != dependencies or _fingerprint(inputs) != fingerprint:
+                raise RuntimeError(f'{label} compilation dependencies changed during the build; retry the build')
+            _publish_artifacts(work, root, names, commands, dependencies, log)
+            return root
+
+
 def build_sdk_hccl(home, cann):
     cann = Path(cann).resolve()
     source = Path(__file__).with_name('sources')
     cache = Path(home).resolve() / 'native_hccl'
     cache.mkdir(parents=True, exist_ok=True)
-    lockfree = os.environ.get('MK_CACHE_LOCKFREE', '1').strip().lower() not in ('0', 'off', 'false', 'no')
-    environment = dict(os.environ)
-    preloaded = environment.pop('LD_PRELOAD', '').replace(' ', ':').split(':')
-    preloaded = [lib for lib in preloaded if lib and Path(lib).name not in ('libmk_capture.so', 'libmega.so')]
-    if preloaded:
-        environment['LD_PRELOAD'] = ':'.join(preloaded)
+    lockfree = _lockfree_cache()
     with tempfile.TemporaryDirectory(prefix='dependencies-', dir=cache) as temporary:
         work = Path(temporary)
         templates = {path: path.read_bytes() for path in
@@ -196,68 +291,35 @@ def build_sdk_hccl(home, cann):
             cached_root = _lookup_fast_cache(cache, fast_key, names)
             if cached_root is not None:
                 return cached_root
-        commands, dependencies = [], set()
-        with (work / 'build.log').open('w') as log:
-            def run(command):
-                commands.append(command)
-                try:
-                    subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=environment, check=True)
-                except subprocess.CalledProcessError as error:
-                    log.flush()
-                    diagnostic = cache / f'{work.name}.failed.log'
-                    shutil.copyfile(work / 'build.log', diagnostic)
-                    error.stderr = diagnostic.read_text()[-8192:]
-                    if hasattr(error, 'add_note'):
-                        error.add_note(f'SDK build log: {diagnostic}\n{error.stderr}')
-                    raise
+        root = _locked_artifact_build(
+            cache, cann, work, templates, units, links, label='SDK', lockfree=lockfree,
+            extra_inputs=sdk_objects, extra_tools={cann / 'lib64/libtiling_api.a'},
+        )
+        _record_fast_cache(cache, fast_key, root.name)
+        return root
 
-            # -M includes implicit system headers as well as SDK transitive headers.
-            # Use the same architecture, macros and include ordering as compilation;
-            # scanning again also detects newly added headers shadowing older ones.
-            for flags, unit, obj in units:
-                depfile = obj.with_suffix('.scan.d')
-                run([*flags, '-M', '-MT', 'mk_sdk', '-MF', str(depfile), str(unit)])
-                dependencies.update(_dependencies(depfile, work))
-            inputs = dependencies | sdk_objects | templates.keys() | {Path(__file__)}
-            inputs.update(path for path in (cann / 'compiler/version.info', cann / 'opp/version.info')
-                          if path.is_file())
-            fingerprint = _fingerprint(inputs, templates)
-            digest = hashlib.sha256((str(cann) + fingerprint).encode())
-            tools = {Path(flags[0]) for flags, _, _ in units} | {Path(command[0]) for command in links}
-            for path in sorted(tools | {cann / 'lib64/libtiling_api.a'}):
-                stat = path.stat()
-                digest.update(f'{path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}'.encode())
-            root = cache / digest.hexdigest()[:24]
-            if lockfree and _valid_artifacts(root, names):
-                _record_fast_cache(cache, fast_key, root.name)
-                return root
-            root.mkdir(exist_ok=True)
-            with (root / 'build.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                if _fingerprint(inputs) != fingerprint:
-                    raise RuntimeError('SDK compilation dependencies changed while waiting; retry the build')
-                if _valid_artifacts(root, names):
-                    _record_fast_cache(cache, fast_key, root.name)
-                    return root
-                compiled_dependencies = set()
-                for flags, unit, obj in units:
-                    depfile = obj.with_suffix('.compile.d')
-                    run([*flags, '-MD', '-MT', 'mk_sdk', '-MF', str(depfile),
-                         '-c', str(unit), '-o', str(obj)])
-                    compiled_dependencies.update(_dependencies(depfile, work))
-                for command in links:
-                    run(command)
-                if compiled_dependencies != dependencies or _fingerprint(inputs) != fingerprint:
-                    raise RuntimeError('SDK compilation dependencies changed during the build; retry the build')
-                artifacts = {name: hashlib.sha256((work / name).read_bytes()).hexdigest() for name in names}
-                for name in names:
-                    (work / name).replace(root / name)
-                (root / 'commands.json').write_text(json.dumps(commands, indent=2))
-                (root / 'dependencies.json').write_text(json.dumps(sorted(map(str, dependencies)), indent=2))
-                log.flush()
-                shutil.copyfile(work / 'build.log', root / 'build.log')
-                metadata = work / 'artifacts.json'
-                metadata.write_text(json.dumps(artifacts, indent=2))
-                metadata.replace(root / metadata.name)
-                _record_fast_cache(cache, fast_key, root.name)
-    return root
+
+def build_p2p_twoshot(home, cann):
+    """Build and cache the opt-in P2P Direct-Push TwoShot binary in ``native_hccl_twoshot``."""
+    cann = Path(cann).resolve()
+    source = Path(__file__).with_name('sources')
+    template_path = source / 'p2p_allreduce_twoshot.cpp.in'
+    if not template_path.is_file():
+        return None
+    cache = Path(home).resolve() / 'native_hccl_twoshot'
+    cache.mkdir(parents=True, exist_ok=True)
+    lockfree = _lockfree_cache()
+    _, _, compiler, device_flags = _device_toolchain(cann)
+    bin_name = 'p2p_allreduce_push_twoshot_bfloat16.bin'
+    with tempfile.TemporaryDirectory(prefix='twoshot-', dir=cache) as temporary:
+        work = Path(temporary)
+        raw = template_path.read_bytes()
+        unit, obj = work / 'p2p_allreduce_push_twoshot_bfloat16.cpp', work / 'p2p_allreduce_push_twoshot_bfloat16.o'
+        unit.write_text(raw.decode())
+        link = [str(compiler / 'ld.lld'), '-m', 'aicorelinux', '-Ttext=0', '-static',
+                '--no-undefined', str(obj), '-o', str(work / bin_name)]
+        root = _locked_artifact_build(
+            cache, cann, work, {template_path: raw}, [(device_flags, unit, obj)], [link],
+            label='TwoShot', lockfree=lockfree,
+        )
+        return root / bin_name

@@ -110,9 +110,11 @@ class ForwardBatchInfo:
     seed_topk_indices: torch.Tensor | None = None
     packed_rope_split_half: bool = False
     kv_pool: object | None = None
+    expert_pool_votes: torch.Tensor | None = None
 
 
 _TOKEN_SCALED_FIELDS = frozenset({
+    "expert_pool_votes",
     "indexer_cos_cache",
     "indexer_sin_cache",
     "mla_cos_cache",

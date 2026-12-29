@@ -13,8 +13,15 @@ from sgl_npu_mega.models.glm52.model_args import ModelArgsGLM5, ForwardBatchInfo
 from sgl_npu_mega.layers.layernorm import RMSNorm
 from sgl_npu_mega.models.glm52.glm5_2_layer import Glm52DecoderLayer
 from sgl_npu_mega.layers.linear import Linear, ParallelLinear
+from sgl_npu_mega.models.glm52.constraints import MAX_SERVING_BATCH_SIZE
 
-_DRAFT_SEGMENTS = {1: 8, 2: 8, 3: 16, 4: 16, **{bs: 8 for bs in range(5, 17)}}
+_DRAFT_SEGMENTS = {
+    1: 8,
+    2: 8,
+    3: 16,
+    4: 16,
+    **{bs: 8 for bs in range(5, MAX_SERVING_BATCH_SIZE + 1)},
+}
 _DRAFT_VOCAB = 154880
 
 

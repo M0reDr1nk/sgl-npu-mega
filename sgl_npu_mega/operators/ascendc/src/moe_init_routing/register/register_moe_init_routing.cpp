@@ -92,8 +92,24 @@ std::vector<blade::TileSize> MoeInitRoutingTilingFunc(
     if (rows <= 0 || width <= 0 || topk <= 0 || experts <= 0) {
         throw std::runtime_error("moe_init_routing requires positive rows/width/topk/experts");
     }
-    if (routes > static_cast<int64_t>(kMoeInitRoutingMaxRoutes)) {
-        throw std::runtime_error("moe_init_routing route count exceeds the direct-routing window");
+    // A shared row writes one aligned inverse-map segment of eight int32 indices.
+    const bool alignedRow = topk == static_cast<int64_t>(kMoeInitRoutingDmaAlign / sizeof(int32_t));
+    const bool shareRows = alignedRow && AttrInt64(ctx.attrs, "share_rows", 0) == 1;
+    if (shareRows) {
+        if (routes > static_cast<int64_t>(kMoeInitRoutingMaxRoutes)) {
+            throw std::runtime_error("moe_init_routing route count exceeds the direct-routing window");
+        }
+        // Keys, ranks, two aligned histograms, counts and two activation/scale slots.
+        constexpr int64_t budget = 240 * 1024;
+        if (width > budget || experts > budget ||
+            8 * routes + 2 * ((4 * experts + 31) & ~31LL) + 8 * experts +
+                2 * (width + width / kMoeInitRoutingScaleBlock) > budget) {
+            throw std::runtime_error("moe_init_routing exceeds the vector UB budget");
+        }
+    } else {
+        if (routes > static_cast<int64_t>(kMoeInitRoutingLegacyMaxRoutes)) {
+            throw std::runtime_error("moe_init_routing route count exceeds the direct-routing window");
+        }
     }
     if (routes % 8 != 0) {
         throw std::runtime_error("moe_init_routing requires 32-byte aligned expert id copies");
@@ -115,8 +131,10 @@ std::vector<blade::TileSize> MoeInitRoutingTilingFunc(
     if (blocks <= 0) {
         blocks = 1;
     }
-    if (blocks > 64) {
-        blocks = 64;
+    if (shareRows) {
+        blocks = blocks > 72 ? 72 : blocks;
+    } else {
+        blocks = blocks > 64 ? 64 : blocks;
     }
 
     tilingData.rows = static_cast<uint32_t>(rows);
@@ -127,6 +145,7 @@ std::vector<blade::TileSize> MoeInitRoutingTilingFunc(
     tilingData.blocks = static_cast<uint32_t>(blocks);
     tilingData.scaleBytes = static_cast<uint32_t>(width / kMoeInitRoutingScaleBlock);
     tilingData.groupTile = kMoeInitRoutingGroupTile;
+    tilingData.shareRows = shareRows ? 1U : 0U;
 
     // Each AIV lane receives the same full-output tile and strides by blockIdx,
     // matching the repeated-tile layout used by captured native children.

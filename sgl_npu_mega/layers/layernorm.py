@@ -3,6 +3,27 @@
 import torch
 from torch import nn
 
+# Conservative row bound for RmsNormDynamicMxQuant's full-load tiling
+# (mTailCores == 0) when the device's vector-core count is unknown.
+RMS_NORM_DYNAMIC_MX_QUANT_MAX_ROWS = 54
+
+
+def rms_norm_dynamic_mx_quant_rows_supported(rows: int, device=None) -> bool:
+    """Whether the full-load fused tiling covers ``rows`` on ``device``."""
+    if not isinstance(rows, int) or rows <= 0:
+        return False
+    if device is not None and getattr(device, "type", None) == "npu":
+        try:
+            from sgl_npu_mega.operators._device import _vector_core_count
+
+            cores = _vector_core_count(getattr(device, "index", None))
+        except Exception:  # pragma: no cover - fall back to the portable bound
+            cores = 0
+        if cores > 0:
+            return rows <= cores or rows % cores == 0
+    return rows <= RMS_NORM_DYNAMIC_MX_QUANT_MAX_ROWS
+
+
 class RMSNorm(nn.Module):
     """RMSNorm with optional residual fusion through ``npu_add_rms_norm``."""
 
@@ -74,8 +95,7 @@ class RMSNormDynamicMxFp8(nn.Module):
         if self.weight.dtype == torch.float32:
             self.weight = nn.Parameter(self.weight.to(torch.bfloat16), requires_grad=False)
         rows = x.numel() // x.shape[-1] if x.ndim >= 2 else 1
-        if rows > 54:
-            # CANN RmsNormDynamicMxQuant full-load contract requires mTailCores == 0 (rows <= 54 on A5).
+        if not rms_norm_dynamic_mx_quant_rows_supported(rows, x.device):
             normed, _ = torch_npu.npu_rms_norm(x, self.weight, epsilon=eps)
             y, scale = torch_npu.npu_dynamic_mx_quant(normed, dst_type=torch.float8_e4m3fn)
             return y, scale.view(torch.float8_e8m0fnu).reshape(*x.shape[:-1], -1)

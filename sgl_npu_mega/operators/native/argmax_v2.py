@@ -28,5 +28,10 @@ _MAX_BASE = a5_op('ArgMaxWithValue', {
 
 ArgMaxWithValue = register(  # pylint: disable=invalid-name
     'aten::max.dim',
-    derive_op(_MAX_BASE, variants=(({'rows': 8, 'width': 19360}, derive_op(_MAX_BASE, core_num=2)),)),
+    derive_op(_MAX_BASE, variants=(
+        ({'rows': 8, 'width': 19360}, derive_op(_MAX_BASE, core_num=2)),
+        # GLM-5.2 Draft logits are 19360-wide shards; row-scaled core counts
+        # use the whole vector core budget for BS2..BS16 segment reductions.
+        ({'rows': range(1, 129), 'width': 19360}, derive_op(_MAX_BASE, core_num='rows')),
+    )),
 )

@@ -21,7 +21,7 @@ def _is_full_transposed_nd(tensor):
 
 
 def prepare_qkv_a_weights(model, weights_dict, *, share_host):
-    """Borrow only the contiguous Q-A prefix. Keep KV-A on its original NZ path."""
+    """Borrow Q-A weights and both read-only scale views for compatible ND pairs."""
     target_sd = model.state_dict()
     shared = set()
     for name, attention in model.named_modules():
@@ -105,8 +105,8 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd, *, shared_q=()):
                     f"q_size={q_size}, kv_size={kv_size}"
                 )
 
-            # Only the zero-offset Q prefix can safely alias host storage.
-            # The KV tail needs independent storage for its NZ format cast.
+            # Only the Q-A weight aliases the host. KV-A needs a private
+            # weight for NZ conversion in NZMXFP8Linear.preprocess_weights.
             q_weight = qkv_a_proj_weight.narrow(-1, 0, q_size)
             kv_weight = qkv_a_proj_weight.narrow(
                 -1, q_size, kv_size
@@ -136,9 +136,13 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd, *, shared_q=()):
             ).transpose(-3, -2)
             if prefix not in shared_q:
                 q_scale = q_scale.clone()
+            # Scales never undergo the NZ cast. The checked KV-A tail is
+            # read-only and preprocessing packs a separate group-major scale.
             kv_scale = weight.narrow(
                 -2, q_size, kv_size
-            ).transpose(-3, -2).clone()
+            ).transpose(-3, -2)
+            if prefix not in shared_q:
+                kv_scale = kv_scale.clone()
         elif (
             weight.ndim == 3
             and int(weight.shape[-1]) == 2
@@ -160,10 +164,8 @@ def expand_sglang_fused_qkv_a_weights(weights_dict, target_sd, *, shared_q=()):
 def prepare_mxfp8_linear_weight(weight, meta_t, key):
     """Match a logical [K, N] split to MxFp8Linear's ND [N, K].
 
-    Keep the result in ND format. ``MxFp8Linear.forward`` owns the one
-    and only ND -> FRACTAL_NZ conversion. Converting here as well makes
-    forward reinterpret an already-NZ tensor with ND strides and corrupts
-    the Q-A/KV-A projection weights.
+    Leave ND -> FRACTAL_NZ conversion to NZMXFP8Linear.preprocess_weights.
+    It also handles weights already supplied in NZ format.
     """
     if tuple(weight.shape) == tuple(meta_t.shape):
         target_weight = weight

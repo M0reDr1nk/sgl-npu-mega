@@ -14,6 +14,15 @@ _ALL_GATHER = "_c10d_functional::all_gather_into_tensor"
 _WAIT = "_c10d_functional::wait_tensor"
 
 
+def supports_fixed_vector_lanes():
+    """Probe Blade's bundle contract without compiling a kernel or exporting IPC memory."""
+    try:
+        from bladert.graph.capture.kernel import KernelBundle
+    except ImportError:
+        return False
+    return hasattr(KernelBundle, "native_fixed_vector_lanes")
+
+
 def _bind_args(function, args, kwargs):
     values = {arg.name: value for arg, value in zip(function._schema.arguments, args)}
     values.update(kwargs)
@@ -57,8 +66,11 @@ def _emit_collective_node(capture, label: str, device, group, provider, kernel: 
             workspace_sizes=kernel.workspace,
             native_resources=kernel.resources,
             sync_all=kernel.sync_all,
+            **({"fixed_vector_lanes": True} if kernel.fixed_vector_lanes else {}),
         ),
     })
+    if kernel.fixed_vector_lanes and not getattr(bundle, "native_fixed_vector_lanes", False):
+        raise UnsupportedNativeCapture("P2P fixed Vector lanes require a matching Blade runtime")
     node = OpNode.from_capture(label, kernel.inputs, outputs, bundle)
     capture.record_collective(node, group, kernel.domain, provider, kernel.service)
     return outputs[0]

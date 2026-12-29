@@ -167,15 +167,43 @@ class DSAIndexer(nn.Module):
             cos.reshape(1, rows, 1, -1), sin.reshape(1, rows, 1, -1),
             layout="BSND", rotary_mode="interleave",
         )
-        idx_k, idx_k_scale = self._quantize_indexer(rotated_k.reshape(rows, -1), 1)
-        idx_k = idx_k.reshape(idx_k_shape)
-
-        index_k_buffer = torch_npu.npu_scatter_nd_update_(
-            index_k_buffer[self.layer_id].detach(), slot_mapping, idx_k,
+        from sgl_npu_mega.operators.ascendc.pack_scatter_dsa_index_k import (
+            try_pack_scatter_dsa_index_k,
         )
-        index_k_scale_buffer = torch_npu.npu_scatter_nd_update_(
-            index_k_scale_buffer[self.layer_id].detach(), slot_mapping, idx_k_scale.reshape(-1, 1),
+        from sgl_npu_mega.operators.ascendc.pack_scatter_dsa_index_k_fold import (
+            try_pack_scatter_dsa_index_k_fold,
         )
+        rotated_k_flat = rotated_k.reshape(rows, -1)
+        # Under capture the fused kernel folds the Hadamard rotation and the FP8
+        # quantization into the scatter, so _quantize_indexer is skipped for the
+        # key path. Eager and every shape it declines keep the original path.
+        packed = try_pack_scatter_dsa_index_k_fold(
+            current_capture(),
+            index_k_buffer[self.layer_id],
+            index_k_scale_buffer[self.layer_id],
+            slot_mapping,
+            rotated_k_flat,
+        )
+        if packed is None:
+            idx_k, idx_k_scale = self._quantize_indexer(rotated_k_flat, 1)
+            idx_k = idx_k.reshape(idx_k_shape)
+            packed = try_pack_scatter_dsa_index_k(
+                current_capture(),
+                index_k_buffer[self.layer_id],
+                index_k_scale_buffer[self.layer_id],
+                slot_mapping,
+                idx_k,
+                idx_k_scale.reshape(-1, 1),
+            )
+        if packed is None:
+            index_k_buffer = torch_npu.npu_scatter_nd_update_(
+                index_k_buffer[self.layer_id].detach(), slot_mapping, idx_k,
+            )
+            index_k_scale_buffer = torch_npu.npu_scatter_nd_update_(
+                index_k_scale_buffer[self.layer_id].detach(), slot_mapping, idx_k_scale.reshape(-1, 1),
+            )
+        else:
+            index_k_buffer, index_k_scale_buffer = packed
 
         if short_indices is not None:
             # Keep the indexer K and scale writes for later queries that need top-k.
@@ -211,8 +239,8 @@ class DSAIndexer(nn.Module):
         )
 
 
-def _select_w_vc(value, host):
-    if (
+def _can_borrow_projection(value, host):
+    return (
         host is not None
         and host.dtype == value.dtype == torch.bfloat16
         and host.device == value.device
@@ -222,7 +250,20 @@ def _select_w_vc(value, host):
         and host.untyped_storage().nbytes() == host.numel() * host.element_size()
         and torch_npu.get_npu_format(host) == torch_npu.get_npu_format(value)
         and torch.equal(host, value)
-    ):
+    )
+
+
+def _select_w_kc(value, host):
+    # SGLang stores K as [head, rank, nope] and exposes a transposed view.
+    # Check the physical operand and leave all other layouts on the original path.
+    if (host is not None and host.ndim == 3 and value.shape[1:] == (192, 512)
+            and _can_borrow_projection(value.transpose(1, 2), host.transpose(1, 2))):
+        return host
+    return value.contiguous()
+
+
+def _select_w_vc(value, host):
+    if _can_borrow_projection(value, host):
         return host
     return value.contiguous()
 
@@ -380,7 +421,8 @@ class Glm52Attention(nn.Module):
             0, (-1, self.qk_nope_head_dim + self.v_head_dim)
         ).split([self.qk_nope_head_dim, self.v_head_dim], dim=1)
 
-        self.w_kc = w_kc.contiguous()
+        self.w_kc = _select_w_kc(w_kc, getattr(self, "_host_w_kc", None))
+        self._host_w_kc = None
         self.w_vc = _select_w_vc(w_vc.transpose(1, 2), getattr(self, "_host_w_vc", None))
         self._host_w_vc = None
         source = kv_b_weight.untyped_storage()
@@ -417,6 +459,11 @@ class Glm52Attention(nn.Module):
         capture = current_capture()
         if capture is None:
             return projected.split((first_width, projected.shape[-1] - first_width), dim=-1)
+        from sgl_npu_mega.operators.ascendc.split_last_dim import try_split_last_dim
+
+        split = try_split_last_dim(projected, first_width, capture)
+        if split is not None:
+            return split
         key = (projected.device, projected.shape[-1], first_width)
         if key not in capture.shared_inputs:
             capture.shared_inputs[key] = (
@@ -438,9 +485,7 @@ class Glm52Attention(nn.Module):
         q_a = self.q_a_proj(hidden_quant, hidden_scale, prefer_bf16=True)
         q_quant, q_scale = self.q_a_layernorm(q_a, self.variance_epsilon)
         q_b = self.q_b_proj(q_quant, q_scale, prefer_bf16=True)
-        kv = torch_npu.npu_dtype_cast(
-            self.kv_a_proj_with_mqa(hidden_quant, hidden_scale), torch.bfloat16
-        )
+        kv = self.kv_a_proj_with_mqa(hidden_quant, hidden_scale, prefer_bf16=True)
         q_nope, q_pe = self._split_projection(
             q_b.view(rows, self.num_heads, -1), self.qk_nope_head_dim
         )
@@ -449,8 +494,10 @@ class Glm52Attention(nn.Module):
             k_nope.reshape(rows, self.kv_lora_rank), self.kv_a_layernorm.weight,
             epsilon=self.variance_epsilon,
         )
+        transposed = not self.w_kc.is_contiguous()
         q_absorbed = torch_npu.npu_transpose_batchmatmul(
-            q_nope.contiguous(), self.w_kc, perm_x1=(1, 0, 2), perm_x2=(0, 1, 2), perm_y=(1, 0, 2),
+            q_nope.contiguous(), self.w_kc.transpose(1, 2) if transposed else self.w_kc,
+            perm_x1=(1, 0, 2), perm_x2=(0, 2, 1) if transposed else (0, 1, 2), perm_y=(1, 0, 2),
         )
         q_pe, k_pe = torch_npu.npu_apply_rotary_pos_emb(
             q_pe.contiguous().unsqueeze(0), k_pe.contiguous().unsqueeze(0),
@@ -469,31 +516,38 @@ class Glm52Attention(nn.Module):
             (q_absorbed.view(-1, self.kv_lora_rank), q_pe.view(-1, self.qk_rope_head_dim)),
             dim=1,
         ).view(rows, self.num_heads, -1)
-        # Multiple requests use BSND lengths; a single request keeps its TND plan.
+        # Keep both MLA prepare paths on the same BSND query layout.
         requests = info.q_seq_len.shape[0]
-        q_out = (
-            query
-            if requests == 1
-            else query.view(requests, -1, self.num_heads, query.shape[-1])
-        )
+        q_out = query.view(requests, -1, self.num_heads, query.shape[-1])
         return q_out, cache, q_quant, q_scale
 
-    def _prepare_packed_mla(self, hidden, info, *, query_norm):
+    def _prepare_packed_mla(
+        self, hidden, info, *, query_norm, hidden_quant=None, hidden_scale=None,
+    ):
         if self.q_a_proj.trans_b:
             raise RuntimeError("MLAProlog requires NZ Q-A weights")
         if self.w_kc is None or self.w_vc is None:
             self.preprocess_weights()
+        if not self.w_kc.is_contiguous():
+            raise RuntimeError("MLAProlog requires contiguous w_kc weights")
         qa, qb, kv = self.q_a_proj, self.q_b_proj, self.kv_a_proj_with_mqa
         fp8, scale_type = torch.float8_e4m3fn, torch.float8_e8m0fnu
-        quant, scale = torch_npu.npu_dynamic_mx_quant(hidden, dst_type=fp8)
+        if hidden_quant is None or hidden_scale is None:
+            if hidden is None:
+                raise RuntimeError("Packed MLA requires hidden states or precomputed quantization")
+            quant, scale = torch_npu.npu_dynamic_mx_quant(hidden, dst_type=fp8)
+            rows = hidden.shape[0]
+        else:
+            quant, scale = hidden_quant, hidden_scale
+            rows = quant.shape[0]
         cache = info.k_cache[self.layer_id]
-        empty_rope = torch.empty((1, 1, 1, 0), dtype=torch.bfloat16, device=hidden.device)
+        empty_rope = torch.empty((1, 1, 1, 0), dtype=torch.bfloat16, device=quant.device)
         q, q_rope, _, q_norm, q_norm_scale = torch_npu.npu_mla_prolog_v3(
             quant, qa.weight, qb.weight, self.w_kc, kv.weight,
             self.q_a_layernorm.weight, self.kv_a_layernorm.weight,
             info.mla_sin_cache, info.mla_cos_cache, cache, empty_rope,
             cache_index=info.slot_mapping.reshape(-1),
-            dequant_scale_x=scale.reshape(hidden.shape[0], -1).view(scale_type),
+            dequant_scale_x=scale.reshape(rows, -1).view(scale_type),
             dequant_scale_w_dq=qa.weight_scale.view(scale_type),
             dequant_scale_w_uq_qr=qb.weight_scale.view(scale_type),
             dequant_scale_w_dkv_kr=kv.weight_scale.view(scale_type),
@@ -522,6 +576,7 @@ class Glm52Attention(nn.Module):
             query_norm = not reuse_topk and forward_batch_info.short_context_indices is None
             q_out, kvkr_cache, q_a_normed_out, q_a_normed_scale = self._prepare_packed_mla(
                 hidden_state, forward_batch_info, query_norm=query_norm,
+                hidden_quant=hidden_quant, hidden_scale=hidden_scale,
             )
         elif forward_batch_info.kv_pool is not None:
             q_out, kvkr_cache, q_a_normed_out, q_a_normed_scale = self._prepare_interleaved_mla(

@@ -8,11 +8,9 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
-try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
-    import bladert  # noqa: F401
-    import torch_npu  # noqa: F401
-except Exception as exc:  # pragma: no cover - depends on the runner
-    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
+from tests.unit.fixtures.npu import require
+
+require("bladert", "torch_npu")
 
 from sgl_npu_mega.integration.binding import (
     TargetRoute,

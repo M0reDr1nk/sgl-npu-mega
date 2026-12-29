@@ -5,7 +5,7 @@ import os
 from typing import Callable, ContextManager, Protocol
 
 from sglang.kernels.plugin_kernels.npu.spec import Decline
-from sglang.srt.environ import envs
+from sglang.srt.environ import envs  # noqa: F401 -- kept for host/test stubs that patch binding.envs
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
@@ -19,7 +19,7 @@ from .pd_decode import install_handoff_hook
 from .policy import (
     ModelConstraints,
     draft_mode,
-    is_plain_greedy,
+    sampling_supported,
     mk_draft_enabled,
     serving_config_failures,
     window_fits,
@@ -52,7 +52,7 @@ def replicated_target_decline(
     is true on all of them, so no vote is needed to agree. Two invariants
     keep that skip deadlock-free, and both must hold on every rank:
 
-    * every input here (forward mode, batch size, greedy, window_fits) is
+    * every input here (forward mode, batch size, sampling, window_fits) is
       replicated, so all ranks compute the same verdict;
     * a True verdict implies target_route keeps local == HOST, because each
       True branch below also fails one condition of the GENERIC route.
@@ -62,7 +62,7 @@ def replicated_target_decline(
         return True
     if batch.batch_size < 1:
         return True
-    if not capture and not is_plain_greedy(batch):
+    if not capture and not sampling_supported(batch):
         return True
     return not window_fits(batch, rows // batch.batch_size, max_window=max_window)
 
@@ -78,7 +78,7 @@ def _weight_storages(model):
     }
 
 
-def _assert_host_weights_intact(model, before):
+def _assert_host_weights_intact(model, before, snapshot=_weight_storages):
     """Fail the install when the runtime moved or released a host weight.
 
     Weights are handed over zero-copy. The host model keeps serving eager
@@ -86,7 +86,7 @@ def _assert_host_weights_intact(model, before):
     MegaKernel capture is later rejected, so a released storage silently
     turns into recycled device memory and the native path reads garbage.
     """
-    after = _weight_storages(model)
+    after = snapshot(model)
     damaged = [
         f"{name}: {state} -> {after.get(name, 'missing')}"
         for name, state in before.items()
@@ -221,12 +221,12 @@ class Binding:
         check_tp_routing(vote_mode=self.vote_mode, pd_decode=self.pd_decode)
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
-        before = _weight_storages(model)
+        before = self._snapshot_weights(model)
         local_error = None
         local_exc = None
         try:
             self.runtime = self._build_runtime(model, draft=self.role == "nextn")
-            _assert_host_weights_intact(model, before)
+            self._finish_build(model, before)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             local_exc = exc
             local_error = f"{type(exc).__name__}: {exc}"
@@ -250,6 +250,11 @@ class Binding:
                 )
         elif local_exc is not None:
             raise local_exc
+
+    _snapshot_weights = staticmethod(_weight_storages)
+
+    def _finish_build(self, model, before):
+        _assert_host_weights_intact(model, before, self._snapshot_weights)
         # In-place host updates cannot refresh the runtime's derived weights.
         if getattr(model, "_derived_weight_cache_error", None) is None:
             model._derived_weight_cache_error = (
@@ -291,13 +296,21 @@ class Binding:
             return None
         from .graph_backend import MegaGraphBackend
 
+        factory = getattr(type(self.bridge), "graph_strategy", None)
+        strategy = None
+        if factory is not None:
+            strategy = factory(self.bridge, runner, self)
+            if strategy is None:
+                return None
         if self.role == "nextn":
             worker = runner.eagle_worker
             if getattr(worker.draft_runtime, "npu_binding", None) is not self:
                 worker.draft_runtime = self.draft_runtime(worker)
+        if strategy is not None:
+            return MegaGraphBackend(runner, self, strategy=strategy)
         return MegaGraphBackend(runner, self)
 
-    def target_route(self, batch, *, generic_ready, short_ready, capture=False):
+    def target_route(self, batch, *, generic_ready, short_ready, capture=False, local_only=False):
         """Return the local candidate for capture_one() or the selected replay route."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
@@ -307,10 +320,9 @@ class Binding:
         if (
             generic_ready
             and getattr(batch, "input_embeds", None) is None
-            and (capture or is_plain_greedy(batch))
+            and (capture or sampling_supported(batch))
             and batch.batch_size > 0
-            and batch.out_cache_loc is not None
-            and batch.out_cache_loc.numel() == rows
+            and (local_only or (batch.out_cache_loc is not None and batch.out_cache_loc.numel() == rows))
             and self.bridge.supports_batch_layout(
                 batch, "target_verify" if mode.is_target_verify() else "target_decode",
                 steps=self.steps, capture=capture
@@ -333,8 +345,8 @@ class Binding:
                 )
             ):
                 local = TargetRoute.SHORT
-        if capture:
-            # capture_one() votes on this candidate across all TP ranks.
+        if capture or local_only:
+            # Capture and strategies with additional local checks vote separately.
             return local
         if (
             self.vote_mode == "auto"
@@ -361,6 +373,7 @@ def open_role(
     accept,
     build_runtime,
     constraints: ModelConstraints,
+    binding_type=Binding,
 ):
     """Run the shared install gates, then let this model accept the weights."""
     def decline(reason, *, expected=False):
@@ -370,16 +383,9 @@ def open_role(
         "none" if role == "target" and cfg.speculative_algorithm is None else draft_mode()
     )
     reasons = []
-    # The host treats a missing graph config as the full backend.
-    graph_config = getattr(cfg, "cuda_graph_config", None)
-    backend = "full" if graph_config is None else graph_config.decode.backend
-    if backend != "full":
-        reasons.append(f"decode.backend={backend!r}, expected 'full'")
-    reasons.extend(serving_config_failures(cfg, constraints=constraints))
+    reasons.extend(serving_config_failures(cfg, constraints=constraints, role=role))
     if not runner.physical_slots:
         reasons.append("request ids are virtual")
-    if envs.SGLANG_ENABLE_OVERLAP_PLAN_STREAM.get():
-        reasons.append("SGLANG_ENABLE_OVERLAP_PLAN_STREAM is enabled")
     if reasons:
         return decline("; ".join(reasons))
     if role == "nextn" and not mk_draft_enabled():
@@ -399,10 +405,10 @@ def open_role(
     if model_reasons:
         return decline("; ".join(model_reasons))
 
-    return Binding(
+    return binding_type(
         role,
         configured_draft_mode,
-        cfg.speculative_num_steps,
+        cfg.speculative_num_steps or 0,
         bridge,
         pd_decode=cfg.disaggregation_mode == "decode",
         build_runtime=build_runtime,

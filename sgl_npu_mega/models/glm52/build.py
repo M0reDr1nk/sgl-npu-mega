@@ -54,14 +54,14 @@ def _rank_local_weights(model):
     return weights, host_owned
 
 
-def _offer_host_w_vc(model, runtime_model, host_owned):
+def _offer_host_projection(model, runtime_model, host_owned, field):
     import torch
 
     host_buffers = {}
     for name, attention in model.named_modules():
         if not name.endswith(".self_attn"):
             continue
-        weight = getattr(attention, "w_vc", None)
+        weight = getattr(attention, field, None)
         layer_id = getattr(attention, "layer_id", None)
         if (
             layer_id is not None
@@ -78,7 +78,7 @@ def _offer_host_w_vc(model, runtime_model, host_owned):
             continue
         weight = host_buffers.get(getattr(attention, "layer_id", None))
         if weight is not None:
-            attention._host_w_vc = weight
+            setattr(attention, "_host_" + field, weight)
             host_owned.add(weight.untyped_storage().data_ptr())
             offered.append((attention, weight))
     return offered
@@ -111,7 +111,8 @@ def build_runtime(model, *, draft):
         weights["rot.weight"] = rotation
         if rotation.untyped_storage().nbytes():
             host_owned.add(rotation.untyped_storage().data_ptr())
-    # MLAProlog requires the original packed NZ operands for both projections.
+    # MLAProlog requires the original packed NZ operands for both projections
+    # and a contiguous [heads, nope, rank] w_kc (not SGLang's transposed view).
     share_q_a = not is_mla_preprocess_enabled()
     runtime = factory(
         args, weights, tp_size=parallel.tp_size, tp_rank=parallel.tp_rank,
@@ -125,8 +126,12 @@ def build_runtime(model, *, draft):
         raise RuntimeError("BlockRT duplicated the shared GLM embedding")
     # Release temporary state-dict references before finalizing the per-layer layouts.
     del weights
-    offered = _offer_host_w_vc(model, runtime.model, host_owned)
+    if share_q_a:
+        _offer_host_projection(model, runtime.model, host_owned, "w_kc")
+    offered = _offer_host_projection(model, runtime.model, host_owned, "w_vc")
     runtime.mark_host_owned_storages(host_owned)
+    if not draft:
+        runtime._serving_outputs = True
     runtime._prepare_runtime_weights()
     if share_q_a:
         shared = [
