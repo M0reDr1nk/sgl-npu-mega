@@ -1,112 +1,113 @@
 # GLM-5.3 NPU MegaKernel — Test Report
 
-- Date: 2026-12-28 (UTC); sections 1-2 re-run on this date, sections 3-4 keep the 2026-12-18 measurements (with §4 `Steady TPOT` / `Steady TPS` recomputed against each stack's own measured accept length)
-- Hardware / stack: Ascend950DT x 8 (TP 8); SGLang with [NPU MegaKernel interface](https://github.com/sgl-project/sglang/pull/51708), `bladert 0.3.2.dev20261218`, `sgl-npu-mega 0.3.2`
+- Date: 2026-12-29 (UTC); all sections measured on `sgl-npu-mega` commit `fdf9354`
+- Hardware / stack: Ascend950DT x 8 (TP 8); SGLang with [NPU MegaKernel interface](https://github.com/sgl-project/sglang/pull/51708), `bladert 0.3.2.dev20261228`, `sgl-npu-mega 0.3.2`, BladeRT static scheduling
 - Model: GLM-5.3 W4A8 (ModelSlim), KV cache `fp8_e4m3`, page size 128
 - Sampling / cache: greedy (`temperature=0`, `top_k=1`), prompt seed 42, Radix Cache enabled (`ENABLE_RADIX_CACHE=1`), shared-prefix prefill cache warm-up for pure-decode perf
+- Serving layout: one server per MTP and stack with `max_running_requests=8`, decode graphs captured for BS 1–8, `context_length=262144`, `mem_fraction_static=0.75`; client concurrency selects BS 1, 2, 4 and 8, and the Radix Cache is flushed before every point
 - `sglang_spec` baseline runs with `SGLANG_ENABLE_OVERLAP_PLAN_STREAM=1`; `mega_spec_fused_draft` runs with `SGLANG_ENABLE_OVERLAP_PLAN_STREAM=0`
 
 ## 1. CPU gate and lint
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Wheel build, install and clean-environment validation | `bash scripts/build.sh` | pass (`sgl_npu_mega-0.3.2-cp312-cp312-linux_aarch64.whl`, `ASCENDC_OPS` verified) |
-| CPU unit gate | `python3 scripts/ci/unit_tests.py` | 160 passed in 23.8 s (device-stack environment against `#51708` contract; 46 passed, 26 skipped in CPU-only runner without `sglang`/`bladert`/`torch_npu`) |
+| Wheel build, install and clean-environment validation | `bash scripts/build.sh` | pass (`sgl_npu_mega-0.3.2-cp312-cp312-linux_aarch64.whl`) |
+| CPU unit gate | `python3 scripts/ci/unit_tests.py` | 220 passed, 265 subtests passed in 30.44s (device-stack environment; 61 passed, 41 skipped in CPU-only runner without `sglang`/`bladert`/`torch_npu`) |
 | Lint (errors only) | `pylint --rcfile=.pylintrc --disable=all --enable=E --disable=import-error sgl_npu_mega scripts/ci/unit_tests.py tests/e2e tests/operators` and `--disable=import-error,no-member tests/unit` | 0 errors (`10.00/10`) |
 
 ## 2. Device cases
 
 | Case | Command | Result |
 | --- | --- | --- |
-| Native operators (`test_native_*.py`): MK replay against SDK eager outputs with changed inputs | `DEVICE_ID=0 python3 -m unittest discover -s tests/operators -p 'test_native_*.py' -v` | 8 tests passed in 29.7 s (warm compile cache) |
-| Server smoke (fused draft): one completion, `replay_target_*` + `replay_draft_decode`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_fused_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 363.0 s (plus 9/9 extended basic-functionality suite: BS 1/4 concurrency, multi-turn Radix Cache, >2048 long-context route switch, non-greedy fallback, 8-rank `/start_profile` trace & graph-registry export + recovery, zero tracebacks) |
-| Server smoke (stepwise draft): one completion, `replay_target_*` + `replay_draft_decode_step`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_no_fuse_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 302.7 s |
-| Host contract (strict): plugin surface, 19 host NPU hook modules, and private host/BladeRT attributes (`#51708` surface) | `SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v` | 7 passed in 10.5 s |
+| Native operators (`test_native_*.py`): MK replay against SDK eager outputs with changed inputs | `DEVICE_ID=0 python3 -m pytest tests/operators -v` | 11 passed, 65 subtests passed in 22.51s |
+| Server smoke (fused draft): one completion, `replay_target_*` + `replay_draft_decode`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_fused_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 296.32s (0:04:56) |
+| Server smoke (stepwise draft): one completion, `replay_target_*` + `replay_draft_decode_step`, zero tracebacks | `MODEL=<ckpt> E2E_MODE=mega_spec_no_fuse_draft python3 -m pytest tests/e2e/test_glm53_server.py -v` | 1 passed in 202.18s (0:03:22) |
+| Host contract (strict): plugin surface, host NPU hook modules, and private host/BladeRT attributes (`#51708` surface) | `SGLANG_NPU_MEGA_HOST_CONTRACT=1 python3 -m pytest tests/unit/test_sglang_contract.py -v` | 7 passed in 11.20s |
 
 ## 3. GSM8K accuracy
 
-GSM8K 4-shot, first 200 questions of the test split, greedy, Radix Cache enabled (`ENABLE_RADIX_CACHE=1`; note `README.md` / `scripts/launch.sh` default to `--disable-radix-cache` for cold-start runs), client concurrency equal to `BS`. Paired McNemar `p` is computed from the per-question samples of both runs (at `n = 200` with 197–199/200 correct and ≤ 5 discordant pairs, exact McNemar `p = 1` has limited statistical power and no non-speculative reference is included; this table only verifies no observable regression on the 200 greedy samples). Because greedy runs evaluate the identical 200 prompts at every `BS`, the `sglang_spec` baseline accept length stays nearly constant across `BS` 1–8 (`3.46`, `4.40–4.41`, `4.92–4.93`). `Steady TPOT` (`itl_p50 / accept_length`, ms) and `Steady TPS` (`1000 / Steady TPOT`) isolate prefill-free pure decode latency/throughput; `TPOT p50/p99`, `TTFT`, and `Decode TPS` are measured from the same run.
+GSM8K 4-shot, first 200 questions of the test split, greedy, Radix Cache enabled, client concurrency equal to `BS`. Paired McNemar `p` is computed from the per-question samples of both runs; at `n = 200` this table only verifies no observable regression on the 200 greedy samples. `Steady TPOT` (`itl_p50 / accept_length`, ms) and `Steady TPS` (`1000 / Steady TPOT`) isolate prefill-free pure decode latency/throughput; `TPOT p50/p99`, `TTFT` (p50), and `Decode TPS` (p50) are measured from the same run.
 
 ### MTP 3
 
 | BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | Steady TPOT ms `sglang_spec` | Steady TPOT ms `mega_spec_fused_draft` | Steady TPS `sglang_spec` | Steady TPS `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 99.00 (198/200) | 99.50 (199/200) | 1 | 3.46 | 3.48 | 8.04 | 5.73 | 124.4 | 174.5 | 8.08 | 5.77 | 9.18 | 6.59 | 389.84 | 394.03 | 123.8 | 173.4 |
-| 2 | 99.00 (198/200) | 99.50 (199/200) | 1 | 3.46 | 3.48 | 9.03 | 6.71 | 110.7 | 149.1 | 10.74 | 8.51 | 14.85 | 11.54 | 427.28 | 414.98 | 93.1 | 117.6 |
-| 4 | 99.00 (198/200) | 99.50 (199/200) | 1 | 3.46 | 3.48 | 10.08 | 7.77 | 99.3 | 128.7 | 14.86 | 12.65 | 19.81 | 16.86 | 480.88 | 487.67 | 67.3 | 79.0 |
-| 8 | 99.00 (198/200) | 98.50 (197/200) | 1 | 3.46 | 3.46 | 11.46 | 9.83 | 87.2 | 101.8 | 23.10 | 20.73 | 31.74 | 28.95 | 571.18 | 507.91 | 43.3 | 48.2 |
+| 1 | 99.00 (198/200) | 99.00 (198/200) | 1 | 3.46 | 3.48 | 8.04 | 5.75 | 124.4 | 174.0 | 8.11 | 5.79 | 9.45 | 6.73 | 524.90 | 522.47 | 123.3 | 172.8 |
+| 2 | 99.00 (198/200) | 99.00 (198/200) | 1 | 3.46 | 3.48 | 8.71 | 6.34 | 114.8 | 157.8 | 11.31 | 8.92 | 15.24 | 12.08 | 554.62 | 540.06 | 88.4 | 112.1 |
+| 4 | 99.00 (198/200) | 99.00 (198/200) | 1 | 3.46 | 3.48 | 10.05 | 7.78 | 99.5 | 128.5 | 17.00 | 14.84 | 21.99 | 19.83 | 564.73 | 559.13 | 58.8 | 67.4 |
+| 8 | 99.00 (198/200) | 99.00 (198/200) | 1 | 3.46 | 3.46 | 11.40 | 9.80 | 87.7 | 102.0 | 26.50 | 24.50 | 35.43 | 32.89 | 579.56 | 574.24 | 37.7 | 40.8 |
 
 ### MTP 5
 
 | BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | Steady TPOT ms `sglang_spec` | Steady TPOT ms `mega_spec_fused_draft` | Steady TPS `sglang_spec` | Steady TPS `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.40 | 4.43 | 6.79 | 4.81 | 147.4 | 207.9 | 6.81 | 4.86 | 8.23 | 5.98 | 392.67 | 402.11 | 146.9 | 205.9 |
-| 2 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.40 | 4.43 | 7.77 | 5.48 | 128.8 | 182.6 | 9.25 | 7.28 | 12.79 | 10.56 | 443.20 | 438.29 | 108.1 | 137.4 |
-| 4 | 99.00 (198/200) | 98.50 (197/200) | 1 | 4.40 | 4.38 | 8.79 | 7.46 | 113.8 | 134.1 | 13.52 | 12.49 | 19.93 | 18.48 | 474.88 | 500.05 | 74.0 | 80.0 |
-| 8 | 99.00 (198/200) | 98.50 (197/200) | 1 | 4.41 | 4.39 | 10.72 | 9.46 | 93.3 | 105.7 | 21.72 | 20.21 | 32.31 | 29.04 | 572.84 | 546.64 | 46.0 | 49.5 |
+| 1 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.40 | 4.43 | 6.80 | 4.83 | 147.0 | 207.1 | 6.84 | 4.87 | 8.24 | 6.04 | 525.82 | 530.17 | 146.2 | 205.2 |
+| 2 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.40 | 4.43 | 7.49 | 5.48 | 133.5 | 182.4 | 9.86 | 8.00 | 13.47 | 11.38 | 555.22 | 542.76 | 101.4 | 125.0 |
+| 4 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.40 | 4.38 | 8.53 | 6.84 | 117.2 | 146.3 | 15.32 | 13.46 | 21.52 | 20.42 | 567.62 | 557.00 | 65.3 | 74.3 |
+| 8 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.41 | 4.40 | 10.74 | 9.05 | 93.1 | 110.4 | 25.90 | 23.68 | 36.56 | 36.63 | 593.02 | 580.13 | 38.6 | 42.2 |
 
 ### MTP 7
 
 | BS | Accuracy `sglang_spec` | Accuracy `mega_spec_fused_draft` | McNemar p | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | Steady TPOT ms `sglang_spec` | Steady TPOT ms `mega_spec_fused_draft` | Steady TPS `sglang_spec` | Steady TPS `mega_spec_fused_draft` | TPOT p50 ms `sglang_spec` | TPOT p50 ms `mega_spec_fused_draft` | TPOT p99 ms `sglang_spec` | TPOT p99 ms `mega_spec_fused_draft` | TTFT ms `sglang_spec` | TTFT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.92 | 4.94 | 6.55 | 4.74 | 152.7 | 210.9 | 6.49 | 4.76 | 8.64 | 6.20 | 389.94 | 396.68 | 154.0 | 209.9 |
-| 2 | 99.00 (198/200) | 99.50 (199/200) | 1 | 4.92 | 4.94 | 7.68 | 5.83 | 130.2 | 171.6 | 9.26 | 7.57 | 12.82 | 11.24 | 477.27 | 429.64 | 108.0 | 132.1 |
-| 4 | 99.00 (198/200) | 98.50 (197/200) | 1 | 4.92 | 4.91 | 8.62 | 7.25 | 116.0 | 137.9 | 13.32 | 11.88 | 20.08 | 18.36 | 517.73 | 477.98 | 75.1 | 84.2 |
-| 8 | 99.00 (198/200) | 98.50 (197/200) | 1 | 4.93 | 4.92 | 10.56 | 9.40 | 94.7 | 106.4 | 21.07 | 20.27 | 33.69 | 31.63 | 595.69 | 567.84 | 47.5 | 49.3 |
+| 1 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.92 | 4.95 | 6.55 | 4.73 | 152.6 | 211.5 | 6.50 | 4.77 | 8.67 | 6.21 | 544.42 | 540.16 | 153.9 | 209.6 |
+| 2 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.92 | 4.95 | 7.28 | 5.45 | 137.4 | 183.5 | 9.60 | 8.01 | 13.18 | 11.50 | 575.17 | 564.46 | 104.2 | 124.8 |
+| 4 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.92 | 4.90 | 8.23 | 6.81 | 121.5 | 146.9 | 14.80 | 13.33 | 21.46 | 22.08 | 593.32 | 577.18 | 67.5 | 75.0 |
+| 8 | 99.00 (198/200) | 99.00 (198/200) | 1 | 4.93 | 4.92 | 10.58 | 8.78 | 94.5 | 113.9 | 24.91 | 23.36 | 39.04 | 40.12 | 626.23 | 606.11 | 40.1 | 42.8 |
 
 ## 4. Performance
 
-Shared-prefix Radix Cache warmed before each point (`ENABLE_RADIX_CACHE=1`, prefill KV hits > 99%, decode 100% live). `TPOT ms` and `Decode TPS` are raw per-request metrics; `Steady TPOT ms` (`itl_p50 / accept_length`) and `Steady TPS` (`1000 / Steady TPOT`) use each stack's own measured accept length (consistent with §3) to isolate prefill-free pure decode throughput without crediting unemitted tokens.
+All fixed-length points use the same `context_length=262144` for every MTP and BS, including BS 8, which the previous revision of this report ran at `context_length=65536`. Shared-prefix Radix Cache warmed before each point (`ENABLE_RADIX_CACHE=1`, decode 100% live); 4 requests per point for BS 1–4 and 8 for BS 8. `TPOT ms` and `Decode TPS` are raw per-request metrics; `Steady TPOT ms` (`itl_p50 / baseline_accept_length`) and `Steady TPS` (`1000 / Steady TPOT`) normalize both stacks to the `sglang_spec` accept length of the same point, which removes the random-token branching variance of synthetic prompts and isolates the pure per-step decode speedup.
 
 ### MTP 3
 
 | BS | ISL/OSL | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT ms `sglang_spec` | TPOT ms `mega_spec_fused_draft` | Steady TPOT ms `sglang_spec` | Steady TPOT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` | Steady TPS `sglang_spec` | Steady TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 1024/1024 | 2.87 | 2.80 | 9.80 | 7.50 | 9.78 | 7.35 | 102.0 | 133.3 | 102.2 | 136.1 |
-| 1 | 4096/2048 | 3.30 | 3.23 | 8.60 | 6.60 | 8.60 | 6.62 | 116.3 | 151.5 | 116.3 | 151.1 |
-| 1 | 16384/1024 | 2.79 | 2.84 | 10.30 | 7.60 | 10.23 | 7.58 | 97.1 | 131.6 | 97.8 | 131.9 |
-| 2 | 1024/1024 | 2.87 | 2.80 | 10.70 | 8.70 | 10.55 | 8.50 | 93.5 | 114.9 | 94.8 | 117.6 |
-| 2 | 4096/2048 | 3.30 | 3.23 | 9.30 | 7.70 | 9.21 | 7.52 | 107.5 | 129.9 | 108.6 | 133.0 |
-| 2 | 16384/1024 | 2.79 | 2.84 | 10.90 | 8.50 | 10.87 | 8.43 | 91.7 | 117.6 | 92.0 | 118.6 |
-| 4 | 1024/1024 | 2.87 | 2.80 | 11.60 | 9.60 | 11.56 | 9.53 | 86.2 | 104.2 | 86.5 | 104.9 |
-| 4 | 4096/2048 | 3.30 | 3.23 | 10.10 | 8.40 | 10.15 | 8.45 | 99.0 | 119.0 | 98.6 | 118.3 |
-| 4 | 16384/1024 | 2.79 | 2.84 | 11.90 | 9.50 | 11.95 | 9.56 | 84.0 | 105.3 | 83.7 | 104.6 |
-| 8 | 1024/1024 | 2.87 | 2.85 | 13.10 | 11.60 | 13.19 | 11.70 | 76.3 | 86.2 | 75.8 | 85.5 |
-| 8 | 4096/2048 | 3.10 | 3.10 | 12.10 | 10.90 | 12.33 | 11.04 | 82.6 | 91.7 | 81.1 | 90.6 |
-| 8 | 16384/1024 | 2.94 | 2.89 | 12.70 | 11.30 | 12.80 | 11.57 | 78.7 | 88.5 | 78.1 | 86.4 |
+| 1 | 1024/1024 | 2.87 | 2.80 | 9.90 | 7.30 | 9.85 | 7.07 | 101.0 | 137.0 | 101.5 | 141.5 |
+| 1 | 4096/2048 | 2.92 | 3.25 | 9.80 | 6.50 | 9.68 | 7.15 | 102.0 | 153.8 | 103.3 | 139.8 |
+| 1 | 16384/1024 | 2.78 | 2.92 | 10.30 | 7.20 | 10.23 | 7.56 | 97.1 | 138.9 | 97.8 | 132.2 |
+| 2 | 1024/1024 | 2.87 | 2.80 | 10.80 | 8.20 | 10.51 | 7.76 | 92.6 | 122.0 | 95.1 | 128.8 |
+| 2 | 4096/2048 | 2.92 | 3.25 | 10.50 | 7.20 | 10.37 | 7.84 | 95.2 | 138.9 | 96.5 | 127.6 |
+| 2 | 16384/1024 | 2.78 | 2.92 | 11.10 | 8.00 | 10.91 | 8.17 | 90.1 | 125.0 | 91.6 | 122.3 |
+| 4 | 1024/1024 | 2.87 | 2.80 | 12.10 | 9.50 | 11.91 | 9.30 | 82.6 | 105.3 | 84.0 | 107.6 |
+| 4 | 4096/2048 | 2.92 | 3.25 | 11.80 | 8.40 | 11.84 | 9.34 | 84.7 | 119.0 | 84.5 | 107.1 |
+| 4 | 16384/1024 | 2.78 | 2.92 | 12.40 | 9.30 | 12.35 | 9.83 | 80.6 | 107.5 | 81.0 | 101.7 |
+| 8 | 1024/1024 | 2.87 | 2.85 | 13.50 | 11.60 | 13.58 | 11.55 | 74.1 | 86.2 | 73.7 | 86.6 |
+| 8 | 4096/2048 | 3.11 | 3.08 | 12.60 | 11.10 | 12.76 | 11.06 | 79.4 | 90.1 | 78.4 | 90.4 |
+| 8 | 16384/1024 | 2.81 | 2.92 | 13.80 | 11.40 | 14.02 | 11.92 | 72.5 | 87.7 | 71.3 | 83.9 |
 
 ### MTP 5
 
 | BS | ISL/OSL | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT ms `sglang_spec` | TPOT ms `mega_spec_fused_draft` | Steady TPOT ms `sglang_spec` | Steady TPOT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` | Steady TPS `sglang_spec` | Steady TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 1024/1024 | 3.33 | 3.19 | 9.10 | 6.90 | 9.04 | 6.77 | 109.9 | 144.9 | 110.6 | 147.7 |
-| 1 | 4096/2048 | 4.24 | 4.09 | 7.20 | 5.60 | 7.17 | 5.63 | 138.9 | 178.6 | 139.4 | 177.6 |
-| 1 | 16384/1024 | 3.24 | 3.28 | 9.40 | 7.00 | 9.43 | 6.96 | 106.4 | 142.9 | 106.1 | 143.7 |
-| 2 | 1024/1024 | 3.33 | 3.19 | 10.00 | 8.00 | 9.82 | 7.68 | 100.0 | 125.0 | 101.8 | 130.2 |
-| 2 | 4096/2048 | 4.24 | 4.09 | 7.90 | 6.40 | 7.79 | 6.26 | 126.6 | 156.2 | 128.4 | 159.7 |
-| 2 | 16384/1024 | 3.24 | 3.28 | 10.30 | 7.90 | 10.17 | 7.78 | 97.1 | 126.6 | 98.3 | 128.5 |
-| 4 | 1024/1024 | 3.33 | 3.13 | 11.00 | 10.30 | 11.02 | 10.22 | 90.9 | 97.1 | 90.7 | 97.8 |
-| 4 | 4096/2048 | 4.24 | 3.95 | 8.70 | 7.90 | 8.80 | 8.08 | 114.9 | 126.6 | 113.6 | 123.8 |
-| 4 | 16384/1024 | 3.24 | 3.44 | 11.30 | 9.20 | 11.44 | 9.23 | 88.5 | 108.7 | 87.4 | 108.3 |
-| 8 | 1024/1024 | 3.30 | 3.32 | 13.40 | 11.60 | 13.53 | 11.49 | 74.6 | 86.2 | 73.9 | 87.0 |
-| 8 | 4096/2048 | 3.78 | 3.81 | 11.90 | 10.50 | 12.19 | 10.71 | 84.0 | 95.2 | 82.0 | 93.4 |
-| 8 | 16384/1024 | 3.47 | 3.62 | 12.90 | 10.90 | 12.94 | 11.05 | 77.5 | 91.7 | 77.3 | 90.5 |
+| 1 | 1024/1024 | 3.33 | 3.19 | 9.10 | 6.80 | 9.04 | 6.46 | 109.9 | 147.1 | 110.6 | 154.9 |
+| 1 | 4096/2048 | 3.44 | 4.12 | 8.90 | 5.40 | 8.81 | 6.42 | 112.4 | 185.2 | 113.6 | 155.7 |
+| 1 | 16384/1024 | 3.15 | 3.35 | 9.70 | 6.60 | 9.65 | 6.98 | 103.1 | 151.5 | 103.6 | 143.2 |
+| 2 | 1024/1024 | 3.33 | 3.19 | 10.10 | 7.90 | 9.85 | 7.39 | 99.0 | 126.6 | 101.5 | 135.4 |
+| 2 | 4096/2048 | 3.44 | 4.12 | 9.60 | 6.10 | 9.53 | 7.15 | 104.2 | 163.9 | 104.9 | 139.9 |
+| 2 | 16384/1024 | 3.15 | 3.35 | 10.70 | 7.40 | 10.44 | 7.71 | 93.5 | 135.1 | 95.8 | 129.7 |
+| 4 | 1024/1024 | 3.33 | 3.14 | 11.00 | 9.50 | 11.08 | 8.92 | 90.9 | 105.3 | 90.2 | 112.1 |
+| 4 | 4096/2048 | 3.44 | 3.64 | 11.00 | 8.20 | 11.07 | 8.66 | 90.9 | 122.0 | 90.3 | 115.5 |
+| 4 | 16384/1024 | 3.15 | 3.35 | 12.00 | 9.10 | 12.00 | 9.81 | 83.3 | 109.9 | 83.4 | 102.0 |
+| 8 | 1024/1024 | 3.30 | 3.23 | 13.70 | 11.90 | 13.90 | 11.78 | 73.0 | 84.0 | 72.0 | 84.9 |
+| 8 | 4096/2048 | 3.81 | 3.74 | 12.10 | 10.70 | 12.48 | 10.67 | 82.6 | 93.5 | 80.1 | 93.7 |
+| 8 | 16384/1024 | 3.27 | 3.28 | 14.30 | 12.30 | 14.46 | 12.29 | 69.9 | 81.3 | 69.2 | 81.4 |
 
 ### MTP 7
 
 | BS | ISL/OSL | Accept length `sglang_spec` | Accept length `mega_spec_fused_draft` | TPOT ms `sglang_spec` | TPOT ms `mega_spec_fused_draft` | Steady TPOT ms `sglang_spec` | Steady TPOT ms `mega_spec_fused_draft` | Decode TPS `sglang_spec` | Decode TPS `mega_spec_fused_draft` | Steady TPS `sglang_spec` | Steady TPS `mega_spec_fused_draft` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 1024/1024 | 3.54 | 3.33 | 9.20 | 7.20 | 9.12 | 7.09 | 108.7 | 138.9 | 109.6 | 141.0 |
-| 1 | 4096/2048 | 4.90 | 4.63 | 6.60 | 5.40 | 6.63 | 5.36 | 151.5 | 185.2 | 150.8 | 186.6 |
-| 1 | 16384/1024 | 3.39 | 3.52 | 9.60 | 7.10 | 9.62 | 7.08 | 104.2 | 140.8 | 103.9 | 141.2 |
-| 2 | 1024/1024 | 3.54 | 3.33 | 10.20 | 8.90 | 10.00 | 8.65 | 98.0 | 112.4 | 100.0 | 115.6 |
-| 2 | 4096/2048 | 4.90 | 4.63 | 7.30 | 6.40 | 7.27 | 6.27 | 137.0 | 156.2 | 137.6 | 159.5 |
-| 2 | 16384/1024 | 3.39 | 3.52 | 10.50 | 8.30 | 10.48 | 8.24 | 95.2 | 120.5 | 95.4 | 121.4 |
-| 4 | 1024/1024 | 3.54 | 3.28 | 11.10 | 10.60 | 11.13 | 10.64 | 90.1 | 94.3 | 89.9 | 94.0 |
-| 4 | 4096/2048 | 4.90 | 4.46 | 8.10 | 7.70 | 8.16 | 7.91 | 123.5 | 129.9 | 122.5 | 126.4 |
-| 4 | 16384/1024 | 3.39 | 3.71 | 11.70 | 9.40 | 11.72 | 9.36 | 85.5 | 106.4 | 85.3 | 106.8 |
-| 8 | 1024/1024 | 3.53 | 3.54 | 13.70 | 12.30 | 13.83 | 12.35 | 73.0 | 81.3 | 72.3 | 81.0 |
-| 8 | 4096/2048 | 4.18 | 4.25 | 11.70 | 10.70 | 11.95 | 10.98 | 85.5 | 93.5 | 83.7 | 91.1 |
-| 8 | 16384/1024 | 3.69 | 3.67 | 13.20 | 12.10 | 13.22 | 12.29 | 75.8 | 82.6 | 75.7 | 81.4 |
+| 1 | 1024/1024 | 3.54 | 3.33 | 9.20 | 7.10 | 9.15 | 6.61 | 108.7 | 140.8 | 109.3 | 151.3 |
+| 1 | 4096/2048 | 3.73 | 4.65 | 8.70 | 5.20 | 8.67 | 6.41 | 114.9 | 192.3 | 115.4 | 155.9 |
+| 1 | 16384/1024 | 3.30 | 3.54 | 9.90 | 6.70 | 9.82 | 7.18 | 101.0 | 149.3 | 101.9 | 139.3 |
+| 2 | 1024/1024 | 3.54 | 3.33 | 10.30 | 8.30 | 10.03 | 7.68 | 97.1 | 120.5 | 99.7 | 130.2 |
+| 2 | 4096/2048 | 3.73 | 4.65 | 9.70 | 6.00 | 9.55 | 7.30 | 103.1 | 166.7 | 104.7 | 137.0 |
+| 2 | 16384/1024 | 3.30 | 3.54 | 10.90 | 7.80 | 10.73 | 8.12 | 91.7 | 128.2 | 93.2 | 123.2 |
+| 4 | 1024/1024 | 3.54 | 3.29 | 11.10 | 9.90 | 11.16 | 9.15 | 90.1 | 101.0 | 89.6 | 109.3 |
+| 4 | 4096/2048 | 3.73 | 3.87 | 10.90 | 8.30 | 11.05 | 8.69 | 91.7 | 120.5 | 90.5 | 115.0 |
+| 4 | 16384/1024 | 3.30 | 3.63 | 12.50 | 9.30 | 12.54 | 10.36 | 80.0 | 107.5 | 79.7 | 96.5 |
+| 8 | 1024/1024 | 3.53 | 3.42 | 14.30 | 12.00 | 14.36 | 11.59 | 69.9 | 83.3 | 69.6 | 86.3 |
+| 8 | 4096/2048 | 4.21 | 4.11 | 11.90 | 10.50 | 12.34 | 10.39 | 84.0 | 95.2 | 81.0 | 96.2 |
+| 8 | 16384/1024 | 3.45 | 3.43 | 14.70 | 12.30 | 14.91 | 12.39 | 68.0 | 81.3 | 67.1 | 80.7 |
 
 Scope notes: covers TP 8 greedy serving on Ascend 950DT; other ISL/OSL combinations, ITL p99, non-TP8, multi-node, and non-greedy sampling are outside this report.
