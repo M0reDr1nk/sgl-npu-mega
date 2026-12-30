@@ -62,19 +62,8 @@ _P2P_TWOSHOT_MAX_BYTES = 2 * _MIB
 _P2P_TWOSHOT_BUFFER_BYTES = 9 * _MIB
 _P2P_TWOSHOT_MAX_BLOCKS = 64
 _PROVIDERS = weakref.WeakKeyDictionary()
-_REUSE_ONLY = ContextVar('native_collectives_reuse_only', default=False)
-_P2P_FIXED_LANES = ContextVar('native_p2p_fixed_lanes', default=False)
 _P2P_MAX_BYTES_OVERRIDE = ContextVar('native_p2p_max_bytes', default=None)
 _P2P_TWOSHOT_MAX_BYTES_OVERRIDE = ContextVar('native_p2p_twoshot_max_bytes', default=0)
-
-
-def current_p2p_policy():
-    """Return the active context's P2P OneShot/TwoShot policy snapshot for TP preflight agreement."""
-    return (
-        _P2P_MAX_BYTES_OVERRIDE.get(),
-        _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.get(),
-        _P2P_FIXED_LANES.get(),
-    )
 
 
 @contextmanager
@@ -87,24 +76,6 @@ def override_p2p_max_bytes(max_bytes, *, p2p_twoshot_max_bytes=0):
     finally:
         _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.reset(ts_token)
         _P2P_MAX_BYTES_OVERRIDE.reset(token)
-
-
-@contextmanager
-def use_prepared_collectives(*, p2p_fixed_lanes=False, p2p_max_bytes=None, p2p_twoshot_max_bytes=None):
-    """Disallow communicator initialization inside a rank-local capture."""
-    fixed = _P2P_FIXED_LANES.set(p2p_fixed_lanes)
-    limit = _P2P_MAX_BYTES_OVERRIDE.set(p2p_max_bytes) if p2p_max_bytes is not None else None
-    ts_limit = _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.set(int(p2p_twoshot_max_bytes)) if p2p_twoshot_max_bytes is not None else None
-    token = _REUSE_ONLY.set(True)
-    try:
-        yield
-    finally:
-        _REUSE_ONLY.reset(token)
-        if ts_limit is not None:
-            _P2P_TWOSHOT_MAX_BYTES_OVERRIDE.reset(ts_limit)
-        if limit is not None:
-            _P2P_MAX_BYTES_OVERRIDE.reset(limit)
-        _P2P_FIXED_LANES.reset(fixed)
 
 
 def _select_ccu_buffer_mib(transfer_bytes: int) -> int:
@@ -260,20 +231,12 @@ def _control_group(group):
 
 class NativeCollectives:
     """Share SDK domains per ProcessGroup; graphs and compilers retain their owners."""
-    def __init__(self, reference_group, *, agree=None):
-        # A peer can fail to load the SDK before entering the first device collective.
-        try:
-            self._reference_group = weakref.ref(reference_group)
-            self.world = dist.get_world_size(reference_group)
-            self.device = torch.npu.current_device()
-            self._root = build_sdk_hccl(CACHE_ROOT, _toolkit())
-            self._library = _library(self._root / 'host.so')
-        except Exception:
-            if agree is not None:
-                agree("failed")
-            raise
-        if agree is not None and not agree("new"):
-            raise NotImplementedError("TP ranks disagree on collective initialization")
+    def __init__(self, reference_group):
+        self._reference_group = weakref.ref(reference_group)
+        self.world = dist.get_world_size(reference_group)
+        self.device = torch.npu.current_device()
+        self._root = build_sdk_hccl(CACHE_ROOT, _toolkit())
+        self._library = _library(self._root / 'host.so')
         # P2P exchanges only host metadata. Warming WORLD or querying its
         # communicator here would allocate an otherwise unused HCCL domain.
         # The AIV and CCU paths initialize their own expansion-specific groups.
@@ -318,8 +281,6 @@ class NativeCollectives:
             existing = self._find_domain(dtype, transfer_bytes)
             if existing is not None:
                 return existing
-            if _REUSE_ONLY.get():
-                raise NotImplementedError('A5 AllGather communication domain was not prepared')
             selected_mib = buffer_mib if buffer_mib is not None else _select_ccu_buffer_mib(transfer_bytes)
             group = self._new_group(reference_group, _CCU_SCHED_EXPANSION, selected_mib)
             domain = None
@@ -348,7 +309,7 @@ class NativeCollectives:
             local_tier = _select_ccu_buffer_mib(transfer_bytes)
         ref_fn = getattr(self, "_reference_group", None)
         is_ref = ref_fn is None or group is ref_fn()
-        if (self._find_domain(dtype, transfer_bytes) is None and not _REUSE_ONLY.get() and is_ref
+        if (self._find_domain(dtype, transfer_bytes) is None and is_ref
                 and dist.is_initialized() and isinstance(group, dist.ProcessGroup)):
             # The two agreement scalars need no device communicator. Keep the
             # original group for the payload and for hosts without matching Gloo.
@@ -376,27 +337,15 @@ class NativeCollectives:
                 and hasattr(backend, 'get_hccl_comm'))
 
     @classmethod
-    def create(cls, group, *, agree=None):
-        """Optionally coordinate local SDK readiness before the first HCCL warmup."""
-        if _REUSE_ONLY.get():
-            with _LOCK:
-                return _PROVIDERS.get(group, {}).get(torch.npu.current_device())
+    def create(cls, group):
         if not cls.supports_group(group):
-            if agree is not None:
-                agree("unsupported")
             return None
         with _LOCK:
             # CCU contexts belong to the process group and survive graph eviction.
             providers = _PROVIDERS.setdefault(group, {})
             device = torch.npu.current_device()
             if device not in providers:
-                providers[device] = cls(group) if agree is None else cls(group, agree=agree)
-            elif agree is not None:
-                # A cached domain skips TP setup. All ranks must skip the same collectives.
-                cached = providers[device]
-                if not agree(("cached", cached._aiv_group is not None, sorted(map(str, cached.domains)),
-                              type(cached._p2p_state).__name__, type(cached._p2p_twoshot_state).__name__)):
-                    return None
+                providers[device] = cls(group)
             return providers[device]
 
     def _eligible(self, tensor, group):
@@ -459,8 +408,6 @@ class NativeCollectives:
             return None
         if current is not None:
             return current
-        if _REUSE_ONLY.get():
-            return None
         lib = self._library
         group = _control_group(group)
         rank = dist.get_rank(group)
@@ -663,7 +610,7 @@ class NativeCollectives:
                 if p2p is not None:
                     return self._p2p_kernel(
                         p2p, self._p2p_metas, self._p2p_domain, source, p2p_blocks,
-                        fixed_vector_lanes=_P2P_FIXED_LANES.get(),
+                        fixed_vector_lanes=False,
                     )
         elif channel == 'twoshot':
             with _LOCK:
@@ -696,8 +643,6 @@ class NativeCollectives:
                 )
             if self.aiv_allreduce is False:
                 raise NotImplementedError('A5 static AllReduce requires HCCL AIV expansion on _aiv_group')
-            if _REUSE_ONLY.get():
-                raise NotImplementedError('A5 AllReduce tensor parameters were not prepared')
             if self._aiv_group is None:
                 # Lite and ordinary HCCL replay have separate flag sequences.
                 aiv_group = self._new_group(group, _AIV_EXPANSION, 32)
@@ -772,8 +717,6 @@ class NativeCollectives:
         domain = self._domain(source.dtype, group, transfer_bytes, buffer_mib=tier_mib)
         with _LOCK:
             if size not in domain.counts:
-                if _REUSE_ONLY.get():
-                    raise NotImplementedError('A5 AllGather tensor count was not prepared')
                 domain.counts[size] = torch.tensor([size], dtype=torch.int64, device=source.device)
                 logger.info("MK CCU AllGather dtype=%s ranks=%d bytes=%d buffer_mib=%d",
                             source.dtype, self.world, transfer_bytes, domain.buffer_mib)

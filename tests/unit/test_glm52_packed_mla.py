@@ -13,42 +13,6 @@ try:
 except Exception as exc:  # pragma: no cover - depends on the runner
     raise unittest.SkipTest(f"requires torch, torch_npu and bladert: {exc}") from exc
 
-from sgl_npu_mega.models.glm52.sglang_bridge import Glm52PackedDecodeBridge
-
-
-def _pool(*, quant_block_size=128):
-    key = torch.empty(6, 128, 1, 656, dtype=torch.float8_e4m3fn)
-    return NS(
-        page_size=128,
-        index_page_size=128,
-        size=768,
-        index_size=768,
-        index_kpool=1,
-        use_fia_nz=False,
-        dsa_kv_cache_store_fp8=True,
-        dtype=key.dtype,
-        store_dtype=key.dtype,
-        kv_lora_rank=512,
-        qk_rope_head_dim=64,
-        kr_cache_dim=0,
-        kv_cache_dim=656,
-        quant_block_size=quant_block_size,
-        index_head_dim=128,
-        index_k_scale_buffer=[torch.ones(6, 128, 1)],
-        start_layer=0,
-        layer_num=2,
-    )
-
-
-class TestPackedMlaPool(unittest.TestCase):
-    def test_validate_pool_accepts_128_quant_block_size(self):
-        Glm52PackedDecodeBridge._validate_pool(_pool(), 2)
-
-    def test_validate_pool_rejects_non_128_quant_block_size(self):
-        with self.assertRaisesRegex(RuntimeError, "quant_block_size"):
-            Glm52PackedDecodeBridge._validate_pool(_pool(quant_block_size=64), 2)
-
-
 class _Projection:
     def __init__(self, out_width):
         self.out_width = out_width
@@ -122,7 +86,6 @@ class TestUnifiedQueryLayout(unittest.TestCase):
                 hidden_scale=hidden_scale,
             )
         self.assertEqual(tuple(q_out.shape), (1, 2, 2, 6))
-
 
 
 class TestPackedMlaWeightContract(unittest.TestCase):

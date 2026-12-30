@@ -2,7 +2,6 @@
 
 import logging
 from collections.abc import Callable
-from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial, wraps
@@ -10,8 +9,6 @@ from functools import partial, wraps
 from sglang.srt.speculative.eagle_megakernel import EagleDraftRuntime
 
 from .policy import sampling_supported, window_fits
-from .protocols import FusedDraftAdmission
-from .replay_admission import admit_replay
 from .routing import all_admit
 
 logger = logging.getLogger(__name__)
@@ -80,12 +77,7 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         self.worker = worker
         self.npu_binding = npu_binding
         self._prepared_batch = None
-        bridge = getattr(npu_binding, "bridge", None)
-        factory = getattr(type(bridge), "fused_draft_admission", None)
         self._runner_hooks = {}
-        self._admission: FusedDraftAdmission | None = None
-        if factory is not None and npu_binding.draft_mode == "fused":
-            self._admission = factory(bridge, worker, npu_binding)
         if npu_binding.draft_mode == "stepwise":
             self._restore_forward = _install_forward_dispatch(worker)
             self._restore_pd_draft = None
@@ -120,11 +112,6 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         """Use the host's live batch before it is padded for graph replay."""
         owner = getattr(runner.can_run_graph, "_npu_mk_runtime", None)
         binding = self.npu_binding
-        admission = self._admission
-        if admission is not None:
-            admission.bind(runner, _capture_active_or_unknown)
-        elif isinstance(owner, NpuEagleDraftRuntime) and owner._admission is not None:
-            owner._admission.unbind(runner)
         backend = getattr(runner, "backend", None)
         key = id(runner)
         hook = self._runner_hooks.get(key) if owner is self else None
@@ -150,24 +137,19 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         """Retired wrappers retained by external decorators must not repeat TP votes."""
         stock_can_run = runner.can_run_graph
         binding = self.npu_binding
-        admission = self._admission
         active = True
 
         @wraps(stock_can_run)
         def can_run_graph(forward_batch):
             if not active:
                 return stock_can_run(forward_batch)
-            if admission is not None:
-                admission.clear_candidate(forward_batch)
             if binding.draft_mode == "stepwise" and self._prepare_stepwise(
                 runner, runner.backend, forward_batch
             ):
                 # The stock worker runs its Python loop for this round.
                 return False
             can_run = stock_can_run(forward_batch)
-            if admission is not None:
-                admission.remember_candidate(runner, forward_batch)
-            elif binding.draft_mode == "fused":
+            if binding.draft_mode == "fused":
                 vars(forward_batch).pop("_npu_mk_draft_graph", None)
                 self._prepared_batch = forward_batch
             return can_run
@@ -185,9 +167,6 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
 
     def begin_draft_round(self, *, runner, batch, draft_input, active=True):
         """Select the fused session before any rank enters the replay branch."""
-        if self._admission is not None:
-            return self._admission.deliver_candidate(runner, batch, draft_input, active, self._select_fused)
-
         forward_batch = self._prepared_batch
         self._prepared_batch = None
         binding = self.npu_binding
@@ -208,46 +187,6 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
             return
         if graph is not None:
             forward_batch._npu_mk_draft_graph = (backend, shape_key, graph)
-
-    def replay_draft_graph(self, *, runner, batch, forward_batch, can_run_graph):
-        """Replay a selected fused MK draft session directly, bypassing stock graph prep."""
-        if (
-            not can_run_graph
-            or self._admission is not None
-            or self.npu_binding.draft_mode != "fused"
-            or forward_batch is None
-        ):
-            return None
-        selection = vars(forward_batch).pop("_npu_mk_draft_graph", None)
-        if selection is None:
-            return None
-        backend, shape_key, unit = selection
-        raw_bs = getattr(forward_batch, "batch_size", None)
-        if (
-            backend is not getattr(runner, "backend", None)
-            or getattr(backend, "npu_binding", None) is not self.npu_binding
-            or not isinstance(raw_bs, int)
-            or not (1 <= raw_bs <= shape_key.size)
-            or not hasattr(backend, "replay_fused_draft_tokens")
-        ):
-            forward_batch._npu_mk_draft_graph = selection
-            return None
-
-        padded = raw_bs != shape_key.size
-        model_ctx = getattr(runner, "model_context", None)
-        ctx = model_ctx() if callable(model_ctx) else nullcontext()
-        with ctx:
-            tokens = backend.replay_fused_draft_tokens(
-                shape_key,
-                forward_batch,
-                unit,
-                raw_batch_size=raw_bs if padded else None,
-                padded_batch_size=shape_key.size if padded else None,
-            )
-        buffers = getattr(runner, "buffers", None)
-        if getattr(buffers, "dsa_seed_topk", None) is not None and forward_batch.spec_info is not None:
-            forward_batch.spec_info.dsa_topk_indices = None
-        return tokens[:raw_bs] if padded else tokens
 
     def _select_fused(self, runner, backend, batch, draft_input, forward_batch, active):
         binding = self.npu_binding
@@ -294,7 +233,6 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
         ):
             return False
         model_runner = self.worker.draft_runner
-        error = None
         padded_bs = None
         unit = None
         try:
@@ -310,14 +248,13 @@ class NpuEagleDraftRuntime(EagleDraftRuntime):
                     shape_key = _draft_shape_key(runner, forward_batch, bs=padded_bs)
                     unit = backend.get_draft_step_graph(shape_key)
         except Exception as exc:
-            unit, error = None, exc
-        if binding.vote_mode != "replicated":
-            if error is not None:
-                logger.warning("Stepwise draft preparation declined replay", exc_info=error)
-            if not all_admit(unit is not None):
-                return False
-        elif error is not None:
-            admit_replay("replicated", False, error)
+            if binding.vote_mode == "replicated":
+                raise
+            # Peers still enter the vote below, so share the failure as a decline.
+            logger.warning("Stepwise draft preparation declined replay", exc_info=exc)
+            unit = None
+        if binding.vote_mode != "replicated" and not all_admit(unit is not None):
+            return False
         if unit is None:
             return False
         step_kwargs = {"backend": backend, "unit": unit}
@@ -338,9 +275,7 @@ def _resolve_draft_bucket(runner, raw_bs: int) -> int | None:
         return None
     if raw_bs in capture_bs:
         return raw_bs
-    if getattr(runner, "disable_padding", False) or not getattr(
-        runner, "enable_padding", True
-    ):
+    if getattr(runner, "disable_padding", False):
         return None
     if raw_bs > max(capture_bs):
         return None
@@ -378,13 +313,6 @@ def can_decode(npu_binding, batch, forward_batch, hot_token_id):
             max_window=npu_binding.constraints.max_window,
         )
     )
-
-
-def _capture_active_or_unknown():
-    try:
-        return _host_capture_active()
-    except (ImportError, AttributeError, RuntimeError):
-        return True
 
 
 def _host_capture_active():

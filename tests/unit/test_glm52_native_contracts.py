@@ -70,6 +70,18 @@ class Glm52NativeContractTests(unittest.TestCase):
         for key in expected:
             self.assertIs(variant_map[key], _COLUMN_MATMUL)
 
+    def test_mla_prolog_v3_declares_cross_core_sync(self):
+        try:
+            from sgl_npu_mega.operators.native.mla_prolog_v3 import MlaPrologV3
+        except Exception as exc:  # pragma: no cover - depends on bladert
+            raise unittest.SkipTest(f"requires bladert: {exc}") from exc
+
+        self.assertEqual(set(MlaPrologV3), {False, True})
+        for query_norm, operator in MlaPrologV3.items():
+            with self.subTest(query_norm=query_norm):
+                self.assertIs(operator.contract['allow_sync_all'], True)
+                self.assertEqual(operator.contract['coarse_keys'], {'mix': '*'})
+
 
 if __name__ == '__main__':
     unittest.main()

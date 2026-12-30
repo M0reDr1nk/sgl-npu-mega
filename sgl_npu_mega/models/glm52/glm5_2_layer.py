@@ -171,19 +171,13 @@ class Glm52MoESharedExpert(nn.Module):
         self.gate_up_proj = MXFP8Linear(up_in_features, up_out_features, is_gate_up=True)
         self.down_proj = MXFP8Linear(down_in_features, down_out_features)
 
-    def forward(
-        self,
-        hidden_states: Tensor,
-        *,
-        pre_quant: tuple[Tensor, Tensor] | None = None,
-    ) -> Tensor:
+    def forward(self, hidden_states: Tensor) -> Tensor:
         """Run the quantized shared-expert SwiGLU MLP."""
-        if pre_quant is not None:
-            quantized, x_scale = pre_quant
-        else:
-            quantized, x_scale = torch_npu.npu_dynamic_mx_quant(
-                hidden_states, dst_type=torch_npu.float8_e4m3fn
-            )
+        # Keep the default OCP scale (scale_alg=0). Direct routing quantizes
+        # the same input with scale_alg=1, so its result is not reused here.
+        quantized, x_scale = torch_npu.npu_dynamic_mx_quant(
+            hidden_states, dst_type=torch_npu.float8_e4m3fn
+        )
         gate_up = self.gate_up_proj(quantized, x_scale)
         capture = current_capture()
         if (
@@ -379,18 +373,13 @@ class Glm52MoE(nn.Module):
             routed_scaling_factor=model_args.routed_scaling_factor,
         )
 
-    def forward(self, hidden_states: Tensor, forward_batch_info=None) -> Tensor:
+    def forward(self, hidden_states: Tensor) -> Tensor:
         """Run router, routed experts and shared expert, returning the MoE output."""
-        topk_out, expert_idx_out = self.gate(
-            hidden_states,
-            expert_pool_votes=getattr(forward_batch_info, "expert_pool_votes", None),
-        )
+        topk_out, expert_idx_out = self.gate(hidden_states)
 
         routing = None
-        shared_pre_quant = None
         capture = current_capture()
         if capture is not None:
-            pre_q: list = []
             routing = try_direct_route(
                 hidden_states,
                 expert_idx_out,
@@ -398,12 +387,9 @@ class Glm52MoE(nn.Module):
                 capture,
                 share_rows=True,
                 max_routes=SHARE_ROWS_MAX_ROUTES,
-                pre_quant_out=pre_q,
             )
-            if routing is not None and pre_q:
-                shared_pre_quant = pre_q[0]
 
-        shared_output = self.shared_experts(hidden_states, pre_quant=shared_pre_quant)
+        shared_output = self.shared_experts(hidden_states)
         # Finalize adds shared_output directly via skip1 to eliminate a tail Add.
         added = self.experts(
             hidden_states, topk_out, expert_idx_out,
@@ -566,9 +552,6 @@ class Glm52DecoderLayer(nn.Module):
             else:
                 hidden_state, residual = self.post_attention_layernorm(hidden_state, residual)
                 # ④ mlp: feed-forward network (dense MLP or MoE).
-                if isinstance(self.mlp, Glm52DenseMLP):
-                    hidden_state = self.mlp(hidden_state)
-                else:
-                    hidden_state = self.mlp(hidden_state, forward_batch_info)
+                hidden_state = self.mlp(hidden_state)
 
             return hidden_state, residual, topk_indices

@@ -145,7 +145,7 @@ class ScratchStagingAndPrewarmTests(unittest.TestCase):
                 order.attach_mock(backend._device_module.synchronize, "sync")
                 order.attach_mock(allocator.free, "free")
                 with (
-                    patch.object(graph, "all_admit", side_effect=bool),
+                    patch.object(graph, "agree_capture_kv", side_effect=lambda v: v),
                     patch.object(sglang_bridge, "get_req_to_token_pool", return_value=NS(req_to_token="live")),
                 ):
                     with bridge.stage_capture_batch(batch, mode=mode, steps=3, borrow_kv=backend._borrow_capture_kv) as p:
@@ -169,7 +169,7 @@ class ScratchStagingAndPrewarmTests(unittest.TestCase):
                     req_pool_indices=torch.zeros(size, dtype=torch.int32),
                     out_cache_loc=torch.zeros(size * width, dtype=torch.long),
                 )
-                with patch.object(graph, "all_admit", side_effect=bool):
+                with patch.object(graph, "agree_capture_kv", side_effect=lambda v: v):
                     with bridge.stage_capture_batch(
                         batch, mode="target_verify" if width > 1 else "target_decode",
                         steps=7, borrow_kv=backend._borrow_capture_kv,
@@ -180,11 +180,9 @@ class ScratchStagingAndPrewarmTests(unittest.TestCase):
                 allocator.alloc.assert_called_once_with(size * 128)
 
         # Peer decline returns scratch immediately; clear_warmup_prefix only touches allocated rows.
-        # Develop votes twice: first that every rank allocated without error,
-        # then that every rank actually received slots.
         slots = torch.arange(128, 256)
         backend, allocator = _warmup_backend(slots)
-        with patch.object(graph, "all_admit", side_effect=[True, False]):
+        with patch.object(graph, "agree_capture_kv", return_value=graph.CaptureKv.EMPTY):
             with backend._borrow_capture_kv(1, 2) as table:
                 self.assertIsNone(table)
         self.assertIs(allocator.free.call_args.args[0], slots)

@@ -1,9 +1,7 @@
 """Serving admission policy and native-capture gating for the MegaKernel plugin."""
 
 from dataclasses import dataclass
-import json
 import os
-import re
 import warnings
 from functools import lru_cache
 
@@ -28,8 +26,6 @@ class ModelConstraints:
     tp_sizes: tuple[int, ...] = ()
     max_batch_size: int | None = None
     max_verify_tokens: int | None = None
-    draft_min_spec_steps: int | None = None
-    draft_max_spec_steps: int | None = None
 
     def __post_init__(self) -> None:
         # One source of truth: the declared set must contain the declared size,
@@ -45,24 +41,8 @@ class ModelConstraints:
             return self.tp_sizes
         return (self.tp_size,)
 
-    def spec_step_bounds(self, role: str | None = None) -> tuple[int, int | None]:
-        """Speculative step range for a role; draft may narrow the target range."""
-        if role == "nextn":
-            minimum = (
-                self.min_spec_steps
-                if self.draft_min_spec_steps is None
-                else self.draft_min_spec_steps
-            )
-            maximum = (
-                self.max_spec_steps
-                if self.draft_max_spec_steps is None
-                else self.draft_max_spec_steps
-            )
-            return minimum, maximum
-        return self.min_spec_steps, self.max_spec_steps
 
-
-def open_native_capture(*, extra_native_ops=None):
+def open_native_capture():
     """Capture native tiles with static or dynamic scheduling on Ascend950."""
     import torch
     from bladert.graph.capture import MegaCapture, UnsupportedNativeCapture
@@ -71,36 +51,7 @@ def open_native_capture(*, extra_native_ops=None):
 
     if SCHEDULING_MODE not in ("static", "dynamic") or not torch.npu.get_device_name().startswith("Ascend950"):
         raise UnsupportedNativeCapture("Native tiles require static or dynamic scheduling on Ascend950")
-    native_ops = TORCH_CAPTURE if extra_native_ops is None else {**TORCH_CAPTURE, **extra_native_ops}
-    return MegaCapture(native_ops=native_ops)
-
-
-def expert_pool_config(*, steps: int | None = None, config: str | None = None) -> tuple[int, int] | None:
-    """Resolve the launcher's JSON option or the plugin's compact environment value."""
-    if config is not None:
-        name = "--speculative-expert-pool-config"
-        try:
-            obj = json.loads(config)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"{name} requires valid JSON: {exc.msg}") from None
-        if not isinstance(obj, dict) or obj.keys() != {"protected_positions", "suffix_experts"}:
-            raise ValueError(f"{name} requires exactly protected_positions and suffix_experts")
-        p, e = obj["protected_positions"], obj["suffix_experts"]
-    else:
-        name = "SGLANG_NPU_MK_EXPERT_POOL"
-        value = os.getenv(name, "0").strip().lower()
-        if value == "0":
-            return None
-        match = re.fullmatch(r"p([1-9][0-9]*)e([0-9])", "p2e2" if value == "1" else value)
-        if not match:
-            raise ValueError(f"{name} must be 0, 1 or PxEy, got {value!r}")
-        p, e = int(match[1]), int(match[2])
-    if type(p) is not int or p < 1 or (steps is not None and p > steps + 1):
-        limit = f"1..{steps + 1}" if steps is not None else ">= 1"
-        raise ValueError(f"{name} requires integer protected_positions {limit}, got {p!r}")
-    if type(e) is not int or not 0 <= e <= 8:
-        raise ValueError(f"{name} requires integer suffix_experts 0..8, got {e!r}")
-    return p, e
+    return MegaCapture(native_ops=TORCH_CAPTURE)
 
 
 @lru_cache(None)
@@ -139,7 +90,6 @@ def serving_config_failures(
     args,
     *,
     constraints: ModelConstraints,
-    role: str | None = None,
 ):
     """Check resolved NPU arguments shared by argument resolution and binding.
 
@@ -221,7 +171,7 @@ def serving_config_failures(
     num_steps = getattr(args, "speculative_num_steps", None)
     num_draft_tokens = getattr(args, "speculative_num_draft_tokens", None)
     steps = num_steps or 0
-    min_steps, max_steps = constraints.spec_step_bounds(role)
+    min_steps, max_steps = constraints.min_spec_steps, constraints.max_spec_steps
     if algorithm is not None and not (
         algorithm in ("NEXTN", "EAGLE")
         and topk == 1
@@ -235,11 +185,6 @@ def serving_config_failures(
             f"steps={num_steps} "
             f"draft_tokens={num_draft_tokens}"
         )
-    elif algorithm is not None:
-        try:
-            expert_pool_config(steps=args.speculative_num_steps)
-        except ValueError as exc:
-            failures.append(str(exc))
     return failures
 
 
@@ -466,13 +411,6 @@ def page_slots():
     if geometry is None:
         return MIN_PAGE_SLOTS
     return geometry[0]
-
-
-def _page_size():
-    geometry = _server_geometry()
-    if geometry is None:
-        return DEFAULT_PAGE_SIZE
-    return geometry[1]
 
 
 def window_fits(

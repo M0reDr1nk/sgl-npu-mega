@@ -52,11 +52,14 @@ is skipped). Pass `--no-install` to `scripts/build.sh` to build the wheel into
 **1. Install BladeRT**
 
 ```bash
-python3 -m pip install bladert==0.3.2.dev20261218 \
+python3 -m pip install bladert==0.3.2.dev20261228 \
   --index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/
 eval "$(python3 -m bladert.env)"
 python3 -c 'from importlib.metadata import version; print(version("bladert"))'
 ```
+
+The packed MLAPO path requires `bladert` `0.3.2.dev20261228` or later, which
+recognizes the cross-core synchronization in `MlaPrologV3`.
 
 The quick start uses static scheduling and requires no AICPU registration.
 For dynamic scheduling, BladeRT attempts registration on import. If it fails,
@@ -140,7 +143,7 @@ sgl-npu-mega/
 │   ├── operators/
 │   │   ├── native/           # CANN TiledOperator contracts for serving capture
 │   │   ├── collectives/      # SDK / P2P AllReduce and CCU AllGather capture bindings
-│   │   └── ascendc/          # hand-written AscendC kernels (moe_init_routing, pack_scatter_dsa_c8_kv, pack_scatter_dsa_index_k(_fold), split_last_dim, expert_pool)
+│   │   └── ascendc/          # hand-written AscendC kernels (moe_init_routing, pack_scatter_dsa_c8_kv, pack_scatter_dsa_index_k(_fold), split_last_dim)
 │   └── paths.py              # operator payload resolution (wheel payload / output/ascendc)
 ├── scripts/                  # build.sh, launch.sh, model_constraints.py, set_env.sh, ci/unit_tests.py
 ├── tests/                    # unit/ (CPU gate), operators/ (device), e2e/ (server smoke)

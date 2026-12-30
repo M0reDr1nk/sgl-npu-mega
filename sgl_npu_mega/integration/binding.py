@@ -5,7 +5,6 @@ import os
 from typing import Callable, ContextManager, Protocol
 
 from sglang.kernels.plugin_kernels.npu.spec import Decline
-from sglang.srt.environ import envs  # noqa: F401 -- kept for host/test stubs that patch binding.envs
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
@@ -78,7 +77,7 @@ def _weight_storages(model):
     }
 
 
-def _assert_host_weights_intact(model, before, snapshot=_weight_storages):
+def _assert_host_weights_intact(model, before):
     """Fail the install when the runtime moved or released a host weight.
 
     Weights are handed over zero-copy. The host model keeps serving eager
@@ -86,7 +85,7 @@ def _assert_host_weights_intact(model, before, snapshot=_weight_storages):
     MegaKernel capture is later rejected, so a released storage silently
     turns into recycled device memory and the native path reads garbage.
     """
-    after = snapshot(model)
+    after = _weight_storages(model)
     damaged = [
         f"{name}: {state} -> {after.get(name, 'missing')}"
         for name, state in before.items()
@@ -221,12 +220,12 @@ class Binding:
         check_tp_routing(vote_mode=self.vote_mode, pd_decode=self.pd_decode)
         if self._build_runtime is None:
             raise RuntimeError("NPU megakernel binding has no runtime builder")
-        before = self._snapshot_weights(model)
+        before = _weight_storages(model)
         local_error = None
         local_exc = None
         try:
             self.runtime = self._build_runtime(model, draft=self.role == "nextn")
-            self._finish_build(model, before)
+            _assert_host_weights_intact(model, before)
         except Exception as exc:  # pylint: disable=broad-exception-caught
             local_exc = exc
             local_error = f"{type(exc).__name__}: {exc}"
@@ -250,11 +249,6 @@ class Binding:
                 )
         elif local_exc is not None:
             raise local_exc
-
-    _snapshot_weights = staticmethod(_weight_storages)
-
-    def _finish_build(self, model, before):
-        _assert_host_weights_intact(model, before, self._snapshot_weights)
         # In-place host updates cannot refresh the runtime's derived weights.
         if getattr(model, "_derived_weight_cache_error", None) is None:
             model._derived_weight_cache_error = (
@@ -296,21 +290,13 @@ class Binding:
             return None
         from .graph_backend import MegaGraphBackend
 
-        factory = getattr(type(self.bridge), "graph_strategy", None)
-        strategy = None
-        if factory is not None:
-            strategy = factory(self.bridge, runner, self)
-            if strategy is None:
-                return None
         if self.role == "nextn":
             worker = runner.eagle_worker
             if getattr(worker.draft_runtime, "npu_binding", None) is not self:
                 worker.draft_runtime = self.draft_runtime(worker)
-        if strategy is not None:
-            return MegaGraphBackend(runner, self, strategy=strategy)
         return MegaGraphBackend(runner, self)
 
-    def target_route(self, batch, *, generic_ready, short_ready, capture=False, local_only=False):
+    def target_route(self, batch, *, generic_ready, short_ready, capture=False):
         """Return the local candidate for capture_one() or the selected replay route."""
         mode = batch.forward_mode
         if not (mode.is_decode() or mode.is_target_verify()):
@@ -322,7 +308,8 @@ class Binding:
             and getattr(batch, "input_embeds", None) is None
             and (capture or sampling_supported(batch))
             and batch.batch_size > 0
-            and (local_only or (batch.out_cache_loc is not None and batch.out_cache_loc.numel() == rows))
+            and batch.out_cache_loc is not None
+            and batch.out_cache_loc.numel() == rows
             and self.bridge.supports_batch_layout(
                 batch, "target_verify" if mode.is_target_verify() else "target_decode",
                 steps=self.steps, capture=capture
@@ -345,8 +332,8 @@ class Binding:
                 )
             ):
                 local = TargetRoute.SHORT
-        if capture or local_only:
-            # Capture and strategies with additional local checks vote separately.
+        if capture:
+            # capture_one() votes on this candidate across all TP ranks.
             return local
         if (
             self.vote_mode == "auto"
@@ -373,7 +360,6 @@ def open_role(
     accept,
     build_runtime,
     constraints: ModelConstraints,
-    binding_type=Binding,
 ):
     """Run the shared install gates, then let this model accept the weights."""
     def decline(reason, *, expected=False):
@@ -383,7 +369,7 @@ def open_role(
         "none" if role == "target" and cfg.speculative_algorithm is None else draft_mode()
     )
     reasons = []
-    reasons.extend(serving_config_failures(cfg, constraints=constraints, role=role))
+    reasons.extend(serving_config_failures(cfg, constraints=constraints))
     if not runner.physical_slots:
         reasons.append("request ids are virtual")
     if reasons:
@@ -405,7 +391,7 @@ def open_role(
     if model_reasons:
         return decline("; ".join(model_reasons))
 
-    return binding_type(
+    return Binding(
         role,
         configured_draft_mode,
         cfg.speculative_num_steps or 0,

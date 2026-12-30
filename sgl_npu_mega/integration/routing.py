@@ -28,6 +28,14 @@ class TargetRoute(IntEnum):
     SHORT = 2
 
 
+class CaptureKv(IntEnum):
+    """Outcome of borrowing capture KV pages; MIN lets a failure win."""
+
+    FAILED = -1
+    EMPTY = 0
+    READY = 1
+
+
 def check_tp_routing(*, vote_mode: str, pd_decode: bool) -> None:
     """All ranks must enter or skip the same routing collectives during replay."""
     group = get_parallel().tp_group.cpu_group
@@ -54,9 +62,9 @@ def _minimum_tp_vote(local):
     return vote.item()
 
 
-def has_tp_peers():
-    """Check the serving TP topology once distributed state is initialized."""
-    return dist.is_initialized() and get_parallel().tp_size > 1
+def agree_capture_kv(local):
+    """Return the MIN-voted capture KV borrow outcome across all TP ranks."""
+    return CaptureKv(_minimum_tp_vote(local))
 
 
 def agree_target_route(local):
@@ -66,4 +74,4 @@ def agree_target_route(local):
 
 def all_admit(local):
     """Return ``True`` only when every TP rank admits the step."""
-    return _minimum_tp_vote(local) > 0
+    return bool(_minimum_tp_vote(local))

@@ -7,9 +7,11 @@ from unittest.mock import patch
 
 import torch
 
-from tests.unit.fixtures.npu import require
-
-require("bladert", "torch_npu")
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import bladert  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.models.glm52 import glm5_2_layer as layer_mod
 
@@ -57,10 +59,8 @@ class _FakeMLP:
     def __call__(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
-    def forward(self, x=None, forward_batch_info=None, *, x_quant=None, x_scale=None):
-        self.calls.append(SimpleNamespace(
-            x=x, x_quant=x_quant, x_scale=x_scale, forward_batch_info=forward_batch_info,
-        ))
+    def forward(self, x=None, *, x_quant=None, x_scale=None):
+        self.calls.append(SimpleNamespace(x=x, x_quant=x_quant, x_scale=x_scale))
         return torch.zeros(self.rows, self.width, dtype=torch.bfloat16)
 
 
@@ -153,12 +153,9 @@ class Glm52InputFusionTests(unittest.TestCase):
 
     def test_no_fusion_when_indexer_is_needed_or_storage_not_released(self):
         residual = torch.zeros(2, 8, dtype=torch.bfloat16)
-        for release in (True, False):
-            with self.subTest(release=release):
-                layer, _, hidden, _, _, calls = self._run(
-                    residual=residual, packed=True,
-                    indexer=object(), force_reuse_topk=False, release=release,
-                )
+        for options in ({"indexer": object(), "force_reuse_topk": False}, {"release": False}):
+            with self.subTest(**options):
+                layer, _, hidden, _, _, calls = self._run(residual=residual, packed=True, **options)
                 self.assertEqual(len(calls["add"]), 0)
                 self.assertEqual(len(calls["standalone"]), 0)
                 self.assertEqual(len(layer.input_layernorm.calls), 1)
@@ -263,10 +260,16 @@ class PackedMlaPrecomputedQuantTests(unittest.TestCase):
 
 
 class Glm52SwiGluQuantFusionTests(unittest.TestCase):
-    def _run_dense(self, *, rows, width, release=True):
+    def _run_dense(self, **kwargs):
+        return self._run(shared=False, **kwargs)
+
+    def _run_shared(self, **kwargs):
+        return self._run(shared=True, **kwargs)
+
+    def _run(self, *, shared, rows, width, release=True):
         from sgl_npu_mega.models.glm52 import glm5_2_layer as layer_mod
 
-        mlp = object.__new__(layer_mod.Glm52DenseMLP)
+        mlp = object.__new__(layer_mod.Glm52MoESharedExpert if shared else layer_mod.Glm52DenseMLP)
         mlp.tp_size = 1
         calls = []
         mlp.gate_up_proj = lambda _q, _s: torch.zeros(rows, width, dtype=torch.bfloat16)
@@ -303,54 +306,14 @@ class Glm52SwiGluQuantFusionTests(unittest.TestCase):
             patch.object(layer_mod, "current_capture", return_value=capture),
             patch.object(layer_mod, "torch_npu", fake_npu),
         ):
-            mlp._forward_quant(
-                None,
-                x_quant=torch.zeros(rows, 4, dtype=torch.uint8),
-                x_scale=torch.zeros(rows, 1, 2, dtype=torch.uint8),
-            )
-        return calls
-
-    def _run_shared(self, *, rows, width, release=True):
-        from sgl_npu_mega.models.glm52 import glm5_2_layer as layer_mod
-
-        expert = object.__new__(layer_mod.Glm52MoESharedExpert)
-        calls = []
-        expert.gate_up_proj = lambda _q, _s: torch.zeros(rows, width, dtype=torch.bfloat16)
-        expert.down_proj = lambda _q, _s: torch.zeros(rows, 4, dtype=torch.bfloat16)
-
-        def fused(x, **kwargs):
-            calls.append(("fused", tuple(x.shape), kwargs))
-            return (
-                torch.zeros(rows, width // 2, dtype=torch.uint8),
-                torch.zeros(rows, width // 128, 2, dtype=torch.uint8),
-            )
-
-        def swiglu(x, **kwargs):
-            calls.append(("swiglu", tuple(x.shape), kwargs))
-            return torch.zeros(x.shape[0], x.shape[1] // 2, dtype=torch.bfloat16)
-
-        def quant(x, **kwargs):
-            calls.append(("quant", tuple(x.shape), kwargs))
-            return (
-                torch.zeros(x.shape[0], x.shape[1], dtype=torch.uint8),
-                torch.zeros(x.shape[0], max(1, x.shape[1] // 128), 2, dtype=torch.uint8),
-            )
-
-        fake_npu = SimpleNamespace(
-            float8_e4m3fn=292,
-            npu_swiglu_mx_quant=fused,
-            npu_swiglu=swiglu,
-            npu_dynamic_mx_quant=quant,
-        )
-        capture = None if release is None else SimpleNamespace(
-            _release_intermediate_storage=release
-        )
-        hidden = torch.zeros(rows, 4, dtype=torch.bfloat16)
-        with (
-            patch.object(layer_mod, "current_capture", return_value=capture),
-            patch.object(layer_mod, "torch_npu", fake_npu),
-        ):
-            expert.forward(hidden)
+            if shared:
+                mlp.forward(torch.zeros(rows, 4, dtype=torch.bfloat16))
+            else:
+                mlp._forward_quant(
+                    None,
+                    x_quant=torch.zeros(rows, 4, dtype=torch.uint8),
+                    x_scale=torch.zeros(rows, 1, 2, dtype=torch.uint8),
+                )
         return calls
 
     def _paths(self):
@@ -385,6 +348,67 @@ class Glm52SwiGluQuantFusionTests(unittest.TestCase):
                 with self.subTest(release=release, path=name):
                     calls = runner(rows=96, width=3072, release=release)
                     self.assertNotIn("fused", [call[0] for call in calls])
+
+
+class Glm52SharedExpertQuantTests(unittest.TestCase):
+    def test_shared_expert_keeps_default_scale_with_direct_routing(self):
+        rows, width = 48, 512
+        hidden = torch.zeros(rows, width, dtype=torch.bfloat16)
+        shared_quant = torch.zeros(rows, width, dtype=torch.uint8)
+        shared_scale = torch.zeros(rows, width // 64, 2, dtype=torch.uint8)
+        quant_calls, gate_up_inputs, expert_calls = [], [], []
+
+        def quant(x, **kwargs):
+            quant_calls.append((x, kwargs))
+            return shared_quant, shared_scale
+
+        def gate_up(q, s):
+            gate_up_inputs.append((q, s))
+            return torch.zeros(rows, width, dtype=torch.bfloat16)
+
+        shared = object.__new__(layer_mod.Glm52MoESharedExpert)
+        shared.gate_up_proj = gate_up
+        shared.down_proj = lambda _q, _s: torch.zeros(rows, width, dtype=torch.bfloat16)
+
+        def experts(*_args, **kwargs):
+            expert_calls.append(kwargs)
+            return hidden
+
+        experts.num_experts = 256
+        routing = object()
+        route_calls = []
+
+        def direct_route(*_args, **kwargs):
+            route_calls.append(kwargs)
+            return routing
+
+        moe = object.__new__(layer_mod.Glm52MoE)
+        moe.gate = lambda _x: (object(), object())
+        moe.shared_experts = shared.forward
+        moe.experts = experts
+        moe.all_reduce = lambda x: x
+        fake_npu = SimpleNamespace(
+            float8_e4m3fn=292,
+            npu_dynamic_mx_quant=quant,
+            npu_swiglu_mx_quant=lambda x, **_kwargs: (shared_quant, shared_scale),
+        )
+        with (
+            patch.object(layer_mod, "current_capture",
+                         return_value=SimpleNamespace(_release_intermediate_storage=True)),
+            patch.object(layer_mod, "try_direct_route", side_effect=direct_route),
+            patch.object(layer_mod, "torch_npu", fake_npu),
+        ):
+            moe.forward(hidden)
+
+        self.assertEqual(route_calls, [{
+            "share_rows": True, "max_routes": layer_mod.SHARE_ROWS_MAX_ROUTES,
+        }])
+        self.assertEqual(len(quant_calls), 1)
+        self.assertIs(quant_calls[0][0], hidden)
+        self.assertEqual(quant_calls[0][1], {"dst_type": 292})
+        self.assertIs(gate_up_inputs[0][0], shared_quant)
+        self.assertIs(gate_up_inputs[0][1], shared_scale)
+        self.assertIs(expert_calls[0]["routing"], routing)
 
 
 if __name__ == "__main__":

@@ -87,14 +87,9 @@ def _evaluate(server_args) -> tuple[list, list]:
     constraints = SUPPORTED_MODELS[matched].constraints
     role = "nextn" if matched.endswith("NextN") else "target"
     return (
-        serving_config_failures(cfg, constraints=constraints, role=role),
+        serving_config_failures(cfg, constraints=constraints),
         serving_batch_warnings(cfg, constraints=constraints, role=role),
     )
-
-
-def _failures(server_args) -> list:
-    """Every pure-configuration reason this record cannot run the megakernel."""
-    return _evaluate(server_args)[0]
 
 
 def _message(failures) -> str:

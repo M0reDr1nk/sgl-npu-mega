@@ -4,6 +4,8 @@ from ._helpers import a5_op, derive_op, register
 
 _TORCH_MLA_PROLOG = a5_op('MlaPrologV3', {
     'workspace_count': 1,
+    # The kernel synchronizes across cores. BladeRT 0.3.2.dev20261228 detects
+    # this from the disassembly; older builds reject this contract.
     'allow_sync_all': True,
     'dimension_multiples': {'head_blocks': ('heads', 8), 'q_width': ('heads', 256)},
     'empty_sdk_slots': ('kr_cache', 'kr_cache_out', 'dequant_scale_q_nope',

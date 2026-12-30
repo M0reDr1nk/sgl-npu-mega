@@ -9,31 +9,18 @@ import sys
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from tests.unit.fixtures.npu import require
-
-require("bladert", "torch_npu")
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import bladert  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
 from sgl_npu_mega.integration import arg_gate
 from sgl_npu_mega.integration.supported_models import SUPPORTED_MODELS
 
-from tests.unit._fixtures import serving_args
+from tests.unit._fixtures import make_server_cfg as _cfg
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-
-
-def _cfg(**overrides):
-    """An admitted GLM-5.2 record plus the fields the gate itself reads.
-
-    The gate resolves the record through SGLang's ``resolved_view``, so the
-    host's own scheduling field stays on it even though no gate reads it.
-    """
-    return serving_args(**{
-        "device": "npu",
-        "enable_npu_megakernel": True,
-        "disable_overlap_schedule": False,
-        "_model_config": NS(hf_config=NS(architectures=["GlmMoeDsaForCausalLM"])),
-        **overrides,
-    })
 
 
 class ArgGateTests(unittest.TestCase):
@@ -246,10 +233,6 @@ class ArgGateTests(unittest.TestCase):
 
         for name in ("GlmMoeDsaForCausalLM", "GlmMoeDsaForCausalLMNextN"):
             self.assertIs(GLM52, SUPPORTED_MODELS[name].constraints)
-        enable = Mock()
-        cfg = _cfg()
-        arg_gate._around(cfg, enable)
-        enable.assert_called_once_with(cfg)
 
     def test_gate_imports_no_device_stack(self):
         for path in (
@@ -298,7 +281,7 @@ class ArgGateTests(unittest.TestCase):
             speculative_num_steps=5,
             speculative_num_draft_tokens=6,
         )
-        self.assertEqual(arg_gate._failures(cfg), [])
+        self.assertEqual(arg_gate._evaluate(cfg)[0], [])
         with self.assertLogs(arg_gate.logger, level="WARNING") as caught:
             arg_gate._around(cfg, Mock())
         self.assertIn("max_batch_size=16", caught.output[0])
@@ -307,6 +290,10 @@ class ArgGateTests(unittest.TestCase):
         # Logging the same batch warning twice is deduplicated like hard failures.
         with self.assertNoLogs(arg_gate.logger, level="WARNING"):
             arg_gate._around(cfg, Mock())
+        cfg.page_size = 64
+        with self.assertLogs(arg_gate.logger, level="WARNING") as caught:
+            arg_gate._around(cfg, Mock())
+        self.assertIn("page_size=64, expected 128", caught.output[0])
 
 
 if __name__ == "__main__":

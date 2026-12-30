@@ -177,7 +177,6 @@ def try_direct_route(
     *,
     share_rows: bool = False,
     max_routes: int = DIRECT_ROUTE_MAX_ROUTES,
-    pre_quant_out: list | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor] | None:
     """Route through the AscendC kernel, or return ``None`` to use the SDK path."""
     if not _within_direct_window(
@@ -194,14 +193,14 @@ def try_direct_route(
     blocks = _vector_blocks(hidden.device)
     rows, width = hidden.shape
     try:
+        # The routed SDK path rounds the MX exponent up. The shared expert
+        # independently uses the standard OCP scale and keeps that behavior.
         quant, scale = torch_npu.npu_dynamic_mx_quant(
             hidden, dst_type=torch.float8_e4m3fn, scale_alg=1
         )
     except Exception as error:  # pylint: disable=broad-exception-caught
         logger.warning("AscendC direct routing quant failed (%s); falling back to SDK", error)
         return None
-    if pre_quant_out is not None:
-        pre_quant_out.append((quant, scale))
     # A successful quantization has already appended a node to the capture.
     # Propagate subsequent failures so SDK fallback cannot leave orphan nodes.
     # Route packed MX scale bytes in the [rows, width / 64, 2] layout required by grouped matmul.

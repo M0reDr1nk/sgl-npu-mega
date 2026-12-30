@@ -144,7 +144,12 @@ class NativeSwigluMxQuantTests(unittest.TestCase):
                             capture.retain_output(output)
                         graph = capture.build(device_id=self.device)
                         try:
-                            self.assertEqual(len(graph.op_names), 5 if quantized else 3)
+                            # Quantized: input quant, gate_up, fused SwigluMxQuant, down.
+                            self.assertEqual(len(graph.op_names), 4 if quantized else 3,
+                                             graph.op_names)
+                            if quantized:
+                                self.assertTrue(graph.op_names[2].startswith('SwigluMxQuant'),
+                                                graph.op_names)
                             for epoch in range(8):
                                 x.normal_(std=.01 * (epoch + 1))
                                 expected = model(x).cpu()

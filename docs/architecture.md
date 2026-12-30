@@ -14,7 +14,7 @@ Dependencies are strictly one-way (`sglang` → `sgl_npu_mega` → `bladert`). I
 
 ## 2. Plugin registration and admission
 
-`pyproject.toml` pins `bladert==0.3.2.*` and exposes entry point `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`.
+`pyproject.toml` requires `bladert>=0.3.2.dev20261228,<0.3.3` and exposes entry point `npu_megakernel = "sgl_npu_mega:register"` under `sglang.srt.plugins`.
 
 `register()` keeps model modules and NPU device initialization deferred (importing
 only `sglang.kernels.plugin_kernels.npu.spec` and lightweight hooks) and performs
@@ -30,7 +30,7 @@ At model initialization (`init_attention_backends`), the host calls `spec.prepar
 
 ## 3. Mixed-graph backend (`MegaGraphBackend`)
 
-`MegaGraphBackend` subclasses SGLang's `NPUCudaGraphBackend` and overrides `capture_one`, `can_run`, `replay`, and `cleanup`. `prepare_replay` lets an admitted Target step skip the stock `load_batch` preparation. Models may supply optional strategies from `integration/protocols.py`; `integration/replay_admission.py` resolves pre-replay failures across TP ranks.
+`MegaGraphBackend` subclasses SGLang's `NPUCudaGraphBackend` and overrides `capture_one`, `replay`, and `cleanup`.
 
 ### Capture (`capture_one`)
 
@@ -57,8 +57,8 @@ In the default `replicated` vote mode (`SGLANG_NPU_MK_TP_VOTE=replicated`), Targ
 ## 4. Operators and collectives
 
 - **`operators/native/`** (31 modules): explicit `TiledOperator` contracts keyed by Torch/TorchNPU overloads in `TORCH_CAPTURE`. `aten::cat` is dispatched by tensor-list length and dtype (2-way bf16 only). FP8 `dst_type` maps accept `torch.float8_e4m3fn`, `torch_npu.float8_e4m3fn`, and the legacy ScalarType 24. Unregistered ops stay outside the graph unless an export cache entry exists or `MK_AUTO_COARSE_COLD=1`.
-- **`operators/collectives/`**: captures `_c10d_functional` `all_reduce` (P2P IPC OneShot/TwoShot fast path for small/medium BF16 payloads with HCCL AIV fallback; GLM-5.2 ceilings come from `models/glm52/glm5_2_collectives.py`), `all_gather_into_tensor` (auto-tiered CCU domains, used by TP `ParallelLinear` LM head), and `wait_tensor`.
-- **`operators/ascendc/`**: capture-only handwritten AscendC kernels (`moe_init_routing` for direct-route windows, `pack_scatter_dsa_c8_kv` for C8 KV packing, `pack_scatter_dsa_index_k` and `pack_scatter_dsa_index_k_fold` for indexer key writes, `split_last_dim` for MLA projections), built into `ascendc_ops.so` + `.o` files and bundled in the platform wheel under `sgl_npu_mega/operators/runtime/`. The opt-in `expert_pool` children are compiled on demand from the bundled `src/expert_pool/expert_pool.cpp`.
+- **`operators/collectives/`**: captures `_c10d_functional` `all_reduce` (P2P IPC OneShot/TwoShot fast path for small/medium BF16 payloads with HCCL AIV fallback; GLM-5.3 ceilings come from `models/glm52/glm5_2_collectives.py`), `all_gather_into_tensor` (auto-tiered CCU domains, used by TP `ParallelLinear` LM head), and `wait_tensor`.
+- **`operators/ascendc/`**: capture-only handwritten AscendC kernels (`moe_init_routing` for direct-route windows, `pack_scatter_dsa_c8_kv` for C8 KV packing, `pack_scatter_dsa_index_k` and `pack_scatter_dsa_index_k_fold` for indexer key writes, `split_last_dim` for MLA projections), built into `ascendc_ops.so` + `.o` files and bundled in the platform wheel under `sgl_npu_mega/operators/runtime/`.
 
 ## 5. Data ownership
 

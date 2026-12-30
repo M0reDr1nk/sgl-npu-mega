@@ -7,9 +7,12 @@ from unittest.mock import Mock, patch
 
 import torch
 
-from tests.unit.fixtures.npu import require
-
-require("sglang", "bladert", "torch_npu")
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import sglang  # noqa: F401
+    import bladert  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires sglang, bladert, torch_npu: {exc}") from exc
 
 from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
     EAGLEDraftCudaGraphRunner,
@@ -22,7 +25,7 @@ from sgl_npu_mega.integration.policy import draft_mode, mk_draft_enabled
 from sgl_npu_mega.integration.supported_models import GLM52
 from sgl_npu_mega.models.glm52.sglang_bridge import NextNBridge
 
-from tests.unit._fixtures import serving_args
+from tests.unit._fixtures import make_server_cfg
 
 
 def _clear_caches():
@@ -32,9 +35,8 @@ def _clear_caches():
 
 def _cfg():
     """The speculative GLM-5.2 configuration ``open_role`` binds a draft for."""
-    return serving_args(
+    return make_server_cfg(
         cuda_graph_config=None,
-        max_running_requests=1,
         speculative_algorithm="NEXTN",
         speculative_eagle_topk=1,
         speculative_num_steps=7,
@@ -94,6 +96,12 @@ class DraftSwitchTests(unittest.TestCase):
             ),
             (
                 {"SGLANG_NPU_MK_DRAFT_DECODE": "0", "SGLANG_NPU_FUSE_DRAFT_DECODE": "0"},
+                False,
+                "stepwise",
+            ),
+            ({"SGLANG_NPU_FUSE_DRAFT_DECODE": "false"}, True, "stepwise"),
+            (
+                {"SGLANG_NPU_MK_DRAFT_DECODE": "n", "SGLANG_NPU_FUSE_DRAFT_DECODE": "off"},
                 False,
                 "stepwise",
             ),
@@ -408,6 +416,28 @@ class StepwiseDispatchTests(unittest.TestCase):
             eligible.assert_called_once_with(binding, batch)
             vote.assert_called_once_with(True)
             backend.get_draft_step_graph.assert_called_once()
+
+    def test_preparation_error_raises_or_declines_by_vote_mode(self):
+        for mode in ("replicated", "always"):
+            with self.subTest(mode=mode):
+                binding = self._binding()
+                binding.vote_mode = mode
+                backend = NS(
+                    npu_binding=binding,
+                    get_draft_step_graph=Mock(side_effect=RuntimeError("lookup failed")),
+                )
+                _, _, graph_runner = self._runtime(binding, backend=backend)
+                batch = self._round_batch(binding)
+                with patch.object(draft, "all_admit", side_effect=bool) as vote:
+                    if mode == "replicated":
+                        with self.assertRaisesRegex(RuntimeError, "lookup failed"):
+                            graph_runner.can_run_graph(batch)
+                        vote.assert_not_called()
+                    else:
+                        with self.assertLogs(draft.logger, "WARNING"):
+                            self.assertTrue(graph_runner.can_run_graph(batch))
+                        vote.assert_called_once_with(False)
+                self.assertFalse(hasattr(batch, "_npu_mk_draft_step"))
 
     def test_round_votes_on_session_readiness_and_honors_peer_decline(self):
         binding = self._binding()

@@ -16,8 +16,7 @@ from sglang.srt.model_executor.forward_context import (
 )
 
 from .env import env_int, warmup_enabled
-from .protocols import GraphStrategy, validate_strategy
-from .routing import TargetRoute, agree_target_route, all_admit
+from .routing import CaptureKv, TargetRoute, agree_capture_kv, agree_target_route, all_admit
 
 logger = logging.getLogger(__name__)
 
@@ -28,89 +27,54 @@ def _session_warmup_count() -> int:
     return max(0, env_int("SGLANG_NPU_MK_SESSION_WARMUP_COUNT", default=1))
 
 
-def capture_draft_batch(runner, capture_native, batch=None):
-    """Read the host Draft batch from the tail hook when it is not supplied."""
-    hooks = getattr(getattr(runner, "model_runner", None), "capture_tail_hooks", None)
-    if batch is not None or hooks is None:
-        capture_native()
-        return batch
-
-    def remember(capture_runner, _out, forward_batch, _num_tokens):
-        nonlocal batch
-        if capture_runner is runner:
-            batch = forward_batch
-
-    hooks.append(remember)
-    try:
-        capture_native()
-    finally:
-        hooks.remove(remember)
-    return batch
-
-
 class MegaGraphBackend(NPUCudaGraphBackend):
     """Own native fallback and MK Sessions; the model bridge owns their graph ABI.
 
     The bridge prepares capture inputs before recording and stages live inputs
-    only when replaying a Session selected by the dispatcher. Models may also
-    supply an in-place graph strategy object (``strategy=...``) that delegates
-    capture, readiness, replay, and cleanup while sharing the host lifecycle.
+    only when replaying a Session selected by the dispatcher.
     """
 
-    def __init__(self, runner, npu_binding, *, strategy: GraphStrategy | None = None):
-        if strategy is not None:
-            validate_strategy(strategy, npu_binding.role)
+    def __init__(self, runner, npu_binding):
         super().__init__(runner)
         self.npu_binding = npu_binding
-        self._strategy = strategy
         self._sessions = {}
         self._short_sessions = {}
         self._step_sessions = {}
         self._session_seed_topk = {}
         self._output_copies = {}
-        self._prepared_target_replay = None
-
-    def capture_native(self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None):
-        """Delegate directly to the host ``NPUCudaGraphBackend.capture_one``."""
-        return super().capture_one(shape_key, forward_fn, capture_inputs, post_warmup_hook)
-
-    def can_run_native(self, forward_batch, shape_key):
-        """Delegate directly to the host ``NPUCudaGraphBackend.can_run``."""
-        return super().can_run(forward_batch, shape_key)
-
-    def replay_native(self, shape_key, static_forward_batch, **kwargs):
-        """Delegate directly to the host ``NPUCudaGraphBackend.replay``."""
-        return super().replay(shape_key, static_forward_batch, **kwargs)
 
     def capture_one(
         self, shape_key, forward_fn, capture_inputs=None, post_warmup_hook=None
     ):
-        strategy = getattr(self, "_strategy", None)
-        if strategy is not None:
-            return strategy.capture_one(self, shape_key, forward_fn, capture_inputs, post_warmup_hook)
         started = perf_counter()
         memory_before = self._device_module.memory_allocated()
         capture_native = partial(
-            self.capture_native, shape_key, forward_fn, capture_inputs, post_warmup_hook
+            super().capture_one, shape_key, forward_fn, capture_inputs, post_warmup_hook
         )
         batch = capture_inputs
         if capture_inputs is None:
             runner = self._decode_runner
 
-            if self.npu_binding.role == "target":
-                def remember_batch(capture_runner, forward_batch):
-                    nonlocal batch
-                    if capture_runner is runner:
-                        batch = forward_batch
+            def remember_batch(capture_runner, forward_batch):
+                nonlocal batch
+                if capture_runner is runner:
+                    batch = forward_batch
 
+            def remember_draft_batch(capture_runner, _out, forward_batch, _num_tokens):
+                remember_batch(capture_runner, forward_batch)
+
+            if self.npu_binding.role == "target":
                 hooks = runner.model_runner.capture_head_hooks
-                hooks.append(remember_batch)
-                try:
-                    capture_native()
-                finally:
-                    hooks.remove(remember_batch)
+                hook = remember_batch
             else:
-                batch = capture_draft_batch(runner, capture_native)
+                hooks = runner.model_runner.capture_tail_hooks
+                hook = remember_draft_batch
+
+            hooks.append(hook)
+            try:
+                capture_native()
+            finally:
+                hooks.remove(hook)
 
         route = TargetRoute.HOST
         if batch is not None:
@@ -187,11 +151,18 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                     request_table = slots.reshape(batch_size, slots_per_request)
             except Exception as exc:
                 error = exc
-            if not all_admit(error is None):
+            if error is not None:
+                local = CaptureKv.FAILED
+            elif slots is None:
+                local = CaptureKv.EMPTY
+            else:
+                local = CaptureKv.READY
+            status = agree_capture_kv(local)
+            if status == CaptureKv.FAILED:
                 if error is not None:
                     raise error
                 raise RuntimeError("MK capture KV allocation failed on a TP rank")
-            if not all_admit(slots is not None):
+            if status == CaptureKv.EMPTY:
                 yield None
                 return
             yield request_table
@@ -403,130 +374,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             return "draft_decode"
         return "draft_decode_step"
 
-    def can_run(self, forward_batch, shape_key):
-        strategy = getattr(self, "_strategy", None)
-        if strategy is not None:
-            return strategy.can_run(self, forward_batch, shape_key)
-        return self.can_run_native(forward_batch, shape_key)
-
-    def prepare_replay(self, forward_batch):
-        """Skip stock load_batch when this target step will replay an MK session.
-
-        ``DecodeCudaGraphRunner.execute`` calls this before ``load_batch``. Returning
-        True means the runner state needed after replay is already filled, and the
-        following ``replay`` consumes the cached route so the TP vote runs once.
-        """
-        self._prepared_target_replay = None
-        if not self._target_mk_prepare_supported(forward_batch):
-            return super().prepare_replay(forward_batch)
-        prepared = self._prepare_target_mk_replay(forward_batch)
-        if prepared is None:
-            return super().prepare_replay(forward_batch)
-        self._prepared_target_replay = prepared
-        return True
-
-    def _target_mk_prepare_supported(self, forward_batch) -> bool:
-        runner = self._decode_runner
-        mode = getattr(forward_batch, "forward_mode", None)
-        if (
-            self._strategy is not None
-            or self.npu_binding.role != "target"
-            or runner is None
-            or forward_batch is None
-            or mode is None
-            or not (mode.is_decode() or mode.is_target_verify())
-            or bool(getattr(runner, "ragged_verify_mode", False))
-            or getattr(forward_batch, "ragged_verify_layout", None) is not None
-            or getattr(getattr(runner, "model_runner", None), "hisparse_coordinator", None)
-            is not None
-        ):
-            return False
-        pp_size = getattr(getattr(runner, "model_runner", None), "pp_size", 1) or 1
-        return pp_size == 1
-
-    def _prepare_target_mk_replay(self, forward_batch):
-        runner = self._decode_runner
-        raw_bs = getattr(forward_batch, "batch_size", None)
-        capture_bs = getattr(runner, "capture_bs", None)
-        width = getattr(runner, "captured_req_width", None)
-        if (
-            not isinstance(raw_bs, int)
-            or raw_bs < 1
-            or not capture_bs
-            or not isinstance(width, int)
-            or width < 1
-            or not hasattr(runner, "_pad_to_bucket")
-            or not hasattr(runner, "_make_graph_key")
-        ):
-            return None
-        try:
-            if getattr(runner, "require_mlp_tp_gather", False):
-                bs = runner._pad_to_bucket(
-                    runner._max_dp_batch_size(forward_batch), capture_bs
-                )
-            else:
-                bs = runner._pad_to_bucket(raw_bs, capture_bs)
-            graph_size = runner._capture_graph_size(bs=bs, num_tokens=bs * width)
-            attention_variant = runner._resolve_attention_variant(forward_batch, bs)
-            variant_label = runner._resolve_lora_variant(forward_batch)
-            padded = runner._replay_pads_rows(raw_bs=raw_bs, bs=bs, is_ragged=False)
-            shape_key = runner._with_logits_variant(
-                runner._make_graph_key(graph_size, variant_label, attention_variant),
-                runner._resolve_logits_variant(forward_batch, padded=padded),
-            )
-        except Exception:
-            logger.debug("Target MK prepare_replay declined shape setup", exc_info=True)
-            return None
-
-        generic = self._sessions.get(shape_key)
-        short = self._short_sessions.get(shape_key)
-        route = self.npu_binding.target_route(
-            forward_batch,
-            generic_ready=generic is not None,
-            short_ready=short is not None,
-        )
-        if not route:
-            return None
-        unit = short if route == TargetRoute.SHORT else generic
-        if unit is None:
-            return None
-
-        deepep = getattr(runner, "deepep_adapter", None)
-        if deepep is not None and hasattr(deepep, "replay"):
-            deepep.replay()
-        runner.raw_bs = raw_bs
-        runner.raw_num_token = raw_bs * width
-        runner.bs = bs
-        runner._replay_graph_key = shape_key
-        return {
-            "batch": forward_batch,
-            "shape_key": shape_key,
-            "unit": unit,
-            "route": route,
-            "padded_batch_size": bs if bs != raw_bs else None,
-        }
-
     def replay(self, shape_key, static_forward_batch, **kwargs):
-        strategy = getattr(self, "_strategy", None)
-        if strategy is not None and self.npu_binding.role == "target":
-            return strategy.replay(self, shape_key, static_forward_batch, **kwargs)
         if self.npu_binding.role == "target" and static_forward_batch is not None:
             batch = static_forward_batch
-            prepared = getattr(self, "_prepared_target_replay", None)
-            self._prepared_target_replay = None
-            if (
-                prepared is not None
-                and prepared["batch"] is batch
-                and prepared["shape_key"] == shape_key
-            ):
-                # pylint: disable=unsubscriptable-object
-                return self._replay_target(
-                    shape_key,
-                    batch,
-                    prepared["unit"],
-                    variant=prepared["route"],
-                    padded_batch_size=prepared["padded_batch_size"],
-                )
             runner = self._decode_runner
             padded_bs = getattr(runner, "bs", batch.batch_size)
             key_size = getattr(shape_key, "size", padded_bs)
@@ -555,13 +405,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                         padded_bs if padded_bs != batch.batch_size else None
                     ),
                 )
-        elif self.npu_binding.role == "nextn":
-            replay_draft = getattr(strategy, "replay_draft", None)
-            if replay_draft is not None:
-                return replay_draft(self, shape_key, static_forward_batch, **kwargs)
+        elif self.npu_binding.role == "nextn" and static_forward_batch is not None:
             batch = static_forward_batch
-            if batch is None:
-                return self.replay_native(shape_key, static_forward_batch, **kwargs)
             runner = self._decode_runner
             selection = vars(batch).pop("_npu_mk_draft_graph", None)
             if (
@@ -583,9 +428,9 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                         shape_key.size if runner.raw_bs != shape_key.size else None
                     ),
                 )
-        return self.replay_native(shape_key, static_forward_batch, **kwargs)
+        return super().replay(shape_key, static_forward_batch, **kwargs)
 
-    def replay_fused_draft_tokens(
+    def _replay_fused_draft(
         self,
         shape_key,
         batch,
@@ -604,7 +449,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
         with forward_context(
             ForwardContext(attn_backend=attention), forward_batch=batch
         ):
-            return self._replay_session(
+            tokens = self._replay_session(
                 unit,
                 batch,
                 mode="draft_decode",
@@ -613,25 +458,8 @@ class MegaGraphBackend(NPUCudaGraphBackend):
                 raw_batch_size=raw_batch_size,
                 padded_batch_size=padded_batch_size,
             )
-
-    def _replay_fused_draft(
-        self,
-        shape_key,
-        batch,
-        unit,
-        *,
-        raw_batch_size=None,
-        padded_batch_size=None,
-    ):
-        tokens = self.replay_fused_draft_tokens(
-            shape_key,
-            batch,
-            unit,
-            raw_batch_size=raw_batch_size,
-            padded_batch_size=padded_batch_size,
-        )
         size = batch.batch_size
-        worker = self._decode_runner.eagle_worker
+        worker = runner.eagle_worker
         return (
             worker._topk1_parents_prealloc[:size],
             worker._topk1_score_indices_prealloc[:size],
@@ -684,10 +512,6 @@ class MegaGraphBackend(NPUCudaGraphBackend):
             role += "_short"
         binding.hit("replay_" + role)
         return result
-
-    def copy_output(self, key, tensor, *, dtype=None):
-        """Double-buffer a Session output tensor so host consumers stay isolated from replay storage."""
-        return self._copy_output(key, tensor, dtype=dtype)
 
     def _copy_output(self, key, tensor, *, dtype=None):
         """Keep two generations per output key for overlapping decode steps.
@@ -754,10 +578,7 @@ class MegaGraphBackend(NPUCudaGraphBackend):
 
     def cleanup(self):
         try:
-            strategy = getattr(self, "_strategy", None)
-            if strategy is not None:
-                strategy.cleanup(self)
-            elif self._sessions or self._short_sessions or self._step_sessions:
+            if self._sessions or self._short_sessions or self._step_sessions:
                 self._device_module.synchronize()
                 for sessions in (
                     self._sessions,

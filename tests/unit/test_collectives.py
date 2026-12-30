@@ -5,19 +5,29 @@
 import subprocess
 import tempfile
 import unittest
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, call, patch
 
 import torch
 
-from tests.unit.fixtures import enter_context
-from tests.unit.fixtures.graph_backend import collectives_module
+try:  # NPU-only dependencies: the CPU unit gate must skip, not fail
+    import bladert  # noqa: F401
+    import torch_npu  # noqa: F401
+except Exception as exc:  # pragma: no cover - depends on the runner
+    raise unittest.SkipTest(f"requires bladert, torch_npu: {exc}") from exc
 
-collectives = collectives_module()
-collectives_provider = collectives.provider
-CollectiveKernel, NativeCollectives = collectives_provider.CollectiveKernel, collectives_provider.NativeCollectives
+from sgl_npu_mega.operators import collectives
+from sgl_npu_mega.operators.collectives import provider as collectives_provider
+from sgl_npu_mega.operators.collectives.provider import CollectiveKernel, NativeCollectives
+
+
+def enter_context(case, context):
+    """Register context cleanup on Python 3.10 and later."""
+    stack = ExitStack()
+    case.addCleanup(stack.close)
+    return stack.enter_context(context)
 
 
 class CollectiveCaptureTests(unittest.TestCase):
@@ -48,28 +58,6 @@ class CollectiveCaptureTests(unittest.TestCase):
         self.assertIs(provider.reference_group, reference)
         reference._get_backend.assert_not_called()
         reduce.assert_not_called()
-
-    def test_collective_creation_votes_before_hccl_warmup(self):
-        group, agree, warmup = Mock(), Mock(return_value=False), Mock()
-        with (
-            patch.object(NativeCollectives, "supports_group", return_value=True),
-            patch.object(torch, "npu", NS(current_device=lambda: 0), create=True),
-            patch.multiple(torch, device=Mock(), zeros=Mock()),
-            patch.multiple(collectives_provider, _toolkit=Mock(), _library=Mock(),
-                           build_sdk_hccl=Mock(side_effect=[OSError("SDK missing"), Path(".")])),
-            patch.multiple(torch.distributed, get_world_size=Mock(return_value=2), all_reduce=warmup),
-        ):
-            for error in (OSError, NotImplementedError):
-                with self.subTest(error=error), self.assertRaises(error):
-                    NativeCollectives.create(group, agree=agree)
-            assert agree.call_args_list == [call("failed"), call("new")]
-            warmup.assert_not_called()
-            cached = NS(_aiv_group=None, domains={}, _p2p_state=None, _p2p_twoshot_state=None)
-            with patch.object(collectives_provider, "_PROVIDERS", {group: {0: cached}}):
-                assert NativeCollectives.create(group, agree=agree) is None
-                agree.return_value = True
-                assert NativeCollectives.create(group, agree=agree) is cached
-                assert NativeCollectives.create(group) is cached
 
     def test_twoshot_cache_revalidates_dependencies_and_artifacts(self):
         build = collectives_provider.build_p2p_twoshot
@@ -427,17 +415,7 @@ class CollectiveCaptureTests(unittest.TestCase):
             self.assertEqual(kernel.input_names, ["meta", "source"])
             self.assertIs(kernel.domain, provider._p2p_domain)
             self.assertFalse(kernel.sync_all)
-
             self.assertFalse(kernel.fixed_vector_lanes)
-            with patch.object(collectives_provider, "_vector_core_count", return_value=64):
-                with collectives_provider.use_prepared_collectives(p2p_fixed_lanes=True):
-                    peer = provider.prepare_all_reduce(small, group)
-                    self.assertTrue(peer.fixed_vector_lanes)
-                    self.assertFalse(peer.sync_all)
-                    with collectives_provider.use_prepared_collectives():
-                        self.assertFalse(provider.prepare_all_reduce(small, group).fixed_vector_lanes)
-                    self.assertTrue(provider.prepare_all_reduce(small, group).fixed_vector_lanes)
-                self.assertFalse(provider.prepare_all_reduce(small, group).fixed_vector_lanes)
 
             # Oversized (>768 KB) skips P2P and falls back to SDK path.
             provider.aiv_allreduce = False
@@ -654,7 +632,6 @@ class CollectiveCaptureTests(unittest.TestCase):
             self.assertEqual(reduce(128).entry, two)
             provider.world, cores.return_value = 4, 64
             self.assertEqual(reduce(192).entry, two)
-        self.assertEqual(collectives_provider.current_p2p_policy(), (None, 0, False))
         self.assertEqual(reduce(96).entry, one)
         cores.return_value = 72
         with override(192 << 10), self.assertRaises(NotImplementedError):
@@ -687,8 +664,10 @@ class CollectiveCaptureTests(unittest.TestCase):
                 args[-1]._obj.value = value
                 return 0
             setattr(lib, f"mk_p2p_{name}", Mock(side_effect=store))
-        for name in ("memset", "set_import_pids", "enable_peer"):
+        for name in ("memset", "set_import_pids"):
             setattr(lib, f"mk_p2p_{name}", Mock(return_value=0))
+        # A nonzero enable_peer result can mean the peer is already enabled; import decides.
+        lib.mk_p2p_enable_peer = Mock(return_value=507001)
         lib.mk_p2p_export = Mock(side_effect=lambda p, s, b, n: setattr(b, "value", b"key0") or 0)
         for name in ("close", "free"):
             setattr(lib, f"mk_p2p_{name}", Mock(side_effect=lambda arg, name=name: events.append(name) or 0))
@@ -748,9 +727,10 @@ class CollectiveCaptureTests(unittest.TestCase):
         device = NS(type="npu", index=0)
         fake_group._get_backend.return_value.get_hccl_comm.return_value = 0x1234
         self.assertEqual(collectives_provider._hccl_comm_handle(fake_group, device), 0x1234)
-        fake_group._get_backend.return_value.get_hccl_comm.return_value = "not-an-int"
-        with self.assertRaises(NotImplementedError):
-            collectives_provider._hccl_comm_handle(fake_group, device)
+        for invalid in ("not-an-int", True):
+            fake_group._get_backend.return_value.get_hccl_comm.return_value = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(NotImplementedError):
+                collectives_provider._hccl_comm_handle(fake_group, device)
 
     def test_aiv_probe_peer_failure_destroys_group_and_falls_back(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -798,19 +778,6 @@ class CollectiveCaptureTests(unittest.TestCase):
             destroy.assert_called_once_with(aiv_group)
             self.assertIsNone(provider._aiv_group)
             self.assertFalse(provider.aiv_allreduce)
-
-    def test_use_prepared_collectives_blocks_rank_local_initialization(self):
-        group = Mock()
-        with tempfile.TemporaryDirectory() as tmp:
-            provider = self._make_provider(collectives_provider._AIV_QUERY_MODE, Path(tmp))
-            provider._eligible, provider._new_group, provider._p2p_state = Mock(return_value=True), Mock(), None
-            src = NS(dtype=torch.bfloat16, shape=(64, 6144), device=NS(type="npu", index=0), numel=lambda: 64 * 6144, element_size=lambda: 2)
-            with patch.object(collectives_provider, "_vector_core_count", return_value=64), patch.object(collectives_provider.torch, "npu", NS(device=lambda _d: nullcontext(), current_device=lambda: 0), create=True), collectives_provider.use_prepared_collectives():
-                self.assertIsNone(NativeCollectives.create(group))
-                for prepare in (provider.prepare_all_reduce, provider.prepare_all_gather):
-                    with self.subTest(prepare=prepare.__name__), self.assertRaises(NotImplementedError):
-                        prepare(src, group)
-            provider._new_group.assert_not_called()
 
 
 if __name__ == "__main__":

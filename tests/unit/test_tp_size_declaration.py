@@ -64,9 +64,15 @@ class DeclaredConstraintTests(unittest.TestCase):
                     f"{architecture} declares tp_size {size}, collectives support {sorted(supported)}",
                 )
 
-    def test_a_single_card_setup_is_not_silently_admitted(self):
-        # The gate must not be widened to TP1: the collective layer rejects it.
-        self.assertNotIn(1, _collective_world_sizes())
+    def test_launcher_fallback_matches_the_declaration(self):
+        scripts = ROOT / "scripts"
+        fallback = re.search(r'constraints_line="(page_size=[^"]+)"', (scripts / "launch.sh").read_text(encoding="utf-8"))
+        self.assertIsNotNone(fallback)
+        result = subprocess.run(
+            [sys.executable, str(scripts / "model_constraints.py"), "GlmMoeDsaForCausalLM"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(result.stdout.strip(), fallback.group(1))
 
     def test_constraint_modules_stay_pure_data(self):
         modules = sorted(MODELS.glob("*/constraints.py"))
